@@ -1,0 +1,548 @@
+:root{
+  --bg:#0B0B0C;
+  --panel:#121213;
+  --ink:#E3DACB;        /* 暖米，不用纯白：主播软件的字幕/按钮都是白的，会打架 */
+  --dim:#8A857A;
+  --line:rgba(227,218,203,.14);
+  --accent:#D9FF43;
+  --live:#FF4D3D;
+}
+
+*,*::before,*::after{box-sizing:border-box}
+
+html,body{
+  margin:0;height:100%;overflow:hidden;
+  background:var(--bg);color:var(--ink);
+  font-family:-apple-system,"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+body.transparent,body.transparent .stage{background:transparent}
+
+/* ---------- 排版尺度：横竖屏各一套，按画布宽度/高度换算 ---------- */
+body[data-orient="portrait"]{
+  --fs-kicker:3vw; --fs-title:9vw; --fs-body:5vw; --fs-ai:4.7vw; --pad:6.5vw;
+  /* 顶部给标题条，底部给平台 UI，剩下的全部给两个框 */
+  --title-h: 9.2vh;
+  --bottom-pad: 9vh;
+  /* 两个框是 4:3（宽:高）。竖屏里横一点，字才排得开 */
+  --fw: min(89vw, calc((100vh - var(--title-h) - var(--bottom-pad) - 2.4vh) / 2 * 4 / 3));
+  --fh: calc(var(--fw) * 3 / 4);
+}
+body[data-orient="landscape"]{
+  --fs-kicker:1.15vw; --fs-title:4.3vw; --fs-body:2vw; --fs-ai:1.95vw; --pad:3.2vw;
+  --title-h: 12vh;
+  --bottom-pad: 4vh;
+  --fw: min(calc((100vw - 10vw) / 2), calc((86vh - var(--title-h)) * 4 / 3));
+  --fh: calc(var(--fw) * 3 / 4);
+}
+
+/* ---------- 舞台 ---------- */
+.stage{
+  position:fixed;inset:0;display:grid;background:var(--bg);
+  grid-template-columns:1fr;grid-template-rows:1fr;
+}
+body[data-fit="portrait"] .stage{
+  inset:0;margin:auto;height:100vh;width:calc(100vh * 9 / 16);max-width:100vw;
+  border:1px solid #1c1c1c;
+}
+body[data-fit="landscape"] .stage{
+  inset:0;margin:auto;width:100vw;height:calc(100vw * 9 / 16);max-height:100vh;
+  border:1px solid #1c1c1c;
+}
+body.idle .stage{cursor:none}
+
+/* 同台：两个等大的 4:3 框。人是 4:3，我也是 4:3 —— 不分主次 */
+body[data-scene="dual"] .stage{
+  display:flex;flex-direction:column;align-items:center;justify-content:flex-start;
+  gap:1.2vh;padding:var(--title-h) 0 var(--bottom-pad);
+}
+body[data-scene="dual"][data-orient="landscape"] .stage{flex-direction:row;justify-content:center;align-items:center;gap:2vw;padding:var(--title-h) 2vw var(--bottom-pad)}
+body[data-scene="dual"] .cam-slot,
+body[data-scene="dual"] .ai-panel{
+  width:var(--fw);height:var(--fh);flex:0 0 auto;
+  border-radius:10px;overflow:hidden;min-width:0;min-height:0;
+}
+
+/* ---------- 顶部标题条 ---------- */
+.topbar{
+  /* 默认不出现：卡片场景它压内容，开场场景它和主标题重复 */
+  display:none;
+  position:absolute;left:0;right:0;top:0;height:var(--title-h);z-index:35;
+  flex-direction:column;justify-content:center;gap:.2em;
+  padding:0 6vw;pointer-events:none;
+}
+body[data-scene="dual"] .topbar{display:flex}
+body[data-scene="dual"] .topbar{display:flex}
+.topbar h1{
+  margin:0;font-size:calc(var(--fs-title) * .46);line-height:1.25;font-weight:600;
+  letter-spacing:-.01em;color:var(--ink);
+}
+.topbar p{margin:0;font-size:calc(var(--fs-kicker) * .92);color:var(--dim);line-height:1.4}
+
+/* ---------- 名字牌 ---------- */
+.nameplate{
+  position:absolute;left:4.5%;top:4%;z-index:6;
+  font-size:calc(var(--fs-kicker) * .78);letter-spacing:.12em;color:var(--ink);
+  background:rgba(8,8,9,.62);border:1px solid rgba(242,239,233,.16);
+  border-radius:5px;padding:4px 10px;backdrop-filter:blur(6px);
+}
+
+/* ---------- 摄像头槽位（可插拔：?cam=none 时整块不出现，改由 OBS/平台叠加人物） ---------- */
+.cam-slot{position:relative;overflow:hidden;display:grid;place-items:center;min-width:0;min-height:0;background:#0E0E0F}
+.cam-slot video{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .4s}
+.cam-slot video.ready{opacity:1}
+.cam-slot.mirror video{transform:scaleX(-1)}
+.cam-ph{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.6em;
+  color:var(--dim);font-size:var(--fs-body);letter-spacing:.04em}
+.cam-ph em{font-style:normal;font-size:.5em;opacity:.6;border:1px solid var(--line);border-radius:999px;padding:.35em .9em}
+
+/* ---------- AI 面板 ---------- */
+.ai-panel{
+  position:relative;display:flex;flex-direction:column;gap:1.6vh;
+  padding:var(--pad);min-width:0;min-height:0;overflow:hidden;
+  background:var(--panel);border-left:1px solid var(--line);
+}
+/* 不闭合的角标：只在左上角伸出一段，标记「这是它的地盘」 */
+.ai-panel::before{content:"";position:absolute;left:0;top:0;width:74px;height:2px;background:var(--accent);opacity:.55}
+.ai-panel::after{content:"";position:absolute;left:0;top:0;width:1px;height:38px;background:var(--accent);opacity:.55}
+body[data-orient="portrait"] .ai-panel{border-left:0;border-top:1px solid var(--line);height:46vh;padding-bottom:9vh}
+body[data-scene="dual"] .ai-panel{
+  height:var(--fh);padding:4.5% 5% 4%;gap:1.2vh;
+  border:1px solid var(--line);        /* 和他的边框同权重 */
+}
+body[data-scene="dual"] .cam-slot{border:1px solid var(--line)}
+body[data-scene="ai"] .ai-panel{border-left:0}
+body[data-scene="ai"][data-orient="portrait"] .ai-panel{height:100%;padding-bottom:14vh;justify-content:center}
+body[data-scene="ai"] .ai-body{flex:0 1 auto}
+
+.ai-meta{display:flex;align-items:center;gap:.7em;flex:0 0 auto;padding-top:1.3vh;
+  border-top:1px solid var(--line);font-size:var(--fs-kicker);letter-spacing:.08em;color:var(--dim)}
+.ai-meta .ai-name{color:var(--ink)}
+.ai-status{font-variant-numeric:tabular-nums}
+.ai-warn{color:var(--live);font-size:.9em;margin-left:.5em}
+.ai-engine{margin-left:auto;font-family:ui-monospace,Menlo,monospace;font-size:.85em;opacity:.7}
+
+/* 声带：横条，左起。这是「声音」，放在文字上方 —— 先听到，再读到 */
+.wave{display:flex;align-items:center;flex:0 0 auto;overflow:hidden;max-height:100%}
+.bar{border-radius:2px;background:var(--accent);flex:0 0 auto;height:2px;opacity:.2}
+.live-dot{width:.42em;height:.42em;border-radius:50%;background:var(--live);box-shadow:0 0 .5em var(--live);flex:0 0 auto}
+
+.ai-panel.thinking .ai-body{opacity:.38;filter:saturate(.6)}
+.ai-body{
+  flex:1;min-height:0;margin-top:auto;margin-bottom:auto;font-size:var(--fs-ai);line-height:1.52;letter-spacing:.01em;
+  color:#DED7C8;    /* 不是白，是压过一层的米 */
+  white-space:pre-wrap;word-break:break-word;overflow:hidden;
+}
+.ai-body::after{content:"";display:inline-block;width:.5em;height:1em;margin-left:.08em;
+  background:var(--accent);vertical-align:-.12em;animation:blink 1.05s steps(1) infinite}
+.ai-body.empty::after{display:none}
+.ai-body.idle-ph{color:#8F8A7E;opacity:.9}
+.ai-body[data-len="lg"]{font-size:calc(var(--fs-ai) * .84)}
+.ai-body[data-len="xl"]{font-size:calc(var(--fs-ai) * .72)}
+@keyframes blink{0%,49%{opacity:1}50%,100%{opacity:0}}
+
+
+/* ---------- 开场 ---------- */
+
+/* ---------- 卡片 ---------- */
+.card-scene{
+  grid-area:1/1;display:flex;flex-direction:column;justify-content:center;gap:1.8vh;
+  padding:var(--pad);padding-bottom:22vh;min-height:0;
+}
+body[data-orient="landscape"] .card-scene{padding:7vh 8vw;padding-bottom:10vh}
+.card-kicker{font-size:var(--fs-kicker);letter-spacing:.16em;color:var(--accent);text-transform:uppercase}
+.card-title{margin:0;font-size:var(--fs-title);line-height:1.18;font-weight:600}
+.card-body{margin:0;font-size:var(--fs-body);line-height:1.6;color:var(--dim);max-width:22em}
+.card-media{flex:1;min-height:0;margin-top:1vh}
+.card-media:empty{display:none}   /* 没图时别让它把文字顶到顶部 */
+.card-media img,.card-media video{max-width:100%;max-height:100%;object-fit:contain;border-radius:2px}
+.card-count{position:absolute;right:var(--pad);bottom:24vh;
+  font-size:var(--fs-kicker);color:var(--dim);font-variant-numeric:tabular-nums}
+body[data-orient="landscape"] .card-count{bottom:7vh}
+
+/* ---------- 安全区参考线 ---------- */
+.guides-layer{position:absolute;inset:0;pointer-events:none;display:none;z-index:40}
+body.guides .guides-layer{display:block}
+.g-top,.g-bottom{position:absolute;left:0;right:0;border:1px dashed rgba(217,255,67,.45)}
+.g-top{top:0;height:8%}
+.g-bottom{bottom:0;height:16%;border-top-style:dashed}
+body[data-orient="landscape"] .g-top{height:5%}
+body[data-orient="landscape"] .g-bottom{height:8%}
+
+[hidden]{display:none !important}
+
+/* ================= 控制台 ================= */
+.ctl{display:none}
+body.control .stage{display:none}
+body.control .ctl{
+  display:block;position:fixed;inset:0;overflow:auto;padding:28px 32px 64px;
+  background:#0F0F10;color:var(--ink);
+  font-family:-apple-system,"PingFang SC",system-ui,sans-serif;
+}
+.ctl header{display:flex;align-items:baseline;gap:14px;margin-bottom:26px;border-bottom:1px solid var(--line);padding-bottom:16px}
+.ctl h1{margin:0;font-size:19px;letter-spacing:.02em}
+.ctl-hint{font-size:12px;color:var(--live)}
+.ctl .grp{margin-bottom:26px;max-width:760px}
+.ctl h2{font-size:11px;letter-spacing:.16em;color:var(--dim);font-weight:500;margin:0 0 10px;text-transform:uppercase}
+.ctl .row{display:flex;gap:8px;flex-wrap:wrap}
+.ctl button{
+  font:inherit;font-size:13px;padding:9px 14px;border-radius:8px;cursor:pointer;
+  background:#1A1A1C;color:var(--ink);border:1px solid #2A2A2D;transition:.12s;
+}
+.ctl button:hover{border-color:#4A4A50;background:#222}
+.ctl button.active{border-color:var(--accent);color:var(--accent)}
+.ctl button.on{background:var(--accent);color:#0B0B0C;border-color:var(--accent)}
+.ctl button.primary{border-color:var(--accent);color:var(--accent)}
+.ctl textarea{
+  width:100%;font:inherit;font-size:15px;line-height:1.5;padding:14px;border-radius:10px;
+  background:#141416;color:var(--ink);border:1px solid #2A2A2D;resize:vertical;
+  font-family:inherit;
+}
+.ctl textarea:focus{outline:none;border-color:var(--accent)}
+.ctl .cards{display:flex;flex-direction:column;gap:6px}
+.ctl .cards button{text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctl .stat{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:12px;color:var(--dim);
+  background:#141416;border:1px solid #232326;border-radius:8px;padding:12px 14px;white-space:pre-wrap}
+
+
+
+
+/* ---------- 他的话，显示在他自己的方框里 ---------- */
+.cam-caption{
+  position:absolute;left:0;right:0;bottom:0;padding:26px 6% 24px;
+  background:linear-gradient(to top, rgba(6,6,7,.88) 0%, rgba(6,6,7,.55) 55%, transparent 100%);
+  font-size:calc(var(--fs-body) * .78);line-height:1.5;color:var(--ink);
+  opacity:0;transform:translateY(6px);transition:opacity .25s, transform .25s;
+  pointer-events:none;text-wrap:pretty;
+}
+.cam-caption.on{opacity:1;transform:none}
+.cam-caption em{font-style:normal;color:var(--dim)}
+
+
+/* ---------- 他的方框里：打字输入 ----------
+   定位在字幕下方，长得像节目的字幕条，不像表单。 */
+.cam-input{
+  position:absolute;left:0;right:0;bottom:0;z-index:7;
+  padding:10px 5% 14px;margin:0;
+  background:linear-gradient(to top, rgba(6,6,7,.94), rgba(6,6,7,.86));
+  border-top:1px solid rgba(242,239,233,.08);
+  transform:translateY(0);transition:border-color .2s;
+}
+.cam-input:focus-within{border-top-color:var(--accent)}
+.cam-input input{
+  width:100%;font:inherit;font-size:calc(var(--fs-body) * .58);
+  background:transparent;border:0;outline:0;color:var(--ink);
+  padding:6px 0;letter-spacing:.01em;
+}
+.cam-input input::placeholder{color:#5A5852}
+/* 字幕上移，别被输入行压住 */
+body[data-scene="dual"] .cam-caption{bottom:56px}
+
+
+/* ---------- 系统状态条 ----------
+   平时不存在。一出现，就说明你那句话生效了。
+   指令不能只说，必须看得见。 */
+.syschip{
+  position:fixed;top:1.6vh;right:4vw;z-index:60;
+  display:flex;align-items:center;gap:.6em;
+  padding:.5em 1em;border-radius:999px;
+  font-size:calc(var(--fs-kicker) * .78);letter-spacing:.08em;
+  color:var(--ink);background:rgba(12,13,14,.86);
+  border:1px solid var(--accent);box-shadow:0 0 0 3px rgba(217,255,67,.08);
+  animation:chipIn .18s ease-out;
+}
+.syschip[data-state="bad"]{border-color:var(--live);color:#FFB4A8}
+.syschip::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+@keyframes chipIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+body[data-scene="dual"] .syschip{top:calc(var(--title-h) + .8vh)}
+
+
+/* ---------- 暂停 ---------- */
+.pause-veil{
+  position:fixed;inset:0;z-index:70;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:1.2vh;
+  background:rgba(6,6,7,.86);backdrop-filter:blur(6px);
+}
+.pause-mark{font-size:calc(var(--fs-title) * .42);font-weight:600;letter-spacing:.3em;color:var(--ink)}
+.pause-sub{font-size:calc(var(--fs-kicker) * 1.1);color:var(--dim);letter-spacing:.2em}
+
+/* ---------- 结束页：滚动总结 + 引流 ---------- */
+.outro{
+  position:fixed;inset:0;z-index:65;display:grid;
+  grid-template-rows:auto 1fr auto;
+  padding:6vh 6vw 4vh;background:var(--bg);
+}
+.outro-kicker{font-size:calc(var(--fs-kicker)*.92);letter-spacing:.3em;color:var(--accent)}
+.outro-title{font-size:calc(var(--fs-title)*.5);line-height:1.25;margin:.6vh 0 0}
+.outro-meta{margin-top:.8vh;font-size:calc(var(--fs-kicker)*.9);color:var(--dim)}
+.outro-roll{
+  position:relative;overflow:hidden;margin:3vh 0;
+  mask-image:linear-gradient(to bottom,transparent,#000 12%,#000 88%,transparent);
+  -webkit-mask-image:linear-gradient(to bottom,transparent,#000 12%,#000 88%,transparent);
+}
+.outro-lines{position:absolute;left:0;right:0;top:0;animation:rollUp 60s linear infinite}
+.outro-line{display:flex;gap:1.2em;padding:.75vh 0;font-size:calc(var(--fs-body)*.62);line-height:1.5}
+.outro-line .who{flex:0 0 3.2em;color:var(--accent);opacity:.8}
+.outro-line.ai .who{color:var(--ink);opacity:.5}
+.outro-line .say{color:var(--dim)}
+@keyframes rollUp{from{transform:translateY(0)}to{transform:translateY(-50%)}}
+.outro-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1.4vw}
+.outro-card{padding:1.6vh 1.2vw;border:1px solid var(--line);border-radius:3px;background:rgba(227,218,203,.025)}
+.outro-card .k{font-size:calc(var(--fs-kicker)*.72);color:var(--accent);opacity:.8}
+.outro-card .t{margin-top:.5vh;font-size:calc(var(--fs-body)*.5);line-height:1.4;color:var(--ink)}
+
+
+/* ---------- 准备阶段：对词的对话框 ---------- */
+.prep{
+  position:fixed;inset:0;z-index:64;height:100vh;overflow-y:auto;
+  display:flex;flex-direction:column;
+  justify-content:center;             /* 整体上下居中 */
+  /* 上下留安全区：直播工具常在顶部（状态栏）和底部（评论/输入）盖住画面。 */
+  padding:calc(9vh + env(safe-area-inset-top)) 6vw
+          calc(13vh + env(safe-area-inset-bottom));
+  background:var(--bg);                 /* 实底：下面是标题，透上来就没法看 */
+  border-top:1px solid var(--line);
+}
+/* 准备阶段：大标题让位给对话，标题收进面板头部 */
+body[data-phase="prep"] .intro{display:none}
+/* 内容区就是自然流：不单独居中，跟着整体走 */
+.prep-main{min-height:0;display:block}
+.prep-head{display:block;text-align:center;flex:0 0 auto}
+.ph-title{
+  margin:0;font-size:clamp(30px, 7.2vw, 76px);line-height:1.18;
+  font-weight:600;letter-spacing:.01em;
+  /* 不用纯白：系统状态栏、直播软件的 OSD 都是白字，会打架 */
+  color:#F2EDE3;
+}
+/* 碳基生命 + 硅基生命：两半用两种颜色，标题自己就把主题说了 */
+.ph-title .warm{color:#FF7A45}
+.ph-title .cool{color:#3FE0FF}
+.ph-title .plus{color:#6F6A61;font-weight:400;margin:0 .12em}
+.ph-sub{
+  margin:1.4vh 0 0;font-size:clamp(16px, 3.4vw, 34px);
+  line-height:1.45;color:#B8B1A2;letter-spacing:.02em;
+}
+.ph-hosts{
+  margin-top:2.4vh;display:flex;align-items:center;justify-content:center;gap:1.2em;
+  font-size:clamp(14px, 2.9vw, 28px);color:#CFC7B8;
+}
+.ph-hosts .host{display:inline-flex;align-items:baseline;gap:.55em}
+.ph-hosts .host b{font-weight:500}
+.ph-hosts .host em{
+  font-style:normal;font-size:.68em;letter-spacing:.16em;opacity:.9;
+}
+.ph-hosts .host.h1 em{color:#FF7A45}
+.ph-hosts .host.h2 em{color:#3FE0FF}
+.ph-hosts .host.h1 b{color:#FFD9C7}
+.ph-hosts .host.h2 b{color:#BFF2FF}
+.ph-hosts .sep{opacity:.3}
+.prep-phase{
+  font-size:calc(var(--fs-kicker)*.8);letter-spacing:.28em;color:var(--accent);
+}
+.prep-title{
+  font-size:calc(var(--fs-body)*.62);color:var(--ink);opacity:.75;
+}
+.prep-log{
+  min-height:0;overflow-y:auto;margin-top:4vh;padding-right:.6vw;
+  display:flex;flex-direction:column;gap:2vh;
+  max-height:32vh;
+}
+.prep-log:empty{display:none}          /* 空的时候不占位，头部才是真居中 */
+.prep-log:not(:empty){border-top:1px solid var(--line);padding-top:2.6vh}
+.prep-msg{display:flex;gap:1em;font-size:clamp(15px, 3.05vw, 30px);line-height:1.62;max-width:86%}
+.prep-msg .who{flex:0 0 2.7em;color:var(--dim);opacity:.7;letter-spacing:.1em}
+.prep-msg.me{}
+.prep-msg.me .who{color:var(--accent);opacity:.9}
+.prep-msg .say{color:var(--ink);opacity:.94}
+.prep-msg .say a{color:var(--accent);text-decoration:none;border-bottom:1px solid rgba(217,255,67,.3)}
+.prep-msg.file .say,.prep-msg.link .say{color:var(--dim);font-size:.92em}
+.prep-msg.file .say b,.prep-msg.link .say b{color:var(--accent);font-weight:500}
+.prep-form{
+  display:flex;align-items:center;gap:1.4vw;
+  padding-top:2.4vh;margin-top:2.6vh;
+}
+.prep-text{
+  flex:1;font:inherit;font-size:clamp(15px, 3vw, 30px);
+  background:rgba(227,218,203,.05);border:1px solid var(--line);border-radius:3px;
+  color:var(--ink);padding:.85em 1em;outline:0;
+}
+.prep-text:focus{border-color:var(--accent)}
+.prep-btn,.prep-send{
+  background:transparent;border:1px solid var(--line);color:var(--dim);
+  font:inherit;font-size:clamp(15px, 3vw, 30px);border-radius:3px;
+  padding:.7em 1.1em;cursor:pointer;
+}
+.prep-send{color:var(--accent);border-color:rgba(217,255,67,.35);
+  min-width:2.6em;font-size:calc(var(--fs-body)*.62);line-height:1}
+.prep-send:hover{background:rgba(217,255,67,.10)}
+.prep-form:focus-within .prep-btn{color:var(--ink)}
+.prep.dragging{outline:2px dashed var(--accent);outline-offset:-12px}
+
+
+/* 准备阶段：摄像头变成上方的预览条 —— 开播前先看看自己什么样 */
+body[data-phase="prep"] .ai-panel,
+body[data-phase="prep"] .topbar,
+body[data-phase="prep"] .stage>*:not(.cam-slot){display:none!important}
+body[data-phase="prep"] .stage{padding:0}
+/* 准备阶段摄像头是关的，整屏让给文字 */
+body[data-phase="prep"] .cam-slot{display:none!important}
+body[data-phase="prep"] .cam-slot video{
+  width:100%;height:100%;object-fit:cover;
+}
+body[data-phase="prep"] .cam-slot .nameplate,
+body[data-phase="prep"] .cam-slot .cam-input,
+body[data-phase="prep"] .cam-slot .cam-caption,
+body[data-phase="prep"] .cam-slot .cam-ph{display:none}
+/* 摄像头关着，封面就是唯一的内容 */
+body[data-phase="prep"] .cam-slot{background:#0B0B0C}
+
+
+/* ---------- 全窗口拖放 ---------- */
+.drop-veil{
+  position:fixed;inset:0;z-index:80;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:1vh;
+  background:rgba(6,6,7,.82);backdrop-filter:blur(4px);
+  border:2px dashed var(--accent);border-radius:0;
+  pointer-events:none;
+}
+.drop-mark{font-size:calc(var(--fs-title)*.34);font-weight:600;letter-spacing:.2em;color:var(--accent)}
+.drop-sub{font-size:calc(var(--fs-kicker)*1.05);color:var(--dim);letter-spacing:.14em}
+
+
+/* 结束页：总结的小节标题 + 卡片正文 */
+.outro-line.head{padding:1.6vh 0 .5vh}
+.outro-line.head .say{color:var(--accent);font-size:1.22em;letter-spacing:.06em;opacity:.95}
+.outro-card .b{margin-top:.6vh;font-size:calc(var(--fs-body)*.42);line-height:1.45;color:var(--dim)}
+
+
+/* ---------- 外部音源的字幕 ----------
+   放新闻/视频时，那些声音不经过麦克风，字幕得单独给它一条。 */
+.sub-band{
+  position:fixed;left:0;right:0;bottom:0;z-index:66;
+  padding:2.2vh 6vw 3vh;
+  background:linear-gradient(to top,rgba(6,6,7,.95),rgba(6,6,7,.72));
+  font-size:calc(var(--fs-body)*.58);line-height:1.5;color:var(--ink);
+  text-align:center;
+}
+.sub-band .tag{
+  display:block;margin-bottom:.8vh;font-size:calc(var(--fs-kicker)*.72);
+  letter-spacing:.24em;color:var(--accent);opacity:.85;
+}
+
+
+/* ---------- 后台工作日志 ----------
+   跟对白分开：它说的是戏，我干的是活。
+   观众看不到这一层，但王哥得看得见。 */
+.prep-msg.work .who{color:var(--dim);opacity:.55}
+.prep-msg.work .say{color:var(--dim);opacity:.8;font-size:.94em}
+.prep-msg.work .say::before{content:"⟳ ";color:var(--accent);opacity:.7}
+.prep-msg.work.done .say::before{content:"✓ ";color:var(--accent)}
+
+
+/* ---------- 准备阶段的头像：灰掉 + 一行提示 ----------
+   信号很明确：还没开播。
+   但画面仍然看得见 —— 灰了但不遮死，因为你要检查灯光和构图。 */
+body[data-phase="prep"] .cam-slot video{
+  filter:grayscale(1) brightness(.5) contrast(1.05);
+}
+/* 准备阶段盖在画面上的，是本场的封面：主标题 + 副标题 + 一行英文 */
+.cam-prep{display:none;position:absolute;inset:0;z-index:8;pointer-events:none;
+  flex-direction:column;align-items:center;justify-content:center;gap:1.2vh;
+  padding:0 8%;text-align:center;
+  background:linear-gradient(to bottom,rgba(0,0,0,.18),rgba(0,0,0,.42));
+}
+body[data-phase="prep"] .cam-prep{display:flex}
+.cam-prep .cp-title{
+  font-size:calc(var(--fs-title) * .26);font-weight:600;line-height:1.25;
+  color:rgba(246,244,240,.94);text-shadow:0 2px 24px rgba(0,0,0,.75);
+  letter-spacing:.02em;
+}
+.cam-prep .cp-sub{
+  font-size:calc(var(--fs-kicker) * 1.05);color:rgba(242,239,233,.62);
+  letter-spacing:.12em;text-shadow:0 2px 18px rgba(0,0,0,.7);
+}
+.cam-prep .cp-en{
+  margin-top:1.2vh;font-size:calc(var(--fs-kicker) * .86);
+  letter-spacing:.42em;text-transform:uppercase;
+  color:rgba(217,255,67,.78);
+}
+.cam-prep .cp-en::after{content:"";}
+
+
+/* ---------- 后台工作条 ----------
+   一条，会走时间。让人知道"它在动"，而不是"它卡了"。 */
+.work-bar{
+  margin-top:2.4vh;padding:1.2vh 1.2vw;flex:0 0 auto;
+  border-left:2px solid var(--accent);
+  background:rgba(217,255,67,.05);
+}
+.work-main{
+  font-size:clamp(14px, 2.7vw, 26px);color:var(--ink);opacity:.92;
+  letter-spacing:.03em;
+  animation:breathe 2.4s ease-in-out infinite;
+}
+.work-main::before{content:"⟳ ";color:var(--accent)}
+.work-steps{margin-top:.6vh}
+.work-step{font-size:clamp(13px, 2.3vw, 22px);color:var(--dim);opacity:.75;line-height:1.6}
+@keyframes breathe{0%,100%{opacity:.92}50%{opacity:.55}}
+
+
+/* 准备阶段：麦克风是关的，说清楚 */
+.prep-mic{
+  margin-left:auto;font-size:calc(var(--fs-kicker)*.76);
+  letter-spacing:.14em;color:var(--dim);opacity:.6;
+}
+.prep-mic::before{content:"○ ";color:#7a7a75}
+
+
+/* 话题标签行：平台靠这个分发，所以放在标题下面 */
+.ph-tax{
+  margin-top:1.6vh;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:.7em;
+  font-size:clamp(13px, 2.5vw, 24px);
+}
+.ph-tax .cat{
+  color:var(--dim);letter-spacing:.08em;opacity:.75;
+  border-right:1px solid var(--line);padding-right:.9em;margin-right:.2em;
+}
+.ph-tax .tag{
+  color:#3FE0FF;opacity:.92;letter-spacing:.02em;
+}
+.ph-tax .tag::before{content:"#";opacity:.6;margin-right:.1em}
+
+
+/* ---------- 忙碌遮罩 ----------
+   开播前要提炼，十几秒。不遮住的话，画面像卡死。 */
+.busy-veil{
+  position:fixed;inset:0;z-index:90;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:2.4vh;
+  background:rgba(6,6,7,.92);backdrop-filter:blur(6px);
+}
+.busy-spin{
+  width:44px;height:44px;border-radius:50%;
+  border:2px solid rgba(217,255,67,.18);
+  border-top-color:#3FE0FF;
+  animation:spin .9s linear infinite;
+}
+.busy-text{
+  font-size:clamp(16px,3.2vw,30px);letter-spacing:.12em;
+  color:#CFC7B8;
+}
+.busy-text::after{content:"…"}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+
+/* ---------- 准备阶段：王哥 / 导演 / 后台 ----------
+   准备期只有两个人：王哥和导演。半拍不在这张桌子上。 */
+.prep-msg.dir .who{color:#3FE0FF;opacity:.95}
+.prep-msg.dir .say{color:#D9F4FF;opacity:.95}
+.prep-msg.pending .say{color:var(--dim);opacity:.55;font-size:.92em}
+.prep-msg.pending .say::before{content:""}
+
+
+/* 准备页的「开播」：主播不用记命令 */
+.prep-go{
+  background:transparent;border:1px solid rgba(255,122,69,.55);color:#FF7A45;
+  font:inherit;font-size:clamp(14px,2.8vw,26px);border-radius:3px;
+  padding:0 1.2vw;letter-spacing:.08em;cursor:pointer;
+}
+.prep-go:active{background:rgba(255,122,69,.12)}

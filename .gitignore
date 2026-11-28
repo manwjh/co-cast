@@ -1,0 +1,16 @@
+# 凭据与本机状态，绝不提交
+.private/
+.python-version
+
+# 直播记录（每场都会长，属于数据不是代码）
+sessions/
+
+# 本机 agent 配置（绑定了本机路径）
+.dsh/
+
+# 运行产物
+__pycache__/
+*.pyc
+.DS_Store
+_look.png
+*.log

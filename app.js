@@ -1,0 +1,1104 @@
+(function () {
+  'use strict';
+
+  const $ = (s, r) => (r || document).querySelector(s);
+  const SHOW = window.SHOW || {};   // content.js 已删，这里只作兜底
+  let CARDS = Array.isArray(SHOW.cards) ? SHOW.cards : [];
+
+  const BC = ('BroadcastChannel' in window) ? new BroadcastChannel('dsh-live') : null;
+  const P = new URLSearchParams(location.search);
+  const isControl = P.get('control') === '1';
+  const forcedOrient = P.get('ratio') === 'portrait' ? 'portrait'
+                     : P.get('ratio') === 'landscape' ? 'landscape' : null;
+  const camDisabled = P.get('cam') === 'none';
+  const camHold = P.get('cam') === 'off';      // 不动摄像头，只留画面位
+
+  if (isControl) document.body.classList.add('control');
+  if (P.get('bg') === 'transparent') document.body.classList.add('transparent');
+  if (forcedOrient) document.body.dataset.fit = forcedOrient;
+
+  /* ---------------- 状态 ---------------- */
+  const S = {
+    scene: P.get('scene') || 'blank',
+    camVisible: !camDisabled,
+    aiVisible: true,
+    mirror: true,
+    guides: false,
+    cardIndex: 0,
+    ai: { text: '', status: 'idle', since: 0 }
+  };
+
+  /* ---------------- 元素 ---------------- */
+  const cam = $('#cam'), camSlot = $('#camSlot'), camPh = $('#camPh');
+  const aiPanel = $('#aiPanel'), aiBody = $('#aiBody'), aiStatus = $('#aiStatus');
+  const mediaScene = $('#mediaScene');
+  const cardKicker = $('#cardKicker'), cardTitle = $('#cardTitle'), cardBody = $('#cardBody'),
+        cardMedia = $('#cardMedia'), cardCount = $('#cardCount');
+  const ctl = $('#ctl'), stat = $('#stat');
+
+  /* ---------------- 语音：采集 + 播放都在这一页 ----------------
+     播放必须在这里，AEC 才有参考信号。别的进程出声 = 回声必炸。 */
+  let liveText = '';        // 引擎实时吐出的文字，直接上屏，不等状态通道
+
+  let micWant = null;
+  const voice = isControl ? null : window.VoiceClient({
+    wsUrl: 'ws://localhost:8766/ws',
+    bargeEnabled: false,
+
+    onAsr: (m) => {
+      // 他说的话，显示在他自己的方框里 —— 两个人的话都在各自的位置上
+      const cap = $('#camCaption');
+      if (!cap || !m.text) return;
+      cap.textContent = m.text;
+      cap.classList.add('on');
+      cap.style.fontStyle = m.final ? 'normal' : 'normal';
+      cap.style.opacity = m.final ? '1' : '0.65';
+      clearTimeout(cap._t);
+      if (m.final) {
+        cap._t = setTimeout(() => { cap.style.opacity = '1'; }, 50);
+      }
+    },
+
+    onTurn: (m) => {
+      if (!m || m.state !== 'start') return;
+      // 新的一轮开始：把上一轮的文字缓冲清掉（否则会一轮轮累加），
+      // 但界面先保留上一句并压暗，观众知道它还在。
+      liveText = '';
+      aiPanel.classList.add('thinking');
+      aiStatus.textContent = '思考中';
+      Wave.setMode('think');
+    },
+
+    onAiText: (m) => {
+      if ((S.phase || 'prep') === 'prep') {
+        // 边到边显示：不能等 ai_done —— 连接一断，ai_done 永远不来，
+        // 音频已经放出去了，字却还压在缓冲里（踩过一次）。
+        prepAiBuf += m.text || '';
+        prepStream(m.text || '');
+        return;
+      }
+      liveText += m.text;
+      lastText = liveText;
+      aiBody.textContent = liveText;
+      aiBody.classList.remove('empty', 'idle-ph');
+      aiBody.scrollTop = aiBody.scrollHeight;
+      aiPanel.classList.remove('thinking');
+      aiStatus.textContent = '输出中';
+      Wave.setMode('speak');
+      Wave.pulse();
+    },
+
+    onBusy: (m) => {
+      const v = $('#busyVeil'), t = $('#busyText');
+      if (!v) return;
+      if (m.on) {
+        if (t) t.textContent = m.text || '正在准备';
+        v.hidden = false;
+      } else {
+        v.hidden = true;
+      }
+    },
+
+    onSubtitle: (m) => {
+      const b = $('#subBand');
+      if (!b) return;
+      if (!m.text) { b.hidden = true; b.innerHTML = ''; return; }
+      b.innerHTML = '<span class="tag">外部音源</span>'
+                  + m.text.replace(/</g, '&lt;');
+      b.hidden = false;
+    },
+
+    onDirective: (m) => {
+      const chip = $('#sysChip');
+      if (!chip) return;
+      if (!m.label || m.state === 'off') { chip.hidden = true; return; }
+      chip.textContent = m.label;
+      chip.dataset.state = m.state === 'bad' ? 'bad' : 'on';
+      chip.hidden = false;
+      // 提示类的（比如"已交给导演"）闪一下就走，别在台上常驻
+      if (m.state === 'bad' || m.name === 'note') {
+        setTimeout(() => { chip.hidden = true; }, 2600);
+      }
+    },
+
+    onAiDone: (m) => {
+      if ((S.phase || 'prep') === 'prep') {
+        const t = (prepAiBuf || '').trim();
+        const noise = /^(无|嗯|哦|啊|。|……)$/.test(t);
+        // 不写进 prep.jsonl：对白本来就在会话历史里。
+        // 写进去的唯一后果是——它说错一次，那句话就永远留在材料里，每轮被喂回去。
+        if (t && noise) {           // 「嗯」「无」这种不占屏幕
+          if (prepStreamEl) { prepStreamEl.remove(); prepStreamEl = null; }
+        }
+        prepAiBuf = '';
+        prepAiBuf = '';
+        prepStreamEnd();
+      }
+      if (m && m.empty) {                 // 它选择不说：清干净，别留标点
+        aiBody.textContent = '';
+        aiBody.classList.add('empty');
+        aiPanel.classList.remove('thinking');
+        aiStatus.textContent = '在听';
+        Wave.setMode('listen');
+        return;
+      }
+      aiStatus.textContent = m && m.canceled ? '被打断' : '已就位';
+      Wave.setMode('listen');
+      // 我答完了，他的话框再留 2.5 秒就收掉
+      const cap = $('#camCaption');
+      if (cap) {
+        clearTimeout(cap._t2);
+        cap._t2 = setTimeout(() => cap.classList.remove('on'), 2500);
+      }
+    },
+
+    onLog: (m) => {
+      if (/打不开|没连上|警告/.test(m)) {
+        const w = $('#aiWarn');
+        if (w) { w.hidden = false; w.title = m; }
+      }
+      console.info('[voice]', m);
+    }
+  });
+
+  /* ---------------- 渲染 ---------------- */
+  let lastText = null, lastStatus = null, typeTimer = null, tickTimer = null;
+
+  function fmt(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  }
+
+  function statusLabel() {
+    const a = S.ai;
+    if (a.status === 'thinking') {
+      const ms = Date.now() - a.since;
+      // 超过 6 秒必须换口径，否则观众会以为断了。真正"说句人话"由我在这边补。
+      return (ms > 6000 ? '还在想 · ' : '思考中 · ') + fmt(ms);
+    }
+    if (a.status === 'typing') return '输出中';
+    if (a.status === 'done') return '已就位';
+    return '待命';
+  }
+
+  /* ---------------- 四个阶段 ----------------
+     同一个页面，四种状态。prep/live/pause/end 由服务端 state.phase 决定。 */
+  let outroLoaded = false;
+
+  function renderPhase() {
+    // 服务重启后状态是空的。这时候该默认「准备」，不是「直播」——
+    // 没有一个活着的直播会没有状态。
+    const ph = S.phase || 'prep';
+    document.body.dataset.phase = ph;
+    const veil = $('#pauseVeil');
+    const outro = $('#outro');
+    const prep = $('#prep');
+    if (veil) veil.hidden = ph !== 'pause';
+    if (outro) outro.hidden = ph !== 'end';
+    if (prep) {
+      const was = !prep.hidden;
+      prep.hidden = ph !== 'prep';
+      if (!was && ph === 'prep') prepPoll();   // 增量拉取，顺带把标题填上
+      // 头部的标题/副标题由 /__prep 填（场次的），这里只给兜底
+      const pt = $('#prepTitle'), ps = $('#prepSub');
+      if (pt && !pt.textContent) paintTitle((SHOW && SHOW.title) || '');
+      if (ps && !ps.textContent) ps.textContent = (SHOW && SHOW.subtitle) || '';
+      const t = $('#prepTitle');
+      if (t && !t.textContent) t.textContent = (SHOW && SHOW.title) || '';
+    }
+    if (ph === 'end' && !outroLoaded) { outroLoaded = true; loadOutro(); }
+    if (ph !== 'end') outroLoaded = false;
+  }
+
+  /* ---------------- 准备阶段：对词 ----------------
+     主播和 AI 用对话的方式把这场的东西过一遍；
+     文件、图片、链接由主 agent（我）收进来，变成可提炼的材料。 */
+  let prepSid = '', prepLast = 0;
+  const prepSeen = new Set();      // 已显示的「谁|内容」，用来挡住回传重复
+  let prepAiBuf = '';
+  let prepAiWho = '';
+
+  /* 界面不是 Markdown 渲染器。模型一用 **加粗** 和 - 列表，
+     屏幕上就是一串星号。这里做一层防御性清洗。 */
+  function plain(t) {
+    return String(t || '')
+      .replace(/\*\*/g, '')
+      .replace(/__/g, '')
+      .replace(/`/g, '')
+      .replace(/^\s*#{1,6}\s*/gm, '')
+      .replace(/^\s*[-*·]\s+/gm, '')
+      .replace(/\n{3,}/g, '\n\n');
+  }
+
+  function prepAdd(who, text, kind, extra) {
+    const log = $('#prepLog');
+    if (!log) return;
+    const isWork = who === '后台';
+    const isDir = who === '导演';
+    const me = !isDir && who !== '半拍' && !isWork;
+    const d = document.createElement('div');
+    d.className = 'prep-msg' + (me ? ' me' : '') + (isWork ? ' work' : '')
+                  + (isDir ? ' dir' : '')
+                  + (kind ? ' ' + kind : '') + (extra && extra.done ? ' done' : '');
+    let body = plain(text).replace(/</g, '&lt;');
+    // 后台贴进来的整段材料不该占领聊天气泡：只显示第一行 + 长度提示
+    if (isWork && body.length > 160) {
+      const first = body.split('\n')[0].slice(0, 80);
+      body = first + ' …（' + body.length + ' 字，完整材料已入简报）';
+    }
+    if (kind === 'link' && extra) {
+      body = '<b>' + (extra.name || '').replace(/</g, '&lt;') + '</b><br>' + body;
+    } else if (kind === 'file' && extra) {
+      body = '<b>' + (extra.name || '') + '</b><br>' + body;
+    }
+    const label = isWork ? '' : (isDir ? '导演' : (me ? '王哥' : '半拍'));
+    d.innerHTML = '<span class="who">' + label + '</span>'
+                + '<span class="say">' + body + '</span>';
+    log.appendChild(d);
+    log.scrollTop = log.scrollHeight;
+    prepSeen.add((who || '') + '|' + (text || '').slice(0, 80));
+    updatePending(log);
+  }
+
+  /* 王哥说了但导演还没回 —— 给一行提示，别让它看起来石沉大海 */
+  function updatePending(log) {
+    const old = $('#prepPending');
+    if (old) old.remove();
+    if (!log) return;
+    let pending = false;
+    Array.from(log.children).forEach((el) => {
+      const t = el.querySelector('.who');
+      if (t && t.textContent === '王哥') pending = true;
+      if (t && (t.textContent === '导演')) pending = false;
+    });
+    if (!pending) return;
+    const d = document.createElement('div');
+    d.className = 'prep-msg pending';
+    d.id = 'prepPending';
+    d.innerHTML = '<span class="who"></span><span class="say">⟳ 已交给导演，等他回</span>';
+    log.appendChild(d);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  let prepStreamEl = null;
+
+  function prepStream(chunk) {
+    const log = $('#prepLog');
+    if (!log || !chunk) return;
+    if (!prepStreamEl) {
+      prepStreamEl = document.createElement('div');
+      prepStreamEl.className = 'prep-msg';
+      prepStreamEl.innerHTML = '<span class="who">半拍</span><span class="say"></span>';
+      log.appendChild(prepStreamEl);
+    }
+    const say = prepStreamEl.querySelector('.say');
+    say.textContent += plain(chunk);
+    const clean = say.textContent.replace(/[\s。．.！!？?…~～]/g, '');
+    if (clean === '' || /^(嗯+|哦+|啊+|无)$/.test(clean)) {
+      prepStreamEl.style.opacity = '.35';   // 先淡着，收尾时若还是废话就整条删掉
+    } else {
+      prepStreamEl.style.opacity = '';
+    }
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function prepStreamEnd() {
+    prepStreamEl = null;
+  }
+
+  /* 标题按 "+" 分色：碳基=暖橙，硅基=电光青。标题本身就是主题。 */
+  function paintTitle(text) {
+    const el = $('#prepTitle');
+    if (!el) return;
+    const t = String(text || '');
+    if (t.includes('+')) {
+      const [a, b] = t.split('+');
+      el.innerHTML = '<span class="warm">' + a.replace(/</g, '&lt;') + '</span>'
+                   + '<span class="plus">+</span>'
+                   + '<span class="cool">' + b.replace(/</g, '&lt;') + '</span>';
+    } else {
+      el.textContent = t;
+    }
+  }
+
+  /* 分类 + 话题。平台靠话题分发，所以它占一行。 */
+  function renderTax(d) {
+    const box = $('#prepTax');
+    if (!box) return;
+    const cat = (d && d.category) || '';
+    const tps = (d && d.topics) || [];
+    if (!cat && !tps.length) { box.hidden = true; box.innerHTML = ''; return; }
+    box.hidden = false;
+    box.innerHTML = (cat ? '<span class="cat">' + cat + '</span>' : '')
+      + tps.map((t) => '<span class="tag">' + String(t).replace(/</g, '&lt;') + '</span>').join('');
+  }
+
+  /* 开播按钮：走和语音指令同一条路（会弹遮罩 + 提炼） */
+  const goBtn = $('#prepGo');
+  if (goBtn) {
+    goBtn.addEventListener('click', async () => {
+      goBtn.disabled = true;
+      try {
+        const r = await fetch('/__phase', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phase: 'live' }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!d || !d.ok) goBtn.textContent = '开播失败';
+      } catch (e) {
+        goBtn.textContent = '开播失败';
+      } finally {
+        goBtn.disabled = false;
+      }
+    });
+  }
+
+  function prepPoll() {
+    fetch('/__prep?since=' + prepLast, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d || !d.sid) return;
+        if (d.sid !== prepSid) {          // 换场次：清屏重载
+          const log0 = $('#prepLog');
+          if (log0) log0.innerHTML = '';
+          prepSeen.clear();
+          prepSid = d.sid;
+          prepLast = 0;
+          return prepPoll();
+        }
+        if (d.title) {
+          paintTitle(d.title);
+          if (SHOW.title !== d.title || SHOW.subtitle !== (d.subtitle || '')) {
+            SHOW.title = d.title;
+            SHOW.subtitle = d.subtitle || '';
+            render();                     // 台上那行标题也跟上
+          }
+        }
+        if (d.subtitle) { const s3 = $('#prepSub'); if (s3) s3.textContent = d.subtitle; }
+        renderTax(d);
+        (d.rows || []).forEach((r) => {
+          const key = (r.who || '') + '|' + (r.text || '').slice(0, 80);
+          if (prepSeen.has(key)) return;   // 自己刚发的那条，服务端会回传一次
+          prepAdd(r.who, r.text, r.kind, r);
+        });
+        if (d.last) prepLast = d.last;
+      })
+      .catch(() => {});
+  }
+
+  function prepSend(text) {
+    text = (text || '').trim();
+    if (!text) return;
+    const isUrl = /^https?:\/\//.test(text);
+    prepAdd('王哥', text, isUrl ? 'link' : '');
+    if (isUrl) {
+      fetch('/__link', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: text }) })
+        .then((r) => r.json())
+        .then((d) => {
+          if (!d.ok) { prepAdd('半拍', '这个链接打不开：' + (d.why || '')); return; }
+          prepAdd('半拍', '看完了一遍。' + (d.summary || '').slice(0, 120) + '…');
+        })
+        .catch(() => {});
+      return;
+    }
+    // 不再 POST：服务端收到 WS 消息时会自己记，
+    // 两边都写会出现两条一样的。
+    // 同一个入口：准备阶段交给导演，直播阶段进引擎。
+    if (voice) {
+      const ok = voice.sayText(text);
+      if (!ok) prepAdd('半拍', '（语音通道没连上，这句只记下了）');
+    }
+  }
+
+  function prepUpload(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const b64 = String(reader.result).split(',')[1] || '';
+      const kind = /^image\//.test(file.type) ? 'image' : 'file';
+      prepAdd('王哥', '（上传中）' + file.name, kind, { name: file.name });
+      fetch('/__upload', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: file.name, kind, data: b64 }) })
+        .then((r) => r.json())
+        .then((d) => {
+          if (!d.ok) { prepAdd('半拍', '这个文件没处理成：' + (d.why || '')); return; }
+          prepAdd('半拍', d.summary || '收下了。');
+        })
+        .catch(() => {});
+    };
+    reader.readAsDataURL(file);
+  }
+
+  if (!isControl) {
+    const form = $('#prepForm'), inp = $('#prepText'), picker = $('#prepFile'), prep = $('#prep');
+    if (form) {
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        prepSend(inp.value);
+        inp.value = '';
+      });
+    }
+    if (picker) picker.addEventListener('change', () => {
+      Array.from(picker.files || []).forEach(prepUpload);
+      picker.value = '';
+    });
+    if ($('#prepAttach') && picker) $('#prepAttach').addEventListener('click', () => picker.click());
+    /* 整页都能接文件：拖到窗口任意位置就算。
+       很多次都是拖到边缘掉的，只绑面板太窄。 */
+    const veil = $('#dropVeil');
+    let dragDepth = 0;
+    const hasFiles = (e) => {
+      const dt = e.dataTransfer;
+      return dt && Array.from(dt.types || []).includes('Files');
+    };
+    window.addEventListener('dragenter', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth += 1;
+      if (veil) veil.hidden = false;
+    });
+    window.addEventListener('dragover', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+    });
+    window.addEventListener('dragleave', (e) => {
+      if (!hasFiles(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0 && veil) veil.hidden = true;
+    });
+    window.addEventListener('drop', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      if (veil) veil.hidden = true;
+      const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+      if (prep && prep.hidden) {           // 非准备阶段：先切回准备页再收
+        prepAdd('半拍', '收到 ' + files.length + ' 个文件，先放到准备记录里。');
+      }
+      files.forEach(prepUpload);
+    });
+  }
+
+  /* ---------------- 后台工作条 ----------------
+     只有一条，会走时间。不是历史堆叠。 */
+  let workTimer = null, workStart = 0, workLabel = '';
+
+  function workRender(d) {
+    const bar = $('#workBar');
+    if (!bar) return;
+    if (!d || !d.label) {
+      bar.hidden = true;
+      if (workTimer) { clearInterval(workTimer); workTimer = null; }
+      return;
+    }
+    if (d.label !== workLabel) { workLabel = d.label; workStart = d.started || Date.now() / 1000; }
+    bar.hidden = false;
+    const tick = () => {
+      const sec = Math.max(0, Math.round(Date.now() / 1000 - workStart));
+      $('#workMain').textContent = d.label + ' · ' + String(Math.floor(sec / 60)).padStart(2, '0')
+                                 + ':' + String(sec % 60).padStart(2, '0');
+    };
+    tick();
+    if (workTimer) clearInterval(workTimer);
+    workTimer = setInterval(tick, 1000);
+    $('#workSteps').innerHTML = (d.steps || []).map((x) =>
+      '<div class="work-step">· ' + String(x).replace(/</g, '&lt;') + '</div>').join('');
+  }
+
+  function pollWork() {
+    fetch('/__work', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then(workRender)
+      .catch(() => {});
+  }
+
+  function loadOutro() {
+    fetch('/__summary', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d) return;
+        $('#outroTitle').textContent = d.title || '这一场';
+        $('#outroMeta').textContent = (d.minutes || 0) + ' 分钟 · ' + (d.lines || []).length + ' 来句';
+        // 对白滚两遍，接缝看不出来
+        const base = d.lines || [];
+        const rows = base.concat(base);
+        $('#outroLines').innerHTML = rows.map((l) => {
+          const esc = (l.text || '').replace(/</g, '&lt;');
+          if (l.head) return '<div class="outro-line head"><span class="say">' + esc + '</span></div>';
+          return '<div class="outro-line"><span class="who">' + (l.who || '') + '</span>'
+               + '<span class="say">' + esc + '</span></div>';
+        }).join('') || '<div class="outro-line"><span class="say">这一场没有留下记录</span></div>';
+        // 引流卡片
+        const cards = d.cards || [];
+        $('#outroCards').innerHTML = cards.slice(0, 4).map((c) =>
+          '<div class="outro-card"><div class="k">' + (c.kicker || '') + '</div>'
+          + '<div class="t">' + (c.title || '') + '</div>'
+          + '<div class="b">' + (c.body || '') + '</div></div>').join('');
+      })
+      .catch(() => {});
+  }
+
+  function render() {
+    try { renderInner(); }
+    catch (e) { console.error('[render] 挂了：', e); }
+  }
+
+  function renderInner() {
+    // 准备阶段不采集麦克风：那时候是导演和主播在打字。
+    if (voice && voice.setMic && !isControl) {
+      const want = (S.phase || 'prep') === 'live';
+      if (want !== micWant) { micWant = want; voice.setMic(want); }
+    }
+
+    // 台上那行标题：只来自本场身份，每次渲染都写
+    $('#showTitle').textContent = SHOW.title || '';
+    $('#showSub').textContent = SHOW.subtitle || '';
+
+    const orient = forcedOrient || (window.innerWidth >= window.innerHeight ? 'landscape' : 'portrait');
+    document.body.dataset.orient = orient;
+    document.body.dataset.scene = S.scene;
+    document.body.classList.toggle('guides', !!S.guides);
+
+    const prepOn = (S.phase || 'prep') === 'prep';
+    camSlot.hidden = !(S.camVisible && (prepOn || S.scene === 'solo' || S.scene === 'dual'));
+
+    // 准备阶段：把摄像头**关掉**（释放设备，指示灯灭），不是遮挡。
+    // 开播才打开。所有打开都走 camOn，那里也有一道同样的拦截。
+    if (prepOn) {
+      if (stream) camOff();
+    } else if (S.camVisible && !camDisabled) {
+      camOn();
+    }
+    aiPanel.hidden = !(S.aiVisible && (S.scene === 'dual' || S.scene === 'ai'));
+    mediaScene.hidden = S.scene !== 'card';
+    camSlot.classList.toggle('mirror', S.mirror);
+
+    renderPhase();
+    if (S.scene === 'card') renderCard();
+    renderAI();
+    renderCtl();
+  }
+
+
+
+  function renderCard() {
+    const c = CARDS[S.cardIndex] || {};
+    cardKicker.textContent = c.kicker || '';
+    cardTitle.textContent = c.title || '';
+    cardBody.textContent = c.body || '';
+    cardKicker.hidden = !c.kicker;
+    cardBody.hidden = !c.body;
+    cardCount.textContent = CARDS.length ? `${S.cardIndex + 1} / ${CARDS.length}` : '';
+    cardMedia.innerHTML = '';
+    if (c.media === 'image' && c.src) {
+      const img = document.createElement('img');
+      img.src = c.src;
+      cardMedia.appendChild(img);
+    } else if (c.media === 'video' && c.src) {
+      const v = document.createElement('video');
+      v.src = c.src; v.autoplay = true; v.loop = true; v.muted = true; v.playsInline = true;
+      cardMedia.appendChild(v);
+    }
+  }
+
+  function renderAI() {
+    const a = S.ai;
+    aiStatus.textContent = statusLabel();
+
+
+    const idle = !a.text && a.status === 'idle';
+    aiBody.classList.toggle('idle-ph', idle);
+
+    if (idle) {
+      clearInterval(typeTimer);
+      lastText = '';
+      aiBody.textContent = SHOW.aiIdle || '';
+    } else if (a.text !== lastText || (a.status === 'typing' && lastStatus !== 'typing')) {
+      // 同一段文本重新推送 = 重新说一遍，打字机要重放
+      lastText = a.text;
+      typeOut(a.text, a.status !== 'typing');
+      // 只在「新推送且要开口」时出声。刷新页面带回的旧文本不该重放。
+      liveText = '';
+      const cap0 = $('#camCaption');
+      if (cap0 && a.status === 'typing') { cap0.classList.remove('on'); cap0.style.opacity = '1'; }
+      if (voice && a.status === 'typing' && a.text) voice.speak(a.text);
+    }
+    lastStatus = a.status;
+
+    aiBody.classList.toggle('empty', !a.text && !idle);
+    aiPanel.classList.toggle('thinking', a.status === 'thinking');
+
+    const waveMode =
+      a.status === 'thinking' ? 'think' :
+      a.status === 'typing' ? 'speak' :
+      (S.scene === 'dual' || S.scene === 'ai') ? 'listen' : 'idle';
+    Wave.setMode(waveMode);
+    aiBody.dataset.len = a.text.length > 240 ? 'xl' : a.text.length > 150 ? 'lg' : 'sm';
+
+    clearInterval(tickTimer);
+    if (a.status === 'thinking') {
+      tickTimer = setInterval(() => { aiStatus.textContent = statusLabel(); }, 500);
+    }
+  }
+
+  function typeOut(text, instant) {
+    clearInterval(typeTimer);
+    if (instant || isControl) { aiBody.textContent = text; return; }
+    let i = 0;
+    aiBody.textContent = '';
+    typeTimer = setInterval(() => {
+      i = Math.min(text.length, i + 1);
+      aiBody.textContent = text.slice(0, i);
+      Wave.pulse();                          // 真实输出 → 声带
+      if (i >= text.length) {
+        clearInterval(typeTimer);
+        // 只在这一条仍然是当前那条时收尾。否则打字途中被新状态打断，
+        // 旧的收尾会把新状态改回「已就位」—— 观众看到的是卡住的上一句。
+        if (S.ai.status === 'typing' && S.ai.text === text) {
+          S.ai.status = 'done';
+          commit();
+        }
+      }
+    }, 55);   // ≈18 字/秒：接近说话的节奏，慢了才有得读
+  }
+
+  function renderCtl() {
+    if (!isControl) return;
+    ctl.querySelectorAll('[data-scene]').forEach(b =>
+      b.classList.toggle('active', b.dataset.scene === S.scene));
+    ctl.querySelector('[data-toggle="cam"]').classList.toggle('on', S.camVisible);
+    ctl.querySelector('[data-toggle="mirror"]').classList.toggle('on', S.mirror);
+    ctl.querySelector('[data-toggle="guides"]').classList.toggle('on', S.guides);
+    stat.textContent =
+      'scene   ' + S.scene + '\n' +
+      'orient  ' + document.body.dataset.orient + '\n' +
+      'cam     ' + (S.camVisible ? 'on' : 'off') + '   stream=' + (stream ? 'live' : 'none') + '\n' +
+      'ai      ' + S.ai.status + (S.ai.since ? '  ' + fmt(Date.now() - S.ai.since) : '') + '\n' +
+      'card    ' + (S.cardIndex + 1) + '/' + CARDS.length;
+  }
+
+  /* ---------------- 声带：它的「身体」 ----------------
+     横条，左起。条数按容器宽度算，竖屏横屏都铺满。
+     高度由真实输出驱动：说话是逐字包络，思考是一个亮点在走。 */
+  const Wave = (() => {
+    const el = $('#wave');
+    let bars = [], N = 0, mode = 'idle', level = 0, t0 = performance.now(), last = performance.now();
+
+    let barW = 8, gap = 5, maxH = 60;
+
+    function build() {
+      const w = el.clientWidth || 900;
+      // 一切按画布宽度算，不写死 px —— 否则竖屏横屏两个尺度完全不一样
+      barW = Math.max(3, Math.round(w * 0.0082));
+      gap = Math.max(3, Math.round(w * 0.0056));
+      maxH = Math.max(20, Math.round(w * 0.062));
+      const n = Math.max(16, Math.floor((w + gap) / (barW + gap)));
+      el.style.gap = gap + 'px';
+      el.style.height = maxH + 'px';
+      if (n === N && bars.length) return;
+      N = n;
+      el.innerHTML = '';
+      bars = [];
+      for (let i = 0; i < N; i++) {
+        const b = document.createElement('div');
+        b.className = 'bar';
+        b.style.width = barW + 'px';
+        b._seed = Math.random();                 // 每条自己的相位：真实声纹相邻帧差异很大
+        el.appendChild(b);
+        bars.push(b);
+      }
+    }
+
+    const shape = (i, n) => 0.45 + 0.55 * Math.sin(Math.PI * i / Math.max(1, n - 1));
+
+    function pulse(v) { level = Math.max(level, v == null ? 0.78 + Math.random() * 0.22 : v); }
+    function setMode(m) { if (m !== mode) { mode = m; t0 = performance.now(); } }
+
+    /* 波形不再"演"——它显示的是**真正发到 ASR 侧的音频电平**。
+       所以它同时是一个调试仪表：
+         有起伏 = 在传
+         全平   = 没传（麦克风关 / 门关着 / 通道断了）
+       这个区别，比任何日志都直观。 */
+    function frame(now) {
+      const dt = Math.min(120, now - last);
+      last = now;
+      if (!bars.length) build();
+
+      const ups = (typeof voice !== 'undefined' && voice && voice.upLevels)
+        ? voice.upLevels() : null;
+
+      if (ups) {
+        // 最近 64 帧按时间铺满整条波形；中间的样本插值到 bar 数
+        for (let i = 0; i < bars.length; i++) {
+          const t = bars.length === 1 ? 0 : i / (bars.length - 1);
+          const idx = Math.min(ups.length - 1, Math.round(t * (ups.length - 1)));
+          const v = Math.min(1, Math.max(0, ups[idx] || 0));
+          // 平方根让小声也看得见，但**上限就是 maxH**，绝不溢出。
+          const shaped = Math.min(1, Math.pow(v, 0.7) * 1.25);
+          const h = Math.max(2, Math.round(shaped * maxH));
+          const b = bars[i];
+          b.style.height = h + 'px';
+          b.style.opacity = v > 0.004 ? (0.35 + Math.min(0.65, v * 3)) : 0.12;
+        }
+        return;
+      }
+
+      level *= Math.exp(-dt / 90);
+      const beat = Math.sin((now - t0) / 900) * 0.03;
+
+      for (let i = 0; i < bars.length; i++) {
+        const sh = shape(i, bars.length);
+        let h, op;
+        if (mode === 'speak') {
+          // 平滑包络 × 逐条抖动。只做前者就是一条码，不像声音
+          const v = 0.30 + 0.70 * Math.abs(Math.sin(now * 0.011 + bars[i]._seed * 12.7));
+          h = 2 + level * sh * maxH * v;
+          op = 0.40 + level * 0.55 * v;
+        } else if (mode === 'think') {
+          const pos = ((now - t0) / 2400) % 1;          // 亮点从左走到右
+          const d = Math.abs(i / Math.max(1, bars.length - 1) - pos) * bars.length;
+          const glow = Math.max(0, 1 - d / 7);
+          h = 2 + glow * maxH * 0.4;
+          op = 0.16 + glow * 0.8;
+        } else {
+          const s2 = Math.max(0, beat);
+          h = 2 + s2 * maxH * 0.7 * sh;
+          op = 0.14 + s2 * 1.2;
+        }
+        bars[i].style.height = h.toFixed(1) + 'px';
+        bars[i].style.opacity = op.toFixed(2);
+      }
+    }
+
+    setInterval(() => frame(performance.now()), 33);
+    window.addEventListener('resize', build);
+    return { setMode, pulse };
+  })();
+
+  /* ---------------- 提交 & 同步 ---------------- */
+  const CID = Math.random().toString(36).slice(2, 10);
+  const serverSync = /^https?:$/.test(location.protocol);
+  let rev = 0;
+
+  function postState() {
+    if (!serverSync) return;
+    fetch('/__state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      // 只回推页面自己管的东西。scene/phase 由服务端权威，
+      // 回推会把刚切好的场景冲掉（切 live 却停在 intro 就是这个）。
+      body: JSON.stringify({ cid: CID, state: { camVisible: S.camVisible, aiVisible: S.aiVisible } })
+    })
+      .then(r => r.json())
+      .then(m => { if (m && m.rev > rev) rev = m.rev; })
+      .catch(() => {});
+  }
+
+  function pollState() {
+    if (!serverSync) return;
+    fetch('/__state?since=' + rev, { cache: 'no-store' })
+      .then(r => (r.status === 200 ? r.json() : null))
+      .then(m => {
+        if (!m) return;
+        // rev 倒退 = 服务重启过。不能当旧状态丢掉，否则页面会永远停在旧场景，
+        // 非要刷新一次才能恢复（这个坑让我们每次切阶段都得刷一遍）。
+        if (m.rev < rev) rev = 0;
+        if (m.rev <= rev) return;
+        rev = m.rev;
+        // 不再按 cid 过滤：阶段/静音/工作条是服务端改的，cid 仍是上一次页面的值，
+        // 按 cid 过滤会把别人的改动一起挡掉（切阶段不刷新就是这么来的）。
+        // 上一场留下的旧状态（尤其「黑场」）不该覆盖冷启动。
+        // 没有这行，隔天打开页面就是全黑 —— 而且看不出是坏了还是故意的。
+        const age = (Date.now() / 1000) - (m.ts || 0);
+        if (!m.ts || age > 900) return;
+        Object.assign(S, m.state);
+        render();
+      })
+      .catch(() => {});
+  }
+
+  function commit() {
+    render();
+    if (BC) BC.postMessage({ type: 'state', state: S });
+    postState();
+  }
+
+  if (BC) {
+    BC.onmessage = (e) => {
+      const m = e.data || {};
+      if (m.type === 'state') {
+        Object.assign(S, m.state);
+        render();
+      } else if (m.type === 'hello' && !isControl) {
+        BC.postMessage({ type: 'state', state: S });
+      }
+    };
+    if (isControl) setTimeout(() => BC.postMessage({ type: 'hello' }), 350);
+  }
+
+  /* ---------------- 摄像头 ---------------- */
+  let stream = null;
+
+  async function camOn() {
+    // 准备阶段不开摄像头：这是唯一的开关，所有调用方都走这里。
+    if ((S.phase || 'prep') === 'prep') return;
+    if (stream || camDisabled || !navigator.mediaDevices) return;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1920 }, height: { ideal: 1080 }, facingMode: 'user' },
+        audio: false
+      });
+      cam.srcObject = stream;
+      cam.classList.add('ready');
+      camPh.hidden = true;
+    } catch (err) {
+      camPh.hidden = false;
+      camPh.querySelector('span').textContent = '摄像头未授权';
+      camPh.querySelector('em').textContent = '按 C 重试';
+    }
+    renderCtl();
+  }
+
+  function camOff() {
+    if (!stream) return;
+    stream.getTracks().forEach(t => t.stop());
+    stream = null;
+    cam.srcObject = null;
+    cam.classList.remove('ready');
+    camPh.hidden = false;
+    camPh.querySelector('span').textContent = '摄像头已关闭';
+    camPh.querySelector('em').textContent = '按 C';
+    renderCtl();
+  }
+
+  /* ---------------- 快捷键（只在舞台上生效） ---------------- */
+  function nextCard(d) {
+    if (!CARDS.length) return;
+    S.cardIndex = (S.cardIndex + d + CARDS.length) % CARDS.length;
+    S.scene = 'card';
+    commit();
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (isControl) return;
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea') return;
+    const k = e.key;
+
+    const scenes = { '2': 'solo', '3': 'dual', '4': 'ai', '5': 'card', '6': 'blank' };
+    if (scenes[k]) {
+      if (k === '5' && S.scene === 'card') { nextCard(1); }
+      else { S.scene = scenes[k]; commit(); }
+      e.preventDefault(); return;
+    }
+
+    switch (k) {
+      case 'c': case 'C': stream ? camOff() : camOn(); break;
+      case 'm': case 'M': S.mirror = !S.mirror; commit(); break;
+      case 'a': case 'A': S.aiVisible = !S.aiVisible; commit(); break;
+      case 'g': case 'G': S.guides = !S.guides; commit(); break;
+      case 'f': case 'F':
+        if (document.fullscreenElement) document.exitFullscreen();
+        else document.documentElement.requestFullscreen().catch(() => {});
+        break;
+      case 'x': case 'X': case 'Escape': S.scene = 'blank'; commit(); break;
+      case 'ArrowRight': nextCard(1); break;
+      case 'ArrowLeft': nextCard(-1); break;
+    }
+  });
+
+  /* ---------------- 控制台交互 ---------------- */
+  if (isControl) {
+    const ta = $('#ta');
+
+    ctl.querySelectorAll('[data-scene]').forEach(b => {
+      b.onclick = () => { S.scene = b.dataset.scene; commit(); };
+    });
+
+    ctl.querySelectorAll('[data-toggle]').forEach(b => {
+      b.onclick = () => {
+        const t = b.dataset.toggle;
+        if (t === 'cam') { S.camVisible = !S.camVisible; commit(); }
+        if (t === 'mirror') { S.mirror = !S.mirror; commit(); }
+        if (t === 'guides') { S.guides = !S.guides; commit(); }
+      };
+    });
+
+    const push = (status) => {
+      const t = ta.value.trim();
+      if (!t) return;
+      S.ai = { text: t, status: status, since: Date.now() };
+      ta.value = '';
+      commit();
+    };
+
+    $('#btnPush').onclick = () => push('typing');
+    $('#btnInstant').onclick = () => push('done');
+    $('#btnThink').onclick = () => {
+      S.ai = { text: '', status: 'thinking', since: Date.now() };
+      commit();
+    };
+    $('#btnClear').onclick = () => {
+      S.ai = { text: '', status: 'idle', since: 0 };
+      commit();
+    };
+
+    ta.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); push('typing'); }
+    });
+
+    const list = $('#cardList');
+    CARDS.forEach((c, i) => {
+      const b = document.createElement('button');
+      b.textContent = (i + 1) + '  ' + (c.title || c.kicker || '卡片');
+      b.onclick = () => { S.cardIndex = i; S.scene = 'card'; commit(); };
+      list.appendChild(b);
+    });
+  }
+
+  /* ---------------- 杂项 ---------------- */
+  let idleT;
+  window.addEventListener('mousemove', () => {
+    document.body.classList.remove('idle');
+    clearTimeout(idleT);
+    idleT = setTimeout(() => {
+      if (!isControl) document.body.classList.add('idle');
+    }, 2000);
+  });
+
+  window.addEventListener('resize', () => { render(); });
+
+  window.addEventListener('error', () => {
+    if (isControl) return;
+    camSlot.hidden = true;
+    aiPanel.hidden = true;
+    mediaScene.hidden = true;
+    document.body.dataset.scene = 'blank';
+  });
+
+  /* ---------------- 启动 ---------------- */
+  if (!isControl && P.get('demo') === '1' && SHOW.demo) {
+    S.ai = { text: SHOW.demo, status: 'done', since: 0 };
+  }
+  if (camHold) {
+    camPh.querySelector('span').textContent = '你的画面';
+    camPh.querySelector('em').hidden = true;
+  }
+  if (!isControl && P.get('demo') === '3' && SHOW.demo) {
+    S.ai = { text: SHOW.demo, status: 'typing', since: 0 };
+  }
+  if (!isControl && P.get('demo') === '2') {
+    S.ai = { text: '', status: 'thinking', since: Date.now() - 4200 };
+  }
+
+  if (new URLSearchParams(location.search).has('debug') && voice) window.__voice = voice;
+
+  render();
+  if (!isControl && S.camVisible && !camHold) camOn();
+
+  if (voice) setTimeout(() => voice.setMic((S.phase || 'prep') === 'live'), 500);
+
+  /* 浏览器会掐掉没有手势的播放。掐了就要说 —— 否则"没声音"没人知道为什么。 */
+  if (voice) {
+    setInterval(() => {
+      const chip = $('#sysChip');
+      if (!chip) return;
+      const suspended = voice.state === 'suspended';
+      if (suspended) {
+        if (!chip.dataset.wake) {
+          chip.textContent = '点一下屏幕放声音';
+          chip.dataset.state = 'bad';
+          chip.hidden = false;
+          chip.dataset.wake = '1';
+        }
+      } else if (chip.dataset.wake) {
+        chip.hidden = true;
+        delete chip.dataset.wake;
+        delete chip.dataset.state;
+      }
+    }, 1000);
+  }
+
+  /* ---------------- 打字代替说话 ----------------
+     Enter 发送，↑ 拉回上一句识别结果来改。
+     它正在说话时打字，等于文本打断：先让它停。 */
+  if (!isControl) {
+    const wrap = $('#camInputWrap'), inp = $('#camInput');
+    let lastHeard = '';
+
+    wrap.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const t = inp.value.trim();
+      if (!t || !voice) return;
+      if (voice.playing) voice.interrupt();      // 正在说 → 先停
+      voice.sayText(t);
+      const cap = $('#camCaption');
+      if (cap) { cap.textContent = t; cap.classList.add('on'); cap.style.opacity = '1'; }
+      inp.value = '';
+      liveText = '';
+    });
+
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowUp' && !inp.value && lastHeard) {
+        e.preventDefault();
+        inp.value = lastHeard;
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      }
+    });
+
+    // 记下最新一句识别结果，供 ↑ 调出
+    const capWatch = new MutationObserver(() => {
+      const cap = $('#camCaption');
+      if (cap && cap.classList.contains('on') && cap.textContent) lastHeard = cap.textContent;
+    });
+    setTimeout(() => {
+      const cap = $('#camCaption');
+      if (cap) capWatch.observe(cap, { childList: true, characterData: true, subtree: true });
+    }, 500);
+  }
+
+  /* 本地视觉：每 2.5 秒送一帧。画面只到本机的 8766，不上网。 */
+  function pushFrame() {
+    const v = $('#cam');
+    if (!voice || !v || !v.videoWidth) return;
+    const W = 480, H = Math.round((v.videoHeight / v.videoWidth) * W);
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    g.translate(W, 0); g.scale(-1, 1);        // 镜像：和观众看到的一致
+    g.drawImage(v, 0, 0, W, H);
+    c.toBlob((b) => { if (b) voice.frame(b); }, 'image/jpeg', 0.7);
+  }
+  setInterval(pushFrame, 2500);
+
+  /* 本场身份：标题/副标题只从场次来（content.js 已删，不再有写死的文案） */
+  fetch('/__prep', { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      if (!d) return;
+      SHOW.title = d.title || '';
+      SHOW.subtitle = d.subtitle || '';
+      render();
+    })
+    .catch(() => {});
+
+  /* 本场卡片：准备阶段编好的那些 */
+  if (!isControl) {
+    fetch('/__cards', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && Array.isArray(d.cards) && d.cards.length) { CARDS = d.cards; render(); }
+      })
+      .catch(() => {});
+  }
+
+  /* 跨浏览器 / 跨设备同步：每 400ms 拉一次，同浏览器内由 BroadcastChannel 即时送达 */
+  if (serverSync) {
+    pollState();
+    setInterval(pollState, 400);
+    pollWork();
+    setInterval(pollWork, 1200);
+    setInterval(prepPoll, 1500);
+  }
+})();

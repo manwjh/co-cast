@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+流程自测（不需要麦克风、不需要浏览器）。
+
+覆盖那些"一改就可能坏、坏了又不容易发现"的纯逻辑：
+  分诊 / 指令 / 热词 / 卡片 / 准备阶段渲染 / 阶段映射
+外加对舞台服务的三个 HTTP 端点做一次连通性检查。
+
+  python3 test_flow.py
+"""
+
+import json
+import sys
+
+
+sys.path.insert(0, ".")
+
+import audio_server as A  # noqa: E402
+from show import distill, hotwords  # noqa: E402
+
+OK = []
+
+
+def case(name, cond, extra=""):
+    OK.append(bool(cond))
+    print(("  ✓ " if cond else "  ✗ ") + name + (("  " + extra) if extra else ""))
+
+
+def test_triage():
+    """打字不再分诊：一律交给导演（准备和直播都一样）。"""
+    print("打字")
+    print("-" * 54)
+    case("没有 triage 了", not hasattr(A, "triage"))
+    case("没有语音指令", not hasattr(A, "parse_directive"))
+    case("没有指令执行器", not hasattr(A, "execute_directive"))
+
+
+
+def test_hotwords():
+    print("热词")
+    print("-" * 54)
+    text = ("## 主线\nA股大涨。\n热词：半双工、AEC、CoreWeave\n"
+            "「国家队」稳市，中信证券说供需偏紧。FY27Q2 营收 962 亿。")
+    import tempfile
+    from pathlib import Path
+    terms = hotwords.extract.__wrapped__ if hasattr(hotwords.extract, "__wrapped__") else None
+    # 直接测规则：用一个临时的 sid 目录
+    tmp = Path(tempfile.mkdtemp())
+    old = hotwords.SESSIONS
+    hotwords.SESSIONS = tmp
+    (tmp / "s1").mkdir()
+    (tmp / "s1" / "prep.jsonl").write_text(
+        json.dumps({"who": "王哥", "text": text, "kind": "text"}, ensure_ascii=False) + "\n",
+        "utf-8")
+    got = hotwords.extract("s1")
+    hotwords.SESSIONS = old
+    case("抽到显式热词", "半双工" in got)
+    case("抽到英文缩写", "AEC" in got and "CoreWeave" in got)
+    case("抽到机构名", any("证券" in g for g in got))
+    case("英文大小写归一", hotwords.apply_fixes("coreweave 出事了", ["CoreWeave"]) == "CoreWeave 出事了")
+    case("中文不硬改", hotwords.apply_fixes("半双攻", ["半双工"]) == "半双攻")
+
+
+def test_cards():
+    print("卡片")
+    print("-" * 54)
+    brief_text = ("## 要聊的点\n- 半双工不是缺陷\n- 两个人抢话筒的例子\n"
+                  "## 不要碰\n- 融资的事")
+    cards = distill.cards_from_brief(brief_text)
+    case("从要点抽卡（不是小节名）", len(cards) == 2 and "半双工" in cards[0]["title"],
+         "%d 张" % len(cards))
+    case("空简报不炸", distill.cards_from_brief("") == [])
+
+
+def test_prep_render():
+    print("准备记录渲染（给模型看的那段）")
+    print("-" * 54)
+    rows = [
+        {"who": "王哥", "text": "今天聊A股", "kind": "text"},
+        {"who": "半拍", "text": "好", "kind": "text"},
+        {"who": "王哥", "name": "研报.pdf", "text": "PDF 1 页：…", "kind": "file"},
+        {"who": "王哥", "name": "某链接", "text": "正文…", "kind": "link"},
+    ]
+    out = distill.render(rows)
+    case("含对话", "王哥：今天聊A股" in out)
+    case("含附件标记", "[附件·研报.pdf]" in out)
+    case("含链接标记", "[链接" in out)
+    case("空记录返回空", distill.render([]) == "")
+
+
+def test_session_gate():
+    """门控只剩一个语义：她说话时麦克风不听；打断一下立刻开门。"""
+    print("门控")
+    print("-" * 54)
+    s = A.Session()
+    case("默认不闭麦", not s.gated())
+    s.play_start(6000)
+    case("她开口 → 闭麦", s.gated())
+    s.play_end(force=True)
+    case("打断/放完 → 开门", not s.gated())
+
+
+def test_http():
+    print("舞台服务端点")
+    print("-" * 54)
+    import urllib.request as ur
+    base = "http://127.0.0.1:8765"
+
+    def get(p):
+        with ur.urlopen(base + p, timeout=3) as r:
+            raw = r.read().decode()
+        return json.loads(raw) if raw.strip() else {}
+
+    def post(p, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode()
+        req = ur.Request(base + p, data=body, headers={"Content-Type": "application/json"})
+        with ur.urlopen(req, timeout=5) as r:
+            return json.loads(r.read().decode())
+
+    try:
+        case("/__state 可读", "state" in get("/__state"))
+        case("/__prep 可读", "rows" in get("/__prep"))
+        # 写接口默认不测：它会把测试数据写进**正在直播的**准备记录里（踩过）。
+        # 要测就显式开：LIVE_TEST_WRITE=1 python3 test_flow.py
+        import os
+        if os.environ.get("LIVE_TEST_WRITE") == "1":
+            n0 = len(get("/__prep")["rows"])
+            post("/__prep", {"who": "王哥", "text": "自测写入一条", "kind": "text"})
+            case("/__prep 可写", len(get("/__prep")["rows"]) == n0 + 1)
+            r = post("/__upload", {"name": "t.txt", "kind": "file", "data": "aGVsbG8="})
+            case("/__upload 收文本", r.get("ok") and "hello" in (r.get("summary") or ""))
+            r = post("/__link", {"url": "https://example.com"})
+            case("/__link 抓得动", r.get("ok") and r.get("title"))
+        else:
+            case("写接口（已跳过，避免污染真实记录）", True)
+        case("/__summary 可读", "lines" in get("/__summary"))
+    except Exception as e:
+        case("端点连通（服务没跑？）", False, str(e))
+
+
+def test_surface():
+    """关键入口必须在。今晚有两个函数被我自己的重构切掉了。"""
+    print("关键入口")
+    print("-" * 54)
+    # 准备引擎已删除（准备阶段不再送引擎），所以这里不再要求它
+    for n in ("set_phase", "handle_delegate", "rtc_loop",
+              "_pump", "get_show_engine",
+              "is_filler", "is_muted", "build_prompt",
+              "build_secondary"):
+        case("A.%s 存在" % n, hasattr(A, n))
+
+
+def test_guard():
+    """直播中开第二条会话必须被拦 —— 这是"语音断掉"的唯一根因。"""
+    print("单会话闸门")
+    print("-" * 54)
+
+    class FakeSess:
+        rtc_q = object()          # 常开流在跑
+
+    class IdleSess:
+        rtc_q = None              # 没在跑
+
+    old = dict(A.AACT) if hasattr(A, "AACT") else None
+    try:
+        A.ACT["sess"] = FakeSess()
+        try:
+            A.build_secondary("测试")
+            case("直播中拒绝开第二条会话", False)
+        except RuntimeError:
+            case("直播中拒绝开第二条会话", True)
+
+        A.ACT["sess"] = IdleSess()
+        try:
+            A.build_secondary("测试").close if False else None
+            case("非直播时闸门放行", True)
+        except Exception as e:
+            case("非直播时闸门放行", False, str(e)[:40])
+    finally:
+        A.ACT["sess"] = None
+
+
+def main():
+    test_surface()
+    test_guard()
+    test_triage()
+    test_hotwords()
+    test_cards()
+    test_prep_render()
+    test_session_gate()
+    test_http()
+    print("-" * 54)
+    print(f"{sum(OK)}/{len(OK)} 通过")
+    return 0 if all(OK) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

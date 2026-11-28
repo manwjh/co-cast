@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>控制台</title>
+<style>
+  :root{
+    --bg:#0B0B0C; --panel:#131314; --line:rgba(227,218,203,.14);
+    --ink:#E3DACB; --dim:#8A857A;
+    --warm:#FF7A45; --cool:#3FE0FF; --stop:#FF4D3D;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%}
+  body{
+    background:var(--bg); color:var(--ink);
+    font:16px/1.4 -apple-system,"PingFang SC","Hiragino Sans GB",system-ui,sans-serif;
+    padding:calc(14px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom));
+    display:flex;flex-direction:column;gap:14px;
+  }
+  h1{margin:0 0 2px;font-size:15px;font-weight:500;letter-spacing:.22em;color:var(--dim)}
+
+  /* 打断：整块大红，闭着眼也能按到 */
+  #stop{
+    flex:0 0 auto;height:26vh;min-height:130px;border:0;border-radius:16px;
+    background:linear-gradient(180deg,#FF5B4A,#D8321F);color:#fff;
+    font-size:clamp(24px,7vw,40px);font-weight:700;letter-spacing:.12em;
+    box-shadow:0 8px 30px rgba(255,77,61,.28);
+    display:flex;align-items:center;justify-content:center;gap:.2em;
+  }
+  #stop:active{transform:translateY(2px);filter:brightness(1.15)}
+  #stop small{font-size:.34em;font-weight:400;opacity:.75;letter-spacing:.08em}
+
+  .row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;flex:0 0 auto}
+  .ph{
+    background:var(--panel);border:1px solid var(--line);color:var(--ink);
+    font:inherit;font-size:clamp(14px,3.8vw,17px);padding:16px 6px;border-radius:12px;
+    letter-spacing:.06em;
+  }
+  .ph:active{transform:translateY(1px);border-color:var(--cool);color:var(--cool)}
+  .ph.on{border-color:var(--warm);color:var(--warm)}
+  .ph[disabled]{opacity:.35}
+  .grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+  .tog.on{border-color:var(--warm);color:var(--warm);background:rgba(255,122,69,.08)}
+  .sec{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
+  .sec-h{display:flex;align-items:center;justify-content:space-between;color:var(--dim);font-size:13px;letter-spacing:.16em}
+  #add{
+    background:transparent;border:1px solid var(--line);color:var(--dim);
+    font:inherit;font-size:13px;border-radius:8px;padding:5px 12px;letter-spacing:.06em;
+  }
+  #add:active{color:var(--cool);border-color:var(--cool)}
+  #list{flex:1;min-height:0;overflow-y:auto;display:grid;grid-template-columns:1fr 1fr;gap:10px;align-content:start}
+  .p{
+    background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    color:var(--ink);font:inherit;font-size:clamp(14px,3.6vw,18px);line-height:1.35;
+    padding:14px 12px;text-align:left;min-height:64px;
+  }
+  .p:active{border-color:var(--cool);color:var(--cool)}
+  .p.hold{border-color:var(--warm);color:var(--warm)}
+  .p b{display:block;font-weight:500;margin-bottom:2px}
+  .p span{display:block;font-size:.78em;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+  #status{
+    position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);
+    background:rgba(227,218,203,.1);color:var(--ink);border:1px solid var(--line);
+    padding:8px 16px;border-radius:999px;font-size:14px;letter-spacing:.08em;
+    opacity:0;transition:opacity .2s;pointer-events:none;
+  }
+  #status.on{opacity:1}
+</style>
+</head>
+<body>
+  <h1>导演台</h1>
+
+  <button id="stop">打断 <small>停了让她听</small></button>
+
+  <div class="row3">
+    <button id="go" class="ph">开始直播</button>
+    <button id="pz" class="ph">暂停</button>
+    <button id="end" class="ph">结束</button>
+  </div>
+
+  <div class="grid">
+    <button class="ph tog" id="listen">只听不说</button>
+    <button class="ph tog" id="mic">关我的麦</button>
+    <button class="ph tog" id="sub">字幕</button>
+  </div>
+
+  <div id="status"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+
+function toast(msg) {
+  const el = $('#status');
+  el.textContent = msg;
+  el.classList.add('on');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('on'), 1400);
+}
+
+async function post(path, body) {
+  const r = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  return r.ok ? r.json().catch(() => ({})) : null;
+}
+
+/* 打断：停她说的话，同时把麦克风交给主播 */
+$('#stop').addEventListener('click', async () => {
+  const r = await post('/__interrupt', {});
+  toast(r && r.ok ? '已打断 · 麦克风开着' : '打断失败（服务没应）');
+  if (navigator.vibrate) navigator.vibrate(30);
+});
+
+/* 阶段：开始 / 暂停 / 结束 */
+async function doPhase(ph, btn) {
+  btn.disabled = true;
+  const r = await post('/__phase', { phase: ph });
+  btn.disabled = false;
+  if (r && r.ok) {
+    toast('已切到「' + ({ prep: '准备', live: '直播中', pause: '暂停', end: '结束' }[ph]) + '」');
+    if (ph === 'pause') btn.classList.add('on');
+    else if (ph !== 'pause') btn.classList.remove('on');
+  } else {
+    toast('没切成：' + ((r && r.why) || '服务没应'));
+  }
+}
+$('#go').addEventListener('click', (e) => doPhase('live', e.currentTarget));
+$('#pz').addEventListener('click', (e) => doPhase('pause', e.currentTarget));
+$('#end').addEventListener('click', (e) => doPhase('end', e.currentTarget));
+
+/* 三个开关。状态在按下的瞬间翻，不等服务端回话（回话只用来校验）。 */
+function toggle(btn, on, path, body) {
+  btn.classList.toggle('on', on);
+  post(path, body).then((r) => {
+    if (!r || !r.ok) { btn.classList.toggle('on', !on); toast('没生效'); }
+  });
+}
+
+let muted = false, micOn = true;
+$('#listen').addEventListener('click', () => {
+  muted = !muted;
+  toggle($('#listen'), muted, '/__mute', { on: muted });
+  toast(muted ? '只听不说：她不出声了' : '放开说话');
+});
+
+$('#mic').addEventListener('click', () => {
+  micOn = !micOn;
+  toggle($('#mic'), !micOn, '/__mic', { on: micOn });
+  toast(micOn ? '麦克风开' : '麦克风关：不再上行');
+});
+
+$('#sub').addEventListener('click', async () => {
+  const b = $('#sub');
+  const on = !b.classList.contains('on');
+  b.classList.toggle('on', on);
+  await post('/__subtitle', { on });
+  toast(on ? '字幕：含外部音源' : '字幕：仅对话');
+});
+
+
+</script>
+</body>
+</html>

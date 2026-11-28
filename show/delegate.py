@@ -1,0 +1,75 @@
+# -*- coding: utf-8 -*-
+"""
+委托执行：27B 说"我需要外部能力"，我们这边真的去办。
+
+它的等待窗口是 60 秒（实测），所以这里只做**能秒回**的事：
+本场材料、上一场记忆、本场记录、时间、画面。外网检索要另配后端，没有就不编。
+"""
+
+from __future__ import annotations
+
+import time
+
+OUTBOUND = ("天气", "新闻", "股价", "汇率", "最新", "搜一下", "搜索",
+            "网上", "百度", "谷歌", "热搜", "比分", "航班")
+
+MATERIAL_KEYS = ("盘面", "行情", "指数", "涨跌", "股市", "市场", "数据", "收盘")
+
+
+def _prep_rows():
+    from .distill import prep_rows
+    from .recorder import current_session
+    return prep_rows(current_session()["id"])
+
+
+def handle(task: str, vision: dict | None = None, memory: str = "") -> str:
+    """
+    返回要回传给模型的一段话。
+
+    顺序即优先级：先翻本场材料（有就直说，别让它在台上说"查不了"），
+    再挡外网，最后才是记忆、记录、时间、画面。
+    """
+    t = (task or "").strip()
+    if not t:
+        return "任务描述是空的。"
+
+    # ① 本场材料
+    if any(k in t for k in MATERIAL_KEYS):
+        try:
+            mats = [r for r in _prep_rows()
+                    if r.get("kind") == "work"
+                    and ("【资料" in (r.get("text") or "") or "收盘" in (r.get("text") or ""))]
+            if mats:
+                return (mats[-1].get("text") or "")[:1500]
+        except Exception:
+            pass
+
+    # ② 外网一律先挡：没有检索后端就不许编
+    if any(k in t for k in OUTBOUND):
+        return "我没有联网能力，查不了实时信息。"
+
+    # ③ 上一场
+    if any(k in t for k in ("上一场", "上次", "之前那场")):
+        return memory or "上一场的记录我这边没有。"
+
+    # ④ 本场记录
+    if any(k in t for k in ("聊过", "说过", "聊了什么", "记录", "复盘", "这场")):
+        try:
+            from .memory import digest
+            from .recorder import current_session
+            d = digest(current_session()["id"])
+            return d or "这一场到目前为止还没聊过什么。"
+        except Exception as e:
+            return "读记录失败：%s" % e
+
+    # ⑤ 时间
+    if any(k in t for k in ("几点", "时间", "日期", "星期")):
+        return time.strftime("%Y-%m-%d %H:%M")
+
+    # ⑥ 画面
+    if any(k in t for k in ("画面", "看见", "镜头")):
+        if vision:
+            return vision.get("desc", "现在没有画面。")
+        return "现在没有画面。"
+
+    return "这个我本地没有能力，查不了。"

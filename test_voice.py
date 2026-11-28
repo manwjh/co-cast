@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+语音引擎一致性测试。
+
+同一套用例，可以打替身服务，也可以打真机：
+
+  # 替身（本机，随时能跑）
+  python3 test_voice.py --base http://127.0.0.1:8099 \
+      --uri ws://127.0.0.1:8099/v1/tools/rtc --token sk-xk-... 
+
+  # 真机
+  python3 test_voice.py --base http://39.106.162.120:8090 \
+      --uri ws://39.106.162.120:8090/v1/tools/rtc --token sk-xk-...
+
+这就是"换模型"的安全网：换完跑一遍，行为不变才算接上。
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import subprocess
+import tempfile
+import time
+
+import aiohttp
+
+from voice.adapters.local_say import LocalSay
+from voice.adapters.xknot_rtc import XknotRTC
+from voice.ports import (AsrFinal, AudioChunk, EngineError, Mode,
+                         ResponseCanceled, ResponseDone, TextDelta,
+                         TurnRequest)
+
+
+def speech_16k(text: str) -> bytes:
+    with tempfile.TemporaryDirectory() as d:
+        aiff = os.path.join(d, "a.aiff")
+        subprocess.run(["say", "-o", aiff, text], check=True, capture_output=True)
+        raw = subprocess.run(
+            ["ffmpeg", "-v", "quiet", "-i", aiff, "-f", "s16le",
+             "-ac", "1", "-ar", "16000", "-"],
+            capture_output=True, check=True).stdout
+    return raw
+
+
+def rms(pcm: bytes) -> float:
+    import numpy as np
+    if not pcm:
+        return 0.0
+    a = np.frombuffer(pcm[:len(pcm) // 2 * 2], dtype=np.int16).astype("float32") / 32768
+    return float((a ** 2).mean() ** 0.5)
+
+
+class Report:
+    def __init__(self):
+        self.rows = []
+
+    def skip(self, name, note=""):
+        print("  – " + name + ("  " + note if note else ""), flush=True)
+
+    def add(self, name, ok, detail=""):
+        self.rows.append((name, ok, detail))
+        print(("  ✓ " if ok else "  ✗ ") + name + ("  " + detail if detail else ""), flush=True)
+
+    def summary(self):
+        bad = [r for r in self.rows if not r[1]]
+        print("-" * 58)
+        print(f"{len(self.rows) - len(bad)}/{len(self.rows)} 通过")
+        return 0 if not bad else 1
+
+
+async def usage(engine, req: TurnRequest):
+    """跑一轮，收集事件，返回 (事件列表, 音频字节, 首包延迟)"""
+    events, audio, first = [], b"", None
+    t0 = time.perf_counter()
+    async for ev in engine.turn(req):
+        events.append(ev)
+        if isinstance(ev, AudioChunk):
+            if first is None:
+                first = time.perf_counter() - t0
+            audio += ev.pcm
+    return events, audio, first
+
+
+async def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base", default="http://127.0.0.1:8099")
+    ap.add_argument("--uri", default="ws://127.0.0.1:8099/v1/tools/rtc")
+    ap.add_argument("--token", default=os.environ.get("VOICE_TOKEN", ""))
+    ap.add_argument("--bad-token", action="store_true", help="顺带测错误令牌")
+    args = ap.parse_args()
+
+    r = Report()
+
+    # 1 探活
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.get(args.base + "/healthz", timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                body = await resp.json()
+        r.add("healthz", body.get("status") == "ok", str(body))
+    except aiohttp.ContentTypeError:
+        # 公网部署前面挂了 SPA，/healthz 返回 HTML。这不是故障，跳过。
+        r.skip("healthz", "未暴露（前缀是前端页面）")
+    except Exception as e:
+        # 公网部署可能不暴露 /healthz，不该因此跳过全部
+        r.add("healthz", False, f"未暴露（{type(e).__name__}）—— 继续测 WS")
+
+    pcm = speech_16k("你好，我们试一下这条链路。")
+
+    # 2 FULL：语音进、语音出
+    eng = XknotRTC(args.uri, args.token, language="zh")
+    try:
+        await eng.open()
+        r.add("握手 session.created", bool(eng.session_id), eng.session_id)
+
+        t0 = time.perf_counter()
+        evs, audio, first = await usage(eng, TurnRequest(mode=Mode.FULL, pcm=pcm, sr=16000))
+        kinds = {type(e).__name__ for e in evs}
+        r.add("FULL 有回答文本", "TextDelta" in kinds, ",".join(sorted(kinds))[:60])
+        r.add("FULL 有音频", len(audio) > 1000, f"{len(audio)}B  首包 {first*1000:.0f}ms" if first else "无")
+        r.add("FULL 正常收尾", "ResponseDone" in kinds, f"总 {time.perf_counter()-t0:.2f}s")
+
+        # 3 ASR：语音进、文本出
+        evs, _, _ = await usage(eng, TurnRequest(mode=Mode.ASR, pcm=pcm, sr=16000))
+        final = [e.text for e in evs if isinstance(e, AsrFinal)]
+        r.add("ASR 出了定稿", bool(final) and bool(final[0]), (final[0][:28] if final else "空"))
+
+        # 4 TTS：文本进、语音出
+        evs, audio, first = await usage(eng, TurnRequest(mode=Mode.TTS, text="这是绕过大模型，直接读的一段话。"))
+        r.add("TTS 有音频", len(audio) > 1000, f"{len(audio)}B  首包 {first*1000:.0f}ms" if first else "无")
+        r.add("TTS 不是静音", rms(audio) > 0.01, f"rms={rms(audio):.3f}")
+
+        # 5 打断
+        task = asyncio.create_task(usage(eng, TurnRequest(mode=Mode.TTS, text="这段话比较长，用来测试打断是否有效。" * 4)))
+        await asyncio.sleep(0.15)
+        await eng.cancel()
+        try:
+            evs, _, _ = await asyncio.wait_for(task, 5)
+            r.add("cancel 有回执", any(isinstance(e, ResponseCanceled) for e in evs))
+        except asyncio.TimeoutError:
+            r.add("cancel 有回执", False, "超时")
+
+    except EngineError as e:
+        r.add("xknot 主链路", False, str(e)[:70])
+    finally:
+        await eng.close()
+
+    # 6 错误令牌
+    if args.bad_token:
+        bad = XknotRTC(args.uri, "sk-wrong-token", language="zh")
+        try:
+            await bad.open()
+            r.add("错误令牌被拒", False, "居然连上了")
+        except EngineError:
+            r.add("错误令牌被拒", True)
+        finally:
+            await bad.close()
+
+    # 7 端口抽象：本地引擎只支持 TTS，应用要能按 caps 降级
+    local = LocalSay()
+    r.add("local 只声明 tts", local.caps.modes == ("tts",) and not local.caps.supports("asr"))
+    try:
+        await usage(local, TurnRequest(mode=Mode.ASR, pcm=pcm, sr=16000))
+        r.add("local 拒绝 asr", False, "居然没报错")
+    except EngineError:
+        r.add("local 拒绝 asr", True)
+    evs, audio, _ = await usage(local, TurnRequest(mode=Mode.TTS, text="本地合成测试。"))
+    r.add("local 能出音频", len(audio) > 1000, f"{len(audio)}B rms={rms(audio):.3f}")
+
+    return r.summary()
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))

@@ -1,0 +1,1514 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+同台 · 实时语音通道（本机）
+
+  浏览器采集 ──WS──▶ 常开流（端点由引擎自己判）──▶ ASR
+                                     │
+  浏览器播放 ◀──WS── 48k PCM ◀── TTS / 回显 / say
+
+三条硬约束（不是可选优化）：
+  1. 播放必须在浏览器里 —— AEC 的参考信号才成立
+  2. AI 说话时麦克风不听 —— 所以她的话不会被当成主播的话（不需要回声消除）
+  3. 关门后再留 350ms 余量 —— 扬声器混响尾巴比人耳想的长的多
+
+启动：python3 audio_server.py           只绑 127.0.0.1
+打开：http://localhost:8766/
+"""
+
+import asyncio
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import base64
+
+import numpy as np
+from aiohttp import WSMsgType, web
+
+import vision
+
+from show import recorder
+from voice import registry
+from voice.ports import (AsrFinal, AsrPartial, AudioChunk, Mode, ResponseCanceled,
+                         ResponseDone, TextDelta, TurnRequest)
+from voice.vad import VadConfig, build_detector
+
+HERE = Path(__file__).resolve().parent
+SR_IN, SR_OUT = 16000, 48000
+PORT = int(os.environ.get("LIVE_AUDIO_PORT", "8766"))
+VOICE = os.environ.get("LIVE_VOICE")
+
+# 人设即 prompt：它自己 + 它对面的那个人。缺一半，它就是个不认识你的空壳。
+def _load_prompt():
+    """
+    两份文件拼成一份 prompt，但必须划清边界 ——
+    不划线，模型会把自己和对面的人混成一个（实测：它自称"王哥"）。
+    """
+    me = HERE / "persona.md"
+    him = HERE / "host.md"
+    parts = []
+    if me.exists():
+        parts.append(me.read_text("utf-8").strip())
+    if him.exists():
+        parts.append(
+            "===== 以上是你自己。以下是你对面那个人，不是你自己。 =====\n\n"
+            + him.read_text("utf-8").strip()
+            + "\n\n===== 边界重申：你是半拍，他是王哥。别把两边的身份搞混。 ====="
+        )
+    return "\n\n".join(parts)
+
+
+if not os.environ.get("VOICE_PROMPT"):
+    _p = _load_prompt()
+    if _p:
+        os.environ["VOICE_PROMPT"] = _p
+        print("[人设] 已载入 persona.md + host.md（%d 字）" % len(_p), flush=True)
+
+# 引擎由配置决定，应用层不认识任何厂商。没配置就用本地 say 兜底。
+try:
+    ENGINE = registry.build()
+except Exception as _e:          # 配置缺失不该让服务起不来
+    print("[warn] 语音引擎未启用：%s" % _e, flush=True)
+    ENGINE = None
+_TTS_LOCK = None                  # 引擎是单连接、非并发安全，必须串行
+
+ECHO_ALLOWED = os.environ.get("LIVE_ECHO", "1") == "1"
+FEED = HERE / ".private" / "feed.wav"   # 待播放的外部音源
+MIN_SPEECH_MS = 300              # 短于这个当呼吸/键盘，不当一句话
+MAX_SEG_MS = 12000               # 单段上限：连讲不停时强制切开，防止缓冲无限长
+
+
+def rms(x):
+    """归一化 RMS（0~1）。int16 先除以 32768，否则门限全错。"""
+    if x.size == 0:
+        return 0.0
+    v = x.astype(np.float32)
+    if x.dtype == np.int16:
+        v /= 32768.0
+    return float(np.sqrt(np.mean(np.square(v)) + 1e-12))
+
+
+# ---------------------------------------------------------------- VAD + 半双工
+
+class Session:
+    """一条连接的状态。
+
+    以前这里是"能量 VAD + 自适应噪声底 + 播放门控"——那套东西是为了
+    在**麦克风一直开着**的前提下猜"主播说完了没有""是不是她自己的声音"。
+
+    现在换成两个事实：
+      · 她说话时麦克风不听（所以不需要回声消除）
+      · 主播想插话，按控制台上的「打断」
+    信号处理的部分全部删掉了，只剩一个布尔量。
+    """
+
+    def __init__(self):
+        self.speaking = False        # 她正在说话 → 麦克风不听
+        self.cut = False             # 刚被打断：这一轮剩下的音频全部丢弃
+        self.rtc_q = None            # 常开流的送音队列
+        self.send_lock = asyncio.Lock()   # 常开流和别的写手共用同一个 socket
+        self.engine = None           # 当前正在回答的引擎；打断时要 cancel 它
+        self.tool_tasks = {}         # 委托：call_id → 任务描述
+        self.mode = "talk"           # talk / external / silent
+        self.subtitle_ext = True     # 外部音源的字幕
+        self.vision = None           # 最近一次观察
+        self.vision_change = None    # 相比上一次的变化
+
+    # --- 门控 ---
+    #
+    # 以前这里是一套时间估算：预计说多久 + GUARD 余量 + 客户端心跳校正，
+    # 再配回声测量、打断阈值。公网一卡就全乱。
+    #
+    # 现在只有一个状态：她**正在不在说话**。
+    #   在说 → 麦克风不听（所以不需要回声消除）
+    #   不在说 → 麦克风直接进引擎
+    # 主播想插话就按「打断」，这一下立刻把 speaking 置 false。
+    def play_start(self, ms=None):
+        self.speaking = True
+
+    def play_end(self, force=False):
+        self.speaking = False
+
+    def gated(self):
+        return getattr(self, "speaking", False)
+
+        return None
+
+
+# ---------------------------------------------------------------- 音频工具
+
+def resample(x, num, den):
+    """
+    采样率转换。必须支持非整数倍。
+
+    老版本只做整数倍抽取/复制：48000→16000（3 倍）没问题，
+    但 24000→16000（1.5 倍）会把 24k 数据当 16k 直接送出去 ——
+    转写结果变成一串毫不相干的英文。这个坑踩过一次。
+    """
+    if num == den or len(x) == 0:
+        return x
+    try:
+        from math import gcd
+        from scipy.signal import resample_poly
+        g = gcd(int(num), int(den))
+        y = resample_poly(x.astype(np.float32), int(num) // g, int(den) // g)
+    except Exception:
+        n = int(round(len(x) * int(num) / int(den)))
+        y = np.interp(np.linspace(0, len(x) - 1, n),
+                      np.arange(len(x)), x.astype(np.float32))
+    return y.astype(x.dtype)
+
+
+_MEM = {"ts": 0.0, "text": ""}
+_SHOW = {"ts": 0.0, "text": ""}
+
+
+def _file_cached(rel, box, ttl=30):
+    now = time.time()
+    if now - box["ts"] < ttl:
+        return box["text"]
+    box["ts"] = now
+    try:
+        f = HERE / rel
+        box["text"] = f.read_text("utf-8").strip() if f.exists() else ""
+    except Exception:
+        box["text"] = ""
+    return box["text"]
+
+
+def _memory() -> str:
+    """上一场的记忆。30 秒缓存，别每轮都读盘。"""
+    now = time.time()
+    if now - _MEM["ts"] < 30:
+        return _MEM["text"]
+    _MEM["ts"] = now
+    try:
+        f = HERE / ".private" / "memory.md"
+        _MEM["text"] = f.read_text("utf-8").strip() if f.exists() else ""
+    except Exception:
+        _MEM["text"] = ""
+    return _MEM["text"]
+
+
+_HOT = {"ts": 0.0, "text": ""}
+
+
+def _hotwords_block() -> str:
+    """本场专名。30 秒缓存，准备阶段一改就能带上。"""
+    now = time.time()
+    if now - _HOT["ts"] < 30:
+        return _HOT["text"]
+    _HOT["ts"] = now
+    try:
+        from show.hotwords import prompt_block
+        _HOT["text"] = prompt_block()
+    except Exception:
+        _HOT["text"] = ""
+    return _HOT["text"]
+
+
+def _prep_context(limit: int = 20) -> str:
+    """
+    准备阶段的记录。
+
+    为什么要有这个：准备期的对话走两条路 ——
+    一条写 prep.jsonl（给开播前的提炼用），一条发给语音服务（让模型听见）。
+    第二条一旦失败（比如页面正在重连），模型就永远不知道你说了什么。
+    把记录直接拼进 prompt，打字和说话就等价了。
+    只在还没提炼出简报时拼 —— 提炼之后 live 阶段读的是简报，不需要全量记录。
+    """
+    try:
+        from show.distill import prep_rows
+        from show.recorder import current_session
+        rows = prep_rows(current_session()["id"])[-limit:]
+    except Exception:
+        return ""
+    if not rows:
+        return ""
+    lines = []
+    for r in rows:
+        role = r.get("who")
+        text = (r.get("text") or "").strip().replace("\n", " ")
+        if not text:
+            continue
+        k = r.get("kind", "text")
+        if k == "work":
+            # 这是你自己的后台在干活，不是王哥说的话。
+            # 之前把它标成"王哥"，模型以为对方在胡言乱语，于是一遍遍反问。
+            lines.append("[后台] " + text[:220])
+        elif k == "file":
+            lines.append("[附件 %s] %s" % (r.get("name", ""), text[:200]))
+        elif k == "link":
+            lines.append("[链接 %s] %s" % (r.get("name", ""), text[:200]))
+        elif role == "半拍":
+            lines.append("你：" + text[:200])
+        else:
+            lines.append("王哥：" + text[:200])
+    if not lines:
+        return ""
+    return ("【准备阶段的对话】\n"
+            "（标记为「后台」的是你自己的后台在工作，不是王哥说的话。"
+            "看到后台已经在办了，就不要再问他要不要办。）\n"
+            + "\n".join(lines))
+
+
+# ---------------------------------------------------------------- 语气词 / 静默
+
+FILLER = {"嗯", "嗯嗯", "啊", "啊啊", "哦", "喔", "噢", "呃", "额", "唉", "哎",
+          "嗯哼", "哼哼", "啊嗯"}
+# 特意不收「好」「对」「是」「行」——它们可能是回答（"要喝水吗？""嗯"= 要）。
+
+
+def is_filler(text: str) -> bool:
+    """这句话是不是只是"嗯"了一声。
+
+    主播清嗓子、点头附和，都不该算一轮 —— 算了一轮，她就会接一句废话。
+    流式路径和兜底路径都必须调用它（以前流式路径漏过，于是"嗯"被接）。
+    """
+    t = (text or "").strip()
+    if not t:
+        return True
+    t = t.strip("。，、！？…~～,.!? ")
+    if t in FILLER:
+        return True
+    if len(t) <= 5 and len(set(t)) == 1 and t[0] in "嗯啊哦喔噢呃额":
+        return True
+    return False
+
+
+def is_muted(sess) -> bool:
+    """静默：只听不说。状态存在 show.state，会话上的 mode 是兜底。"""
+    try:
+        from show import state as _st
+        if _st.muted():
+            return True
+    except Exception:
+        pass
+    return getattr(sess, "mode", "talk") == "silent"
+
+
+def current_phase() -> str:
+    """现在哪个阶段。直接读状态文件，不走 HTTP、不缓存。"""
+    try:
+        from show import state as _st
+        return _st.phase() or "prep"
+    except Exception:
+        return "prep"
+
+
+def build_prompt(sess, base):
+    """
+        记忆和画面是**两件独立的事**。
+        之前写成"没有画面就直接返回 base"，结果画面一关，记忆也一起没了。
+    """
+    parts = [base] if base else []
+
+    show = _file_cached(".private/show.md", _SHOW)
+    if show:
+        parts.append(show)
+    else:
+        # 还没提炼出简报 —— 把准备记录直接给它，别让打字的内容丢掉
+        prep = _prep_context()
+        if prep:
+            parts.append(prep)
+
+    hots = _hotwords_block()
+    if hots:
+        parts.append(hots)
+
+    mem = _memory()
+    if mem:
+        parts.append(mem)
+
+    v = sess.vision
+    if v and v.get("ok"):
+        line = "【此刻镜头】" + v.get("desc", "")
+        if sess.vision_change:
+            line += "。刚才：" + sess.vision_change
+        parts.append(line)
+
+    return "\n\n".join(parts)
+
+
+ACT = {"ws": None, "sess": None, "last": time.monotonic(), "kicks": 0}
+
+# 直播会话属于**场次**，不属于连接：刷新页面不该丢上下文。
+SHOW = {"sid": None, "eng": None}
+
+IDLE_KICK = float(os.environ.get("LIVE_IDLE_KICK", "0"))   # 0 = 关
+MAX_KICKS = int(os.environ.get("LIVE_MAX_KICKS", "6"))
+
+
+async def _pump(ws, req, emit, sess, R, tag, engine=None):
+    """跑一轮，把文字和音频推给客户端，并把双方原话落到记录里。
+
+    注意：这里每跑一次就是**一条新的引擎会话**。
+    所以常开流在跑的时候绝不能进来——同一个 token 只允许一条，
+    新的一开，服务端就把正在跑的那条 1000 断开。
+    """
+    if getattr(sess, "rtc_q", None) is not None:
+        log("%s 跳过：常开流在跑，不另开会话", tag)
+        return "", ""
+    ENGINE_ = engine or ENGINE
+    log("%s 开了一条临时会话", tag)
+    said, answer, skip = "", [], False
+    sess.engine = ENGINE_
+    log("%s 开始，引擎已登记", tag)
+    await ENGINE_.open()
+    sess.play_start(600)
+    async for ev in ENGINE_.turn(req):
+        if isinstance(ev, AsrPartial):
+            await emit({"type": "asr", "text": ev.text, "final": False})
+        elif isinstance(ev, AsrFinal):
+            said = ev.text
+            if is_filler(said):
+                # 只是"嗯"了一声：整轮不说话（兜底路径是 FULL 模式，
+                # 音频已经发出去了，只能在这里把回答吞掉）
+                log("语气词，忽略（兜底）：%r", said)
+                skip = True
+                continue
+            R.emit("user.said", text=said)
+            await emit({"type": "asr", "text": ev.text, "final": True})
+        elif isinstance(ev, TextDelta):
+            if skip:
+                continue
+            answer.append(ev.text)
+            await emit({"type": "ai_text", "text": ev.text})
+        elif isinstance(ev, AudioChunk):
+            if skip:
+                continue
+            a = np.frombuffer(ev.pcm, dtype=np.int16)
+            if ev.sr != SR_OUT:
+                a = resample(a, SR_OUT, ev.sr)
+            async with sess.send_lock:
+                await ws.send_bytes(a.tobytes())
+        elif isinstance(ev, ResponseDone):
+            break
+        elif isinstance(ev, ResponseCanceled):
+            await emit({"type": "ai_done", "canceled": True})
+            return said, "".join(answer)
+    if answer:
+        R.emit("ai.said", text="".join(answer), heard=said)
+    log("%s %r → %d 字", tag, "".join(answer)[:14], len("".join(answer)))
+    sess.engine = None
+    await emit({"type": "ai_done"})
+
+    # 它说完了 —— 如果王哥不接，稍后递一句。
+    # 但不给"递话/自述/回执"自己安排递话，否则会自我接话停不下来。
+    if tag not in ("递话", "自述", "回执"):
+        ACT["last_ai_done"] = time.monotonic()
+        _schedule_handoff(ws, sess, emit)
+    return said, "".join(answer)
+
+
+# ---------------- 指令层 ----------------
+# 有一类话不是对搭档说的，是对系统说的（"我们来听一下这个新闻"）。
+# 当对话处理必然错：不是客气地答应一件做不到的事，就是反问人家"哪个"。
+# 规则：认得出 → 真的做 → 看得见。
+
+# 语音里**没有**指令了。
+#
+# 开播 / 暂停 / 结束 全在控制台的按钮上：按钮不会误认，也不会把正常说话吃掉
+# （"让我们开始吧"曾经被判成开播指令，她一个字都没回）。
+# 麦克风只用来对半拍说话——这样"她听不听得见"和"你要不要切阶段"彻底分开了。
+
+
+def build_secondary(what: str = ""):
+    """**直播中不许开第二条引擎会话。**
+
+    同一个 token 只允许一条。多开一条，服务端会把正在跑的那条 1000 断开，
+    用户听到的是"语音莫名其妙断掉"。这个 bug 今晚出现过五次，每次都是
+    某处偷偷 registry.build()。
+
+    所以：从今往后所有"临时用一下引擎"的地方都走这里。
+    直播中调用会直接抛错——宁可功能不可用，也不许把语音踢断。
+    """
+    sess = ACT.get("sess")
+    if sess is not None and getattr(sess, "rtc_q", None) is not None:
+        log("拒绝开第二条会话（%s）：直播进行中", what or "未命名")
+        raise RuntimeError("直播中不允许开第二条引擎会话：%s" % (what or "未命名"))
+    return registry.build()
+
+
+async def handle_delegate(task: str) -> str:
+    """委托执行：交给 show.delegate，这里只负责把上下文递进去。"""
+    from show import delegate as _dl
+    sess = ACT.get("sess")
+    v = getattr(sess, "vision", None) if sess else None
+    try:
+        mem = _memory()
+    except Exception:
+        mem = ""
+    return _dl.handle(task, vision=v, memory=mem)
+
+
+async def set_phase(ph: str) -> bool:
+    """切阶段。直接写状态文件，不绕 HTTP。"""
+    scene = {"prep": "intro", "live": "dual", "pause": None, "end": "outro"}.get(ph)
+    try:
+        from show import state as _st
+        cur = _st.read()
+        _st.update(phase=ph, scene=(scene or cur.get("scene")))
+        if ph == "live":
+            ACT["live_since"] = time.monotonic()
+        return True
+    except Exception as e:
+        log("切阶段失败：%s", e)
+        return False
+
+
+async def _broadcast(obj):
+    """把一条消息发给台上那一页（leader）。CLI 触发时也要能弹遮罩。"""
+    ws = ACT.get("leader")
+    if ws is None or getattr(ws, "closed", False):
+        return False
+    try:
+        await ws.send_json(obj)
+        return True
+    except Exception:
+        return False
+
+
+async def phase_endpoint(request):
+    """按钮切阶段。和语音指令走同一条路：开播前提炼，下播前总结。"""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    ph = (data.get("phase") or "").strip()
+    if ph not in ("prep", "live", "pause", "end"):
+        return web.json_response({"ok": False, "why": "不认识的阶段"}, status=400)
+    if ph == "prep" and current_phase() != "prep":
+        return web.json_response(
+            {"ok": False, "why": "已经开播了，回不到准备。要重新准备就新建一场"}, status=409)
+
+    labels = {"prep": "准备", "live": "直播中", "pause": "暂停", "end": "结束"}
+
+    if ph == "live":
+        await _broadcast({"type": "busy", "on": True, "text": "正在提炼本场简报"})
+        try:
+            from show.distill import distill
+            r = await distill()
+            log("开播前提炼：%s", ("成功 %d 字" % r.get("chars", 0)) if r.get("ok") else r.get("why"))
+        except Exception as e:
+            log("提炼失败（继续开播）：%s", e)
+        await _broadcast({"type": "busy", "on": False})
+        # 准备阶段没有常开流，开播时把它停掉（没东西可停也无妨）
+
+    if ph == "end":
+        try:
+            from show.distill import summarize_show
+            r = await summarize_show()
+            log("下播总结：%s", ("%d 字" % r["chars"]) if r.get("ok") else r.get("why"))
+        except Exception as e:
+            log("总结失败（不影响下播）：%s", e)
+
+    ok = await set_phase(ph)
+    if ph == "live":
+        ACT["live_since"] = time.monotonic()
+    await _broadcast({"type": "directive", "name": "phase",
+                      "state": "on" if ok else "bad",
+                      "label": labels[ph] if ok else "切换失败"})
+    log("按钮切阶段：%s", ph)
+    return web.json_response({"ok": bool(ok), "phase": ph})
+
+
+async def interrupt_endpoint(request):
+    """打断：她那句立刻停，麦克风交给主播。
+
+    这是整套"倾听"设计的开关——按下它就不需要回声消除、不需要打断阈值、
+    不需要估算她还要说多久。人比算法可靠。
+    """
+    sess = ACT.get("sess")
+    if sess is None:
+        return web.json_response({"ok": False, "why": "台上没人"}, status=409)
+    try:
+        sess.play_end(force=True)          # 开门
+        sess.speaking = False
+        sess.cut = True                    # 这一轮剩下的音频全丢
+        try:
+            ACT.setdefault("interrupted_partial", "")
+        except Exception:
+            pass
+    except Exception:
+        pass
+    eng = getattr(sess, "engine", None)
+    try:
+        if eng is not None:
+            await eng.cancel()
+    except Exception as e:
+        log("打断引擎失败（继续）：%s", e)
+    ok = await _broadcast({"type": "stop_play"})   # 让页面把正在放的掐掉
+    try:
+        R = recorder.get("audio", "audio_server")
+        R.emit("interrupt", by="王哥")
+    except Exception:
+        pass
+    log("主播按下打断")
+    return web.json_response({"ok": True, "page": bool(ok)})
+
+
+async def health_endpoint(request):
+    """一眼看清语音通道死活。直播时排查用。"""
+    sess = ACT.get("sess")
+    leader = ACT.get("leader")
+    st = {
+        "leader": leader is not None,
+        "stream": bool(sess is not None and getattr(sess, "rtc_q", None) is not None),
+        "engine": (ENGINE.name if ENGINE is not None else None),
+        "phase": current_phase(),
+        "reconnects": ACT.get("rtc_reconnects", 0),
+        "last_asr_age": (round(time.monotonic() - ACT.get("last_asr", 0), 1)
+                         if ACT.get("last_asr") else None),
+        "last_ai_done_age": (round(time.monotonic() - ACT.get("last_ai_done", 0), 1)
+                             if ACT.get("last_ai_done") else None),
+        # 出不出声，这几个数就能判断
+        "last_audio_sent_age": (round(time.monotonic() - ACT.get("last_audio", 0), 1)
+                                if ACT.get("last_audio") else None),
+        "audio_bytes_sent": ACT.get("audio_bytes", 0),
+        "player": ACT.get("player"),
+    }
+    return web.json_response(st)
+
+
+async def busy_endpoint(request):
+    """POST /__busy {"on":true,"text":"…"} —— 让页面弹/收遮罩。"""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    ok = await _broadcast({"type": "busy", "on": bool(data.get("on")),
+                           "text": data.get("text") or ""})
+    return web.json_response({"ok": ok})
+
+
+async def get_show_engine():
+    """
+    直播会话属于**场次**，不属于连接。
+
+    之前每个连接新建一条引擎会话 —— 你刷新一次页面，它就把刚才聊过的全忘了。
+    直播里这等于失忆，必须按场次常驻；换场次时才关掉旧的。
+    """
+    try:
+        from show.recorder import current_session
+        sid = current_session()["id"]
+    except Exception:
+        sid = None
+    if SHOW["sid"] != sid:
+        if SHOW["eng"] is not None:
+            try:
+                await SHOW["eng"].close()
+            except Exception:
+                pass
+            log("直播会话已关闭（换场次）")
+        SHOW["eng"] = None
+        SHOW["sid"] = sid
+    if SHOW["eng"] is None:
+        SHOW["eng"] = registry.build()
+        log("直播会话已建立（场次 %s）", sid)
+    return SHOW["eng"]
+
+
+_DROP_LOGGED = False
+
+# 最近的麦克风原始音频（10 秒）。出怪话时存成 wav，一听就知道是哪儿来的。
+MIC_KEEP = int(16000 * 10)
+_mic_ring = []
+
+
+def _mic_keep(frame: bytes):
+    _mic_ring.append(frame)
+    total = sum(len(b) for b in _mic_ring)
+    while total > MIC_KEEP * 2 and _mic_ring:
+        total -= len(_mic_ring.pop(0))
+
+
+def _mic_dump() -> str:
+    """把这一段存成 wav，返回路径。"""
+    import wave
+    from show.recorder import ROOT as _R
+    out = _R / ".private" / "last-mic.wav"
+    try:
+        with wave.open(str(out), "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+            w.writeframes(b"".join(_mic_ring))
+        return str(out)
+    except Exception:
+        return ""
+
+
+def _recent_block(limit: int = 10) -> str:
+    """把这一场最近几轮对白拼成一段，重连/刷新后补进 prompt。
+
+    为什么需要：刷新页面时我们和服务端的那条会话会重建，
+    上下文就没了。与其求服务端保活，不如自己把刚才说过的话带过去。
+    """
+    try:
+        from show.recorder import current_session, SESSIONS
+        p = SESSIONS / current_session()["id"] / "audio.jsonl"
+        rows = []
+        for line in p.read_text("utf-8", errors="replace").splitlines()[-80:]:
+            import json as _json
+            try:
+                d = _json.loads(line)
+            except Exception:
+                continue
+            t = d.get("type")
+            if t == "user.said":
+                rows.append("王哥：" + (d.get("text") or "")[:120])
+            elif t == "ai.said":
+                rows.append("你：" + (d.get("text") or "")[:120])
+            elif t == "ai.interrupted":
+                rows.append("你（没说完，被王哥打断）：" + (d.get("text") or "")[:100])
+            elif t == "interrupt":
+                rows.append("—— 王哥在这儿打断过你 ——")
+        rows = rows[-limit:]
+        if len(rows) < 2:
+            return ""
+        return ("【刚才说过的话】（页面刷新/重连后补给你，别当没听见，"
+                "也别重复自我介绍）\n" + "\n".join(rows))
+    except Exception:
+        return ""
+
+
+async def rtc_loop(ws, sess, emit, R):
+    """
+    常开流。
+
+      我：持续推流，同时本地 VAD 判「说完」→ 扣扳机（finish_audio）
+      它：收 finish_audio 做最终转写，发 finish_text（我们只落记录）
+      它：回答
+
+    端点判定从「等云端 finish_text（实测 2.68s 偏保守）」改成「本地 Silero VAD
+    主判 + 云端 VAD 兜底」。本地 VAD 离麦克风最近，静音 550ms 即判说完，比云端
+    的 ASR 后端语义断句快一个量级；云端兜底防的是本地 VAD 关闭或漏判。
+    """
+    if ENGINE is None or not ENGINE.caps.supports("full"):
+        return
+
+    if ACT.get("leader") is not None and ACT.get("leader") is not ws:
+        return          # 已经不是台上那页了，别抢
+
+    # 准备阶段没有耳朵 —— 连流都不该开。
+    # 以前一页连上就建会话，准备期白白占着一条会话（同一 token 只允许一条）。
+    while current_phase() not in ("live", "pause"):
+        await asyncio.sleep(1.0)
+        if ACT.get("leader") is not None and ACT.get("leader") is not ws:
+            return
+
+    # 会话按场次常驻；leader 选举保证同时只有一个人在 recv 它。
+    try:
+        eng = await get_show_engine()
+    except Exception as e:
+        log("rtc_loop 建引擎失败：%s", e)
+        return
+
+    # 流还活着就**不要再发 session.config**：那会把服务端那条会话的上下文清掉。
+    # 页面刷新时引擎会话本来是常驻的，重发一次就变成"失忆"。
+    if getattr(eng, "stream_ready", lambda: False)():
+        log("复用现有流（不重发配置，保留上下文）")
+    else:
+        base = build_prompt(sess, ENGINE.prompt or "")
+        recent = _recent_block()
+        if recent:
+            base = base + "\n\n" + recent
+            log("重连补上刚才的对话（%d 字）", len(recent))
+        await eng.open_stream(prompt=base)
+    q: asyncio.Queue = asyncio.Queue(maxsize=200)
+    sess.rtc_q = q
+    # 建流期间攒下的那几帧，先补进去 —— 否则"刚连上说的第一句"永远丢
+    pre = list(getattr(sess, "rtc_pre", []) or [])
+    sess.rtc_pre = []
+    # 刚开播的头两秒不补推：那时候的帧是"按开播之前"的杂音/呼吸，
+    # 推进去她会先冒一声"嗯"。重连时补推才是有意义的。
+    if time.monotonic() - ACT.get("live_since", 0) < 2.0:
+        if pre:
+            log("开播头两秒，丢弃 %d 帧（不是有效发言）", len(pre))
+        pre = []
+    for b in pre:
+        try:
+            q.put_nowait(b)
+        except asyncio.QueueFull:
+            break
+    if pre:
+        log("补推了建流前的 %d 帧", len(pre))
+    sess.engine = eng
+
+    # 端点判定：本地 VAD 主判（离麦克风最近，比云端的 finish_text 快得多），
+    # 云端 VAD 兜底（本地漏判/关闭时）。音频仍是实时透传，VAD 只判「说完」。
+    # VAD_BACKEND=off 时不 build（也不尝试 silero 下载），vad=None 即关断。
+    vad_backend = os.environ.get("VAD_BACKEND") or "silero"
+    vad = build_detector(VadConfig(), backend=vad_backend) if vad_backend != "off" else None
+
+    answering = False
+    _ans = []                 # 这一轮她说的话，落记录用
+    _interrupted = False      # 这一轮有没有被主播打断
+    _mute_cut = False         # 本轮是否已因"只听不说"掐掉
+
+    async def pump():
+        nonlocal answering
+        while True:
+            data = await q.get()
+            try:
+                await eng.push_audio(data)
+            except Exception:
+                return
+            # 本地 VAD 判「说完」：扣扳机。之后 finish_text 只负责落记录。
+            for ev_name in vad.feed(data) if vad is not None else ():
+                if ev_name == "speech_stopped" and not answering:
+                    answering = True
+                    await emit({"type": "turn", "state": "start"})
+                    await eng.trigger()
+                    log("本地 VAD 判说完，扣扳机")
+
+    pump_task = asyncio.create_task(pump())
+    try:
+        while True:
+            ev = await eng.recv_event(30.0)
+            if ev is None:
+                continue
+            if isinstance(ev, AudioChunk) and getattr(sess, "cut", False):
+                # 主播按了打断。引擎那边取消要几百毫秒，
+                # 这段时间飞过来的音频块一律丢——不然"按了还在响"。
+                continue
+
+            if isinstance(ev, AudioChunk) and is_muted(sess):
+                # 只听不说：她要说什么都丢掉，并让她停下别浪费算力
+                if not _mute_cut:
+                    _mute_cut = True
+                    try:
+                        await eng.cancel()
+                    except Exception:
+                        pass
+                    log("只听不说：掐掉这一轮")
+                continue
+
+            if isinstance(ev, AudioChunk):
+                sess.play_start()        # ← 闭麦：她出声，麦克风就不听
+                if not answering:
+                    # 我们没扣扳机，它却开始出声 —— 这就是"飘过来的嗯"。
+                    ACT["unsolicited"] = ACT.get("unsolicited", 0) + 1
+                    if ACT["unsolicited"] <= 5:
+                        log("!! 未经请求的音频（第 %d 次）—— 引擎自己开口了", ACT["unsolicited"])
+                a = np.frombuffer(ev.pcm, dtype=np.int16)
+                if ev.sr != SR_OUT:
+                    a = resample(a, SR_OUT, ev.sr)
+                ACT["last_audio"] = time.monotonic()
+                ACT["audio_bytes"] = ACT.get("audio_bytes", 0) + a.nbytes
+                async with sess.send_lock:
+                    await ws.send_bytes(a.tobytes())
+                continue
+
+            name = ev.get("event", "")
+            if name == "text":
+                ACT["last_asr"] = time.monotonic()
+                await emit({"type": "asr", "text": ev.get("text", ""), "final": False})
+            elif name == "finish_text":
+                sess.cut = False          # 新的一轮，恢复播放
+                if _HANDOFF["task"] is not None:
+                    _HANDOFF["task"].cancel()
+                    _HANDOFF["task"] = None
+                said = (ev.get("text") or "").strip()
+                # 英文专名归一（大小写/近词）。中文不动，交给 prompt 里的专名块。
+                try:
+                    from show.hotwords import apply_fixes, load as _hots
+                    said = apply_fixes(said, _hots())
+                except Exception:
+                    pass
+                await emit({"type": "asr", "text": said, "final": True})
+
+                # 语气词：不算一轮有效发言。端点判定现在是本地 VAD 主判——
+                # 若它已扣扳机，云端会确定性静默（纯语气词不进 LLM）；若还没扣
+                # （本地 VAD 关闭/漏判），这里仍兜底不扣扳机。
+                if is_filler(said):
+                    log("语气词：%r%s", said[:12],
+                        "（VAD 已扣，云端静默）" if answering else "")
+                    R.emit("user.filler", text=said)      # 单独记，别混进"说过的话"
+                    if not answering:
+                        await emit({"type": "ai_done", "empty": True})
+                    continue
+                if said:
+                    R.emit("user.said", text=said)
+                    # 出怪话时，这一段就在 .private/last-mic.wav
+                    try:
+                        _mic_dump()
+                    except Exception:
+                        pass
+                    log("听到：%r（她当时%s说话）", said[:30],
+                        "正在" if sess.speaking else "没在")
+
+                # 扣扳机：本地 VAD 已经扣过就不重复扣。
+                # 另外，同一句话被云端延迟重复上报时也别再扣 —— 否则她会答两遍。
+                dup = (said and said == ACT.get("last_trigger_text")
+                       and time.monotonic() - ACT.get("last_trigger_at", 0) < 4.0)
+                if dup:
+                    log("重复端点，忽略：%r", said[:16])
+                if not answering and not dup:
+                    ACT["last_trigger_text"] = said
+                    ACT["last_trigger_at"] = time.monotonic()
+                    answering = True
+                    await emit({"type": "turn", "state": "start"})
+                    await eng.trigger()
+            elif name == "llm.delta":
+                if is_muted(sess):
+                    continue
+                piece = ev.get("text") or ev.get("delta") or ""
+                _ans.append(piece)
+                await emit({"type": "ai_text", "text": piece})
+            elif name == "response.tool_waiting":
+                call_id = ev.get("id") or ev.get("call_id") or ""
+                task = (sess.tool_tasks or {}).get(call_id, "")
+                log("委托等待中：%s", (task or "?")[:40])
+                await emit({"type": "ai_text", "text": ""})   # 保活，不算回答
+                try:
+                    content = await handle_delegate(task)
+                    log("委托结果：%s", content[:40].replace("\n", " "))
+                    await eng.tool_result(call_id, content)
+                except Exception as e:
+                    log("委托处理失败：%s", e)
+
+            elif name == "response.tool_call":
+                call_id = ev.get("id") or ""
+                args = ev.get("arguments") or "{}"
+                try:
+                    task = json.loads(args).get("task", "") if isinstance(args, str) else (args or {}).get("task", "")
+                except Exception:
+                    task = str(args)
+                if not hasattr(sess, "tool_tasks") or sess.tool_tasks is None:
+                    sess.tool_tasks = {}
+                sess.tool_tasks[call_id] = task
+                log("它想委托：id=%s task=%r args=%r", call_id[:18], task[:40], str(args)[:80])
+
+            elif name == "response.canceled":
+                # 被打断：记下"没说完的那半句"，并告诉页面收尾
+                _interrupted = True
+                answering = False
+                sess.cut = True
+                if _ans:
+                    R.emit("ai.interrupted", text="".join(_ans))
+                    _ans.clear()
+                await emit({"type": "ai_done", "canceled": True})
+            elif name == "response.done":
+                answering = False
+                async def _open_later(delay=8.0):
+                    await asyncio.sleep(delay)
+                    if not answering:
+                        sess.play_end(force=True)
+                asyncio.create_task(_open_later())
+                _mute_cut = False
+                if _ans:
+                    R.emit("ai.said", text="".join(_ans))
+                    _ans.clear()
+                await emit({"type": "ai_done"})
+                ACT["last_ai_done"] = time.monotonic()
+                _schedule_handoff(ws, sess, emit)
+    except Exception as e:
+        log("rtc_loop: %s", e)
+    finally:
+        pump_task.cancel()
+        sess.rtc_q = None
+        # 不关：它是场次的会话，下一个连接还要接着用
+
+
+_HANDOFF = {"task": None}
+
+
+def _schedule_handoff(ws, sess, emit, delay: float = 6.0):
+    """
+    它刚说完，王哥 6 秒没接 —— 递一句话过去。
+    这是搭档该做的；无端开口是抢话，人设里明确禁止，实测它也会拒绝。
+    """
+    if os.environ.get("LIVE_HANDOFF", "0") != "1":
+        return
+    if _HANDOFF["task"] is not None:
+        _HANDOFF["task"].cancel()
+        _HANDOFF["task"] = None
+
+    async def later():
+        await asyncio.sleep(delay)
+        try:
+            log("递话计时到：phase=%s gated=%s", current_phase(), sess.gated())
+            if current_phase() != "live" or is_muted(sess):
+                return
+            # 它自己那段话可能还在放（门关着），等门开 —— 不等门开就永远递不出去
+            waited = 0.0
+            while sess.gated() and waited < 30:
+                await asyncio.sleep(0.5)
+                waited += 0.5
+            if sess.gated():
+                return
+            if time.monotonic() - ACT.get("last_ai_done", 0) < delay - 0.5:
+                return                      # 这期间有人说话，取消
+            async with _SafeLock(_TTS_LOCK, "TTS"):
+                await nudge(ws, sess, emit, reason="handoff")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log("递话异常：%s", e)
+        finally:
+            _HANDOFF["task"] = None
+
+    _HANDOFF["task"] = asyncio.create_task(later())
+
+
+async def nudge(ws, sess, emit, reason="idle"):
+    """它自己想说话。由长安静、或导演点一下触发。"""
+    if ENGINE is None or not ENGINE.caps.supports("chat"):
+        return False
+    v = sess.vision
+    scene = ""
+    if v and v.get("ok"):
+        scene = "镜头里：" + v.get("desc", "") + "。"
+    # 给足上下文：没有话题它只能说"没什么可说的"。
+    recent = ""
+    try:
+        from show.distill import prep_rows
+        from show.recorder import current_session
+        said = [r for r in prep_rows(current_session()["id"]) if r.get("who") == "王哥"]
+        if said:
+            recent = "刚才说的：" + said[-1].get("text", "")[:80] + "。"
+    except Exception:
+        pass
+    if reason == "handoff":
+        # 有理由的开口：它刚说完，王哥没接。这是搭档该做的，不是抢话。
+        hint = ("（系统提示：你刚才说完了一句，王哥没有接。"
+                "如果你有一个具体的东西想补充（一个数字、一个反例、一个判断），就补一句；"
+                "如果没有，只回一个「无」。\n"
+                "禁止问「你是不是卡了」「你还在吗」「你在忙吗」——直播里问这个最伤。"
+                "也不要把同一句话再说一遍。）" + scene + recent)
+        req = TurnRequest(mode=Mode.CHAT, text=hint,
+                          prompt=build_prompt(sess, ENGINE.prompt or ""))
+        R = recorder.get("audio", "audio_server")
+        await emit({"type": "turn", "state": "start"})
+        try:
+            _, ans = await _pump(ws, req, emit, sess, R, "递话")
+            if ans.strip():
+                R.emit("ai.proactive", text=ans, reason=reason)
+                return True
+        except Exception as e:
+            log("递话失败：%s", e)
+        return False
+
+    hint = (scene + recent + "王哥有一会儿没说话了。"
+            "挑一个刚才提到的具体点，说一句你自己的判断，一句话。"
+            "如果确实没有可说的，只回一个「无」字。")
+    req = TurnRequest(mode=Mode.CHAT, text=hint,
+                      prompt=build_prompt(sess, ENGINE.prompt or ""))
+    R = recorder.get("audio", "audio_server")
+    await emit({"type": "turn", "state": "start"})
+    try:
+        _, ans = await _pump(ws, req, emit, sess, R, "自述")
+        if len(ans.strip(" 。.！!，,~～无")) < 2:
+            # 它选择不说。屏幕上不能留一个句号。
+            await emit({"type": "ai_done", "empty": True})
+            return False
+        R.emit("ai.proactive", text=ans)
+        return True
+    except Exception as e:
+        log("自述失败：%s", e)
+        return False
+
+
+async def idle_watch():
+    """安静太久且镜头前有人时，允许它自己开口一次。默认关闭。"""
+    while True:
+        await asyncio.sleep(5)
+        try:
+            if IDLE_KICK <= 0 or not ACT["ws"] or ACT["sess"] is None:
+                continue
+            if time.monotonic() - ACT["last"] < IDLE_KICK:
+                continue
+            if ACT["sess"].gated() or ACT["kicks"] >= MAX_KICKS:
+                continue
+            v = ACT["sess"].vision
+            if not v or not v.get("ok") or not v.get("faces"):
+                continue          # 镜头里没人，别自言自语
+            ACT["kicks"] += 1
+            ACT["last"] = time.monotonic()
+            async with _SafeLock(_TTS_LOCK, "TTS"):
+                await nudge(ACT["ws"], ACT["sess"], ACT["emit"])
+        except Exception as e:
+            log("idle_watch: %s", e)
+
+
+async def stream_engine_tts(ws, text):
+    """
+    按端口取音频并**边收边发**。
+    等整段合成完再发，首包延迟会等于总时长 —— 这正是 TTS 最容易踩的坑。
+    返回是否发出了音频；没发就让调用方回退。
+    """
+    if ENGINE is None or not ENGINE.caps.supports("tts"):
+        return False
+    await ENGINE.open()
+    sent = 0
+    async for ev in ENGINE.turn(TurnRequest(mode=Mode.TTS, text=text, sr=SR_OUT)):
+        if isinstance(ev, AudioChunk):
+            a = np.frombuffer(ev.pcm, dtype=np.int16)
+            if ev.sr != SR_OUT:
+                a = resample(a, SR_OUT, ev.sr)
+            await ws.send_bytes(a.tobytes())
+            sent += len(ev.pcm)
+    return sent > 0
+
+
+def render_say(text):
+    """系统 say → 48k mono int16。占位 TTS，接口来了整体替换这一个函数。"""
+    with tempfile.TemporaryDirectory() as d:
+        aiff = os.path.join(d, "a.aiff")
+        cmd = ["say", "-o", aiff]
+        if VOICE:
+            cmd += ["-v", VOICE]
+        cmd.append(text)
+        subprocess.run(cmd, check=True, capture_output=True)
+        out = subprocess.run(
+            ["ffmpeg", "-v", "quiet", "-i", aiff,
+             "-f", "s16le", "-ac", "1", "-ar", str(SR_OUT), "-"],
+            capture_output=True, check=True,
+        )
+        return np.frombuffer(out.stdout, dtype=np.int16).copy()
+
+
+async def stream_pcm(ws, pcm16, chunk_ms=50):
+    step = SR_OUT * chunk_ms // 1000
+    for i in range(0, len(pcm16), step):
+        await ws.send_bytes(pcm16[i:i + step].tobytes())
+
+
+# ---------------------------------------------------------------- WS
+
+async def ws_handler(request):
+    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=4 * 1024 * 1024)
+    await ws.prepare(request)
+    REC = recorder.get("audio", "audio_server")
+    sess = Session()
+    last_vad = 0.0
+    log("client connected from %s", request.remote)
+
+    async def emit(obj):
+        await ws.send_str(json.dumps(obj, ensure_ascii=False))
+
+    ACT.update({"ws": ws, "sess": sess, "emit": emit, "last": time.monotonic()})
+
+    # 多标签只允许一个客户端跑引擎会话。
+    # 否则每个页面各开一条，你开两个窗口就会有两张嘴同时说话。
+    loop_task = None
+
+    async def _rtc_supervisor(ws=ws, sess=sess, emit=emit, REC=REC):
+        """常开流断了就重连。之前它一挂就永久退回旧的断句路径，
+        结果语气词过滤、委托、字幕全都不生效了。"""
+        n = 0
+        while True:
+            try:
+                await rtc_loop(ws, sess, emit, REC)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log("常开流异常退出：%s", e)
+            if ACT.get("leader") is not ws:
+                return
+            n += 1
+            ACT["rtc_reconnects"] = n
+            # 第一次重连要快（引擎约 2 分钟会自己关一次连接，那不是故障）。
+            # 但如果连续失败（比如代码里有名字没定义），必须退避 ——
+            # 否则会一秒重连几十次，把日志刷爆，还看不出真正的原因。
+            delay = 0.6 if n <= 2 else min(10.0, 0.6 * (2 ** min(n - 2, 5)))
+            if n <= 2 or n % 10 == 0:
+                log("常开流重连（第 %d 次，%.1fs 后，%s）", n, delay, time.strftime("%H:%M:%S"))
+            await asyncio.sleep(delay)
+            if ACT.get("leader") is not ws:
+                return
+
+    if ACT.get("leader") is None:
+        old = ACT.get("loop_task")
+        if old is not None and not old.done():
+            old.cancel()
+            log("旧的常开流已停（换页）")
+        ACT["leader"] = ws
+        log("这一页接管引擎（leader）")
+        ACT["loop_task"] = asyncio.create_task(_rtc_supervisor())
+    else:
+        log("已有一页在跑，这一页只同步画面")
+
+    try:
+        async for msg in ws:
+            if msg.type == WSMsgType.BINARY:
+                # 准备阶段：它没有耳朵。
+                # 不是"听见但不说"，是根本不收 —— 这时候它只跟打字和后台打交道。
+                if current_phase() == "prep":
+                    continue
+                # 暂停阶段同理：遮罩只是给人看的，麦克风还开着就白暂停了。
+                if current_phase() == "pause":
+                    continue
+                # 常开流模式：不再本地断句，原样推进引擎，端点由它判
+                _mic_keep(msg.data)
+                if getattr(sess, "rtc_q", None) is not None and not sess.gated():
+                    try:
+                        sess.rtc_q.put_nowait(msg.data)
+                    except asyncio.QueueFull:
+                        pass
+                    continue
+                if ENGINE is not None and ENGINE.caps.supports("full"):
+                    # 常开流还没建好（刚连上 / 正在重连，约 0.6 秒）。
+                    # 这期间的话不能扔——先攒 3 秒，流一通就补推上去。
+                    # 不退回旧断句路径：那条路没有热词、没有委托、语气词也不滤。
+                    if not hasattr(sess, "rtc_pre"):
+                        sess.rtc_pre = []
+                    sess.rtc_pre.append(msg.data)
+                    if len(sess.rtc_pre) > 90:        # 90 * 20ms ≈ 1.8 秒
+                        sess.rtc_pre.pop(0)
+                    continue
+
+            elif msg.type == WSMsgType.TEXT:
+                try:
+                    cmd = json.loads(msg.data)
+                except Exception:
+                    continue
+                t = cmd.get("type")
+
+                if t == "user_text":
+                    text = (cmd.get("text") or "").strip()
+                    if not text:
+                        continue
+                    # 打字只给导演，两个阶段都一样：半拍只听麦克风。
+                    REC.emit("user.said", text=text, via="text")
+                    try:
+                        from show import prep as _pp
+                        _pp.append("王哥", text, "text")
+                    except Exception as e:
+                        log("准备记录写入失败：%s", e)
+                    await emit({"type": "asr", "text": text, "final": True})
+                    if current_phase() == "prep":
+                        log("准备阶段打字：交给导演")
+                    else:
+                        # 直播里打字不送引擎 —— 那会另开一条会话，把语音踢断。
+                        await emit({"type": "directive", "name": "note",
+                                    "state": "on", "label": "已交给导演"})
+                        log("直播阶段打字：只给导演，不送引擎")
+
+                elif t == "frame":
+                    try:
+                        jpg = base64.b64decode(cmd.get("data", ""))
+                        loop = asyncio.get_running_loop()
+                        obs = await loop.run_in_executor(None, vision.observe, jpg)
+                        ch = vision.delta(sess.vision, obs)
+                        sess.vision, sess.vision_change = obs, ch
+                        await emit({"type": "vision", "desc": obs.get("desc", ""),
+                                    "change": ch or ""})
+                        if ch:
+                            log("vision: %s  （%s）", obs.get("desc", ""), ch)
+                    except Exception as e:
+                        log("vision 失败：%s", e)
+
+                elif t == "play":
+                    # 客户端上报真实播放状态，比服务端估的准
+                    if cmd.get("state") == "start":
+                        sess.play_start(max(0, int(cmd.get("ms") or 0)))
+                    else:
+                        sess.play_end()
+                    log("play %s（她%s说话）", cmd.get("state"),
+                        "正在" if sess.gated() else "没")
+
+                elif t == "player":
+                    ACT["player"] = {
+                        "ctx": cmd.get("ctx"),          # running / suspended / none
+                        "playing": bool(cmd.get("playing")),
+                        "got": cmd.get("bytes") or 0,
+                        "played": cmd.get("played") or 0,
+                    }
+                    if cmd.get("ctx") == "suspended":
+                        log("!! 页面播放器被浏览器挂起（没有手势）→ 没有声音")
+
+                elif t == "interrupt":
+                    # 打断：扬声器已经停了，只留 100ms 防尾音
+                    sess.play_end(force=True)
+                    # 还要让引擎停 —— 否则它继续生成、继续推音频，
+                    # 你插的话会被它的下一段盖住。
+                    try:
+                        if sess.engine is not None:
+                            await sess.engine.cancel()
+                            log("已取消引擎当前回答")
+                    except Exception as e:
+                        log("取消失败：%s", e)
+                    log("interrupt (%s)", cmd.get("why", "manual"))
+                    REC.emit("barge", ratio=cmd.get("ratio"), why=cmd.get("why"))
+
+                elif t == "erle":
+                    log("ERLE  α(far→mic)=%.1f dB  β(after AEC)=%.1f dB  Δ=%.1f dB",
+                        cmd.get("off", 0), cmd.get("on", 0), cmd.get("erle", 0))
+                    REC.emit("erle", off=cmd.get("off"), on=cmd.get("on"),
+                             erle=cmd.get("erle"))
+
+                elif t == "speak":
+                    text = (cmd.get("text") or "").strip()
+                    if not text:
+                        continue
+                    await emit({"type": "say", "text": text,
+                                "engine": ENGINE.name if ENGINE else "say"})
+                    REC.emit("ai.say", text=text, engine=ENGINE.name if ENGINE else "say")
+                    streamed = False
+                    try:
+                        sess.play_start(1500)       # 先兜住开头，客户端会报真实时长
+                        # 两个标签同时说会把引擎连接打断，串行化
+                        async with _SafeLock(_TTS_LOCK, "TTS"):
+                            streamed = await stream_engine_tts(ws, text)
+                    except Exception as e:
+                        await emit({"type": "log", "level": "err",
+                                    "msg": "引擎 TTS 失败，回退本地：%s" % e})
+                    if not streamed:
+                        try:
+                            loop = asyncio.get_running_loop()
+                            pcm = await loop.run_in_executor(None, render_say, text)
+                        except Exception as e:
+                            await emit({"type": "log", "level": "err", "msg": "TTS 失败：%s" % e})
+                            continue
+                        sess.play_start(int(len(pcm) * 1000 / SR_OUT))
+                        await stream_pcm(ws, pcm)
+                    log("say %r via %s", text[:16], "engine" if streamed else "say")
+
+    except Exception as e:
+        log("ws error: %s", e)
+    finally:
+        log("client disconnected")
+        try:
+            if loop_task is not None:
+                loop_task.cancel()
+        except Exception:
+            pass
+        if ACT.get("leader") is ws:
+            ACT["leader"] = None
+            t = ACT.get("loop_task")
+            if t is not None and not t.done():
+                t.cancel()          # 页面没了，常开流必须跟着停
+            ACT["loop_task"] = None
+            log("leader 页已断开（常开流已停）")
+        if ACT.get("ws") is ws:
+            ACT.update({"ws": None, "sess": None, "emit": None})
+    return ws
+
+
+class _SafeLock:
+    """
+    带超时的锁。
+
+    踩过的坑：_TTS_LOCK 被某条卡住的回合占着，后来的打字回合就永远阻塞，
+    而且**连日志都不打** —— 看起来就是"输入了没反应"。
+    现在等 8 秒拿不到就放弃并记一笔：宁可这句没回声，也不能整条管道装死。
+    """
+    def __init__(self, lock, name="lock"):
+        self.lock = lock
+        self.name = name
+        self.held = False
+
+    async def __aenter__(self):
+        if self.lock is None:
+            return self
+        try:
+            await asyncio.wait_for(self.lock.acquire(), 8.0)
+            self.held = True
+        except asyncio.TimeoutError:
+            log("! %s 等 8 秒没拿到，跳过本次占用", self.name)
+            self.held = False
+        return self
+
+    async def __aexit__(self, *a):
+        if self.held:
+            try:
+                self.lock.release()
+            except Exception:
+                pass
+        return False
+
+
+
+class _null_lock:
+    async def __aenter__(self): return self
+    async def __aexit__(self, *a): return False
+
+
+def log(fmt, *a):
+    print("[audio %.1fs] %s" % (time.time() % 1000, fmt % a if a else fmt), flush=True)
+
+
+# ---------------------------------------------------------------- app
+
+async def subtitle_endpoint(request):
+    """字幕：含外部音源 / 仅对话。"""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    on = bool(data.get("on"))
+    sess = ACT.get("sess")
+    if sess is not None:
+        sess.subtitle_ext = on
+    await _broadcast({"type": "directive", "name": "subtitle",
+                      "state": "on" if on else "off",
+                      "label": "字幕 · 含外部音源" if on else "字幕 · 仅对话"})
+    return web.json_response({"ok": True, "subtitle": on})
+
+
+async def mute_endpoint(request):
+    """准备期间让台上闭嘴 / 或放它说话。"""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    on = bool(body.get("on", True))
+    sess = ACT.get("sess")
+    try:
+        from show import state as _st
+        _st.set_muted(on)
+    except Exception:
+        pass
+    if sess is not None:
+        sess.mode = "silent" if on else "talk"
+    if ACT.get("emit"):
+        try:
+            await ACT["emit"]({"type": "directive", "name": "mute",
+                               "state": "on" if on else "off",
+                               "label": "后方准备中 · 已静音" if on else ""})
+        except Exception:
+            pass
+    log("静默 → %s", "开" if on else "关")
+    return web.json_response({"ok": True, "muted": on})
+
+
+async def nudge_endpoint(request):
+    """导演点一下，让它自己接一句。"""
+    if not ACT["ws"] or ACT["sess"] is None:
+        return web.json_response({"ok": False, "why": "没有在线客户端"}, status=409)
+    if current_phase() == "live":
+        # 手动作一句会另开引擎会话，同一个 token 只允许一条 —— 会把正在跑的语音踢断。
+        return web.json_response(
+            {"ok": False,
+             "why": "直播中不能用：它会另开一个引擎会话，服务端会把正在跑的语音断开"}, status=409)
+    try:
+        async with _SafeLock(_TTS_LOCK, "TTS"):
+            ok = await nudge(ACT["ws"], ACT["sess"], ACT["emit"])
+        return web.json_response({"ok": ok})
+    except Exception as e:
+        return web.json_response({"ok": False, "why": str(e)}, status=500)
+
+
+async def session_info(request):
+    """把引擎当前的 session_id 和它的 HTTP 基地址交出去，供带外干预使用。"""
+    sid = getattr(ENGINE, "session_id", "") if ENGINE else ""
+    uri = getattr(ENGINE, "uri", "") if ENGINE else ""
+    base = ""
+    if uri:
+        # 保留完整路径（wss://host/v1/tools/rtc → https://host/v1/tools/rtc）。
+        # 之前切掉了 /rtc，导致 inject 打到 404。
+        base = uri.replace("wss://", "https://").replace("ws://", "http://")
+    return web.json_response({"session_id": sid, "base": base,
+                              "engine": ENGINE.name if ENGINE else None})
+
+
+async def index(request):
+    """根路径只回一句说明：真正的界面在 8765。"""
+    return web.Response(text="语音通道在 /ws；舞台界面是 http://localhost:8765/",
+                        content_type="text/plain")
+
+
+async def static_file(request):
+    name = request.match_info["name"]
+    target = (HERE / name).resolve()
+    if target != HERE and HERE not in target.parents:
+        raise web.HTTPNotFound()
+    if not target.is_file():
+        raise web.HTTPNotFound()
+    return web.FileResponse(target)
+
+
+def make_app():
+    app = web.Application()
+    app.router.add_get("/", index)
+    app.router.add_get("/__session", session_info)
+    app.router.add_post("/__busy", busy_endpoint)
+    app.router.add_get("/__health", health_endpoint)
+    app.router.add_post("/__interrupt", interrupt_endpoint)
+    app.router.add_post("/__phase", phase_endpoint)
+    app.router.add_post("/__nudge", nudge_endpoint)
+    app.router.add_post("/__mute", mute_endpoint)
+    app.router.add_post("/__subtitle", subtitle_endpoint)
+    app.router.add_get("/ws", ws_handler)
+    app.router.add_get("/{name:.*}", static_file)
+    return app
+
+
+def _selfcheck():
+    """启动自检。今晚有三次"名字被删了但没人发现"，都是靠这里才能立刻停。
+
+    宁可起不来，也不要带着半条命上线 —— 语音哑了比报错难查得多。
+    """
+    need = ("SHOW", "ACT", "ENGINE", "Session", "current_phase", "set_phase",
+            "is_filler", "is_muted", "rtc_loop", "ws_handler", "build_prompt",
+            "handle_delegate", "get_show_engine", "_pump", "_broadcast")
+    import sys as _sys
+    missing = [n for n in need if n not in globals()]
+    if missing:
+        print("✗ 启动自检失败，缺这些：%s" % ", ".join(missing), file=_sys.stderr)
+        print("  这些名字通常是重构时被误删的。先修好再启动。", file=_sys.stderr)
+        raise SystemExit(1)
+
+
+async def main():
+    _selfcheck()
+    global _TTS_LOCK
+    _TTS_LOCK = asyncio.Lock()
+    runner = web.AppRunner(make_app(), access_log=None)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", PORT).start()
+
+    # 带外干预（live.py tell/hush）需要 base + token。
+    # 不靠两边共用环境变量 —— 那是靠人记得住，迟早出错。
+    try:
+        tok = os.environ.get("VOICE_TOKEN", "")
+        if not tok:
+            m = re.search(r"[?&]token=([^&]+)", os.environ.get("VOICE_ENGINE", ""))
+            tok = m.group(1) if m else ""
+        base = ""
+        if ENGINE and getattr(ENGINE, "uri", ""):
+            base = ENGINE.uri.replace("wss://", "https://").replace("ws://", "http://")
+        if tok and base:
+            priv = HERE / ".private"
+            priv.mkdir(exist_ok=True)
+            f = priv / "rtc.json"
+            f.write_text(json.dumps({"base": base, "token": tok}), "utf-8")
+            os.chmod(f, 0o600)
+    except Exception as _e:
+        print("[warn] 写不了带外凭据：%s" % _e, flush=True)
+
+    # 启动就把引擎连上：否则 live.py tell 在开播前会"没有会话可用"。
+    asyncio.create_task(idle_watch())
+
+    if ENGINE is not None:
+        async def _eager():
+            try:
+                await ENGINE.open()
+                print("    引擎会话：%s" % (getattr(ENGINE, "session_id", "") or "?"), flush=True)
+            except Exception as e:
+                print("    [warn] 引擎预连失败：%s" % e, flush=True)
+        asyncio.create_task(_eager())
+
+    line = "─" * 56
+    print(line)
+    print("  同台 · 语音通道已启动")
+    print(line)
+    print("    http://localhost:%d/     ← 必须 localhost，否则没有麦克风权限" % PORT)
+    print("    端口 %d · 只监听本机 · 她说话时闭麦 · Ctrl+C 停止" % PORT)
+    print("    语音引擎：%s" % (ENGINE.name if ENGINE else "本地 say（未配置引擎）"))
+    print(line, flush=True)
+
+    await asyncio.Event().wait()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
