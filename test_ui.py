@@ -95,12 +95,21 @@ async def main():
         case("阶段有值", phase in ("prep", "live", "pause", "end"), str(phase))
         case("准备页可见", await ev("!document.getElementById('prep').hidden") is True or phase != "prep")
 
+        # 跟接口对账：接口有什么，页面就该显示什么。
+        # （以前是"非空就通过"，于是没设副标题的场次会误报）
+        import urllib.request
+        api = json.loads(urllib.request.urlopen(
+            "http://localhost:8765/__prep", timeout=5).read())
+
         title = await ev("document.getElementById('prepTitle').textContent")
         case("标题渲染出来了", bool(title and title.strip()), repr(title))
         sub = await ev("document.getElementById('prepSub').textContent")
-        case("副标题渲染出来了", bool(sub and sub.strip()), repr(sub))
+        case("副标题和接口一致", (sub or "").strip() == (api.get("subtitle") or "").strip(),
+             repr(sub))
         tax = await ev("document.getElementById('prepTax').textContent")
-        case("分类/话题渲染出来了", bool(tax and tax.strip()), repr(tax))
+        want = (api.get("category") or "") + "".join(api.get("topics") or [])
+        case("分类/话题和接口一致", (tax or "").replace(" ", "") == want.replace(" ", ""),
+             repr(tax))
         case("主播行在", await ev("!!document.querySelector('.ph-hosts')") is True)
 
         # 控制台有没有报错
