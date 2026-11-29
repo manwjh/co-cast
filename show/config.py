@@ -132,6 +132,9 @@ class Config:
         """优先显式 VOICE_TOKEN，退到 VOICE_ENGINE 里的 token。"""
         return self.token or self.token_from_engine()
 
+    def has_token(self) -> bool:
+        return bool(self.token_or())
+
     def dump(self) -> dict:
         """给 /__health 或调试用：一眼看清当前配置。"""
         return {

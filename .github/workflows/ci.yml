@@ -44,6 +44,9 @@ jobs:
       - name: 端到端语音（独立沙盒）
         run: python test_voice_e2e.py
 
+      - name: 引擎断线恢复
+        run: python test_reconnect.py
+
       - name: VAD
         run: python test_vad.py
 

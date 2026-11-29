@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 同台 · 控制台客户端
-把命令推给正在跑的 serve.py，页面 400ms 内跟上。
+把命令推给正在跑的 serve.py，页面通过 SSE 推送即时跟上。
 
   python3 live.py open              # 用"应用模式"开窗口（无地址栏、无标签页）
   python3 live.py status
@@ -39,6 +39,8 @@
   python3 live.py card 2            # 1 起
   python3 live.py next / prev
   python3 live.py toggle cam|ai|mirror|guides
+  python3 live.py doctor           # 体检：依赖/端口/凭据/状态/磁盘，一眼看健康
+  python3 live.py doctor --engine  # 同上，外加引擎连通性（语音服务必须停着）
 """
 
 import copy
@@ -137,6 +139,12 @@ def _page_alive():
     except Exception:
         return False
 
+
+
+def cmd_doctor(args):
+    """体检：依赖、端口、凭据、状态、磁盘。不碰正在直播的那场。"""
+    from show.doctor import report
+    raise SystemExit(report(engine_check="--engine" in args))
 
 
 def cmd_start(args):
@@ -713,6 +721,10 @@ def main():
 
     if cmd == "hush":
         cmd_hush()
+        return
+
+    if cmd == "doctor":
+        cmd_doctor(args)
         return
 
     if cmd == "start":

@@ -599,6 +599,8 @@ async def health_endpoint(request):
     st = {
         "leader": leader is not None,
         "stream": bool(sess is not None and getattr(sess, "rtc_q", None) is not None),
+        "stream_age": (round(time.monotonic() - ACT.get("rtc_ready_at", 0), 1)
+                       if ACT.get("rtc_ready_at") else None),
         "engine": (ENGINE.name if ENGINE is not None else None),
         "phase": current_phase(),
         "version": _VERSION,
@@ -762,6 +764,11 @@ async def rtc_loop(ws, sess, emit, R):
         await eng.open_stream(prompt=base)
     q: asyncio.Queue = asyncio.Queue(maxsize=200)
     sess.rtc_q = q
+    ACT["rtc_ready_at"] = time.monotonic()
+    # 流（重）建了，就没有"她正在说话"这回事 —— 重新开门。
+    # 否则引擎在她说话时断线，speaking 卡 True，主播的麦就永远进不去。
+    sess.speaking = False
+    sess.cut = False
     # 建流期间攒下的那几帧，先补进去 —— 否则"刚连上说的第一句"永远丢
     pre = list(getattr(sess, "rtc_pre", []) or [])
     sess.rtc_pre = []

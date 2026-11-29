@@ -237,6 +237,8 @@ python3 test_console.py   # 控制台每个按钮 → 端点 → 状态真的变
 
 python3 measure_latency.py 6   # 真实引擎延迟（要停 8766 释放会话）
 python3 soak.py 200            # 200 轮稳定性压测（模拟引擎，独立沙盒）
+python3 test_reconnect.py      # 引擎断线恢复（模拟引擎挂掉→重连→下一轮）
+python3 live.py doctor         # 体检：依赖/端口/凭据/状态/磁盘
 ```
 
 `test_voice.py` 是换引擎时的回归基准。
