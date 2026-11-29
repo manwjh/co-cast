@@ -489,7 +489,7 @@ async def set_phase(ph: str) -> bool:
             # 从暂停回来时保持当前版面（观看 / 经典 / 黑场）；
             # 只有从准备页开播才默认回经典。
             now = (cur.get("scene") or "").strip()
-            scene = "dual" if now in ("", "intro", "blank") else now
+            scene = "dual" if now in ("", "intro", "blank", "outro") else now
         _st.update(phase=ph, scene=(scene or cur.get("scene")))
         if ph == "live":
             ACT["live_since"] = time.monotonic()

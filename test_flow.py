@@ -149,6 +149,32 @@ def test_stage_state():
         _st.read = old
 
 
+def test_phase_scene():
+    """开播时版面怎么定：从结束/准备回来一律回经典，从暂停回来保留当前版面。"""
+    print("阶段与版面")
+    print("-" * 54)
+    import asyncio
+    from show import state as _st
+
+    rec = {}
+    old_read, old_update = _st.read, _st.update
+    try:
+        _st.update = lambda **kw: rec.update(kw)
+        for cur, want, name in (
+            ({"scene": "outro"}, "dual", "结束 → 开播 回经典"),
+            ({"scene": "intro"}, "dual", "准备 → 开播 回经典"),
+            ({"scene": "blank"}, "dual", "黑场 → 开播 回经典"),
+            ({"scene": "media"}, "media", "暂停 → 开播 保留观看"),
+            ({"scene": "dual"}, "dual", "暂停 → 开播 保留经典"),
+        ):
+            rec.clear()
+            _st.read = lambda cur=cur: dict(cur)
+            asyncio.run(A.set_phase("live"))
+            case(name, rec.get("scene") == want, str(rec.get("scene")))
+    finally:
+        _st.read, _st.update = old_read, old_update
+
+
 def test_http():
     print("舞台服务端点")
     print("-" * 54)
@@ -328,6 +354,7 @@ def main():
     test_prep_render()
     test_session_gate()
     test_stage_state()
+    test_phase_scene()
     test_http()
     print("-" * 54)
     print(f"{sum(OK)}/{len(OK)} 通过")

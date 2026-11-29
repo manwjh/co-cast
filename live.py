@@ -585,7 +585,7 @@ def cmd_phase(args):
     cur = _st.read()
     if ph == "live":
         now = (cur.get("scene") or "").strip()
-        scene = "dual" if now in ("", "intro", "blank") else now
+        scene = "dual" if now in ("", "intro", "blank", "outro") else now
     else:
         scene = PHASES[ph] if ph != "pause" else cur.get("scene")
     _st.update(phase=ph, scene=scene)
