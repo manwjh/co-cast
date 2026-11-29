@@ -91,8 +91,8 @@ async def rtc(request):
                 await asyncio.sleep(0.02)
 
         # text / finish_text 是 **ASR 事件**（用户说完话），不是回答。
-        # 以前这里把回答也用它发 —— 编排层会当成"用户又说话了"，
-        # 于是触发下一轮，自己跟自己无限对话（压测就这么炸的）。
+        # 回答不能走 text/finish_text 发 —— 那是 ASR 事件，
+        # 编排层会当成"用户又说话了"，触发下一轮，自己跟自己无限对话。
         if mode_text_out and cfg.get("bypass_llm"):
             await ws.send_str(json.dumps({"event": "text", "text": answer[:8]}))
             await ws.send_str(json.dumps({"event": "finish_text", "text": answer}))

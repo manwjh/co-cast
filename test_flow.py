@@ -129,7 +129,7 @@ def test_http():
     try:
         case("/__state 可读", "state" in get("/__state"))
         case("/__prep 可读", "rows" in get("/__prep"))
-        # 写接口默认不测：它会把测试数据写进**正在直播的**准备记录里（踩过）。
+        # 写接口默认不测：它会把测试数据写进**正在直播的**准备记录里。
         # 要测就显式开：LIVE_TEST_WRITE=1 python3 test_flow.py
         import os
         if os.environ.get("LIVE_TEST_WRITE") == "1":
@@ -148,7 +148,7 @@ def test_http():
 
 
 def test_surface():
-    """关键入口必须在。今晚有两个函数被我自己的重构切掉了。"""
+    """关键入口必须在 —— 少一个就是半条命。"""
     print("关键入口")
     print("-" * 54)
     # 准备引擎已删除（准备阶段不再送引擎），所以这里不再要求它

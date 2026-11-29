@@ -79,7 +79,7 @@
       if (mutedNow()) return;        // 只听不说：她的回答不上屏
       if ((S.phase || 'prep') === 'prep') {
         // 边到边显示：不能等 ai_done —— 连接一断，ai_done 永远不来，
-        // 音频已经放出去了，字却还压在缓冲里（踩过一次）。
+        // 音频已经放出去了，字却还压在缓冲里，会造成音字不同步。
         prepAiBuf += m.text || '';
         prepStream(m.text || '');
         return;

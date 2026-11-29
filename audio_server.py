@@ -90,11 +90,6 @@ except Exception as _e:          # 配置缺失不该让服务起不来
     ENGINE = None
 _TTS_LOCK = None                  # 引擎是单连接、非并发安全，必须串行
 
-ECHO_ALLOWED = cfg.echo
-FEED = HERE / ".private" / "feed.wav"   # 待播放的外部音源
-MIN_SPEECH_MS = 300              # 短于这个当呼吸/键盘，不当一句话
-MAX_SEG_MS = 12000               # 单段上限：连讲不停时强制切开，防止缓冲无限长
-
 
 def rms(x):
     """归一化 RMS（0~1）。int16 先除以 32768，否则门限全错。"""
@@ -111,13 +106,10 @@ def rms(x):
 class Session:
     """一条连接的状态。
 
-    以前这里是"能量 VAD + 自适应噪声底 + 播放门控"——那套东西是为了
-    在**麦克风一直开着**的前提下猜"主播说完了没有""是不是她自己的声音"。
-
-    现在换成两个事实：
+    门控只靠两个事实：
       · 她说话时麦克风不听（所以不需要回声消除）
       · 主播想插话，按控制台上的「打断」
-    信号处理的部分全部删掉了，只剩一个布尔量。
+    信号处理不参与判断，只有一个布尔量。
     """
 
     def __init__(self):
@@ -134,10 +126,7 @@ class Session:
 
     # --- 门控 ---
     #
-    # 以前这里是一套时间估算：预计说多久 + GUARD 余量 + 客户端心跳校正，
-    # 再配回声测量、打断阈值。公网一卡就全乱。
-    #
-    # 现在只有一个状态：她**正在不在说话**。
+    # 只有一个状态：她**正在不在说话**。
     #   在说 → 麦克风不听（所以不需要回声消除）
     #   不在说 → 麦克风直接进引擎
     # 主播想插话就按「打断」，这一下立刻把 speaking 置 false。
@@ -160,8 +149,8 @@ def resample(x, num, den):
     采样率转换。必须支持非整数倍。
 
     老版本只做整数倍抽取/复制：48000→16000（3 倍）没问题，
-    但 24000→16000（1.5 倍）会把 24k 数据当 16k 直接送出去 ——
-    转写结果变成一串毫不相干的英文。这个坑踩过一次。
+    必须支持非整数倍：24000→16000 是 1.5 倍，按整数倍硬分会把 24k 当 16k
+    送出去，转写结果就成乱码。
     """
     if num == den or len(x) == 0:
         return x
@@ -251,8 +240,7 @@ def _prep_context(limit: int = 20) -> str:
             continue
         k = r.get("kind", "text")
         if k == "work":
-            # 这是你自己的后台在干活，不是王哥说的话。
-            # 之前把它标成"王哥"，模型以为对方在胡言乱语，于是一遍遍反问。
+            # 这是后台在干活，不是王哥说的话 —— 标错人，模型会当成胡言乱语。
             lines.append("[后台] " + text[:220])
         elif k == "file":
             lines.append("[附件 %s] %s" % (r.get("name", ""), text[:200]))
@@ -290,7 +278,7 @@ def is_filler(text: str) -> bool:
     """这句话是不是只是"嗯"了一声。
 
     主播清嗓子、点头附和，都不该算一轮 —— 算了一轮，她就会接一句废话。
-    流式路径和兜底路径都必须调用它（以前流式路径漏过，于是"嗯"被接）。
+    流式路径和兜底路径都必须调用它。
     """
     t = (text or "").strip()
     if not t:
@@ -326,7 +314,7 @@ def current_phase() -> str:
 def build_prompt(sess, base):
     """
         记忆和画面是**两件独立的事**。
-        之前写成"没有画面就直接返回 base"，结果画面一关，记忆也一起没了。
+        画面关了不该把记忆一起丢掉。
     """
     parts = [base] if base else []
 
@@ -437,8 +425,7 @@ async def _pump(ws, req, emit, sess, R, tag, engine=None):
 
 # 语音里**没有**指令了。
 #
-# 开播 / 暂停 / 结束 全在控制台的按钮上：按钮不会误认，也不会把正常说话吃掉
-# （"让我们开始吧"曾经被判成开播指令，她一个字都没回）。
+# 开播 / 暂停 / 结束 全在控制台的按钮上：按钮不会误认，也不会把正常说话吃掉。
 # 麦克风只用来对半拍说话——这样"她听不听得见"和"你要不要切阶段"彻底分开了。
 
 
@@ -446,8 +433,7 @@ def build_secondary(what: str = ""):
     """**直播中不许开第二条引擎会话。**
 
     同一个 token 只允许一条。多开一条，服务端会把正在跑的那条 1000 断开，
-    用户听到的是"语音莫名其妙断掉"。这个 bug 今晚出现过五次，每次都是
-    某处偷偷 registry.build()。
+    表现就是语音莫名断掉。所以任何地方都不许绕过 get_show_engine() 自己建会话。
 
     所以：从今往后所有"临时用一下引擎"的地方都走这里。
     直播中调用会直接抛错——宁可功能不可用，也不许把语音踢断。
@@ -634,8 +620,8 @@ async def get_show_engine():
     """
     直播会话属于**场次**，不属于连接。
 
-    之前每个连接新建一条引擎会话 —— 你刷新一次页面，它就把刚才聊过的全忘了。
-    直播里这等于失忆，必须按场次常驻；换场次时才关掉旧的。
+    引擎会话按**场次**常驻：刷新页面不丢上下文，换场次时才关掉旧的。
+    每个连接各开一条会失忆。
     """
     try:
         from show.recorder import current_session
@@ -655,9 +641,6 @@ async def get_show_engine():
         _CTX.install_engine(sid, registry.build())
         log("直播会话已建立（场次 %s）", sid)
     return SHOW["eng"]
-
-
-_DROP_LOGGED = False
 
 # 最近的麦克风原始音频（10 秒）。出怪话时存成 wav，一听就知道是哪儿来的。
 MIC_KEEP = int(16000 * 10)
@@ -738,7 +721,7 @@ async def rtc_loop(ws, sess, emit, R):
         return          # 已经不是台上那页了，别抢
 
     # 准备阶段没有耳朵 —— 连流都不该开。
-    # 以前一页连上就建会话，准备期白白占着一条会话（同一 token 只允许一条）。
+    # 准备期占着会话没有意义（同一 token 只允许一条），直播开始再建。
     while current_phase() not in ("live", "pause"):
         await asyncio.sleep(1.0)
         if ACT.get("leader") is not None and ACT.get("leader") is not ws:
@@ -1168,8 +1151,8 @@ async def ws_handler(request):
     loop_task = None
 
     async def _rtc_supervisor(ws=ws, sess=sess, emit=emit, REC=REC):
-        """常开流断了就重连。之前它一挂就永久退回旧的断句路径，
-        结果语气词过滤、委托、字幕全都不生效了。"""
+        """常开流断了就重连。断线期间语气词过滤、委托、字幕都会失效，
+        所以必须把流重新拉起来。"""
         n = 0
         while True:
             try:
@@ -1366,9 +1349,9 @@ class _SafeLock:
     """
     带超时的锁。
 
-    踩过的坑：_TTS_LOCK 被某条卡住的回合占着，后来的打字回合就永远阻塞，
-    而且**连日志都不打** —— 看起来就是"输入了没反应"。
-    现在等 8 秒拿不到就放弃并记一笔：宁可这句没回声，也不能整条管道装死。
+    锁被一条卡住的回合占着，后来的回合就会永远阻塞，而且连日志都不打 ——
+    表现就是"输入了没反应"。等 8 秒拿不到就放弃并记一笔：
+    宁可这句没回声，也不能整条管道装死。
     """
     def __init__(self, lock, name="lock"):
         self.lock = lock
@@ -1402,11 +1385,7 @@ class _null_lock:
 
 
 def log(fmt, *a):
-    """结构化日志。签名不变，但落的是可解析的行，同时进 stdout 和文件。
-
-    以前是 print + `time.time() % 1000`：时间戳每 1000 秒绕一圈，
-    对不上墙钟，也 grep 不出"几点出的事"。
-    """
+    """结构化日志。落可解析的行（墙钟时间戳 + 级别），同时进 stdout 和文件。"""
     try:
         _lg.info(fmt, *a)
     except Exception:
@@ -1495,8 +1474,8 @@ async def session_info(request):
     uri = getattr(ENGINE, "uri", "") if ENGINE else ""
     base = ""
     if uri:
-        # 保留完整路径（wss://host/v1/tools/rtc → https://host/v1/tools/rtc）。
-        # 之前切掉了 /rtc，导致 inject 打到 404。
+        # 保留完整路径：wss://host/v1/tools/rtc → https://host/v1/tools/rtc。
+        # 切掉路径会让 inject 打到 404。
         base = uri.replace("wss://", "https://").replace("ws://", "http://")
     return web.json_response({"session_id": sid, "base": base,
                               "engine": ENGINE.name if ENGINE else None})
@@ -1536,7 +1515,7 @@ def make_app():
 
 
 def _selfcheck():
-    """启动自检。今晚有三次"名字被删了但没人发现"，都是靠这里才能立刻停。
+    """启动自检：关键名字缺一个就不启动。
 
     宁可起不来，也不要带着半条命上线 —— 语音哑了比报错难查得多。
     """
@@ -1604,8 +1583,4 @@ async def main():
     await asyncio.Event().wait()
 
 
-if __name__ == "__main__":
-    # 语音逻辑现在由 server.py 统一启动。这个文件是库模块（server.py 会 import 它）。
-    print("语音逻辑已并入 server.py —— 请用 `python3 server.py` 启动整个系统。")
-    import sys
-    sys.exit(2)
+

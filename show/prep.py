@@ -23,7 +23,7 @@ KEEP = ("who", "text", "kind", "name", "note", "done")
 def path(sid: str | None = None):
     sid = sid or current_id()
     if not sid:
-        # 没有场次就哪儿都别写：以前会写进 sessions/prep.jsonl（一个游离文件）
+        # 没有场次就哪儿都别写，否则会落到 sessions/prep.jsonl 这个游离文件
         return None
     d = SESSIONS / sid
     d.mkdir(parents=True, exist_ok=True)

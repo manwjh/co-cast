@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-全面自检。今晚出错太多，把"检查"固化成脚本，不靠记性。
+全面自检。把"检查"固化成脚本，不靠记性。
 
   python3 audit.py
 

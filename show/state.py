@@ -2,17 +2,8 @@
 """
 一场直播的全部状态，只在一个地方。
 
-为什么要这个文件：之前"现在是什么状态"散在四处——
-  serve.py 的 STATE（phase / scene）
-  audio_server 的 Session.mode
-  audio_server 的全局 MUTED
-  serve.py 的全局 WORK
-
-结果就是今晚那一堆 bug：rev 跨重启不连续、准备页藏起来、
-切阶段还有 2 秒缓存、静音挂在连接上一断就丢。
-它们不是四个 bug，是同一个 bug 的四个症状。
-
-现在只有一个真源：`.private/state.json`
+唯一真源：`.private/state.json`。阶段、画面、静音、后台进度都只写这里，
+不散到各个进程的全局变量里。
   谁都可以读（无锁，读到旧值最多差 5ms）
   写必须拿锁（跨进程，用 fcntl）
 
@@ -41,9 +32,6 @@ STORE = cfg.state_file
 LOCK = ROOT / ".private" / "state.lock"
 
 PHASES = ("prep", "live", "pause", "end")
-
-# 阶段和场景必须匹配：live 就该是同台，不是开场卡。
-PHASE_SCENE = {"prep": "blank", "live": "dual", "pause": None, "end": "outro"}
 
 DEFAULT = {
     "rev": 0,
@@ -83,7 +71,7 @@ def read() -> dict:
 def _touch() -> None:
     """写完敲一下舞台服务，让它立刻把新状态推给页面。
 
-    同步做，最多等 80ms —— 曾经用线程 fire-and-forget，
+    同步做，最多等 80ms —— 用线程 fire-and-forget 的话，
     结果 `live.py` 这种短命进程还没把请求发出去就退出了，通知永远丢。
     失败不管：watcher 还在兜底。
     """

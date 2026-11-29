@@ -3,8 +3,8 @@
 """
 页面自测（真的开一个浏览器，看它渲染出什么）。
 
-为什么需要它：今晚三次"函数被我自己的重构删掉"，都是
-**代码没报错、页面自己变空**。接口测试查不出来，只有真渲染才看得见。
+为什么需要它：函数被删掉时，代码不报错、页面自己变空 ——
+接口测试查不出来，只有真渲染才看得见。
 
   python3 test_ui.py
 """
@@ -96,7 +96,7 @@ async def main():
         case("准备页可见", await ev("!document.getElementById('prep').hidden") is True or phase != "prep")
 
         # 跟接口对账：接口有什么，页面就该显示什么。
-        # （以前是"非空就通过"，于是没设副标题的场次会误报）
+        # 比对 DOM 与 API 一致，而不是"非空就通过"（后者会误报未设副标题的场次）
         import urllib.request
         api = json.loads(urllib.request.urlopen(
             "http://localhost:8765/__prep", timeout=5).read())

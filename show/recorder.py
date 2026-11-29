@@ -110,7 +110,6 @@ def list_sessions(limit: int = 20) -> list[dict]:
         meta["size"] = sum(f.stat().st_size for f in d.iterdir() if f.is_file())
         out.append(meta)
     return out
-MAX_AGE_S = 8 * 3600          # 超过 8 小时视为新一场
 
 
 _lock = threading.Lock()
@@ -156,9 +155,8 @@ NO_SESSION = {"id": "", "no": 0, "title": "", "subtitle": "",
 def current_session() -> dict:
     """当前场次的元信息。**只读，绝不创建。**
 
-    这是审计抓出来的一个真 bug：以前这里在"指针没有/过期"时会顺手
-    开一场新的 —— 于是任何一个只读调用（页面拉准备记录、委托、提炼）
-    都可能凭空造出编号 0051、0052、0058…… 这类"未命名直播"空场次。
+    只读调用（页面拉准备记录、委托、提炼）绝不能顺手建场次，
+    否则会凭空多出"未命名直播"空场次。
 
     开新场次只有一个入口：start_session()。
     """

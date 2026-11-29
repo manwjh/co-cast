@@ -47,7 +47,7 @@ def _from_url(spec: str) -> VoiceEngine:
     token = (parse_qs(q.query).get("token") or [""])[0]
     uri = body.split("?", 1)[0]
     from .adapters.xknot_rtc import XknotRTC
-    # 这里原来只传了 uri/token，把它的人设丢了 —— 于是半拍谁都不认识。
+    # 人设也要一起传：只给 uri/token 的话，半拍不认识对面那个人。
     return XknotRTC(
         uri, token or cfg.token,
         language=cfg.language,

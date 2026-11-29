@@ -265,7 +265,7 @@ class XknotRTC(VoiceEngine):
           response.created + response.done 收尾（云端 rtc.py `_finish_turn` 里
           `bypass_llm and response_task is None` 分支）。finish_text 才是本轮核心
           产出，收到就该结束，剩下的 response.done 扫掉即可（见下方扫帧逻辑）。
-          早先的门面版本不补发 done，若死等 response.done 会一直挂到超时 ——
+          不补发 done 的门面版本下，死等 response.done 会一直挂到超时 ——
           所以扫帧带了 1.5s 兜底，兼容新旧门面。
         """
         first = True

@@ -2,12 +2,8 @@
 """
 配置单点。所有环境变量在这里读，别处引用 cfg.xxx。
 
-用**惰性属性**（每次访问读 env）而不是 import 时冻结——
-这样测试里"先 set env 再 import/reload"的语义和以前完全一致，
-迁移不会改变任何行为。
-
-同一变量出现两处不同默认值，是今晚之前反复出问题的根源之一；
-这里每个变量只写一个默认值。
+用**惰性属性**（每次访问读 env），测试里"先 set env 再 import"就能生效。
+每个变量只写一个默认值 —— 同一变量两处不同默认值会互相打脸。
 """
 
 from __future__ import annotations
@@ -41,9 +37,7 @@ class Config:
     # ---- 端口 ----
     @property
     def stage_port(self) -> int:
-        # 历史包袱：live.py 曾用 LIVE_PORT，统一到 LIVE_STAGE_PORT，
-        # 但留 LIVE_PORT 作别名，别让旧脚本突然断掉。
-        return _int("LIVE_STAGE_PORT", _int("LIVE_PORT", 8765))
+        return _int("LIVE_STAGE_PORT", 8765)
 
     @property
     def audio_port(self) -> int:

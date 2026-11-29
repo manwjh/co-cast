@@ -19,19 +19,6 @@ from pathlib import Path
 
 from .recorder import SESSIONS, current_session
 
-SR_TAG = {
-    "show.start": "开播",
-    "scene": "场景",
-    "ai.status": "状态",
-    "ai.text": "它说",
-    "card": "卡片",
-    "user.segment": "你说",
-    "ai.say": "出声",
-    "ai.think": "思考",
-    "barge": "打断",
-    "erle": "回声",
-}
-
 SCENE_CN = {
     "intro": "开场", "solo": "独讲", "dual": "同台",
     "ai": "AI 独白", "card": "卡片", "blank": "黑场",
