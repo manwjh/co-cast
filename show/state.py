@@ -35,7 +35,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-STORE = ROOT / ".private" / "state.json"
+# 测试要能跑在别处：不然一测就把正在直播的那场状态改了。
+STORE = Path(os.environ.get("LIVE_STATE_FILE")
+             or (ROOT / ".private" / "state.json"))
 LOCK = ROOT / ".private" / "state.lock"
 
 PHASES = ("prep", "live", "pause", "end")

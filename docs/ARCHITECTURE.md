@@ -274,12 +274,22 @@ voice/
 
 ## 七、可测性
 
+测试分四层，**每层验的东西不一样**：
+
 ```bash
+python3 test_engine.py    # 契约：对着真云端引擎验协议（RUN_ENGINE=1）
+python3 test_voice_e2e.py # 链路：模拟引擎 + 独立语音服务，跑完整回合
+python3 test_console.py   # 控制：每个按钮 → 端点 → 状态真的变了
+python3 test_ui.py        # 渲染：真开浏览器，看页面画出来没有
+
 python3 audit.py          # 17 项：语法 / 未定义名字 / 死代码 / 关键入口 / 端点 / 日志
 python3 test_flow.py      # 38 项：语气词、门控、委托、场次结构
 python3 test_ui.py        # 8 项：真开浏览器，标题副标题话题有没有渲染出来
 python3 test_console.py   # 22 项：每个按钮 → 端点 → 状态真的变了
 ```
+
+**测试跑在沙盒里**：`LIVE_STATE_FILE` / `LIVE_SESSIONS_DIR` 可以把状态和场次指到临时目录，
+所以 `test_voice_e2e.py` 不会碰到正在直播的那一场。
 
 `audit.py` 的第 4 项「关键入口」是专门堵"重构时误删函数"的——
 今晚这类错误出现过五次，每次的表现都是**页面能开、接口 200、就是不理人**。

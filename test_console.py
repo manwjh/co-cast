@@ -10,7 +10,7 @@
   2 每个按钮 → 端点 → 状态真的变了
   3 拒绝路径（身份不全不许开播、没有直播不能只听不说）
 """
-import json, subprocess, sys, time, urllib.request, urllib.error
+import json, shutil, subprocess, sys, time, urllib.request, urllib.error
 
 AUDIO = "http://127.0.0.1:8766"
 STAGE = "http://127.0.0.1:8765"
@@ -61,6 +61,14 @@ def main():
     st, d = req(STAGE + "/__sessions")
     ok("场次历史有数据") if st == 200 and isinstance(d, dict) and "sessions" in d \
         else bad("场次历史有数据", str(st))
+
+    # 记住测试前的现场，测完还原 —— 这个测试会切阶段、开新场次，
+    # 不收拾的话，正在直播的那场就被它改成了 end。
+    import show.recorder as _R
+    from show import state as _st
+    before_phase = _st.phase()
+    before = _R.peek_current()
+    before_ids = {d.name for d in _R.SESSIONS.iterdir() if d.is_dir() and d.name.isdigit()}
 
     # 先开一场身份齐全的（测试会切阶段，得有自己的场次）
     subprocess.run([sys.executable, "live.py", "start",
@@ -120,6 +128,17 @@ def main():
     # 11 回不到准备
     st, d = req(AUDIO + "/__phase", "POST", {"phase": "prep"})
     (ok if st == 409 else bad)("结束后不能回准备", str(st))
+
+    # 还原现场
+    _st.update(phase=before_phase if before_phase != "prep" else "prep",
+               scene="blank" if before_phase == "prep" else None,
+               muted=False, work={"label": "", "started": 0.0, "steps": []})
+    if before:
+        _R.POINTER.write_text(json.dumps(before, ensure_ascii=False, indent=2))
+    for d in _R.SESSIONS.iterdir():
+        if d.is_dir() and d.name.isdigit() and d.name not in before_ids:
+            shutil.rmtree(d, ignore_errors=True)
+    print("  （已还原：场次 %s，阶段 %s）" % ((before or {}).get("id", "?"), _st.phase()))
 
     print("-" * 56)
     print("%d 通过，%d 失败" % (len(OK), len(BAD)))

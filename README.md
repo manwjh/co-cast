@@ -1,4 +1,4 @@
-# co-cast  ·  v0.1.0
+# co-cast  ·  v0.1.1
 
 **Two people on screen. Three in the room.**
 
@@ -199,7 +199,9 @@ voice/
 python3 test_flow.py      # 分诊/指令/热词/卡片/关键入口/HTTP 端点
 python3 test_gate.py      # 门控数学（回声）
 python3 test_vad.py       # VAD 环境适应 + 起音不丢
-python3 test_voice.py     # 引擎协议一致性（模拟服务器，不花钱）
+python3 test_engine.py    # 引擎契约（RUN_ENGINE=1 才真连云端）
+python3 test_voice_e2e.py # 端到端语音：自己起模拟引擎+语音服务，跑一遍完整回合
+python3 test_console.py   # 控制台每个按钮 → 端点 → 状态真的变了
 ```
 
 `test_voice.py` 是换引擎时的回归基准。

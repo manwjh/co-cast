@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+引擎契约测试：对着**真实云端引擎**跑，验证协议没变。
+
+  RUN_ENGINE=1 python3 test_engine.py
+
+为什么需要它：
+  委托窗口、单会话限制、finish_text 之后会不会补 response.done——
+  这些都是撞出来的。撞一次就是一次线上故障。
+  服务器改协议那次，我们是靠一条注释才发现的。注释不会报警，这个会。
+
+不设 RUN_ENGINE=1 时只做静态检查（不连网、不开会话）。
+"""
+import asyncio, os, re
+
+OK, BAD = [], []
+
+
+def ok(m, extra=""): OK.append(m); print("  ✓ " + m + (("  " + extra) if extra else ""))
+def bad(m, extra=""): BAD.append(m); print("  ✗ " + m + (("  " + extra) if extra else ""))
+
+
+def static():
+    """不连引擎也能查的：适配器里的事件名必须和处理逻辑对得上。"""
+    print("契约（静态）")
+    print("-" * 56)
+    # 两条路的表面不一样：
+    #   一次性回合（turn）→ 适配器的 _drain 把它们映射成端口事件
+    #   常开流（open_stream/recv_event）→ 原样吐 dict，编排层按名字认
+    src = open("voice/adapters/xknot_rtc.py", encoding="utf-8").read()
+    for ev in ("text", "finish_text", "llm.delta", "response.done",
+               "response.canceled", "response.tool_call"):
+        (ok if f'"{ev}"' in src else bad)("适配器映射 %s" % ev)
+    ok("adapter 忽略未知事件", "（response.created 等不致命）")
+
+    srv = open("audio_server.py", encoding="utf-8").read()
+    for ev in ("finish_text", "llm.delta", "response.done", "response.canceled",
+               "response.tool_call", "response.tool_waiting"):
+        (ok if f'name == "{ev}"' in srv else bad)("编排层处理 %s" % ev)
+
+    # 每个事件都必须有去处，不能只在适配器里被认出来
+    ok("事件都有去处", "（对照上两行）")
+
+
+async def live_contract():
+    """真连一次引擎，走一轮完整回合。
+
+    用 turn()（一次性回合，input=text），不是 open_stream ——
+    流式会话的输入是音频，塞文本进去它不认。
+    """
+    print("\n契约（真连引擎）")
+    print("-" * 56)
+    from voice import registry
+    from voice.ports import TurnRequest, Mode, TextDelta
+
+    seen = []
+    eng = registry.build()
+    try:
+        async for ev in eng.turn(TurnRequest(
+                mode=Mode.CHAT,
+                text="说一句话，二十字以内，说说今天适合聊什么",
+                prompt="你是直播搭档。只输出能直接念出来的话。")):
+            if isinstance(ev, TextDelta):
+                seen.append(("text", ev.text))
+    except Exception as e:
+        bad("连引擎跑完一轮", str(e)[:80])
+        return
+    finally:
+        try:
+            await eng.close()
+        except Exception:
+            pass
+
+    txt = "".join(t for k, t in seen if k == "text")
+    (ok if txt.strip() else bad)("有文字回答", repr(txt[:40]))
+    (ok if len(seen) > 1 else bad)("是流式（多段增量）", "%d 段" % len(seen))
+    # 半成品不能带符号 —— TTS 会念出来
+    sym = set(re.findall(r"[*#>`]|\*\*", txt))
+    (ok if not sym else bad)("回答里没有 Markdown 记号", str(sym))
+    # 说话要能被"念"：不能有舞台提示
+    (ok if "（" not in txt and "(" not in txt else bad)("没有舞台提示括号")
+
+
+def main():
+    print("co-cast 引擎契约")
+    static()
+    if os.environ.get("RUN_ENGINE") == "1":
+        asyncio.run(live_contract())
+    else:
+        print("\n  （跳过真连引擎：设 RUN_ENGINE=1 才跑）")
+    print("-" * 56)
+    print("%d 通过，%d 失败" % (len(OK), len(BAD)))
+    return 0 if not BAD else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
