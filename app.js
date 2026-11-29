@@ -20,6 +20,8 @@
   /* ---------------- 状态 ---------------- */
   const S = {
     scene: P.get('scene') || 'blank',
+    focus: P.get('focus') || 'none',           // none / host / ai（观看版面用）
+    media: { kind: 'none', url: '', title: '', sound: false },
     camVisible: !camDisabled,
     aiVisible: true,
     mirror: true,
@@ -31,6 +33,7 @@
   /* ---------------- 元素 ---------------- */
   const cam = $('#cam'), camSlot = $('#camSlot'), camPh = $('#camPh');
   const aiPanel = $('#aiPanel'), aiBody = $('#aiBody'), aiStatus = $('#aiStatus');
+  const mediaMain = $('#mediaMain');
   const mediaScene = $('#mediaScene');
   const cardKicker = $('#cardKicker'), cardTitle = $('#cardTitle'), cardBody = $('#cardBody'),
         cardMedia = $('#cardMedia'), cardCount = $('#cardCount');
@@ -158,7 +161,8 @@
         Wave.setMode('listen');
         return;
       }
-      aiStatus.textContent = m && m.canceled ? '被打断' : '已就位';
+      flashStatus(m && m.canceled ? '被打断' : '已就位',
+                  m && m.canceled ? 2000 : 2500);
       Wave.setMode('listen');
       // 我答完了，他的话框再留 2.5 秒就收掉
       const cap = $('#camCaption');
@@ -219,7 +223,21 @@
     }
     if (a.status === 'typing') return '输出中';
     if (a.status === 'done') return '已就位';
-    return '待命';
+    return S.scene === 'media' ? '在听' : '待命';
+  }
+
+  /* 事件性状态（被打断 / 已就位）只闪一下，别常驻——
+     默认态永远回到「在听 / 待命」，否则面板静止时像挂了。 */
+  let statusFlashT = null, statusFlashUntil = 0;
+  function flashStatus(text, ms) {
+    aiStatus.textContent = text;
+    clearTimeout(statusFlashT);
+    if (ms) {
+      statusFlashUntil = Date.now() + ms;
+      statusFlashT = setTimeout(() => { aiStatus.textContent = statusLabel(); }, ms);
+    } else {
+      statusFlashUntil = 0;
+    }
   }
 
   /* ---------------- 四个阶段 ----------------
@@ -485,39 +503,63 @@
       picker.value = '';
     });
     if ($('#prepAttach') && picker) $('#prepAttach').addEventListener('click', () => picker.click());
-    /* 整页都能接文件：拖到窗口任意位置就算。
-       很多次都是拖到边缘掉的，只绑面板太窄。 */
+    /* 整页都能接：文件（拖到任意位置）、链接（拖一个 URL 进来）。
+       直播里图片/视频直接上主画面；准备阶段照旧收进记录。 */
     const veil = $('#dropVeil');
     let dragDepth = 0;
-    const hasFiles = (e) => {
+    const hasPayload = (e) => {
       const dt = e.dataTransfer;
-      return dt && Array.from(dt.types || []).includes('Files');
+      if (!dt) return false;
+      const types = Array.from(dt.types || []);
+      return types.includes('Files') || types.includes('text/uri-list') || types.includes('text/plain');
     };
     window.addEventListener('dragenter', (e) => {
-      if (!hasFiles(e)) return;
+      if (!hasPayload(e)) return;
       e.preventDefault();
       dragDepth += 1;
       if (veil) veil.hidden = false;
     });
     window.addEventListener('dragover', (e) => {
-      if (!hasFiles(e)) return;
+      if (!hasPayload(e)) return;
       e.preventDefault();
     });
     window.addEventListener('dragleave', (e) => {
-      if (!hasFiles(e)) return;
+      if (!hasPayload(e)) return;
       dragDepth = Math.max(0, dragDepth - 1);
       if (dragDepth === 0 && veil) veil.hidden = true;
     });
     window.addEventListener('drop', (e) => {
-      if (!hasFiles(e)) return;
+      if (!hasPayload(e)) return;
       e.preventDefault();
       dragDepth = 0;
       if (veil) veil.hidden = true;
       const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
-      if (prep && prep.hidden) {           // 非准备阶段：先切回准备页再收
+      const live = (S.phase || 'prep') === 'live';
+      if (live) {
+        const f = files.find((x) => /^image\/|^video\//.test(x.type || '') ||
+          /\.(png|jpe?g|gif|webp|avif|mp4|webm|mov|m4v)$/i.test(x.name || ''));
+        if (f) { uploadMediaFile(f); return; }
+        const url = (e.dataTransfer.getData('text/uri-list') ||
+                     e.dataTransfer.getData('text/plain') || '').trim().split('\n')[0];
+        if (url && /^https?:\/\//i.test(url)) { applyMedia(mediaKindOf(url), url); return; }
+      }
+      if (files.length && prep && prep.hidden) {
         prepAdd('半拍', '收到 ' + files.length + ' 个文件，先放到准备记录里。');
       }
       files.forEach(prepUpload);
+    });
+
+    /* 粘贴：截图/图片或链接，直接上主画面（只在直播里，避免和输入框打架） */
+    document.addEventListener('paste', (e) => {
+      if (isControl || (S.phase || 'prep') !== 'live') return;
+      const tag = ((e.target && e.target.tagName) || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea') return;
+      const cd = e.clipboardData;
+      if (!cd) return;
+      const img = Array.from(cd.items || []).find((it) => (it.type || '').startsWith('image/'));
+      if (img) { e.preventDefault(); uploadMediaFile(img.getAsFile()); return; }
+      const text = (cd.getData('text/plain') || '').trim();
+      if (text && /^https?:\/\//i.test(text)) { e.preventDefault(); applyMedia(mediaKindOf(text), text); }
     });
   }
 
@@ -607,10 +649,12 @@
     const orient = forcedOrient || (window.innerWidth >= window.innerHeight ? 'landscape' : 'portrait');
     document.body.dataset.orient = orient;
     document.body.dataset.scene = S.scene;
+    document.body.dataset.focus = S.focus || 'none';
     document.body.classList.toggle('guides', !!S.guides);
 
     const prepOn = (S.phase || 'prep') === 'prep';
-    camSlot.hidden = !(S.camVisible && (prepOn || S.scene === 'solo' || S.scene === 'dual'));
+    camSlot.hidden = !(S.camVisible &&
+      (prepOn || S.scene === 'solo' || S.scene === 'dual' || S.scene === 'media'));
 
     // 准备阶段：把摄像头**关掉**（释放设备，指示灯灭），不是遮挡。
     // 开播才打开。所有打开都走 camOn，那里也有一道同样的拦截。
@@ -619,7 +663,18 @@
     } else if (S.camVisible && !camDisabled) {
       camOn();
     }
-    aiPanel.hidden = !(S.aiVisible && (S.scene === 'dual' || S.scene === 'ai'));
+    aiPanel.hidden = !(S.aiVisible &&
+      (S.scene === 'dual' || S.scene === 'ai' || S.scene === 'media'));
+    mediaMain.hidden = S.scene !== 'media';
+    if (S.scene === 'media') {
+      renderMedia();
+      // 声带按容器宽度建条；切到观看版面后容器变窄，要让它重算一次。
+      requestAnimationFrame(() => { try { Wave.resize(); } catch (e) {} });
+    } else if (mediaSig) {
+      // 离开观看版面就停掉主画面：视频声音和 iframe 不该在后台继续跑。
+      mediaMain.innerHTML = '';
+      mediaSig = '';
+    }
     mediaScene.hidden = S.scene !== 'card';
     camSlot.classList.toggle('mirror', S.mirror);
 
@@ -651,9 +706,167 @@
     }
   }
 
+  /* ---------------- 观看版面：主画面 ----------------
+     主画面是视频 / 图片 / 嵌入页；两个人退成下面的临场窗。
+     素材只在签名变化时重建，否则每次 render 都会把视频打回 0 秒。 */
+  let mediaSig = '';
+
+  function embedUrl(url, sound) {
+    try {
+      const u = new URL(url);
+      const host = u.hostname.replace(/^www\./, '');
+      if (host === 'youtu.be') {
+        const id = u.pathname.split('/').filter(Boolean)[0];
+        if (id) return 'https://www.youtube.com/embed/' + id +
+          '?autoplay=1&mute=' + (sound ? '0' : '1') + '&rel=0&playsinline=1';
+      }
+      if (host.endsWith('youtube.com')) {
+        let id = u.searchParams.get('v');
+        if (!id) {
+          const m = u.pathname.match(/\/(?:shorts|embed)\/([\w-]+)/);
+          if (m) id = m[1];
+        }
+        if (id) return 'https://www.youtube.com/embed/' + id +
+          '?autoplay=1&mute=' + (sound ? '0' : '1') + '&rel=0&playsinline=1';
+      }
+      if (host.endsWith('bilibili.com')) {
+        const m = u.pathname.match(/\/video\/(BV[0-9A-Za-z]+)/);
+        if (m) return 'https://player.bilibili.com/player.html?bvid=' + m[1] +
+          '&autoplay=1&high_quality=1&danmaku=0';
+      }
+    } catch (e) {}
+    return url;
+  }
+
+  function mediaPlaceholder(text) {
+    const box = document.createElement('div');
+    box.className = 'media-ph';
+    const t = document.createElement('span');
+    t.textContent = text;
+    const hint = document.createElement('em');
+    hint.textContent = '拖图片/视频进来 · 粘贴链接';
+    box.appendChild(t);
+    box.appendChild(hint);
+    mediaMain.appendChild(box);
+  }
+
+  function renderMedia() {
+    const m = S.media || {};
+    const kind = m.kind || 'none';
+    const sig = [kind, m.url || '', !!m.sound, m.title || ''].join('|');
+    if (sig === mediaSig) return;
+    mediaSig = sig;
+    mediaMain.innerHTML = '';
+    mediaMain.dataset.kind = kind;
+
+    if (kind === 'none' || !m.url) {
+      mediaPlaceholder(kind === 'none' ? '主画面待命' : '还没给链接');
+      return;
+    }
+
+    // 一行素材来源：观众得知道现在看的是什么，但它不抢画面。
+    if (m.title) {
+      const t = document.createElement('div');
+      t.className = 'media-title';
+      t.textContent = m.title;
+      mediaMain.appendChild(t);
+    }
+
+    if (kind === 'image') {
+      const img = document.createElement('img');
+      img.alt = m.title || '';
+      img.src = m.url;
+      img.onerror = () => {
+        mediaSig = '';
+        mediaMain.innerHTML = '';
+        mediaPlaceholder('图片加载失败');
+      };
+      mediaMain.appendChild(img);
+      return;
+    }
+
+    if (kind === 'video') {
+      const v = document.createElement('video');
+      v.src = m.url;
+      v.autoplay = true;
+      v.loop = true;
+      v.muted = !m.sound;
+      v.playsInline = true;
+      v.setAttribute('playsinline', '');
+      v.onerror = () => {
+        mediaSig = '';
+        mediaMain.innerHTML = '';
+        mediaPlaceholder('视频放不了');
+      };
+      mediaMain.appendChild(v);
+      let p = null;
+      try { p = v.play(); } catch (e) {}
+      if (p && p.catch) p.catch(() => {
+        // 自动播放被拦（带声音必拦）：给一次点击，别假装在放。
+        const tap = document.createElement('button');
+        tap.className = 'media-tap';
+        tap.textContent = '点一下播放';
+        tap.onclick = () => { v.muted = !m.sound; v.play().catch(() => {}); tap.remove(); };
+        mediaMain.appendChild(tap);
+      });
+      return;
+    }
+
+    const f = document.createElement('iframe');
+    f.src = embedUrl(m.url, !!m.sound);
+    f.title = m.title || '主画面';
+    f.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture; fullscreen');
+    f.setAttribute('allowfullscreen', '');
+    f.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+    mediaMain.appendChild(f);
+  }
+
+  /* ---------------- 舞台直接收素材 ----------------
+     主播把图片 / 视频拖进直播页、或直接粘贴，素材就上主画面。
+     不再绕去控制台：拖进来 = 最接近"扔到桌上"的动作。 */
+  function mediaKindOf(url) {
+    const low = String(url || '').toLowerCase().split('?')[0].split('#')[0];
+    if (/\.(mp4|webm|mov|m4v)$/.test(low)) return 'video';
+    if (/\.(png|jpe?g|gif|webp|avif)$/.test(low)) return 'image';
+    return 'embed';
+  }
+
+  function applyMedia(kind, url) {
+    if (!url) return;
+    S.media = { kind, url, title: '', sound: false, mute_ai: true };
+    setScene('media');
+    postStage({ media: S.media });
+  }
+
+  function uploadMediaFile(file) {
+    return new Promise((resolve) => {
+      if (!file) return resolve(false);
+      const ok = /^image\//.test(file.type || '') || /^video\//.test(file.type || '') ||
+                 /\.(png|jpe?g|gif|webp|avif|mp4|webm|mov|m4v)$/i.test(file.name || '');
+      if (!ok) return resolve(false);
+      const reader = new FileReader();
+      reader.onload = () => {
+        const b64 = String(reader.result).split(',')[1] || '';
+        fetch('/__media', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: file.name || 'media', type: file.type || '', data: b64 }),
+        })
+          .then((r) => r.json())
+          .then((d) => {
+            if (d && d.ok && d.url) { applyMedia(d.kind, d.url); resolve(true); }
+            else resolve(false);
+          })
+          .catch(() => resolve(false));
+      };
+      reader.onerror = () => resolve(false);
+      reader.readAsDataURL(file);
+    });
+  }
+
   function renderAI() {
     const a = S.ai;
-    aiStatus.textContent = statusLabel();
+    if (Date.now() >= statusFlashUntil) aiStatus.textContent = statusLabel();
 
 
     const idle = !a.text && a.status === 'idle';
@@ -681,9 +894,8 @@
     const waveMode =
       a.status === 'thinking' ? 'think' :
       a.status === 'typing' ? 'speak' :
-      (S.scene === 'dual' || S.scene === 'ai') ? 'listen' : 'idle';
+      (S.scene === 'dual' || S.scene === 'ai' || S.scene === 'media') ? 'listen' : 'idle';
     Wave.setMode(waveMode);
-    aiBody.dataset.len = a.text.length > 240 ? 'xl' : a.text.length > 150 ? 'lg' : 'sm';
 
     clearInterval(tickTimer);
     if (a.status === 'thinking') {
@@ -721,6 +933,9 @@
     ctl.querySelector('[data-toggle="guides"]').classList.toggle('on', S.guides);
     stat.textContent =
       'scene   ' + S.scene + '\n' +
+      'focus   ' + (S.focus || 'none') + '\n' +
+      'media   ' + ((S.media && S.media.kind) || 'none') +
+        ((S.media && S.media.url) ? '  ' + S.media.url : '') + '\n' +
       'orient  ' + document.body.dataset.orient + '\n' +
       'cam     ' + (S.camVisible ? 'on' : 'off') + '   stream=' + (stream ? 'live' : 'none') + '\n' +
       'ai      ' + S.ai.status + (S.ai.since ? '  ' + fmt(Date.now() - S.ai.since) : '') + '\n' +
@@ -732,7 +947,8 @@
      高度由真实输出驱动：说话是逐字包络，思考是一个亮点在走。 */
   const Wave = (() => {
     const el = $('#wave');
-    let bars = [], N = 0, mode = 'idle', level = 0, t0 = performance.now(), last = performance.now();
+    const halo = $('#halo');
+    let bars = [], N = 0, mode = 'idle', t0 = performance.now();
 
     let barW = 8, gap = 5, maxH = 60;
 
@@ -761,68 +977,83 @@
 
     const shape = (i, n) => 0.45 + 0.55 * Math.sin(Math.PI * i / Math.max(1, n - 1));
 
-    function pulse(v) { level = Math.max(level, v == null ? 0.78 + Math.random() * 0.22 : v); }
     function setMode(m) { if (m !== mode) { mode = m; t0 = performance.now(); } }
 
-    /* 波形不再"演"——它显示的是**真正发到 ASR 侧的音频电平**。
-       所以它同时是一个调试仪表：
-         有起伏 = 在传
-         全平   = 没传（麦克风关 / 门关着 / 通道断了）
-       这个区别，比任何日志都直观。 */
+    /* 光晕：它在这儿的"存在感"。攻击快、回落慢，说话立刻亮、停下缓缓暗。 */
+    let haloLevel = 0.12;
+    function updateHalo(v) {
+      haloLevel = Math.max(haloLevel * 0.93, Math.min(1, v || 0));
+      const p = haloLevel;
+      if (halo) {
+        halo.style.opacity = (0.16 + p * 0.84).toFixed(3);
+        halo.style.transform = 'scale(' + (0.72 + p * 0.58).toFixed(3) + ')';
+      }
+    }
+
+    function pulse(v) { updateHalo(v == null ? 0.7 : v); }
+
+    function levelOf(arr) {
+      let m = 0;
+      for (let i = 0; i < arr.length; i++) if (arr[i] > m) m = arr[i];
+      return m;
+    }
+
+    function renderFrom(arr) {
+      for (let i = 0; i < bars.length; i++) {
+        const t = bars.length === 1 ? 0 : i / (bars.length - 1);
+        const idx = Math.min(arr.length - 1, Math.round(t * (arr.length - 1)));
+        const v = Math.min(1, Math.max(0, arr[idx] || 0));
+        // 平方根让小声也看得见，但**上限就是 maxH**，绝不溢出。
+        const shaped = Math.min(1, Math.pow(v, 0.7) * 1.25);
+        const b = bars[i];
+        b.style.height = Math.max(2, Math.round(shaped * maxH)) + 'px';
+        b.style.opacity = v > 0.004 ? (0.35 + Math.min(0.65, v * 3)) : 0.12;
+      }
+    }
+
+    /* 波形不再"演"：每个状态读它**自己的真实信号**。
+       听 = 上行（麦克风进），说 = 下行（TTS 出），想 = 没有真实信号 → 只有"我还在"的呼吸。 */
     function frame(now) {
-      const dt = Math.min(120, now - last);
-      last = now;
       if (!bars.length) build();
 
-      const ups = (typeof voice !== 'undefined' && voice && voice.upLevels)
-        ? voice.upLevels() : null;
+      const vc = (typeof voice !== 'undefined' && voice) ? voice : null;
+      const ups = vc && vc.upLevels ? vc.upLevels() : null;
+      const downs = vc && vc.downLevels ? vc.downLevels() : null;
 
-      if (ups) {
-        // 最近 64 帧按时间铺满整条波形；中间的样本插值到 bar 数
-        for (let i = 0; i < bars.length; i++) {
-          const t = bars.length === 1 ? 0 : i / (bars.length - 1);
-          const idx = Math.min(ups.length - 1, Math.round(t * (ups.length - 1)));
-          const v = Math.min(1, Math.max(0, ups[idx] || 0));
-          // 平方根让小声也看得见，但**上限就是 maxH**，绝不溢出。
-          const shaped = Math.min(1, Math.pow(v, 0.7) * 1.25);
-          const h = Math.max(2, Math.round(shaped * maxH));
-          const b = bars[i];
-          b.style.height = h + 'px';
-          b.style.opacity = v > 0.004 ? (0.35 + Math.min(0.65, v * 3)) : 0.12;
-        }
+      if (mode === 'speak' && downs) {
+        renderFrom(downs);
+        updateHalo(levelOf(downs) * 1.05);
         return;
       }
-
-      level *= Math.exp(-dt / 90);
-      const beat = Math.sin((now - t0) / 900) * 0.03;
-
+      if (mode === 'listen' && ups) {
+        renderFrom(ups);
+        updateHalo(0.10 + levelOf(ups) * 0.45);
+        return;
+      }
+      if (mode === 'think') {
+        // 没有真实的"思考进度"，只有"我还在"：极慢、恒定、低幅的呼吸
+        const b = 0.5 + 0.5 * Math.sin((now - t0) / 1100);
+        for (let i = 0; i < bars.length; i++) {
+          const sh = shape(i, bars.length);
+          bars[i].style.height = (2 + (0.22 + 0.26 * b) * maxH * sh).toFixed(1) + 'px';
+          bars[i].style.opacity = (0.12 + (0.12 + 0.22 * b) * sh).toFixed(2);
+        }
+        updateHalo(0.30 + 0.20 * b);
+        return;
+      }
+      // idle：接近平，光晕只留一点点"还在"
+      const beat = Math.max(0, Math.sin((now - t0) / 900)) * 0.03;
       for (let i = 0; i < bars.length; i++) {
         const sh = shape(i, bars.length);
-        let h, op;
-        if (mode === 'speak') {
-          // 平滑包络 × 逐条抖动。只做前者就是一条码，不像声音
-          const v = 0.30 + 0.70 * Math.abs(Math.sin(now * 0.011 + bars[i]._seed * 12.7));
-          h = 2 + level * sh * maxH * v;
-          op = 0.40 + level * 0.55 * v;
-        } else if (mode === 'think') {
-          const pos = ((now - t0) / 2400) % 1;          // 亮点从左走到右
-          const d = Math.abs(i / Math.max(1, bars.length - 1) - pos) * bars.length;
-          const glow = Math.max(0, 1 - d / 7);
-          h = 2 + glow * maxH * 0.4;
-          op = 0.16 + glow * 0.8;
-        } else {
-          const s2 = Math.max(0, beat);
-          h = 2 + s2 * maxH * 0.7 * sh;
-          op = 0.14 + s2 * 1.2;
-        }
-        bars[i].style.height = h.toFixed(1) + 'px';
-        bars[i].style.opacity = op.toFixed(2);
+        bars[i].style.height = (2 + beat * maxH * 0.7 * sh).toFixed(1) + 'px';
+        bars[i].style.opacity = (0.12 + beat * 1.1).toFixed(2);
       }
+      updateHalo(0.10);
     }
 
     setInterval(() => frame(performance.now()), 33);
     window.addEventListener('resize', build);
-    return { setMode, pulse };
+    return { setMode, pulse, resize: build };
   })();
 
   /* ---------------- 提交 & 同步 ---------------- */
@@ -899,6 +1130,26 @@
     return true;
   }
 
+  /* 舞台自己切版面时，除了本地渲染，还要落一份到服务端：
+     导演台要看得见，刷新/重开页面也要还在这个版面上。 */
+  function postStage(patch) {
+    if (!serverSync) return;
+    fetch('/__stage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch || {})
+    })
+      .then(r => r.json())
+      .then(m => { if (m && m.rev > rev) rev = m.rev; })
+      .catch(() => {});
+  }
+
+  function setScene(scene) {
+    S.scene = scene;
+    commit();
+    postStage({ scene: scene });
+  }
+
   function commit() {
     render();
     if (BC) BC.postMessage({ type: 'state', state: S });
@@ -957,8 +1208,7 @@
   function nextCard(d) {
     if (!CARDS.length) return;
     S.cardIndex = (S.cardIndex + d + CARDS.length) % CARDS.length;
-    S.scene = 'card';
-    commit();
+    setScene('card');
   }
 
   window.addEventListener('keydown', (e) => {
@@ -967,10 +1217,10 @@
     if (tag === 'input' || tag === 'textarea') return;
     const k = e.key;
 
-    const scenes = { '2': 'solo', '3': 'dual', '4': 'ai', '5': 'card', '6': 'blank' };
+    const scenes = { '2': 'solo', '3': 'dual', '4': 'ai', '5': 'card', '6': 'blank', '7': 'media' };
     if (scenes[k]) {
       if (k === '5' && S.scene === 'card') { nextCard(1); }
-      else { S.scene = scenes[k]; commit(); }
+      else { setScene(scenes[k]); }
       e.preventDefault(); return;
     }
 
@@ -983,7 +1233,7 @@
         if (document.fullscreenElement) document.exitFullscreen();
         else document.documentElement.requestFullscreen().catch(() => {});
         break;
-      case 'x': case 'X': case 'Escape': S.scene = 'blank'; commit(); break;
+      case 'x': case 'X': case 'Escape': setScene('blank'); break;
       case 'ArrowRight': nextCard(1); break;
       case 'ArrowLeft': nextCard(-1); break;
     }
@@ -994,7 +1244,7 @@
     const ta = $('#ta');
 
     ctl.querySelectorAll('[data-scene]').forEach(b => {
-      b.onclick = () => { S.scene = b.dataset.scene; commit(); };
+      b.onclick = () => setScene(b.dataset.scene);
     });
 
     ctl.querySelectorAll('[data-toggle]').forEach(b => {
@@ -1033,7 +1283,7 @@
     CARDS.forEach((c, i) => {
       const b = document.createElement('button');
       b.textContent = (i + 1) + '  ' + (c.title || c.kicker || '卡片');
-      b.onclick = () => { S.cardIndex = i; S.scene = 'card'; commit(); };
+      b.onclick = () => { S.cardIndex = i; setScene('card'); };
       list.appendChild(b);
     });
   }
@@ -1054,6 +1304,7 @@
     if (isControl) return;
     camSlot.hidden = true;
     aiPanel.hidden = true;
+    mediaMain.hidden = true;
     mediaScene.hidden = true;
     document.body.dataset.scene = 'blank';
   });

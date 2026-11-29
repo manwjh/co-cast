@@ -23,9 +23,17 @@ from aiohttp import web
 import audio_server as A          # 复用它的 handler 和全局状态（ACT/SHOW/ENGINE…）
 from show import recorder
 from show.config import cfg
+# 版面 / 侧重 / 素材的合法值和校验，只有一个出处（show.state），这里不另抄。
+from show.state import SCENES, FOCUSES, clean_media
 
 HERE = A.HERE
 PORT = cfg.stage_port
+
+# 舞台直接收的素材（拖进来 / 粘贴）。放在 .private，不污染仓库，也不进版本控制。
+MEDIA_DIR = HERE / ".private" / "media"
+MEDIA_MAX = 80 * 1024 * 1024
+MEDIA_VIDEO_EXT = (".mp4", ".webm", ".mov", ".m4v")
+MEDIA_IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif")
 
 # 进程内标志：state._touch 看到它就不再自 POST（会堵自己），靠下面的 watcher 推。
 os.environ["LIVE_IN_PROCESS"] = "1"
@@ -56,6 +64,11 @@ def record(state):
         REC.emit("ai.status", to=new_ai.get("status"))
     if (new_ai.get("text") or "") != (old_ai.get("text") or ""):
         REC.emit("ai.text", text=new_ai.get("text") or "", status=new_ai.get("status"))
+    if (state.get("focus") or "none") != (prev.get("focus") or "none"):
+        REC.emit("focus", to=state.get("focus") or "none")
+    if (state.get("media") or {}) != (prev.get("media") or {}):
+        m = state.get("media") or {}
+        REC.emit("media", kind=m.get("kind"), url=m.get("url"), title=m.get("title"))
 
 
 # ---------------------------------------------------------------- 推送总线
@@ -76,9 +89,11 @@ def _snapshot() -> dict:
     body = dict(STATE["state"])
     try:
         ss = _st.read()
-        body.update({k: ss[k] for k in ("phase", "muted", "work", "title") if k in ss})
-        if not body.get("scene"):
-            body["scene"] = ss.get("scene")
+        # phase/muted/work/title 是"场次级"状态；scene/focus/media 是"版面级"，
+        # 现在都只有 show.state 一个真源，这里统一覆盖，重启也不丢。
+        for k in ("phase", "muted", "work", "title", "scene", "focus", "media"):
+            if k in ss:
+                body[k] = ss[k]
         rev = max(int(STATE["rev"]), int(ss.get("rev") or 0))
     except Exception:
         rev = int(STATE["rev"])
@@ -161,8 +176,9 @@ async def get_state(request):
     try:
         ss = _st.read()
         body["state"]["phase"] = ss["phase"]
-        if not body["state"].get("scene"):
-            body["state"]["scene"] = ss["scene"]
+        body["state"]["scene"] = ss.get("scene") or "intro"
+        body["state"]["focus"] = ss.get("focus") or "none"
+        body["state"]["media"] = ss.get("media") or clean_media({})
         body["state"]["muted"] = ss["muted"]
         body["state"]["work"] = ss["work"]
         body["state"]["title"] = ss["title"]
@@ -179,20 +195,82 @@ async def get_state(request):
 async def post_state(request):
     from show import state as _st
     data = await request.json()
+    body_state = data.get("state", {}) if isinstance(data, dict) else {}
     try:
-        if data.get("state", {}).get("phase"):
-            _st.set_phase(data["state"]["phase"], data["state"].get("scene"))
+        if body_state.get("phase"):
+            _st.set_phase(body_state["phase"], body_state.get("scene"))
+        # 版面三件套也落 show.state：scene 走上面的 set_phase，focus/media 这里补。
+        # 只有带 phase 的整包（live.py）才会同时带 scene，别重复写 scene。
+        persist = {}
+        if not body_state.get("phase") and "scene" in body_state:
+            persist["scene"] = body_state["scene"]
+        if "focus" in body_state:
+            persist["focus"] = body_state["focus"]
+        if "media" in body_state:
+            persist["media"] = clean_media(body_state["media"])
+        if persist:
+            _st.update(**persist)
     except Exception:
         pass
     STATE["rev"] += 1
     STATE["cid"] = data.get("cid", "")
-    STATE["state"] = data.get("state", {})
+    # 合并而不是替换：页面只回推自己管的那几个字段，
+    # 整份替换会把别的页面刚写进来的 scene/media 冲掉。
+    STATE["state"].update(body_state)
     STATE["ts"] = time.time()
     try:
         record(STATE["state"])
     except Exception:
         pass
     return web.json_response({"rev": STATE["rev"]})
+
+
+async def post_stage(request):
+    """导演台切版面 / 侧重 / 主画面素材。只改传入的字段，其余不动。"""
+    from show import state as _st
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    s = dict(STATE["state"])
+    persist = {}
+    try:
+        if "scene" in data:
+            scene = str(data.get("scene") or "")
+            if scene not in SCENES:
+                raise ValueError("未知版面：%s" % scene)
+            s["scene"] = scene
+            persist["scene"] = scene
+        if "focus" in data:
+            focus = str(data.get("focus") or "none")
+            if focus not in FOCUSES:
+                raise ValueError("未知侧重：%s" % focus)
+            s["focus"] = focus
+            persist["focus"] = focus
+        if "media" in data:
+            s["media"] = clean_media(data.get("media"))
+            persist["media"] = s["media"]
+        for k in ("camVisible", "aiVisible", "mirror", "guides"):
+            if k in data:
+                s[k] = bool(data[k])
+    except ValueError as e:
+        return web.json_response({"ok": False, "why": str(e)}, status=400)
+    if persist:
+        try:
+            _st.update(**persist)   # 一次写落盘，重启后版面/素材不丢
+        except Exception:
+            pass
+    STATE["state"] = s
+    STATE["rev"] += 1
+    STATE["ts"] = time.time()
+    try:
+        record(s)
+    except Exception:
+        pass
+    await _publish("state", _snapshot())
+    return web.json_response({"ok": True, "state": s, "rev": STATE["rev"]})
 
 
 async def get_work(request):
@@ -409,6 +487,45 @@ async def post_upload(request):
         return web.json_response({"ok": False, "why": str(e)})
 
 
+async def post_media_file(request):
+    """舞台拖进来的图片/视频：落盘，返回一个站内可播的 URL。"""
+    import hashlib
+    try:
+        data = await request.json()
+        raw = base64.b64decode(data.get("data") or "")
+        if not raw:
+            return web.json_response({"ok": False, "why": "空文件"}, status=400)
+        if len(raw) > MEDIA_MAX:
+            return web.json_response({"ok": False, "why": "文件太大（上限 80MB）"}, status=413)
+        name = (data.get("name") or "media").strip()
+        ext = os.path.splitext(name)[1].lower()
+        ctype = (data.get("type") or "").lower()
+        if ext in MEDIA_VIDEO_EXT or ctype.startswith("video/"):
+            kind = "video"
+        elif ext in MEDIA_IMAGE_EXT or ctype.startswith("image/"):
+            kind = "image"
+        else:
+            return web.json_response({"ok": False, "why": "只收图片或视频"}, status=400)
+        if not ext:
+            ext = ".mp4" if kind == "video" else ".png"
+        fn = hashlib.sha1(raw).hexdigest()[:16] + ext
+        MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        (MEDIA_DIR / fn).write_bytes(raw)
+        return web.json_response({"ok": True, "url": "/media/" + fn, "kind": kind})
+    except Exception as e:
+        return web.json_response({"ok": False, "why": str(e)}, status=500)
+
+
+async def media_file(request):
+    """站内素材播放：只允许 .private/media 下的文件，防目录穿越。"""
+    name = request.match_info["name"]
+    root = MEDIA_DIR.resolve()
+    target = (root / name).resolve()
+    if root not in target.parents or not target.is_file():
+        raise web.HTTPNotFound()
+    return web.FileResponse(target)
+
+
 async def post_link(request):
     import urllib.request as _ur
     data = await request.json()
@@ -475,7 +592,8 @@ async def events(request):
 
 
 def make_app():
-    app = web.Application()
+    # aiohttp 默认只收 1MB 请求体；媒体上传是 base64，放宽到上限 + 余量。
+    app = web.Application(client_max_size=MEDIA_MAX + 1024 * 1024)
 
     # 舞台页面
     app.router.add_get("/", stage_index)
@@ -497,6 +615,7 @@ def make_app():
     # 舞台状态 / 数据
     app.router.add_get("/__state", get_state)
     app.router.add_post("/__state", post_state)
+    app.router.add_post("/__stage", post_stage)
     app.router.add_get("/__work", get_work)
     app.router.add_post("/__work", post_work)
     app.router.add_get("/__prep", get_prep)
@@ -507,6 +626,8 @@ def make_app():
     app.router.add_get("/__meta", get_meta)
     app.router.add_get("/__sessions", get_sessions)
     app.router.add_post("/__upload", post_upload)
+    app.router.add_post("/__media", post_media_file)
+    app.router.add_get("/media/{name:.*}", media_file)
     app.router.add_post("/__link", post_link)
     app.router.add_post("/__touch", post_touch)
     app.router.add_get("/__events", events)
@@ -520,6 +641,7 @@ def _selfcheck():
     need = ("stage_index", "console_page", "get_state", "post_state", "get_work",
             "post_work", "get_prep", "post_prep", "post_reply", "get_cards",
             "get_meta", "get_sessions", "post_upload", "post_link", "post_touch",
+            "post_media_file", "media_file",
             "events", "_publish", "_watch_loop", "_snapshot")
     missing = [n for n in need if n not in globals()]
     if missing:

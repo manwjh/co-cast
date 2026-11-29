@@ -65,7 +65,7 @@ start ──▶ 准备(prep) ──▶ 直播(live) ⇄ 暂停(pause) ──▶ 
 | 阶段 | 摄像头 | 耳朵 | 出声 | 页面 |
 |---|---|---|---|---|
 | **准备** | **关** | **关** | **半拍不出声** | 标题 / 副标题 / 主播 / 话题 + 交办记录 |
-| **直播** | 开 | 开 | 正常 | 同台（两个等大 4:3 框） |
+| **直播** | 开 | 开 | 正常 | 同台（两个等大 4:3 框）/ 观看版面 |
 | **暂停** | 开 | 关 | 静音 | 遮罩 |
 | **结束** | 关 | 关 | — | 本场总结（滚动）+ 素材卡 |
 
@@ -127,12 +127,37 @@ python3 live.py start "碳基生命+硅基生命" "AI沉思录，现在与未来
 python3 live.py retitle 0003 "标题" "副标题"   # 给历史场次补
 ```
 
+## 二·七、版面：经典，以及第一个扩展
+
+经典版面（`dual`）不动：两个等大 4:3 框，上面王哥，下面半拍。
+
+**观看（`media`）** 是第一个扩展版面：主画面放视频 / 图片 / 嵌入页，两个人退到下面两个临场窗。主画面是主角，两个窗是"他们正在一起看"的证据。
+
+- **切版面**：导演台「版面」→ 经典 / 观看 / 黑场；或 `live.py scene media`；舞台上按 `7`。
+- **放素材（主路径）**：直播中直接把图片 / 视频**拖进舞台**，或按 ⌘V / Ctrl+V **粘贴**截图或链接——素材直接上主画面。上传的图片/视频存在 `.private/media/`，走 `/media/<hash>` 播放。
+- **放素材（备选）**：`live.py media <url>`（脚本 / 远程用）。支持 mp4/webm、图片、YouTube / B 站嵌入；普通网页可能被对方的 X-Frame-Options 挡住。
+- **侧重**：导演台「看人 / 看 AI / 平」，或 `live.py focus host|ai|none`。只改观看版面的比例，经典不受影响。
+- **只看不说**：主画面是主角，AI 默认只转写、不接话（`media.mute_ai`，默认开）。导演台「AI 只看不说」可关；或 `live.py media <url> --talk` 允许它讨论。
+- **声音**：主画面默认静音，避免被麦克风收进去形成回声；要出声用 `live.py media <url> --sound`，带声音的自动播放需要点一下。
+- **收掉**：`live.py media off`，或导演台「经典」回双框。
+
+**字号**：台上说话的字只有一个旋钮 `--fs-live`（竖屏 `5vw`、横屏 `2.3vw`），主播字幕和 AI 文字共用；名字/状态走 `--fs-kicker`。改字号只动这两个变量，两边一起变。
+
+**持久化**：`scene` / `focus` / `media` 都落在 `show.state`（state.json），服务重启后版面不丢。合法值只有一个出处：`show/state.py` 的 `SCENES / FOCUSES / MEDIA_KINDS`。
+
+**扩展方式**：版面就是 `scene` 的新值；`focus` / `media` 是它的两个修饰符，不另开一套布局状态。再加版面 = 加一个 scene id + 一段 CSS + 一个渲染分支，状态模型不变。
+
 ## 三、命令
 
 ```bash
 python3 live.py status                  # 现在什么状态
 python3 live.py start "标题" "副标题"    # 开新场次（两个都必填）
 python3 live.py phase live|pause|end    # 切阶段（prep 只能靠 start）
+python3 live.py scene media             # 观看版面（也可 dual / blank ...）
+python3 live.py media <url>             # 放主画面：视频 / 图片 / 嵌入（默认 AI 只看不说）
+python3 live.py media <url> --talk      # 同上，但允许 AI 接话讨论
+python3 live.py media off               # 收主画面，回经典
+python3 live.py focus host|ai|none      # 观看版面里谁被放大
 python3 live.py title "主标题" "副标题"   # 改本场身份
 python3 live.py topics "A股,闲聊"        # 话题标签（平台靠它分发）
 python3 live.py category "财经 · 闲聊"
@@ -268,6 +293,11 @@ python3 live.py doctor         # 体检：依赖/端口/凭据/状态/磁盘
 - **委托窗口 60 秒**：它发起委托后 60 秒不回，整条会话断。
 - **ASR 热词**走服务端 `.env`，不是每场动态。
 - **多标签**：只让第一个连接的页面跑引擎会话（leader）。
+- **主画面声音默认关**：避免被麦克风收进去形成回声；`--sound` 是显式选择。
+- **观看模式 AI 默认只看不说**：`media.mute_ai` 默认开，避免它对视频内容乱接话；要讨论用 `--talk` 或导演台关掉。
+- **嵌入页受 X-Frame-Options 限制**：YouTube / B 站有专用嵌入，普通网页可能放不出来。
+- **舞台拖素材只收图片/视频**：单个上限 80MB，存在 `.private/media/`；链接直接当嵌入，不下载。
+- **版面只做了经典 / 观看两套主形态**：嘉宾、全屏素材、画中画还没做。
 
 ---
 

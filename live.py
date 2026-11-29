@@ -6,7 +6,11 @@
 
   python3 live.py open              # 用"应用模式"开窗口（无地址栏、无标签页）
   python3 live.py status
-  python3 live.py scene dual        # intro solo dual ai card blank
+  python3 live.py scene dual        # intro solo dual ai card blank media
+  python3 live.py media <url>       # 观看版面：主画面放视频/图片/嵌入（默认 AI 只看不说）
+  python3 live.py media <url> --talk  # 同上，但允许 AI 接话讨论
+  python3 live.py media off         # 收掉主画面，回经典
+  python3 live.py focus host|ai|none # 观看版面里谁被放大
   python3 live.py dual              # 简写：intro / solo / dual / blank
   python3 live.py say "要显示的一句话"
   python3 live.py say --now "不要打字机效果"
@@ -51,11 +55,14 @@ import urllib.error
 import urllib.request
 
 from show.config import cfg
+from show.state import SCENES, FOCUSES, MEDIA_KINDS
 PORT = str(cfg.stage_port)
 BASE = "http://127.0.0.1:%s" % PORT
 
 DEFAULT = {
     "scene": "intro",
+    "focus": "none",
+    "media": {"kind": "none", "url": "", "title": "", "sound": False, "mute_ai": True},
     "camVisible": True,
     "aiVisible": True,
     "mirror": True,
@@ -64,7 +71,6 @@ DEFAULT = {
     "ai": {"text": "", "status": "idle", "since": 0},
 }
 
-SCENES = ("intro", "solo", "dual", "ai", "card", "blank")
 SHORTCUTS = ("intro", "solo", "dual", "blank")  # 不含 ai / card，避免和命令撞名
 TEXT_LIMIT = 400
 
@@ -104,6 +110,64 @@ def post_state(state):
 def brief(text):
     t = (text or "").replace("\n", " ⏎ ")
     return t if len(t) <= 24 else t[:24] + "…"
+
+
+def _media_kind(url):
+    """按扩展名猜主画面类型；猜不出当嵌入页。"""
+    low = (url or "").lower().split("?")[0].split("#")[0]
+    if low.endswith((".mp4", ".webm", ".mov", ".m4v")):
+        return "video"
+    if low.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif")):
+        return "image"
+    return "embed"
+
+
+def cmd_media(args):
+    s = get_state()
+    if not args or args[0] in ("off", "stop", "clear"):
+        s["media"] = {"kind": "none", "url": "", "title": "", "sound": False, "mute_ai": True}
+        s["focus"] = "none"
+        s["scene"] = "dual"
+        post_state(s)
+        print("✓ 主画面已收，回经典")
+        return
+    url = args[0].strip()
+    if not url.startswith(("http://", "https://")):
+        die("只接受 http(s) 链接")
+    kind = _media_kind(url)
+    title, sound, mute_ai = "", False, True
+    rest = args[1:]
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--kind" and i + 1 < len(rest):
+            kind = rest[i + 1]; i += 2
+        elif a == "--title" and i + 1 < len(rest):
+            title = rest[i + 1]; i += 2
+        elif a == "--sound":
+            sound = True; i += 1
+        elif a == "--talk":
+            mute_ai = False; i += 1
+        else:
+            die("用法：live.py media <url> [--kind video|image|embed] "
+                "[--title 标题] [--sound] [--talk]")
+    if kind not in MEDIA_KINDS or kind == "none":
+        die("未知素材类型：%s" % kind)
+    s["media"] = {"kind": kind, "url": url, "title": title, "sound": sound,
+                  "mute_ai": mute_ai}
+    s["focus"] = "none"
+    s["scene"] = "media"
+    post_state(s)
+    print("✓ 版面 → 观看 · %s · %s%s" % (kind, brief(url), "" if mute_ai else "（AI 可接话）"))
+
+
+def cmd_focus(args):
+    if not args or args[0] not in FOCUSES:
+        die("用法：live.py focus host|ai|none")
+    s = get_state()
+    s["focus"] = args[0]
+    post_state(s)
+    print("✓ 侧重 → %s" % {"host": "人", "ai": "AI", "none": "平"}[args[0]])
 
 
 def read_text(args):
@@ -519,8 +583,13 @@ def cmd_phase(args):
     # 否则 camVisible 之类的字段会被一起冲掉（画面会跳回默认场景）。
     from show import state as _st
     cur = _st.read()
-    _st.update(phase=ph, scene=(PHASES[ph] if ph != "pause" else cur.get("scene")))
-    print("✓ 阶段 → %s（%s）" % (ph, PHASES[ph]))
+    if ph == "live":
+        now = (cur.get("scene") or "").strip()
+        scene = "dual" if now in ("", "intro", "blank") else now
+    else:
+        scene = PHASES[ph] if ph != "pause" else cur.get("scene")
+    _st.update(phase=ph, scene=scene)
+    print("✓ 阶段 → %s（%s）" % (ph, scene))
 
 
 def cmd_feed(args):
@@ -742,13 +811,16 @@ def main():
             import time
 
             secs = " %.0fs" % (time.time() - ai["since"] / 1000.0)
+        media = s.get("media") or {}
         print(
-            "scene=%-5s cam=%s panel=%s card=%d  ai=%s%s %r"
+            "scene=%-5s focus=%-4s cam=%s panel=%s card=%d  media=%s  ai=%s%s %r"
             % (
                 s.get("scene"),
+                s.get("focus") or "none",
                 "on" if s.get("camVisible") else "off",
                 "on" if s.get("aiVisible") else "off",
                 s.get("cardIndex", 0) + 1,
+                (media.get("kind") or "none") if media.get("url") else "none",
                 ai.get("status", "idle"),
                 secs,
                 brief(ai.get("text", "")),
@@ -757,6 +829,14 @@ def main():
         return
 
     s = get_state()
+
+    if cmd == "media":
+        cmd_media(args)
+        return
+
+    if cmd == "focus":
+        cmd_focus(args)
+        return
 
     if cmd in SHORTCUTS or cmd == "scene":
         if cmd == "scene":
@@ -781,7 +861,7 @@ def main():
             "status": "done" if instant else "typing",
             "since": 0 if instant else int(__import__("time").time() * 1000),
         }
-        if s.get("scene") not in ("dual", "ai"):
+        if s.get("scene") not in ("dual", "ai", "media"):
             s["scene"] = "dual"
         post_state(s)
         print("✓ 已推送%s · %s" % ("（瞬现）" if instant else "", brief(text)))
@@ -789,9 +869,11 @@ def main():
 
     if cmd == "reset":
         s["scene"] = "intro"
+        s["focus"] = "none"
+        s["media"] = {"kind": "none", "url": "", "title": "", "sound": False}
         s["ai"] = {"text": "", "status": "idle", "since": 0}
         post_state(s)
-        print("✓ 已回到开场（清空 AI 面板）")
+        print("✓ 已回到开场（清空 AI 面板与主画面）")
         return
 
     if cmd == "think":
@@ -800,7 +882,7 @@ def main():
         # 保留上一句：清空会让面板看起来断了
         s["ai"] = {"text": (s.get("ai") or {}).get("text", ""),
                    "status": "thinking", "since": int(time.time() * 1000)}
-        if s.get("scene") not in ("dual", "ai"):
+        if s.get("scene") not in ("dual", "ai", "media"):
             s["scene"] = "dual"
         post_state(s)
         print("✓ 思考中 · 计时开始")

@@ -42,6 +42,11 @@
   .ph[disabled]{opacity:.35}
   .grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
   .tog.on{border-color:var(--warm);color:var(--warm);background:rgba(255,122,69,.08)}
+  .block{flex:0 0 auto;display:flex;flex-direction:column;gap:8px}
+  #layoutNow{font-size:12px;color:var(--dim);letter-spacing:.06em}
+  .media-in{display:flex;flex-wrap:wrap;gap:8px}
+  .media-in .ph{flex:0 0 auto;padding:10px 14px;font-size:14px}
+  .media-hint{font-size:12px;color:var(--dim);line-height:1.5;letter-spacing:.02em}
   .sec{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
   .sec-h{display:flex;align-items:center;justify-content:space-between;color:var(--dim);font-size:13px;letter-spacing:.16em}
   #add{
@@ -116,6 +121,24 @@
     <button class="ph tog" id="sub">字幕</button>
   </div>
 
+  <div class="block">
+    <div class="sec-h"><span>版面</span><span id="layoutNow"></span></div>
+    <div class="grid" id="layoutRow">
+      <button class="ph" data-layout="dual">经典</button>
+      <button class="ph" data-layout="media">观看</button>
+      <button class="ph" data-layout="blank">黑场</button>
+    </div>
+    <div class="grid" id="focusRow">
+      <button class="ph" data-focus="host">看人</button>
+      <button class="ph" data-focus="ai">看 AI</button>
+      <button class="ph" data-focus="none">平</button>
+    </div>
+    <div class="media-in">
+      <button id="aiWatch" class="ph tog">AI 只看不说</button>
+    </div>
+    <div class="media-hint">素材：在舞台拖图片/视频，或 ⌘V 粘贴链接</div>
+  </div>
+
   <div class="sec">
     <div class="sec-h"><span>场次历史</span><span id="cnt"></span></div>
     <div id="hist"></div>
@@ -141,7 +164,47 @@ async function post(path, body) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body || {}),
   });
-  return r.ok ? r.json().catch(() => ({})) : null;
+  const d = await r.json().catch(() => ({}));
+  return r.ok ? d : Object.assign({ ok: false }, d);
+}
+
+/* ---------- 版面：经典 / 观看 / 黑场，外加强调谁 ---------- */
+let curScene = '';
+let curFocus = 'none';
+let curMedia = {};
+
+async function loadStage() {
+  try {
+    const r = await fetch('/__state', { cache: 'no-store' });
+    const d = await r.json();
+    const s = (d && d.state) || {};
+    curScene = s.scene || '';
+    curFocus = s.focus || 'none';
+    curMedia = s.media || {};
+
+    document.querySelectorAll('[data-layout]').forEach((b) => {
+      b.classList.toggle('on', b.dataset.layout === curScene);
+    });
+    document.querySelectorAll('[data-focus]').forEach((b) => {
+      b.classList.toggle('on', b.dataset.focus === curFocus);
+      b.disabled = curScene !== 'media';
+    });
+    const aw = $('#aiWatch');
+    aw.classList.toggle('on', curMedia.mute_ai !== false);
+    aw.disabled = !(curMedia.url && curMedia.kind !== 'none');
+    $('#layoutNow').textContent =
+      ({ dual: '经典', media: '观看', blank: '黑场' }[curScene] || curScene || '');
+  } catch (e) {}
+}
+
+async function setStage(patch, msg) {
+  const r = await post('/__stage', patch);
+  if (r && r.ok) {
+    toast(msg);
+    loadStage();
+  } else {
+    toast('没切成：' + ((r && r.why) || '服务没应'));
+  }
 }
 
 /* 打断：停她说的话，同时把麦克风交给主播 */
@@ -262,11 +325,35 @@ $('#sub').addEventListener('click', async () => {
   toast(on ? '字幕：含外部音源' : '字幕：仅对话');
 });
 
+/* 版面切换 */
+document.querySelectorAll('[data-layout]').forEach((b) => {
+  b.addEventListener('click', () => setStage({ scene: b.dataset.layout }, '版面：' + b.textContent));
+});
+
+document.querySelectorAll('[data-focus]').forEach((b) => {
+  b.addEventListener('click', () => {
+    if (curScene !== 'media') { toast('先切到「观看」版面'); return; }
+    setStage({ focus: b.dataset.focus }, '侧重：' + b.textContent);
+  });
+});
+
+$('#aiWatch').addEventListener('click', () => {
+  const on = !$('#aiWatch').classList.contains('on');
+  $('#aiWatch').classList.toggle('on', on);
+  if (curMedia.url && curMedia.kind !== 'none') {
+    setStage({ media: Object.assign({}, curMedia, { mute_ai: on }) },
+             on ? 'AI 只看不说' : 'AI 可接话');
+  } else {
+    toast(on ? 'AI 只看不说（放上素材后生效）' : 'AI 可接话');
+  }
+});
 
 fetch('/__state').then(r=>r.json()).then(d=>{
   const v = d && d.state && d.state.version;
   if (v) $('#ver').textContent = 'v' + v;
 }).catch(()=>{});
+loadStage();
+setInterval(loadStage, 2000);
 loadHist();
 setInterval(loadHist, 10000);
 </script>

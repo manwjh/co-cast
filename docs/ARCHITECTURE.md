@@ -34,7 +34,7 @@
 | 阶段 | 麦克风 | 引擎会话 | 谁在说话 | 页面 |
 |---|---|---|---|---|
 | `prep` | **关** | **不建** | 导演（打字） | 标题 / 主播 / 话题 / 交办记录 |
-| `live` | 开 | 一条常开流 | 半拍（语音） | 同台两框 + 波形 |
+| `live` | 开 | 一条常开流 | 半拍（语音） | 同台两框；或观看版面（主画面 + 两临场窗）+ 波形 |
 | `pause` | 关 | 保留 | 谁都别说 | 遮罩 |
 | `end` | 关 | 关 | — | 本场总结 |
 
@@ -157,13 +157,17 @@ engine ◄──POST tool_result (call_id)── audio_server
 | GET | `/console` | — | 控制台 HTML | 手机 |
 | GET | `/__state` | `?since=rev` | `{rev,state,ts}` | 兼容/兜底（SSE 连不上时） |
 | GET | `/__events` | — | **SSE**：`state` / `prep` 两个事件 | 舞台（主通道） |
+| POST | `/__state` | `{cid,state}` | `{rev}` | 页面（cam/ai 开关）/ CLI |
+| POST | `/__stage` | `{scene?,focus?,media?}` | `{ok,state,rev}` | 导演台（版面/侧重/主画面） |
 | GET | `/__prep` | `?since=ts` | `{sid,title,subtitle,topics,category,rows,last}` | SSE 通知后拉增量 |
 | GET | `/__work` | — | `{label,started,steps}` | 舞台（启动时一次） |
 | GET | `/__cards` | — | `{cards}` | 舞台 |
 | GET | `/__summary` | `?sid=` | `{sid,meta,summary}` | 结束页 / 历史 |
 | GET | `/__sessions` | — | `{current,sessions[]}`（含 `problems`） | 控制台（10s） |
 | POST | `/__prep` | `{who,text,kind}` | `{ok,count}` | 舞台 / 导演 |
-| POST | `/__upload` | 文件 | `{text}` | 舞台 |
+| POST | `/__upload` | 文件 | `{text}` | 舞台（准备素材） |
+| POST | `/__media` | `{name,type,data}` | `{ok,url,kind}` | 舞台（拖进来的图片/视频） |
+| GET | `/media/<hash>` | — | 文件本身 | 舞台（主画面播放） |
 | POST | `/__link` | `{url}` | `{title,text}` | 舞台 |
 | POST | `/__phase` `/__interrupt` `/__mute` `/__mic` `/__subtitle` | 同下 | 原样转发 | 控制台（**同源代理**） |
 

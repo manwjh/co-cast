@@ -101,6 +101,54 @@ def test_session_gate():
     case("打断/放完 → 开门", not s.gated())
 
 
+def test_stage_state():
+    """版面三件套（scene/focus/media）与观看模式的纯逻辑。CI 里也跑，不依赖服务。"""
+    print("版面与观看模式")
+    print("-" * 54)
+    from show import state as _st
+    from show.state import clean_media, SCENES, FOCUSES, MEDIA_KINDS
+
+    case("scene 白名单含 media", "media" in SCENES and "dual" in SCENES)
+    case("focus 白名单", set(FOCUSES) == {"none", "host", "ai"})
+    case("media kind 白名单", set(MEDIA_KINDS) == {"none", "video", "image", "embed"})
+
+    case("clean_media 默认 mute_ai=True",
+         clean_media({"kind": "video", "url": "https://x/a.mp4"})["mute_ai"] is True)
+    case("clean_media 保留 mute_ai=False",
+         clean_media({"kind": "video", "url": "https://x/a.mp4", "mute_ai": False})["mute_ai"] is False)
+    case("clean_media kind=none 清 url",
+         clean_media({"kind": "none", "url": "https://x/a"})["url"] == "")
+
+    def _raises(fn, *a, **kw):
+        try:
+            fn(*a, **kw)
+            return False
+        except ValueError:
+            return True
+
+    case("clean_media 拒绝非 http",
+         _raises(clean_media, {"kind": "video", "url": "javascript:1"}))
+    case("clean_media 拒绝未知 kind",
+         _raises(clean_media, {"kind": "doc", "url": "https://x/a"}))
+
+    # 观看模式：is_watching 读 show.state，monkeypatch 掉 read 直接验决策
+    old = _st.read
+    try:
+        _st.read = lambda: {"scene": "media",
+                            "media": {"kind": "video", "url": "https://x/a.mp4", "mute_ai": True}}
+        case("观看模式成立（media+素材+mute_ai）", A.is_watching() is True)
+        _st.read = lambda: {"scene": "media",
+                            "media": {"kind": "video", "url": "https://x/a.mp4", "mute_ai": False}}
+        case("mute_ai=False 时观看不成立", A.is_watching() is False)
+        _st.read = lambda: {"scene": "dual",
+                            "media": {"kind": "video", "url": "https://x/a.mp4", "mute_ai": True}}
+        case("非 media 场景观看不成立", A.is_watching() is False)
+        _st.read = lambda: {"scene": "media", "media": {"kind": "none", "url": "", "mute_ai": True}}
+        case("没素材观看不成立", A.is_watching() is False)
+    finally:
+        _st.read = old
+
+
 def test_http():
     print("舞台服务端点")
     print("-" * 54)
@@ -140,6 +188,29 @@ def test_http():
             case("/__upload 收文本", r.get("ok") and "hello" in (r.get("summary") or ""))
             r = post("/__link", {"url": "https://example.com"})
             case("/__link 抓得动", r.get("ok") and r.get("title"))
+
+            # 版面端点：200 / 400 + 部分合并（不冲掉别的字段）
+            import urllib.error as _ue
+            r = post("/__stage", {"scene": "media", "focus": "host",
+                                  "media": {"kind": "image", "url": "https://example.com/x.png",
+                                            "title": "t", "mute_ai": True}})
+            case("/__stage 切版面 200", r.get("ok") is True)
+            st = get("/__state")["state"]
+            case("/__stage 状态生效", st.get("scene") == "media" and st.get("focus") == "host")
+            try:
+                post("/__stage", {"scene": "nope"})
+                case("/__stage 非法版面 400", False)
+            except _ue.HTTPError as e:
+                case("/__stage 非法版面 400", e.code == 400)
+            # post_state 只发 camVisible，不得冲掉 scene/media
+            post("/__state", {"cid": "t", "state": {"camVisible": False}})
+            st = get("/__state")["state"]
+            case("post_state 合并不冲 scene", st.get("scene") == "media")
+            case("post_state 合并保留 media", (st.get("media") or {}).get("kind") == "image")
+            post("/__stage", {"scene": "dual", "focus": "none",
+                              "media": {"kind": "none", "url": "", "title": "",
+                                        "sound": False, "mute_ai": True}})
+            post("/__state", {"cid": "t", "state": {"camVisible": True}})
         else:
             case("写接口（已跳过，避免污染真实记录）", True)
         case("/__summary 可读", "lines" in get("/__summary"))
@@ -256,6 +327,7 @@ def main():
     test_cards()
     test_prep_render()
     test_session_gate()
+    test_stage_state()
     test_http()
     print("-" * 54)
     print(f"{sum(OK)}/{len(OK)} 通过")

@@ -289,11 +289,35 @@ def is_filler(text: str) -> bool:
     return False
 
 
-def is_muted(sess) -> bool:
-    """静默：只听不说。状态存在 show.state，会话上的 mode 是兜底。"""
+def _watching(s) -> bool:
+    """给定一份状态，判断是否观看模式（主画面是主角，AI 只看不说）。"""
+    if s.get("scene") != "media":
+        return False
+    m = s.get("media") or {}
+    if m.get("kind") == "none" or not m.get("url"):
+        return False
+    return bool(m.get("mute_ai", True))
+
+
+def is_watching() -> bool:
+    """观看模式：主画面是主角，AI 只看/只记，不接话。
+
+    条件是「scene=media 且有素材 且 media.mute_ai」。mute_ai 缺省 True，
+    所以放上主画面后默认就是只看不说；导演要它参与，再把它关掉。
+    """
     try:
         from show import state as _st
-        if _st.muted():
+        return _watching(_st.read())
+    except Exception:
+        return False
+
+
+def is_muted(sess) -> bool:
+    """静默：只听不说 / 观看模式。状态存在 show.state，会话上的 mode 是兜底。"""
+    try:
+        from show import state as _st
+        s = _st.read()          # 热路径：只读一次，别 muted 读一次 watching 再读一次
+        if s.get("muted") or _watching(s):
             return True
     except Exception:
         pass
@@ -457,10 +481,15 @@ async def handle_delegate(task: str) -> str:
 
 async def set_phase(ph: str) -> bool:
     """切阶段。直接写状态文件，不绕 HTTP。"""
-    scene = {"prep": "intro", "live": "dual", "pause": None, "end": "outro"}.get(ph)
     try:
         from show import state as _st
         cur = _st.read()
+        scene = {"prep": "intro", "pause": None, "end": "outro"}.get(ph)
+        if ph == "live":
+            # 从暂停回来时保持当前版面（观看 / 经典 / 黑场）；
+            # 只有从准备页开播才默认回经典。
+            now = (cur.get("scene") or "").strip()
+            scene = "dual" if now in ("", "intro", "blank") else now
         _st.update(phase=ph, scene=(scene or cur.get("scene")))
         if ph == "live":
             ACT["live_since"] = time.monotonic()
@@ -793,7 +822,7 @@ async def rtc_loop(ws, sess, emit, R):
                 return
             # 本地 VAD 判「说完」：扣扳机。之后 finish_text 只负责落记录。
             for ev_name in vad.feed(data) if vad is not None else ():
-                if ev_name == "speech_stopped" and not answering:
+                if ev_name == "speech_stopped" and not answering and not is_watching():
                     answering = True
                     _turn_t0 = time.monotonic()
                     await emit({"type": "turn", "state": "start"})
@@ -892,7 +921,7 @@ async def rtc_loop(ws, sess, emit, R):
                        and time.monotonic() - ACT.get("last_trigger_at", 0) < 4.0)
                 if dup:
                     log("重复端点，忽略：%r", said[:16])
-                if not answering and not dup:
+                if not answering and not dup and not is_watching():
                     ACT["last_trigger_text"] = said
                     ACT["last_trigger_at"] = time.monotonic()
                     answering = True
@@ -1071,6 +1100,8 @@ async def idle_watch():
         try:
             if IDLE_KICK <= 0 or not ACT["ws"] or ACT["sess"] is None:
                 continue
+            if is_watching():
+                continue          # 观看模式：不自己开口
             if time.monotonic() - ACT["last"] < IDLE_KICK:
                 continue
             if ACT["sess"].gated() or ACT["kicks"] >= MAX_KICKS:

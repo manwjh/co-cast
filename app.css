@@ -20,7 +20,7 @@ body.transparent,body.transparent .stage{background:transparent}
 
 /* ---------- 排版尺度：横竖屏各一套，按画布宽度/高度换算 ---------- */
 body[data-orient="portrait"]{
-  --fs-kicker:3vw; --fs-title:9vw; --fs-body:5vw; --fs-ai:4.7vw; --pad:6.5vw;
+  --fs-kicker:3.4vw; --fs-title:9vw; --fs-body:5.4vw; --fs-live:5vw; --pad:6.5vw;
   /* 顶部给标题条，底部给平台 UI，剩下的全部给两个框 */
   --title-h: 9.2vh;
   --bottom-pad: 9vh;
@@ -29,7 +29,7 @@ body[data-orient="portrait"]{
   --fh: calc(var(--fw) * 3 / 4);
 }
 body[data-orient="landscape"]{
-  --fs-kicker:1.15vw; --fs-title:4.3vw; --fs-body:2vw; --fs-ai:1.95vw; --pad:3.2vw;
+  --fs-kicker:1.3vw; --fs-title:4.4vw; --fs-body:2.2vw; --fs-live:2.3vw; --pad:3.2vw;
   --title-h: 12vh;
   --bottom-pad: 4vh;
   --fw: min(calc((100vw - 10vw) / 2), calc((86vh - var(--title-h)) * 4 / 3));
@@ -74,15 +74,15 @@ body[data-scene="dual"] .ai-panel{
 body[data-scene="dual"] .topbar{display:flex}
 body[data-scene="dual"] .topbar{display:flex}
 .topbar h1{
-  margin:0;font-size:calc(var(--fs-title) * .46);line-height:1.25;font-weight:600;
+  margin:0;font-size:calc(var(--fs-title) * .5);line-height:1.25;font-weight:600;
   letter-spacing:-.01em;color:var(--ink);
 }
-.topbar p{margin:0;font-size:calc(var(--fs-kicker) * .92);color:var(--dim);line-height:1.4}
+.topbar p{margin:0;font-size:calc(var(--fs-kicker) * 1);color:var(--dim);line-height:1.4}
 
 /* ---------- 名字牌 ---------- */
 .nameplate{
   position:absolute;left:4.5%;top:4%;z-index:6;
-  font-size:calc(var(--fs-kicker) * .78);letter-spacing:.12em;color:var(--ink);
+  font-size:calc(var(--fs-kicker) * .9);letter-spacing:.12em;color:var(--ink);
   background:rgba(8,8,9,.62);border:1px solid rgba(242,239,233,.16);
   border-radius:5px;padding:4px 10px;backdrop-filter:blur(6px);
 }
@@ -105,6 +105,20 @@ body[data-scene="dual"] .topbar{display:flex}
 /* 不闭合的角标：只在左上角伸出一段，标记「这是它的地盘」 */
 .ai-panel::before{content:"";position:absolute;left:0;top:0;width:74px;height:2px;background:var(--accent);opacity:.55}
 .ai-panel::after{content:"";position:absolute;left:0;top:0;width:1px;height:38px;background:var(--accent);opacity:.55}
+
+/* 光晕：它在这儿的"存在感"。不是假动画——由真实电平驱动：
+   说话=她自己的下行输出，听=麦克风上行，想=极慢呼吸，静止=只剩一点点。 */
+.halo{
+  position:absolute;left:0;top:0;z-index:1;
+  width:60%;aspect-ratio:1/1;
+  margin-left:-22%;margin-top:-22%;
+  border-radius:50%;
+  background:radial-gradient(circle at center, rgba(217,255,67,.5), rgba(217,255,67,0) 68%);
+  filter:blur(5px);
+  pointer-events:none;
+  opacity:.16;transform:scale(.72);transform-origin:center;
+  will-change:opacity,transform;
+}
 body[data-orient="portrait"] .ai-panel{border-left:0;border-top:1px solid var(--line);height:46vh;padding-bottom:9vh}
 body[data-scene="dual"] .ai-panel{
   height:var(--fh);padding:4.5% 5% 4%;gap:1.2vh;
@@ -114,6 +128,88 @@ body[data-scene="dual"] .cam-slot{border:1px solid var(--line)}
 body[data-scene="ai"] .ai-panel{border-left:0}
 body[data-scene="ai"][data-orient="portrait"] .ai-panel{height:100%;padding-bottom:14vh;justify-content:center}
 body[data-scene="ai"] .ai-body{flex:0 1 auto}
+
+/* ---------- 观看：主画面 + 两个临场窗 ----------
+   经典（dual）一个像素都不动；这里只是一块新的舞台。
+   主画面是视频 / 图片 / 嵌入；人退到下面，仍然是两个等权的临场窗，
+   focus 只改比例，不改谁在台上。 */
+.media-main{
+  display:none;position:relative;overflow:hidden;min-width:0;min-height:0;
+  background:#000;border:1px solid var(--line);border-radius:10px;
+}
+.media-main img,.media-main video,.media-main iframe{
+  display:block;width:100%;height:100%;border:0;object-fit:contain;background:#000;
+}
+.media-ph{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.8vh;
+  padding:var(--pad);color:var(--dim);font-size:var(--fs-body);text-align:center;
+}
+.media-ph em{
+  font-style:normal;font-size:.52em;opacity:.6;
+  border:1px solid var(--line);border-radius:999px;padding:.35em .9em;
+}
+.media-tap{
+  position:absolute;inset:0;border:0;background:rgba(6,6,7,.55);
+  color:var(--ink);font:inherit;font-size:var(--fs-body);cursor:pointer;
+}
+.media-title{
+  position:absolute;left:3%;top:3%;z-index:2;max-width:94%;
+  font-size:calc(var(--fs-kicker) * 1);letter-spacing:.06em;line-height:1.3;
+  color:var(--ink);background:rgba(8,8,9,.62);border:1px solid rgba(242,239,233,.16);
+  border-radius:5px;padding:5px 10px;backdrop-filter:blur(6px);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;
+}
+
+body[data-scene="media"] .media-main{display:grid;place-items:center}
+body[data-scene="media"] .stage{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  grid-template-rows:minmax(0,1.1fr) minmax(0,.9fr);
+  grid-template-areas:"media media" "cam ai";
+  gap:1.2vh 1.2vw;
+  padding:calc(var(--title-h) * .55) 2.4vw var(--bottom-pad);
+}
+body[data-scene="media"][data-orient="landscape"] .stage{
+  grid-template-columns:minmax(0,1.42fr) minmax(0,.58fr);
+  grid-template-rows:1fr 1fr;
+  grid-template-areas:"media cam" "media ai";
+  gap:1.2vh 1.2vw;
+  padding:calc(var(--title-h) * .55) 2vw var(--bottom-pad);
+}
+body[data-scene="media"] .media-main{grid-area:media}
+body[data-scene="media"] .cam-slot{
+  grid-area:cam;width:auto;height:auto;
+  border:1px solid var(--line);border-radius:10px;
+}
+body[data-scene="media"] .ai-panel{
+  grid-area:ai;width:auto;height:auto;padding:3.4% 4%;gap:.8vh;
+  border:1px solid var(--line);border-radius:10px;
+}
+body[data-scene="media"] .ai-panel::before{width:44px}
+body[data-scene="media"] .ai-body{
+  font-size:calc(var(--fs-live) * .72);line-height:1.35;
+  display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;
+  flex:0 1 auto;
+}
+body[data-scene="media"] .ai-body::after{display:none}
+body[data-scene="media"] .ai-meta{font-size:calc(var(--fs-kicker) * .8);padding-top:.6vh}
+body[data-scene="media"] .nameplate{font-size:calc(var(--fs-kicker) * .72);padding:3px 8px}
+body[data-scene="media"] .cam-caption{font-size:calc(var(--fs-live) * .72);padding:16px 5% 14px}
+body[data-scene="media"] .cam-input{display:none}
+
+/* 侧重：只改观看版面的比例。经典版面不受影响。 */
+body[data-scene="media"][data-focus="host"] .stage{grid-template-columns:1.2fr .8fr}
+body[data-scene="media"][data-focus="ai"] .stage{grid-template-columns:.8fr 1.2fr}
+body[data-scene="media"][data-orient="landscape"][data-focus="host"] .stage{
+  grid-template-columns:minmax(0,1.42fr) minmax(0,.58fr);grid-template-rows:1.2fr .8fr;
+}
+body[data-scene="media"][data-orient="landscape"][data-focus="ai"] .stage{
+  grid-template-columns:minmax(0,1.42fr) minmax(0,.58fr);grid-template-rows:.8fr 1.2fr;
+}
+body[data-scene="media"][data-focus="host"] .cam-slot,
+body[data-scene="media"][data-focus="ai"] .ai-panel{border-color:rgba(217,255,67,.45)}
+body[data-scene="media"][data-focus="host"] .ai-panel,
+body[data-scene="media"][data-focus="ai"] .cam-slot{opacity:.82}
 
 .ai-meta{display:flex;align-items:center;gap:.7em;flex:0 0 auto;padding-top:1.3vh;
   border-top:1px solid var(--line);font-size:var(--fs-kicker);letter-spacing:.08em;color:var(--dim)}
@@ -129,7 +225,7 @@ body[data-scene="ai"] .ai-body{flex:0 1 auto}
 
 .ai-panel.thinking .ai-body{opacity:.38;filter:saturate(.6)}
 .ai-body{
-  flex:1;min-height:0;margin-top:auto;margin-bottom:auto;font-size:var(--fs-ai);line-height:1.52;letter-spacing:.01em;
+  flex:1;min-height:0;margin-top:auto;margin-bottom:auto;font-size:var(--fs-live);line-height:1.52;letter-spacing:.01em;
   color:#DED7C8;    /* 不是白，是压过一层的米 */
   white-space:pre-wrap;word-break:break-word;overflow:hidden;
 }
@@ -137,8 +233,6 @@ body[data-scene="ai"] .ai-body{flex:0 1 auto}
   background:var(--accent);vertical-align:-.12em;animation:blink 1.05s steps(1) infinite}
 .ai-body.empty::after{display:none}
 .ai-body.idle-ph{color:#8F8A7E;opacity:.9}
-.ai-body[data-len="lg"]{font-size:calc(var(--fs-ai) * .84)}
-.ai-body[data-len="xl"]{font-size:calc(var(--fs-ai) * .72)}
 @keyframes blink{0%,49%{opacity:1}50%,100%{opacity:0}}
 
 
@@ -211,7 +305,7 @@ body.control .ctl{
 .cam-caption{
   position:absolute;left:0;right:0;bottom:0;padding:26px 6% 24px;
   background:linear-gradient(to top, rgba(6,6,7,.88) 0%, rgba(6,6,7,.55) 55%, transparent 100%);
-  font-size:calc(var(--fs-body) * .78);line-height:1.5;color:var(--ink);
+  font-size:var(--fs-live);line-height:1.5;color:var(--ink);
   opacity:0;transform:translateY(6px);transition:opacity .25s, transform .25s;
   pointer-events:none;text-wrap:pretty;
 }
@@ -230,7 +324,7 @@ body.control .ctl{
 }
 .cam-input:focus-within{border-top-color:var(--accent)}
 .cam-input input{
-  width:100%;font:inherit;font-size:calc(var(--fs-body) * .58);
+  width:100%;font:inherit;font-size:calc(var(--fs-body) * .68);
   background:transparent;border:0;outline:0;color:var(--ink);
   padding:6px 0;letter-spacing:.01em;
 }
@@ -246,7 +340,7 @@ body[data-scene="dual"] .cam-caption{bottom:56px}
   position:fixed;top:1.6vh;right:4vw;z-index:60;
   display:flex;align-items:center;gap:.6em;
   padding:.5em 1em;border-radius:999px;
-  font-size:calc(var(--fs-kicker) * .78);letter-spacing:.08em;
+  font-size:calc(var(--fs-kicker) * .9);letter-spacing:.08em;
   color:var(--ink);background:rgba(12,13,14,.86);
   border:1px solid var(--accent);box-shadow:0 0 0 3px rgba(217,255,67,.08);
   animation:chipIn .18s ease-out;
@@ -551,7 +645,7 @@ body[data-phase="prep"] .cam-prep{display:flex}
 /* ---------- 只听不说：她的窗口是转录窗 ----------
    不是"静音"，是"她在记"。所以字体要小一点、位置贴顶、像记事本。 */
 .ai-body.transcript{
-  font-size:calc(var(--fs-ai) * .72);
+  font-size:calc(var(--fs-live) * .62);
   line-height:1.65;
   color:#B9B2A4;
   align-self:stretch;

@@ -13,7 +13,7 @@
 
 <div class="drop-veil" id="dropVeil" hidden>
   <div class="drop-mark">丢进来</div>
-  <div class="drop-sub">文件、图片都行</div>
+  <div class="drop-sub">图片、视频、链接都行</div>
 </div>
 
 <div class="busy-veil" id="busyVeil" hidden>
@@ -72,6 +72,8 @@
     <h1 id="showTitle"></h1>
     <p id="showSub"></p>
   </header>
+  <!-- 观看版面：主画面（视频/图片/嵌入）。两个临场窗复用下面的 cam-slot / ai-panel -->
+  <section class="media-main" id="mediaMain" hidden></section>
   <div class="cam-slot mirror" id="camSlot">
     <span class="nameplate">王哥</span>
     <video id="cam" autoplay muted playsinline></video>
@@ -88,6 +90,7 @@
   </div>
 
   <section class="ai-panel" id="aiPanel">
+    <span class="halo" id="halo"></span>
     <span class="nameplate">半拍</span>
     <div class="wave" id="wave"></div>
     <div class="ai-body" id="aiBody"></div>
@@ -129,6 +132,7 @@
       <button data-scene="ai">4 AI 独白</button>
       <button data-scene="card">5 卡片</button>
       <button data-scene="blank">6 黑场</button>
+      <button data-scene="media">7 观看</button>
     </div>
   </div>
 

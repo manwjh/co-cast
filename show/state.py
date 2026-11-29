@@ -10,7 +10,7 @@
 字段：
   rev       单调递增；跨重启不回退（从上次的值继续）
   phase     prep / live / pause / end —— 单向：prep → live ⇄ pause → end
-  scene     画面布局（intro / solo / dual / ai / card / outro / blank）
+  scene     画面布局（intro / solo / dual / ai / card / media / outro / blank）
   muted     台上是否闭嘴
   work      后台在干什么（label / started / steps），空表示没在干
   title     本场主标题
@@ -22,6 +22,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -32,6 +33,11 @@ STORE = cfg.state_file
 LOCK = ROOT / ".private" / "state.lock"
 
 PHASES = ("prep", "live", "pause", "end")
+
+# 版面 / 侧重 / 主画面素材的合法值。server 和 live.py 都从这里读，不再各自抄一份。
+SCENES = ("intro", "solo", "dual", "ai", "card", "blank", "media")
+FOCUSES = ("none", "host", "ai")
+MEDIA_KINDS = ("none", "video", "image", "embed")
 
 DEFAULT = {
     "rev": 0,
@@ -44,8 +50,38 @@ DEFAULT = {
     "cam": True,
     "panel": True,
     "card": 1,
+    # 版面三件套：scene 之外，focus / media 也在这里，服务重启后不丢。
+    "focus": "none",
+    "media": {"kind": "none", "url": "", "title": "", "sound": False, "mute_ai": True},
     "ts": 0.0,
 }
+
+
+def clean_media(m) -> dict:
+    """校验并归一化主画面素材。空 URL 合法（占位）。
+
+    这是 media 字段的唯一入口：server 和 live.py 都走这里，规则不会漂。
+    mute_ai 缺省为 True —— 主画面是主角时，AI 默认只看不说。
+    """
+    cur = dict(m or {})
+    kind = str(cur.get("kind") or "none").lower()
+    if kind not in MEDIA_KINDS:
+        raise ValueError("未知素材类型：%s" % kind)
+    url = str(cur.get("url") or "").strip()
+    if url and not (re.match(r"^https?://", url, re.I)
+                    or (url.startswith("/") and not url.startswith("//"))):
+        raise ValueError("只接受 http(s) 链接或站内路径")
+    if len(url) > 2048:
+        raise ValueError("链接太长")
+    if kind == "none":
+        url = ""
+    return {
+        "kind": kind,
+        "url": url,
+        "title": str(cur.get("title") or "")[:200],
+        "sound": bool(cur.get("sound")),
+        "mute_ai": bool(cur.get("mute_ai", True)),
+    }
 
 
 def _ensure() -> None:
@@ -126,6 +162,15 @@ def scene() -> str:
 
 def muted() -> bool:
     return bool(read().get("muted"))
+
+
+def focus() -> str:
+    return read().get("focus") or "none"
+
+
+def media() -> dict:
+    m = read().get("media")
+    return m if isinstance(m, dict) else dict(DEFAULT["media"])
 
 
 def work() -> dict:

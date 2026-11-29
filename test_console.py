@@ -10,10 +10,10 @@
   2 每个按钮 → 端点 → 状态真的变了
   3 拒绝路径（身份不全不许开播、没有直播不能只听不说）
 """
-import json, shutil, subprocess, sys, time, urllib.request, urllib.error
+import json, os, shutil, subprocess, sys, time, urllib.request, urllib.error
 
-AUDIO = "http://127.0.0.1:8765"
-STAGE = "http://127.0.0.1:8765"
+AUDIO = os.environ.get("LIVE_STAGE", "http://127.0.0.1:8765")
+STAGE = AUDIO
 OK, BAD = [], []
 
 
@@ -54,10 +54,47 @@ def main():
     # 1 页面
     st, body = req(STAGE + "/console")
     ok("控制台页面可访问", "") if st == 200 else bad("控制台页面可访问", str(st))
-    for btn in ("打断", "开始直播", "暂停", "结束", "只听不说", "关我的麦", "字幕"):
+    for btn in ("打断", "开始直播", "暂停", "结束", "只听不说", "关我的麦", "字幕",
+                "版面", "观看", "看人", "看 AI", "AI 只看不说"):
         (ok if btn in str(body) else bad)("按钮存在：%s" % btn)
 
-    # 2 历史
+    # 2 版面：观看 + 侧重 + 主画面，全部只改传入字段
+    st, d = req(STAGE + "/__stage", "POST", {
+        "scene": "media", "focus": "host",
+        "media": {"kind": "video", "url": "https://example.com/demo.mp4",
+                  "title": "演示", "sound": False},
+    })
+    (ok if st == 200 and d.get("ok") else bad)("切到观看版面", str(d)[:60])
+    s = state()
+    (ok if s.get("scene") == "media" else bad)("状态 scene=media", str(s.get("scene")))
+    (ok if s.get("focus") == "host" else bad)("状态 focus=host", str(s.get("focus")))
+    (ok if (s.get("media") or {}).get("url") == "https://example.com/demo.mp4"
+     else bad)("状态 media.url", str((s.get("media") or {}).get("url")))
+    (ok if (s.get("media") or {}).get("mute_ai") is True
+     else bad)("状态 media.mute_ai 默认开", str((s.get("media") or {}).get("mute_ai")))
+    st, d = req(STAGE + "/__stage", "POST", {"scene": "nope"})
+    (ok if st == 400 else bad)("未知版面被拒", str(st))
+
+    # 2.5 舞台拖素材：上传 + 播放 + 站内路径能上主画面
+    png = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8"
+           "z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+    st, d = req(STAGE + "/__media", "POST",
+                {"name": "t.png", "type": "image/png", "data": png})
+    (ok if st == 200 and d.get("ok") and str(d.get("url", "")).startswith("/media/")
+     else bad)("素材上传 /__media", str(d)[:60])
+    if d.get("url"):
+        try:
+            with urllib.request.urlopen(STAGE + d["url"], timeout=5) as r:
+                raw = r.read()
+            (ok if r.status == 200 and raw else bad)("素材可播放 /media", str(r.status))
+        except Exception as e:
+            bad("素材可播放 /media", str(e)[:40])
+        st, d2 = req(STAGE + "/__stage", "POST",
+                     {"media": {"kind": "image", "url": d["url"], "title": "t"}})
+        (ok if st == 200 and (state().get("media") or {}).get("url") == d["url"]
+         else bad)("站内路径可上主画面", str(d2)[:60])
+
+    # 3 历史
     st, d = req(STAGE + "/__sessions")
     ok("场次历史有数据") if st == 200 and isinstance(d, dict) and "sessions" in d \
         else bad("场次历史有数据", str(st))
@@ -130,6 +167,11 @@ def main():
     (ok if st == 409 else bad)("结束后不能回准备", str(st))
 
     # 还原现场
+    req(STAGE + "/__stage", "POST", {
+        "scene": "blank" if before_phase == "prep" else "dual",
+        "focus": "none",
+        "media": {"kind": "none", "url": "", "title": "", "sound": False},
+    })
     _st.update(phase=before_phase if before_phase != "prep" else "prep",
                scene="blank" if before_phase == "prep" else None,
                muted=False, work={"label": "", "started": 0.0, "steps": []})

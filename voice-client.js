@@ -53,6 +53,9 @@ window.VoiceClient = (function () {
        波形直接读它 —— 调试时一眼看出"有没有在传"。 */
     const upLevels = new Array(64).fill(0);
     let upIndex = 0;
+    /* 下行音频的电平（真正放出来的 TTS 帧）。光环用它——"说"要有真实包络。 */
+    const downLevels = new Array(64).fill(0);
+    let downIndex = 0;
     let micOn = true;          // 控制台可以关掉上行
     let micRms = 0, frames = 0;
 
@@ -195,7 +198,10 @@ window.VoiceClient = (function () {
       src.start(t);
       nextPlay = t + buf.duration;
       playUntil = Math.max(playUntil, performance.now() + (t - ctx.currentTime + buf.duration) * 1000);
-      spkLevel = Math.max(spkLevel, rmsF(ch));
+      const rms = rmsF(ch);
+      spkLevel = Math.max(spkLevel, rms);
+      downLevels[downIndex] = Math.min(1, rms);
+      downIndex = (downIndex + 1) % downLevels.length;
     }
 
     /* 打断：把正在放的立刻掐掉，并告诉服务端。
@@ -203,6 +209,7 @@ window.VoiceClient = (function () {
     function stopPlayback(notify) {
       sources.forEach((s) => { try { s.stop(); } catch (e) {} });
       sources = []; nextPlay = 0; playUntil = 0; spkLevel = 0; lastReport = false;
+      downLevels.fill(0);          // 光环立刻压暗，别让人误以为还在说
       if (notify !== false && ws && ws.readyState === 1) {
         ws.send(JSON.stringify({ type: 'play', state: 'end' }));
         ws.send(JSON.stringify({ type: 'interrupt', why: 'console' }));
@@ -213,6 +220,7 @@ window.VoiceClient = (function () {
     function interrupt() {
       sources.forEach((s) => { try { s.stop(); } catch (e) {} });
       sources = []; nextPlay = 0; playUntil = 0; spkLevel = 0; lastReport = false;
+      downLevels.fill(0);          // 光环立刻压暗，别让人误以为还在说
       if (ws && ws.readyState === 1) {
         ws.send(JSON.stringify({ type: 'play', state: 'end' }));
         ws.send(JSON.stringify({ type: 'interrupt', why: 'barge' }));
@@ -301,6 +309,14 @@ window.VoiceClient = (function () {
         const out = new Array(upLevels.length);
         for (let i = 0; i < upLevels.length; i++) {
           out[i] = upLevels[(upIndex + i) % upLevels.length];
+        }
+        return out;
+      },
+      /* 下行电平快照：按时间顺序（旧 → 新） */
+      downLevels: () => {
+        const out = new Array(downLevels.length);
+        for (let i = 0; i < downLevels.length; i++) {
+          out[i] = downLevels[(downIndex + i) % downLevels.length];
         }
         return out;
       },
