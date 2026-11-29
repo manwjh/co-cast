@@ -24,7 +24,7 @@ import audio_server as A          # 复用它的 handler 和全局状态（ACT/S
 from show import recorder
 from show.config import cfg
 # 版面 / 侧重 / 素材的合法值和校验，只有一个出处（show.state），这里不另抄。
-from show.state import SCENES, FOCUSES, clean_media
+from show.state import SCENES, FOCUSES, PHASES, clean_media
 
 HERE = A.HERE
 PORT = cfg.stage_port
@@ -94,8 +94,8 @@ def _snapshot() -> dict:
         ss = _st.read()
         # phase/muted/work/title 是"场次级"状态；scene/focus/media 是"版面级"，
         # 现在都只有 show.state 一个真源，这里统一覆盖，重启也不丢。
-        for k in ("phase", "muted", "work", "title", "scene", "focus", "media",
-                  "rundown", "rundownIndex", "live_at"):
+        for k in ("phase", "muted", "work", "title", "subtitle", "scene", "focus",
+                  "media", "rundown", "rundownIndex", "live_at"):
             if k in ss:
                 body[k] = ss[k]
         rev = max(int(STATE["rev"]), int(ss.get("rev") or 0))
@@ -203,22 +203,39 @@ async def post_state(request):
     from show import state as _st
     data = await request.json()
     body_state = data.get("state", {}) if isinstance(data, dict) else {}
+    # 白名单校验：只认 show.state 定义的值。坏值 400，别把状态写坏。
+    scene = body_state.get("scene")
+    if scene is not None and scene not in SCENES:
+        return web.json_response({"ok": False, "why": "未知版面：%s" % scene}, status=400)
+    focus = body_state.get("focus")
+    if focus is not None and focus not in FOCUSES:
+        return web.json_response({"ok": False, "why": "未知侧重：%s" % focus}, status=400)
+    phase = body_state.get("phase")
+    if phase is not None and phase not in PHASES:
+        return web.json_response({"ok": False, "why": "未知阶段：%s" % phase}, status=400)
+    media = None
+    if "media" in body_state:
+        try:
+            media = clean_media(body_state["media"])
+        except ValueError as e:
+            return web.json_response({"ok": False, "why": str(e)}, status=400)
     try:
-        if body_state.get("phase"):
-            _st.set_phase(body_state["phase"], body_state.get("scene"))
+        if phase:
+            _st.set_phase(phase, scene)
         # 版面三件套也落 show.state：scene 走上面的 set_phase，focus/media 这里补。
         # 只有带 phase 的整包（live.py）才会同时带 scene，别重复写 scene。
         persist = {}
-        if not body_state.get("phase") and "scene" in body_state:
-            persist["scene"] = body_state["scene"]
-        if "focus" in body_state:
-            persist["focus"] = body_state["focus"]
-        if "media" in body_state:
-            persist["media"] = clean_media(body_state["media"])
+        if not phase and scene is not None:
+            persist["scene"] = scene
+        if focus is not None:
+            persist["focus"] = focus
+        if media is not None:
+            persist["media"] = media
         if "rundown" in body_state:
             persist["rundown"] = list(body_state["rundown"] or [])
         if "rundownIndex" in body_state:
-            persist["rundownIndex"] = int(body_state["rundownIndex"] or -1)
+            _ri = body_state["rundownIndex"]
+            persist["rundownIndex"] = int(_ri) if isinstance(_ri, (int, float)) else -1
         if persist:
             _st.update(**persist)
     except Exception:

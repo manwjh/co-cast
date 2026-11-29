@@ -137,8 +137,6 @@ class Session:
     def gated(self):
         return getattr(self, "speaking", False)
 
-        return None
-
 
 # ---------------------------------------------------------------- 音频工具
 
@@ -615,6 +613,7 @@ async def health_endpoint(request):
     leader = ACT.get("leader")
     st = {
         "leader": leader is not None,
+        "clients": len(ACT.get("clients") or {}),
         "stream": bool(sess is not None and getattr(sess, "rtc_q", None) is not None),
         "stream_age": (round(time.monotonic() - ACT.get("rtc_ready_at", 0), 1)
                        if ACT.get("rtc_ready_at") else None),
@@ -1177,7 +1176,10 @@ async def ws_handler(request):
     async def emit(obj):
         await ws.send_str(json.dumps(obj, ensure_ascii=False))
 
-    ACT.update({"ws": ws, "sess": sess, "emit": emit, "last": time.monotonic()})
+    # ws / sess / emit 只指向 leader：打断、递话、静音都该打到跑引擎的那一页。
+    # 第二个页面连上来只同步画面，不能把这三个指针换掉。
+    ACT["last"] = time.monotonic()
+    ACT.setdefault("clients", {})[ws] = (sess, emit)
 
     # 多标签只允许一个客户端跑引擎会话。
     # 否则每个页面各开一条，你开两个窗口就会有两张嘴同时说话。
@@ -1208,14 +1210,23 @@ async def ws_handler(request):
             if ACT.get("leader") is not ws:
                 return
 
-    if ACT.get("leader") is None:
+    async def become_leader():
+        """把引擎接过来。刷新时新旧连接会短暂重叠，所以这个动作可能发生在
+        连接之后（旧 leader 断开、这一页的下一个音频帧）。"""
+        if ACT.get("leader") is not None:
+            return False
         old = ACT.get("loop_task")
         if old is not None and not old.done():
             old.cancel()
             log("旧的常开流已停（换页）")
         ACT["leader"] = ws
-        log("这一页接管引擎（leader）")
+        ACT.update({"ws": ws, "sess": sess, "emit": emit})
         ACT["loop_task"] = asyncio.create_task(_rtc_supervisor())
+        log("这一页接管引擎（leader）")
+        return True
+
+    if ACT.get("leader") is None:
+        await become_leader()
     else:
         log("已有一页在跑，这一页只同步画面")
 
@@ -1231,6 +1242,8 @@ async def ws_handler(request):
                     continue
                 # 常开流模式：不再本地断句，原样推进引擎，端点由它判
                 _mic_keep(msg.data)
+                if ACT.get("leader") is None:
+                    await become_leader()      # 上一页刚断开：这一帧就把引擎接过来
                 if getattr(sess, "rtc_q", None) is not None and not sess.gated():
                     try:
                         sess.rtc_q.put_nowait(msg.data)
@@ -1366,6 +1379,7 @@ async def ws_handler(request):
                 loop_task.cancel()
         except Exception:
             pass
+        ACT.get("clients", {}).pop(ws, None)
         if ACT.get("leader") is ws:
             ACT["leader"] = None
             t = ACT.get("loop_task")

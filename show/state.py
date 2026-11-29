@@ -115,6 +115,8 @@ def _touch() -> None:
     结果 `live.py` 这种短命进程还没把请求发出去就退出了，通知永远丢。
     失败不管：watcher 还在兜底。
     """
+    if os.environ.get("LIVE_IN_PROCESS"):
+        return          # 服务进程自己写：watcher 50ms 内会推，别自 POST 堵住事件循环
     try:
         import urllib.request
         port = str(cfg.stage_port)

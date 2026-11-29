@@ -514,7 +514,7 @@ def cmd_open():
     chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     if not os.path.exists(chrome):
         die("没找到 Chrome")
-    subprocess.Popen([chrome, "--app=http://localhost:8765/",
+    subprocess.Popen([chrome, "--app=%s/" % BASE,
                       "--window-size=540,960",
                       "--user-data-dir=" + os.path.expanduser("~/.live-app")],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -598,7 +598,7 @@ def _busy(on, text=""):
     import urllib.request as ur
     try:
         body = json.dumps({"on": on, "text": text}).encode()
-        req = ur.Request("http://127.0.0.1:8765/__busy", data=body,
+        req = ur.Request(BASE + "/__busy", data=body,
                          headers={"Content-Type": "application/json"})
         ur.urlopen(req, timeout=3).read()
     except Exception:
@@ -701,7 +701,7 @@ def cmd_discard():
 def _rtc():
     """从音频服务拿到引擎的会话信息和 HTTP 基地址。"""
     try:
-        with urllib.request.urlopen("http://127.0.0.1:8765/__session", timeout=3) as r:
+        with urllib.request.urlopen(BASE + "/__session", timeout=3) as r:
             return json.loads(r.read().decode("utf-8"))
     except Exception:
         die("拿不到引擎会话 —— 服务没跑？")
@@ -747,7 +747,7 @@ def cmd_hush():
 
 def cmd_nudge():
     import urllib.request as ur
-    req = ur.Request("http://127.0.0.1:8765/__nudge", data=b"", method="POST")
+    req = ur.Request(BASE + "/__nudge", data=b"", method="POST")
     try:
         with ur.urlopen(req, timeout=30) as r:
             d = json.loads(r.read().decode())

@@ -165,6 +165,7 @@
       }
       flashStatus(m && m.canceled ? '被打断' : '已就位',
                   m && m.canceled ? 2000 : 2500);
+      if ((S.phase || 'prep') !== 'prep') postAiLine(liveText);
       Wave.setMode('listen');
       // 我答完了，他的话框再留 2.5 秒就收掉
       const cap = $('#camCaption');
@@ -1078,6 +1079,20 @@
   const CID = Math.random().toString(36).slice(2, 10);
   const serverSync = /^https?:$/.test(location.protocol);
   let rev = 0, sseOK = false;
+
+  /* 她说完一整句，交给服务端一份：导演台「现场」条要看见。
+     不逐字推，一句一条，别把通道打满。 */
+  function postAiLine(text) {
+    if (!serverSync) return;
+    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!t) return;
+    fetch('/__state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cid: CID,
+        state: { ai: { text: t.slice(-200), status: 'done', since: Date.now() } } })
+    }).catch(() => {});
+  }
 
   function postState() {
     if (!serverSync) return;

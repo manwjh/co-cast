@@ -75,6 +75,13 @@ def main():
     st, d = req(STAGE + "/__stage", "POST", {"scene": "nope"})
     (ok if st == 400 else bad)("未知版面被拒", str(st))
 
+    # 2.4 坏状态被拒：版面/侧重/素材都只认白名单
+    for bad in ({"state": {"scene": "nope"}},
+                {"state": {"focus": "nope"}},
+                {"state": {"media": {"kind": "image", "url": "file:///x"}}}):
+        st, d = req(STAGE + "/__state", "POST", bad)
+        (ok if st == 400 else bad)("坏状态被拒 %s" % list(bad["state"])[0], str(st))
+
     # 2.5 舞台拖素材：上传 + 播放 + 站内路径能上主画面
     png = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8"
            "z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
