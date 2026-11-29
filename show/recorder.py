@@ -45,6 +45,35 @@ def _write_meta(meta: dict) -> None:
         pass
 
 
+def prune_empty(keep: str = "") -> list[str]:
+    """删掉空场次：没有任何对话、没有准备记录、没有总结。
+
+    它们是怎么来的：`current_session()` 在被读的时候顺手创建了一个。
+    读一次就多一场 —— 一晚上能攒出十几个"未命名直播"。
+    """
+    import shutil
+    gone = []
+    try:
+        dirs = [d for d in SESSIONS.iterdir() if d.is_dir() and d.name.isdigit()]
+    except Exception:
+        return gone
+    for d in dirs:
+        if d.name == keep:
+            continue
+        try:
+            if (d / "audio.jsonl").exists() and (d / "audio.jsonl").stat().st_size > 0:
+                continue
+            if (d / "prep.jsonl").exists() and (d / "prep.jsonl").stat().st_size > 0:
+                continue
+            if (d / "summary.md").exists():
+                continue
+            shutil.rmtree(d)
+            gone.append(d.name)
+        except Exception:
+            pass
+    return gone
+
+
 def list_sessions(limit: int = 20) -> list[dict]:
     """所有场次，新的在前。读各自的 meta.json，没有就退回目录名。"""
     out = []
@@ -144,6 +173,10 @@ def current_session(title: str | None = None) -> dict:
             "title": title or "未命名直播",
         }
         (SESSIONS / meta["id"]).mkdir(exist_ok=True)
+        try:
+            prune_empty(keep=meta["id"])      # 顺手清掉读出来的空场次
+        except Exception:
+            pass
         POINTER.write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
     elif title and meta.get("title") in (None, "", "未命名直播"):
         meta["title"] = title

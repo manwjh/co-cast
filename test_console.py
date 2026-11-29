@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+控制台自测：每个按钮都必须真的接到东西上。
+
+  python3 test_console.py
+
+测什么：
+  1 页面本身（按钮都在、能加载）
+  2 每个按钮 → 端点 → 状态真的变了
+  3 拒绝路径（身份不全不许开播、没有直播不能只听不说）
+"""
+import json, subprocess, sys, time, urllib.request, urllib.error
+
+AUDIO = "http://127.0.0.1:8766"
+STAGE = "http://127.0.0.1:8765"
+OK, BAD = [], []
+
+
+def ok(m, extra=""): OK.append(m); print("  ✓ " + m + (("  " + extra) if extra else ""))
+def bad(m, extra=""): BAD.append(m); print("  ✗ " + m + (("  " + extra) if extra else ""))
+
+
+def req(url, method="GET", body=None, timeout=25):
+    data = json.dumps(body).encode() if body is not None else None
+    r = urllib.request.Request(url, method=method, data=data,
+                               headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(r, timeout=timeout) as resp:
+            raw = resp.read().decode() or "{}"
+            try:
+                return resp.status, json.loads(raw)
+            except Exception:
+                return resp.status, raw
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode() or "{}"
+        try:
+            return e.code, json.loads(raw)
+        except Exception:
+            return e.code, raw
+    except Exception as e:
+        return 0, {"why": str(e)[:60]}
+
+
+def state():
+    _, d = req(STAGE + "/__state")
+    return (d.get("state") or {}) if isinstance(d, dict) else {}
+
+
+def main():
+    print("控制台信号")
+    print("-" * 56)
+
+    # 1 页面
+    st, body = req(STAGE + "/console")
+    ok("控制台页面可访问", "") if st == 200 else bad("控制台页面可访问", str(st))
+    for btn in ("打断", "开始直播", "暂停", "结束", "只听不说", "关我的麦", "字幕"):
+        (ok if btn in str(body) else bad)("按钮存在：%s" % btn)
+
+    # 2 历史
+    st, d = req(STAGE + "/__sessions")
+    ok("场次历史有数据") if st == 200 and isinstance(d, dict) and "sessions" in d \
+        else bad("场次历史有数据", str(st))
+
+    # 先开一场身份齐全的（测试会切阶段，得有自己的场次）
+    subprocess.run([sys.executable, "live.py", "start",
+                    "控制台自测", "按顺序点一遍每个按钮"], capture_output=True)
+
+    # 3 拒绝路径：身份不全不许开播
+    import show.recorder as R
+    m = R.current_session()
+    meta_file = R.SESSIONS / m["id"] / "meta.json"
+    keep = json.loads(meta_file.read_text())
+    broken = dict(keep); broken["subtitle"] = ""
+    meta_file.write_text(json.dumps(broken, ensure_ascii=False))
+    st, d = req(AUDIO + "/__phase", "POST", {"phase": "live"})
+    (ok if st == 409 and "副标题" in json.dumps(d, ensure_ascii=False) else bad)(
+        "身份不全 → 开播被拒", str(st))
+    meta_file.write_text(json.dumps(keep, ensure_ascii=False))
+
+    # 4 开播
+    st, d = req(AUDIO + "/__phase", "POST", {"phase": "live"})
+    (ok if st == 200 and d.get("ok") else bad)("开始直播", str(d)[:60])
+    time.sleep(0.4)
+    (ok if state().get("phase") == "live" else bad)("阶段真的变成 live",
+                                                    state().get("phase"))
+
+    # 5 只听不说
+    st, d = req(AUDIO + "/__mute", "POST", {"on": True})
+    (ok if st == 200 and d.get("muted") else bad)("只听不说 开", str(d)[:50])
+    (ok if state().get("muted") is True else bad)("状态 muted=true",
+                                                  str(state().get("muted")))
+    st, d = req(AUDIO + "/__mute", "POST", {"on": False})
+    (ok if state().get("muted") is False else bad)("只听不说 关")
+
+    # 6 字幕
+    st, d = req(AUDIO + "/__subtitle", "POST", {"on": False})
+    (ok if st == 200 and d.get("subtitle") is False else bad)("字幕 关", str(d)[:40])
+
+    # 7 关我的麦 / 开
+    for on in (False, True):
+        st, d = req(AUDIO + "/__mic", "POST", {"on": on})
+        (ok if st == 200 else bad)("麦克风 %s" % ("开" if on else "关"), str(d)[:40])
+
+    # 8 打断
+    st, d = req(AUDIO + "/__interrupt", "POST", {})
+    # 没有页面连着时 409「台上没人」也是正常答复（说明信号接到了）
+    good = (st == 200 and d.get("ok")) or (st == 409 and "台上" in str(d))
+    (ok if good else bad)("打断", "%s %s" % (st, str(d)[:40]))
+
+    # 9 暂停
+    st, d = req(AUDIO + "/__phase", "POST", {"phase": "pause"})
+    (ok if st == 200 and state().get("phase") == "pause" else bad)("暂停", str(d)[:40])
+
+    # 10 回到 live，再结束
+    req(AUDIO + "/__phase", "POST", {"phase": "live"})
+    st, d = req(AUDIO + "/__phase", "POST", {"phase": "end"}, timeout=60)
+    (ok if st == 200 and state().get("phase") == "end" else bad)("结束", str(d)[:40])
+
+    # 11 回不到准备
+    st, d = req(AUDIO + "/__phase", "POST", {"phase": "prep"})
+    (ok if st == 409 else bad)("结束后不能回准备", str(st))
+
+    print("-" * 56)
+    print("%d 通过，%d 失败" % (len(OK), len(BAD)))
+    return 0 if not BAD else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

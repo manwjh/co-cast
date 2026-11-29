@@ -160,6 +160,7 @@ window.VoiceClient = (function () {
           else if (m.type === 'busy' && o.onBusy) o.onBusy(m);
           else if (m.type === 'stop_play') { stopPlayback(false); }
           else if (m.type === 'mic') { setMic(m.on); }
+          else if (m.type === 'muted' && o.onMuted) o.onMuted(m);
           else if (m.type === 'turn' && o.onTurn) o.onTurn(m);
           else if (m.type === 'log') log(m.msg);
           return;

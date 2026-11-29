@@ -31,6 +31,7 @@
   python3 live.py reply "……"        # 以导演身份回一句（准备页可见）
   python3 live.py title "主标题" "副标题"   # 改本场标题
   python3 live.py retitle 0003 "主标题" "副标题"   # 给历史场次补标题
+  python3 live.py prune             # 删掉空场次
   python3 live.py topics "A股,闲聊"  # 设话题标签（平台靠它分发）
   python3 live.py category "财经 · 闲聊"
   python3 live.py work "正在查…"     # 后台工作条（会走时间）  work --done 结束
@@ -302,6 +303,17 @@ def cmd_title(args):
     print("✓ %s" % label(m))
     if m.get("subtitle"):
         print("  副标题：%s" % m["subtitle"])
+
+
+def cmd_prune(args):
+    """删空场次。读一次就建一场的毛病，靠这个收拾。"""
+    from show.recorder import prune_empty, peek_current
+    keep = (peek_current() or {}).get("id", "")
+    gone = prune_empty(keep=keep)
+    if not gone:
+        print("✓ 没有空场次")
+        return
+    print("✓ 删掉 %d 个空场次：%s" % (len(gone), " ".join(gone)))
 
 
 def cmd_retitle(args):
@@ -634,6 +646,10 @@ def main():
 
     if cmd == "title":
         cmd_title(args)
+        return
+
+    if cmd == "prune":
+        cmd_prune(args)
         return
 
     if cmd == "retitle":

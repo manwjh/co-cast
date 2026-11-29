@@ -46,6 +46,12 @@
     bargeEnabled: false,
 
     onAsr: (m) => {
+      // 只听不说：她的窗口变成转录窗。
+      // 这不是「静音」——职责是她在听、她在记，字就该出现在她那儿。
+      if (mutedNow()) {
+        renderTranscript(m.text, m.final);
+        return;
+      }
       // 他说的话，显示在他自己的方框里 —— 两个人的话都在各自的位置上
       const cap = $('#camCaption');
       if (!cap || !m.text) return;
@@ -70,6 +76,7 @@
     },
 
     onAiText: (m) => {
+      if (mutedNow()) return;        // 只听不说：她的回答不上屏
       if ((S.phase || 'prep') === 'prep') {
         // 边到边显示：不能等 ai_done —— 连接一断，ai_done 永远不来，
         // 音频已经放出去了，字却还压在缓冲里（踩过一次）。
@@ -106,6 +113,15 @@
       b.innerHTML = '<span class="tag">外部音源</span>'
                   + m.text.replace(/</g, '&lt;');
       b.hidden = false;
+    },
+
+    onMuted: (m) => {
+      S.muted = !!(m && m.on);
+      if (!S.muted && aiBody && aiBody.classList.contains('transcript')) {
+        aiBody.className = 'ai-body';
+        aiBody.textContent = '';
+      }
+      render();
     },
 
     onDirective: (m) => {
@@ -163,6 +179,31 @@
 
   /* ---------------- 渲染 ---------------- */
   let lastText = null, lastStatus = null, typeTimer = null, tickTimer = null;
+
+  /* 只听不说时的转录窗：她说不出话，但把你说的每个字记下来。 */
+  const transcript = [];          // 已定稿的行
+  let transcriptLive = '';        // 还没定稿的那半句
+
+  function mutedNow() {
+    return !!S.muted;
+  }
+
+  function renderTranscript(text, final) {
+    if (!aiBody) return;
+    if (final) {
+      if (text && text.trim()) transcript.push(text.trim());
+      if (transcript.length > 7) transcript.shift();
+      transcriptLive = '';
+    } else {
+      transcriptLive = text || '';
+    }
+    const lines = transcript.slice();
+    if (transcriptLive) lines.push(transcriptLive);
+    aiBody.className = 'ai-body transcript';
+    aiBody.textContent = lines.join('\n');
+    if (aiStatus) aiStatus.textContent = '转录中 · 不说话';
+    Wave.setMode('listen');
+  }
 
   function fmt(ms) {
     const s = Math.max(0, Math.round(ms / 1000));
@@ -545,6 +586,14 @@
   }
 
   function renderInner() {
+    // 只听不说 ↔ 正常：两种模式的样子要能干净切换
+    if (aiBody && !mutedNow() && aiBody.classList.contains('transcript')) {
+      aiBody.className = 'ai-body';
+      aiBody.textContent = '';
+      transcript.length = 0;
+      transcriptLive = '';
+    }
+
     // 准备阶段不采集麦克风：那时候是导演和主播在打字。
     if (voice && voice.setMic && !isControl) {
       const want = (S.phase || 'prep') === 'live';
@@ -992,7 +1041,11 @@
     S.ai = { text: '', status: 'thinking', since: Date.now() - 4200 };
   }
 
-  if (new URLSearchParams(location.search).has('debug') && voice) window.__voice = voice;
+  if (new URLSearchParams(location.search).has('debug') && voice) {
+    window.__voice = voice;
+    window.__tr = renderTranscript;      // 验证转录窗用
+    window.__muted = mutedNow;
+  }
 
   render();
   if (!isControl && S.camVisible && !camHold) camOn();

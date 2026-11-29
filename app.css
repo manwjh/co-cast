@@ -546,3 +546,18 @@ body[data-phase="prep"] .cam-prep{display:flex}
   padding:0 1.2vw;letter-spacing:.08em;cursor:pointer;
 }
 .prep-go:active{background:rgba(255,122,69,.12)}
+
+
+/* ---------- 只听不说：她的窗口是转录窗 ----------
+   不是"静音"，是"她在记"。所以字体要小一点、位置贴顶、像记事本。 */
+.ai-body.transcript{
+  font-size:calc(var(--fs-ai) * .72);
+  line-height:1.65;
+  color:#B9B2A4;
+  align-self:stretch;
+  margin-top:0;
+  padding-top:.4em;
+  white-space:pre-wrap;
+  overflow:hidden;
+}
+.ai-body.transcript::after{display:none}

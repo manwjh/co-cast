@@ -1351,6 +1351,21 @@ def log(fmt, *a):
 
 # ---------------------------------------------------------------- app
 
+async def mic_endpoint(request):
+    """把主播这边的麦克风关掉/打开（浏览器停发音频）。"""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    on = bool(data.get("on"))
+    ok = await _broadcast({"type": "mic", "on": on})
+    await _broadcast({"type": "directive", "name": "mic",
+                      "state": "on" if on else "off",
+                      "label": "麦克风开" if on else "麦克风关"})
+    log("主播麦克风：%s", "开" if on else "关")
+    return web.json_response({"ok": bool(ok), "mic": on})
+
+
 async def subtitle_endpoint(request):
     """字幕：含外部音源 / 仅对话。"""
     try:
@@ -1450,6 +1465,7 @@ def make_app():
     app.router.add_post("/__nudge", nudge_endpoint)
     app.router.add_post("/__mute", mute_endpoint)
     app.router.add_post("/__subtitle", subtitle_endpoint)
+    app.router.add_post("/__mic", mic_endpoint)
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/{name:.*}", static_file)
     return app
@@ -1462,7 +1478,12 @@ def _selfcheck():
     """
     need = ("SHOW", "ACT", "ENGINE", "Session", "current_phase", "set_phase",
             "is_filler", "is_muted", "rtc_loop", "ws_handler", "build_prompt",
-            "handle_delegate", "get_show_engine", "_pump", "_broadcast")
+            "handle_delegate", "get_show_engine", "_pump", "_broadcast",
+            # 每个路由的处理函数都必须在 —— 挂了一个不存在的名字，
+            # 服务会直接起不来（控制台的「关我的麦」就这么哑过一次）
+            "health_endpoint", "interrupt_endpoint", "phase_endpoint",
+            "mute_endpoint", "mic_endpoint", "subtitle_endpoint",
+            "busy_endpoint", "nudge_endpoint")
     import sys as _sys
     missing = [n for n in need if n not in globals()]
     if missing:
