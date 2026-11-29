@@ -21,14 +21,14 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-import os
 import sys
 import uuid
 
 import numpy as np
 from aiohttp import WSMsgType, web
 
-TOKEN = os.environ.get("XKNOT_RTC_API_KEY", "")   # 只从环境变量来
+from show.config import cfg as _cfg
+TOKEN = _cfg.mock_api_key   # 只从环境变量来
 SR_OUT = 24000
 
 

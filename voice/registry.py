@@ -19,24 +19,24 @@
 
 from __future__ import annotations
 
-import os
 from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
 from .ports import EngineError, VoiceEngine
+from show.config import cfg
 
 
 def _from_env() -> VoiceEngine:
     from .adapters.xknot_rtc import XknotRTC
-    uri = os.environ.get("VOICE_URI", "")
-    token = os.environ.get("VOICE_TOKEN", "")
+    uri = cfg.uri
+    token = cfg.token
     if not uri or not token:
         raise EngineError("需要 VOICE_URI 和 VOICE_TOKEN")
     return XknotRTC(
         uri, token,
-        language=os.environ.get("VOICE_LANGUAGE", "zh"),
-        prompt=os.environ.get("VOICE_PROMPT") or None,
-        voice=os.environ.get("VOICE_VOICE") or None,
+        language=cfg.language,
+        prompt=cfg.prompt,
+        voice=cfg.voice,
     )
 
 
@@ -49,10 +49,10 @@ def _from_url(spec: str) -> VoiceEngine:
     from .adapters.xknot_rtc import XknotRTC
     # 这里原来只传了 uri/token，把它的人设丢了 —— 于是半拍谁都不认识。
     return XknotRTC(
-        uri, token or os.environ.get("VOICE_TOKEN", ""),
-        language=os.environ.get("VOICE_LANGUAGE", "zh"),
-        prompt=os.environ.get("VOICE_PROMPT") or None,
-        voice=os.environ.get("VOICE_VOICE") or None,
+        uri, token or cfg.token,
+        language=cfg.language,
+        prompt=cfg.prompt,
+        voice=cfg.voice,
     )
 
 
@@ -71,7 +71,7 @@ def build(spec: str | None = None) -> VoiceEngine:
     """
     spec 为空时读环境变量 VOICE_ENGINE（默认 local）。
     """
-    spec = spec or os.environ.get("VOICE_ENGINE") or "local"
+    spec = spec or cfg.engine
     name = spec.split("://", 1)[0].split(":", 1)[0]
     factory = _FACTORIES.get(name)
     if factory is None:

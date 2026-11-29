@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import json
-import os
 
 
 from .recorder import SESSIONS, current_session
@@ -54,8 +53,9 @@ async def _run_plan(prompt: str) -> str:
         from live import _creds  # 复用同一份凭据，注意返回顺序是 (token, base)
         tok, _base = _creds()
     except Exception:
-        tok = os.environ.get("VOICE_TOKEN", "")
-        base = os.environ.get("VOICE_ENGINE", "").split("token=")[0]
+        from .config import cfg
+        tok = cfg.token_or()
+        base = cfg.engine.split("token=")[0]
 
     if not tok:
         raise RuntimeError("没有引擎凭据")

@@ -32,7 +32,8 @@ class LocalSay(VoiceEngine):
     )
 
     def __init__(self, voice: str | None = None):
-        self.voice = voice or os.environ.get("LIVE_VOICE")
+        from show.config import cfg
+        self.voice = voice or cfg.say_voice
 
     async def open(self) -> None:
         pass

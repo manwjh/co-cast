@@ -19,7 +19,6 @@
 import asyncio
 import json
 import os
-import re
 import subprocess
 import tempfile
 import time
@@ -43,7 +42,8 @@ from voice.vad import VadConfig, build_detector
 
 HERE = Path(__file__).resolve().parent
 SR_IN, SR_OUT = 16000, 48000
-PORT = int(os.environ.get("LIVE_AUDIO_PORT", "8766"))
+from show.config import cfg
+PORT = cfg.audio_port
 try:
     from show.version import VERSION as _VERSION
 except Exception:
@@ -54,7 +54,7 @@ try:
 except Exception:
     import logging as _logging
     _lg = _logging.getLogger("co-cast.audio")
-VOICE = os.environ.get("LIVE_VOICE")
+VOICE = cfg.say_voice
 
 # 人设即 prompt：它自己 + 它对面的那个人。缺一半，它就是个不认识你的空壳。
 def _load_prompt():
@@ -90,7 +90,7 @@ except Exception as _e:          # 配置缺失不该让服务起不来
     ENGINE = None
 _TTS_LOCK = None                  # 引擎是单连接、非并发安全，必须串行
 
-ECHO_ALLOWED = os.environ.get("LIVE_ECHO", "1") == "1"
+ECHO_ALLOWED = cfg.echo
 FEED = HERE / ".private" / "feed.wav"   # 待播放的外部音源
 MIN_SPEECH_MS = 300              # 短于这个当呼吸/键盘，不当一句话
 MAX_SEG_MS = 12000               # 单段上限：连讲不停时强制切开，防止缓冲无限长
@@ -364,8 +364,8 @@ from show.runtime import CTX as _CTX
 ACT = _CTX.act
 SHOW = _CTX.show
 
-IDLE_KICK = float(os.environ.get("LIVE_IDLE_KICK", "0"))   # 0 = 关
-MAX_KICKS = int(os.environ.get("LIVE_MAX_KICKS", "6"))
+IDLE_KICK = cfg.idle_kick      # 0 = 关
+MAX_KICKS = cfg.max_kicks
 
 
 async def _pump(ws, req, emit, sess, R, tag, engine=None):
@@ -602,6 +602,7 @@ async def health_endpoint(request):
         "engine": (ENGINE.name if ENGINE is not None else None),
         "phase": current_phase(),
         "version": _VERSION,
+        "config": cfg.dump(),
         "reconnects": ACT.get("rtc_reconnects", 0),
         "last_asr_age": (round(time.monotonic() - ACT.get("last_asr", 0), 1)
                          if ACT.get("last_asr") else None),
@@ -782,7 +783,7 @@ async def rtc_loop(ws, sess, emit, R):
     # 端点判定：本地 VAD 主判（离麦克风最近，比云端的 finish_text 快得多），
     # 云端 VAD 兜底（本地漏判/关闭时）。音频仍是实时透传，VAD 只判「说完」。
     # VAD_BACKEND=off 时不 build（也不尝试 silero 下载），vad=None 即关断。
-    vad_backend = os.environ.get("VAD_BACKEND") or "silero"
+    vad_backend = cfg.vad_backend
     vad = build_detector(VadConfig(), backend=vad_backend) if vad_backend != "off" else None
 
     answering = False
@@ -982,7 +983,7 @@ def _schedule_handoff(ws, sess, emit, delay: float = 6.0):
     它刚说完，王哥 6 秒没接 —— 递一句话过去。
     这是搭档该做的；无端开口是抢话，人设里明确禁止，实测它也会拒绝。
     """
-    if os.environ.get("LIVE_HANDOFF", "0") != "1":
+    if not cfg.handoff:
         return
     if _HANDOFF["task"] is not None:
         _HANDOFF["task"].cancel()
@@ -1557,10 +1558,7 @@ async def main():
     # 带外干预（live.py tell/hush）需要 base + token。
     # 不靠两边共用环境变量 —— 那是靠人记得住，迟早出错。
     try:
-        tok = os.environ.get("VOICE_TOKEN", "")
-        if not tok:
-            m = re.search(r"[?&]token=([^&]+)", os.environ.get("VOICE_ENGINE", ""))
-            tok = m.group(1) if m else ""
+        tok = cfg.token_or()
         base = ""
         if ENGINE and getattr(ENGINE, "uri", ""):
             base = ENGINE.uri.replace("wss://", "https://").replace("ws://", "http://")

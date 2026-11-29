@@ -36,8 +36,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # 测试要能跑在别处：不然一测就把正在直播的那场状态改了。
-STORE = Path(os.environ.get("LIVE_STATE_FILE")
-             or (ROOT / ".private" / "state.json"))
+from .config import cfg
+STORE = cfg.state_file
 LOCK = ROOT / ".private" / "state.lock"
 
 PHASES = ("prep", "live", "pause", "end")
@@ -89,7 +89,7 @@ def _touch() -> None:
     """
     try:
         import urllib.request
-        port = os.environ.get("LIVE_STAGE_PORT", "8765")
+        port = str(cfg.stage_port)
         req = urllib.request.Request("http://127.0.0.1:%s/__touch" % port,
                                      data=b"{}", method="POST",
                                      headers={"Content-Type": "application/json"})

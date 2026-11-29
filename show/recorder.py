@@ -26,7 +26,8 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SESSIONS = Path(os.environ.get("LIVE_SESSIONS_DIR") or (ROOT / "sessions"))
+from .config import cfg
+SESSIONS = cfg.sessions_dir
 POINTER = SESSIONS / ".current.json"
 
 

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
 """版本号。只有一个地方定义，别处都从这里读。"""
 
-VERSION = "0.3.1"
-CODENAME = "measured"
+VERSION = "0.3.3"
+CODENAME = "configured"

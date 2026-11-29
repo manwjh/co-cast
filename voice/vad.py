@@ -282,7 +282,8 @@ def build_detector(config: Optional[VadConfig] = None,
     默认 silero。
     """
     cfg = config or VadConfig()
-    backend = backend or os.environ.get("VAD_BACKEND") or "silero"
+    from show.config import cfg as _app_cfg
+    backend = backend or _app_cfg.vad_backend
     frame_vad: Optional[FrameVad] = None
     if backend == "silero":
         model = ensure_silero_model()

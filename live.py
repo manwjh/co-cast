@@ -44,12 +44,12 @@
 import copy
 import json
 import os
-import re
 import sys
 import urllib.error
 import urllib.request
 
-PORT = os.environ.get("LIVE_PORT", "8765")
+from show.config import cfg
+PORT = str(cfg.stage_port)
 BASE = "http://127.0.0.1:%s" % PORT
 
 DEFAULT = {
@@ -228,10 +228,7 @@ def _creds():
             return d["token"], d["base"]
     except Exception:
         pass
-    tok = os.environ.get("VOICE_TOKEN", "")
-    if not tok:
-        m = re.search(r"[?&]token=([^&]+)", os.environ.get("VOICE_ENGINE", ""))
-        tok = m.group(1) if m else ""
+    tok = cfg.token_or()
     return tok, ""
 
 
