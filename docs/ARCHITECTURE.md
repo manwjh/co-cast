@@ -70,7 +70,7 @@ serve 里的 watcher（唯一轮询者，0.25s）
                           ├─► sessions/<id>/prep.jsonl   (who=王哥)
                           └─► {"type":"asr"} 回显
 
-舞台页 ──GET /__prep?since=T──► serve ──► 新增行（1.5s 一次，增量）
+舞台页 ──GET /__prep?since=T──► serve ──► 新增行（SSE 通知后拉一次增量）
 导演   ──live.py reply "…"──► POST /__prep (who=导演)
 ```
 

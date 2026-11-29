@@ -148,42 +148,36 @@ def label(meta: dict) -> str:
     return ("第 %s 场 · %s" % (no, t)) if no else t
 
 
-def current_session(title: str | None = None) -> dict:
-    """拿到当前场次；没有、或上一场太久了，就开新的。"""
+NO_SESSION = {"id": "", "no": 0, "title": "", "subtitle": "",
+              "started_at": "", "topics": [], "category": ""}
+
+
+def current_session() -> dict:
+    """当前场次的元信息。**只读，绝不创建。**
+
+    这是审计抓出来的一个真 bug：以前这里在"指针没有/过期"时会顺手
+    开一场新的 —— 于是任何一个只读调用（页面拉准备记录、委托、提炼）
+    都可能凭空造出编号 0051、0052、0058…… 这类"未命名直播"空场次。
+
+    开新场次只有一个入口：start_session()。
+    """
     SESSIONS.mkdir(exist_ok=True)
     meta = None
     try:
         meta = json.loads(POINTER.read_text("utf-8"))
-        # 身份以场次自己的 meta.json 为准。指针只有一个，容易和它不一致
-        # （以前只改 meta.json 时，开播校验读的是指针 → 校验等于没做）。
         side = SESSIONS / meta["id"] / "meta.json"
         if side.exists():
             meta.update(json.loads(side.read_text("utf-8")))
     except Exception:
         meta = None
-
-    fresh = meta and (time.time() - meta.get("started", 0)) < MAX_AGE_S
-    if not fresh:
-        nid = _new_id()
-        meta = {
-            "id": nid,
-            "no": int(nid),
-            "started": time.time(),
-            "started_at": datetime.now().isoformat(timespec="seconds"),
-            "title": title or "未命名直播",
-        }
-        (SESSIONS / meta["id"]).mkdir(exist_ok=True)
-        try:
-            prune_empty(keep=meta["id"])      # 顺手清掉读出来的空场次
-        except Exception:
-            pass
-        POINTER.write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
-    elif title and meta.get("title") in (None, "", "未命名直播"):
-        meta["title"] = title
-        POINTER.write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
-    _write_meta(meta)
-
+    if not meta or not meta.get("id"):
+        return dict(NO_SESSION)
     return meta
+
+
+def current_id() -> str:
+    """当前场次 id；没有就是空串。只读。"""
+    return current_session().get("id") or ""
 
 
 def peek_current() -> dict | None:

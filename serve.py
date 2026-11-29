@@ -525,6 +525,18 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json({"ok": False, "why": str(e)[:80]})
             return
 
+        if path == "/__touch":
+            # 状态刚被写过，立刻推 —— 不等 watcher 那一轮
+            try:
+                snap = _snapshot()
+                if snap["rev"] != _WATCH["rev"]:
+                    _WATCH["rev"] = snap["rev"]
+                    _publish("state", snap)
+            except Exception:
+                pass
+            self._json({"ok": True})
+            return
+
         if path == "/__work":
             from show import state as _st
             label = (data.get("label") or "").strip()

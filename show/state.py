@@ -80,12 +80,31 @@ def read() -> dict:
         return out
 
 
+def _touch() -> None:
+    """写完敲一下舞台服务，让它立刻把新状态推给页面。
+
+    同步做，最多等 80ms —— 曾经用线程 fire-and-forget，
+    结果 `live.py` 这种短命进程还没把请求发出去就退出了，通知永远丢。
+    失败不管：watcher 还在兜底。
+    """
+    try:
+        import urllib.request
+        port = os.environ.get("LIVE_STAGE_PORT", "8765")
+        req = urllib.request.Request("http://127.0.0.1:%s/__touch" % port,
+                                     data=b"{}", method="POST",
+                                     headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=0.08).read()
+    except Exception:
+        pass
+
+
 def _write_unlocked(d: dict) -> dict:
     d["rev"] = max(int(d.get("rev", 0)) + 1, int(time.time() * 1000) % 10**9)
     d["ts"] = time.time()
     tmp = STORE.with_suffix(".tmp")
     tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), "utf-8")
     os.replace(tmp, STORE)
+    _touch()          # 写完就敲门：页面立刻拿到，不等 watcher 那一轮
     return d
 
 

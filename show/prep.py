@@ -15,13 +15,16 @@ from __future__ import annotations
 import json
 import time
 
-from .recorder import SESSIONS, current_session
+from .recorder import SESSIONS, current_id
 
 KEEP = ("who", "text", "kind", "name", "note", "done")
 
 
 def path(sid: str | None = None):
-    sid = sid or current_session()["id"]
+    sid = sid or current_id()
+    if not sid:
+        # 没有场次就哪儿都别写：以前会写进 sessions/prep.jsonl（一个游离文件）
+        return None
     d = SESSIONS / sid
     d.mkdir(parents=True, exist_ok=True)
     return d / "prep.jsonl"
@@ -35,6 +38,8 @@ def append(who: str, text: str, kind: str = "text", **extra) -> int:
             row[k] = extra[k]
     try:
         p = path()
+        if p is None:
+            return 0
         with open(p, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
         return len(read())
@@ -44,8 +49,11 @@ def append(who: str, text: str, kind: str = "text", **extra) -> int:
 
 def read(sid: str | None = None) -> list[dict]:
     try:
+        p = path(sid)
+        if p is None:
+            return []
         rows = []
-        for line in path(sid).read_text("utf-8", errors="replace").splitlines():
+        for line in p.read_text("utf-8", errors="replace").splitlines():
             try:
                 rows.append(json.loads(line))
             except Exception:

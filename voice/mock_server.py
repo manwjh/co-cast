@@ -40,6 +40,9 @@ def pcm_tone(seconds=0.3, freq=440, sr=SR_OUT) -> bytes:
 
 
 def ok_auth(request) -> bool:
+    # 没设 TOKEN = 测试模式，来者不拒。它是替身，不是真门面。
+    if not TOKEN:
+        return True
     h = request.headers.get("Authorization", "")
     if h == "Bearer " + TOKEN:
         return True

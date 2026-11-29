@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+短时压测：跑 N 轮完整回合，看系统稳不稳。
+
+  python3 soak.py            # 默认 20 轮
+  python3 soak.py 40
+
+用模拟引擎、独立沙盒 —— 不碰正在直播的那场。
+量三件事：成功率、回合延迟、错误。
+"""
+import asyncio, json, os, socket, subprocess, sys, tempfile, time
+import numpy as np
+
+MOCK, SRV = 8793, 8792
+
+
+def wait_port(port, timeout=15):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            with socket.create_connection(("127.0.0.1", port), 0.3):
+                return True
+        except OSError:
+            time.sleep(0.2)
+    return False
+
+
+async def main(n):
+    import aiohttp
+    sandbox = tempfile.mkdtemp(prefix="soak-")
+    mock = subprocess.Popen([sys.executable, "-m", "voice.mock_server", str(MOCK)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    wait_port(MOCK)
+    env = dict(os.environ)
+    env.update({"LIVE_STATE_FILE": os.path.join(sandbox, "state.json"),
+                "LIVE_SESSIONS_DIR": os.path.join(sandbox, "sessions"),
+                "LIVE_AUDIO_PORT": str(SRV), "VAD_BACKEND": "energy",
+                "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc" % MOCK,
+                "LIVE_ECHO": "0", "LIVE_HANDOFF": "0"})
+    subprocess.run([sys.executable, "live.py", "start", "压测", "稳定性"], env=env,
+                   capture_output=True)
+    log = open("/tmp/soak_srv.log", "w")
+    srv = subprocess.Popen([sys.executable, "audio_server.py"], env=env,
+                           stdout=log, stderr=subprocess.STDOUT)
+    wait_port(SRV)
+
+    import urllib.request
+    def post(p, b):
+        r = urllib.request.Request("http://127.0.0.1:%d%s" % (SRV, p), method="POST",
+                                   data=json.dumps(b).encode(),
+                                   headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(r, timeout=20) as resp:
+            return json.loads(resp.read() or b"{}")
+    post("/__phase", {"phase": "live"})
+    await asyncio.sleep(0.6)
+
+    ok = 0
+    lat = []
+    try:
+        async with aiohttp.ClientSession() as s:
+            for i in range(n):
+                async with s.ws_connect("http://127.0.0.1:%d/ws" % SRV) as ws:
+                    got = {"t": None, "text": 0}
+                    async def drain():
+                        async for msg in ws:
+                            if msg.type == aiohttp.WSMsgType.BINARY and got["t"] is None:
+                                got["t"] = time.perf_counter()
+                            elif msg.type == aiohttp.WSMsgType.TEXT:
+                                d = json.loads(msg.data)
+                                if d.get("type") == "ai_text":
+                                    got["text"] += 1
+                    t = asyncio.create_task(drain())
+                    await asyncio.sleep(0.6)
+                    hot = (np.sin(np.arange(640) * 0.35) * 12000).astype(np.int16).tobytes()
+                    quiet = np.zeros(640, dtype=np.int16).tobytes()
+                    for _ in range(40):
+                        await ws.send_bytes(hot); await asyncio.sleep(0.02)
+                    t0 = time.perf_counter()
+                    for _ in range(90):
+                        await ws.send_bytes(quiet); await asyncio.sleep(0.02)
+                    for _ in range(150):
+                        if got["t"] is not None:
+                            break
+                        await asyncio.sleep(0.02)
+                    t.cancel()
+                    if got["t"] is not None and got["text"]:
+                        ok += 1
+                        lat.append((got["t"] - t0) * 1000)
+                await asyncio.sleep(0.3)
+    finally:
+        srv.terminate(); mock.terminate()
+        await asyncio.sleep(0.4)
+
+    lat.sort()
+    print("  回合：%d 次，成功 %d 次（%.0f%%）" % (n, ok, 100.0 * ok / max(1, n)))
+    if lat:
+        print("  延迟：中位 %.0f ms  p90 %.0f ms  最快 %.0f  最慢 %.0f" % (
+            lat[len(lat)//2], lat[int(len(lat)*0.9)], lat[0], lat[-1]))
+    errs = [l for l in open("/tmp/soak_srv.log", errors="replace").read().splitlines()
+            if "失败" in l or "Traceback" in l or "Error" in l]
+    print("  错误：%d 条" % len(errs))
+    for e in errs[:3]:
+        print("    ", e[:100])
+
+
+if __name__ == "__main__":
+    asyncio.run(main(int(sys.argv[1]) if len(sys.argv) > 1 else 20))

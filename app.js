@@ -876,6 +876,7 @@
   let es = null;
   function startEvents() {
     if (!serverSync || !window.EventSource) return false;
+    if (new URLSearchParams(location.search).has('nosse')) return false;   // 对比用
     try {
       es = new EventSource('/__events');
     } catch (e) {
