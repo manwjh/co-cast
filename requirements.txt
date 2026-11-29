@@ -3,6 +3,7 @@
 # ── 核心 ──
 aiohttp>=3.8          # 舞台服务 + 语音服务 + 引擎客户端
 numpy>=1.21           # 音频帧处理
+websockets>=12        # xknot 引擎的 WebSocket 客户端
 
 # ── 可选：文件上传（把 PDF / DOCX / XLSX 变成准备素材）──
 PyMuPDF>=1.20         # PDF

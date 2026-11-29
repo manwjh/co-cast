@@ -24,7 +24,7 @@ jobs:
       - name: 依赖
         run: |
           python -m pip install --upgrade pip
-          pip install aiohttp numpy soundfile
+          pip install aiohttp numpy websockets
 
       - name: 静态审计（语法 / 未定义名字 / 死代码 / 关键入口）
         run: python audit.py
