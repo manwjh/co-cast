@@ -196,6 +196,18 @@ def test_schema():
              schema.problems({"title": "x", "subtitle": "y", "topics": list("abcdefg")})))
 
 
+def test_echo():
+    """引擎把自己的回答当用户发言发回来，必须被忽略。"""
+    print("回声防御")
+    print("-" * 54)
+    case("不匹配不拦截", A.is_echo("AI对就业有影响", "这是替身回答") is False)
+    case("空输入不拦截", A.is_echo("", "x") is False)
+    case("短于 4 字不拦截", A.is_echo("嗯", "嗯嗯嗯") is False)
+    case("完全重复拦截", A.is_echo("这是替身回答", "这是替身回答") is True)
+    case("子串拦截", A.is_echo("替身回答", "这是替身回答，服务端不在线") is True)
+    case("父串拦截", A.is_echo("这是替身回答，服务端此刻不在线", "替身回答") is True)
+
+
 def test_runtime():
     """运行时容器：能重置、守着"一条会话"、别名不漂移。"""
     print("运行时")
@@ -229,6 +241,7 @@ def main():
     test_surface()
     test_schema()
     test_runtime()
+    test_echo()
     test_guard()
     test_triage()
     test_hotwords()

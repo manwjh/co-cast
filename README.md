@@ -1,4 +1,6 @@
-# co-cast  ·  v0.2.0
+# co-cast
+
+> 版本号只定义在一处：`show/version.py`。这里不写死，避免又漂移。
 
 **Two people on screen. Three in the room.**
 
@@ -17,12 +19,38 @@ CI 在 push 时跑全部测试（`.github/workflows/ci.yml`）。
 
 ## 一、开起来
 
+### 前置
+
+- **macOS**（本地兜底依赖 `say`）+ **ffmpeg**（音频格式转换）
+- Python 3.9+，依赖见 [`requirements.txt`](requirements.txt)：
+
+```bash
+pip install -r requirements.txt
+```
+
+- 引擎凭据（不填会用本地 `say` 兜底，能出声、但不会"听"也不会"想"）。把
+  [`.env.example`](.env.example) 复制成 `.env` 或直接 `export`：
+
+```bash
+export VOICE_ENGINE="xknot://wss://llmworld.net/v1/tools/rtc?token=你的token"
+export VOICE_TOKEN="你的token"
+```
+
+### 起服务
+
 ```bash
 python3 serve.py 8765        # 舞台（页面、状态）
 python3 audio_server.py      # 耳朵和嘴（麦克风、播放、引擎）
-
-python3 live.py start "标题"  # 开一场
 ```
+
+### 开一场
+
+```bash
+python3 live.py start "碳基生命+硅基生命" "AI沉思录，现在与未来"
+#                      └─ 标题（必填）        └─ 副标题（必填）
+```
+
+**标题和副标题都是必填**——没有它们，这场在历史里就只是一个编号（`live.py start` 会直接拒绝）。
 
 浏览器打开 `http://localhost:8765/`。**必须 localhost**，否则拿不到麦克风权限。
 
@@ -62,22 +90,20 @@ start ──▶ 准备(prep) ──▶ 直播(live) ⇄ 暂停(pause) ──▶ 
 open http://localhost:8765/console
 ```
 
-一个给主播本人的页面，**不要放进直播画面**（手机或第二个窗口开着）：
+一个给主播本人的页面，**不要放进直播画面**（手机或第二个屏幕开着）：
 
 | 按钮 | 干什么 |
 |---|---|
 | **打断** | 她那句立刻停，麦克风交给主播 |
-| **话术** | 主播自己写的几句，按一下用她的嗓子塞进问答 |
+| **开始直播 / 暂停 / 结束** | 切阶段（开播前自动提炼，下播前自动总结） |
+| **只听不说** | 她转写你说话、不出声（她的窗口变成转录窗） |
+| **关我的麦** | 浏览器停止上行，波形立刻压平 |
+| **字幕** | 含外部音源 / 仅对话 |
+| 场次历史 | 最近在前，点开看那场的总结 |
 
-**为什么只需要这一个按钮**：这套设计里，**她说话时麦克风根本不听**，所以
+**为什么只需要一个「打断」**：这套设计里，**她说话时麦克风根本不听**，所以
 不需要回声消除、不需要打断阈值、不需要估算她还要说多久。
 想插话就按键——**人比算法可靠**。
-
-话术存在 `.private/console.json`，可以随时改：
-
-```json
-{"phrases":[{"label":"你怎么看","text":"你怎么看这件事"}]}
-```
 
 ## 二·六、一场直播必须有什么
 
@@ -106,7 +132,7 @@ python3 live.py retitle 0003 "标题" "副标题"   # 给历史场次补
 
 ```bash
 python3 live.py status                  # 现在什么状态
-python3 live.py start "标题"            # 开新场次（自动进准备）
+python3 live.py start "标题" "副标题"    # 开新场次（两个都必填）
 python3 live.py phase live|pause|end    # 切阶段（prep 只能靠 start）
 python3 live.py title "主标题" "副标题"   # 改本场身份
 python3 live.py topics "A股,闲聊"        # 话题标签（平台靠它分发）
@@ -117,7 +143,6 @@ python3 live.py work --step "拿到数据"   # 追加一步
 python3 live.py work --done             # 收工
 
 python3 live.py mute / unmute           # 台上闭嘴 / 放开
-python3 live.py fresh                   # 清掉准备会话的历史（它说脏了时用）
 python3 live.py distill                 # 把准备阶段压成简报
 
 python3 live.py tail                    # 最近几轮对话
@@ -127,6 +152,10 @@ python3 live.py nudge                   # 让它自己接一句
 
 python3 live.py feed 音频路径            # 准备一段外部音源
 python3 live.py hotwords                # 本场 ASR 热词表
+
+python3 live.py reply "……"              # 导演回一句（准备页可见）
+python3 live.py prune                   # 删掉空场次
+python3 live.py open                    # 用应用模式开舞台窗口（无地址栏）
 ```
 
 **这些命令我（后台）会用**，你也可以直接敲。

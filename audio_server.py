@@ -268,6 +268,15 @@ FILLER = {"嗯", "嗯嗯", "啊", "啊啊", "哦", "喔", "噢", "呃", "额", "
 # 特意不收「好」「对」「是」「行」——它们可能是回答（"要喝水吗？""嗯"= 要）。
 
 
+def is_echo(said: str, last_ai: str) -> bool:
+    """引擎把自己的回答当成用户发言发回来？"""
+    s2 = (said or "").strip()
+    a2 = (last_ai or "").strip()
+    if not s2 or len(s2) < 4 or not a2:
+        return False
+    return s2 in a2 or a2 in s2
+
+
 def is_filler(text: str) -> bool:
     """这句话是不是只是"嗯"了一声。
 
@@ -769,6 +778,8 @@ async def rtc_loop(ws, sess, emit, R):
 
     answering = False
     _ans = []                 # 这一轮她说的话，落记录用
+    _turn_t0 = 0.0            # 扣扳机时刻（量延迟用）
+    _turn_first_audio = 0.0
     _interrupted = False      # 这一轮有没有被主播打断
     _mute_cut = False         # 本轮是否已因"只听不说"掐掉
 
@@ -784,6 +795,7 @@ async def rtc_loop(ws, sess, emit, R):
             for ev_name in vad.feed(data) if vad is not None else ():
                 if ev_name == "speech_stopped" and not answering:
                     answering = True
+                    _turn_t0 = time.monotonic()
                     await emit({"type": "turn", "state": "start"})
                     await eng.trigger()
                     log("本地 VAD 判说完，扣扳机")
@@ -811,6 +823,8 @@ async def rtc_loop(ws, sess, emit, R):
                 continue
 
             if isinstance(ev, AudioChunk):
+                if answering and not _turn_first_audio:
+                    _turn_first_audio = time.monotonic()
                 sess.play_start()        # ← 闭麦：她出声，麦克风就不听
                 if not answering:
                     # 我们没扣扳机，它却开始出声 —— 这就是"飘过来的嗯"。
@@ -864,6 +878,14 @@ async def rtc_loop(ws, sess, emit, R):
                     log("听到：%r（她当时%s说话）", said[:30],
                         "正在" if sess.speaking else "没在")
 
+                # 回声防御：如果引擎把"她自己上一句回答"当成用户发言发回来，
+                # 就忽略 —— 这曾在模拟引擎上把编排层逼进无限自问自答。
+                # 真实场景里不该发生（她说话时麦克风是关的），但服务端
+                # 可能延迟补发 finish_text，绝不能据此再扣一轮。
+                if is_echo(said, ACT.get("last_ai_said")):
+                    log("忽略回声：%r 是她自己的回答，不是用户说话", said[:20])
+                    continue
+
                 # 扣扳机：本地 VAD 已经扣过就不重复扣。
                 # 另外，同一句话被云端延迟重复上报时也别再扣 —— 否则她会答两遍。
                 dup = (said and said == ACT.get("last_trigger_text")
@@ -874,6 +896,7 @@ async def rtc_loop(ws, sess, emit, R):
                     ACT["last_trigger_text"] = said
                     ACT["last_trigger_at"] = time.monotonic()
                     answering = True
+                    _turn_t0 = time.monotonic()
                     await emit({"type": "turn", "state": "start"})
                     await eng.trigger()
             elif name == "llm.delta":
@@ -917,6 +940,8 @@ async def rtc_loop(ws, sess, emit, R):
                 await emit({"type": "ai_done", "canceled": True})
             elif name == "response.done":
                 answering = False
+                if _ans:
+                    ACT["last_ai_said"] = "".join(_ans)[:200]
                 async def _open_later(delay=8.0):
                     await asyncio.sleep(delay)
                     if not answering:
@@ -924,8 +949,11 @@ async def rtc_loop(ws, sess, emit, R):
                 asyncio.create_task(_open_later())
                 _mute_cut = False
                 if _ans:
-                    R.emit("ai.said", text="".join(_ans))
+                    lat = (int((_turn_first_audio - _turn_t0) * 1000)
+                           if (_turn_t0 and _turn_first_audio > _turn_t0) else None)
+                    R.emit("ai.said", text="".join(_ans), ttfb_ms=lat)
                     _ans.clear()
+                _turn_t0 = _turn_first_audio = 0.0
                 await emit({"type": "ai_done"})
                 ACT["last_ai_done"] = time.monotonic()
                 _schedule_handoff(ws, sess, emit)

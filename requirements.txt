@@ -1,0 +1,16 @@
+# co-cast 依赖。核心只装前两行就能跑；其余是可选的，装了才启用对应功能。
+
+# ── 核心 ──
+aiohttp>=3.8          # 舞台服务 + 语音服务 + 引擎客户端
+numpy>=1.21           # 音频帧处理
+
+# ── 可选：文件上传（把 PDF / DOCX / XLSX 变成准备素材）──
+PyMuPDF>=1.20         # PDF
+python-docx>=0.8      # Word
+openpyxl>=3.0         # Excel
+
+# ── 可选：本地视觉（镜头前有没有人）──
+opencv-python>=4.5
+
+# ── 可选：VAD 端点检测（不装会自动退回 energy 后端）──
+onnxruntime>=1.15
