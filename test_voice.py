@@ -35,14 +35,14 @@ from voice.ports import (AsrFinal, AudioChunk, EngineError, Mode,
 
 
 def speech_16k(text: str) -> bytes:
-    with tempfile.TemporaryDirectory() as d:
-        aiff = os.path.join(d, "a.aiff")
-        subprocess.run(["say", "-o", aiff, text], check=True, capture_output=True)
-        raw = subprocess.run(
-            ["ffmpeg", "-v", "quiet", "-i", aiff, "-f", "s16le",
-             "-ac", "1", "-ar", "16000", "-"],
-            capture_output=True, check=True).stdout
-    return raw
+    # 模拟一段"说话"：正弦波够 VAD 判成语音即可，不真去合成人声。
+    # 不用 macOS 的 say + ffmpeg —— CI 跑在 Ubuntu 上，没有这两个。
+    import numpy as np
+    dur = max(0.5, min(2.0, len(text) * 0.08))
+    n = int(16000 * dur)
+    t = np.arange(n) / 16000
+    wave = (np.sin(2 * np.pi * 220 * t) * 12000).astype(np.int16)
+    return wave.tobytes()
 
 
 def rms(pcm: bytes) -> float:
