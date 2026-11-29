@@ -102,7 +102,9 @@ async def main():
             "http://localhost:8765/__prep", timeout=5).read())
 
         title = await ev("document.getElementById('prepTitle').textContent")
-        case("标题渲染出来了", bool(title and title.strip()), repr(title))
+        # 没有场次时标题本来就为空 —— 比对 DOM 与接口，而不是"非空就通过"
+        case("标题和接口一致", (title or "").strip() == (api.get("title") or "").strip(),
+             repr(title))
         sub = await ev("document.getElementById('prepSub').textContent")
         case("副标题和接口一致", (sub or "").strip() == (api.get("subtitle") or "").strip(),
              repr(sub))
