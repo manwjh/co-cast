@@ -828,7 +828,7 @@
   /* ---------------- 提交 & 同步 ---------------- */
   const CID = Math.random().toString(36).slice(2, 10);
   const serverSync = /^https?:$/.test(location.protocol);
-  let rev = 0;
+  let rev = 0, sseOK = false;
 
   function postState() {
     if (!serverSync) return;
@@ -844,27 +844,58 @@
       .catch(() => {});
   }
 
+  /* 应用一份状态。轮询和 SSE 都走这里，保证只有一套合并规则。 */
+  function applyState(m) {
+    if (!m) return;
+    const body = m.state ? m.state : m;      // 老接口是 {state:...}，SSE 直接给扁平对象
+    if (typeof m.rev === 'number') {
+      if (m.rev < rev) rev = 0;              // 服务重启过，rev 会倒退
+      if (m.rev <= rev) return;
+      rev = m.rev;
+    }
+    Object.assign(S, body);
+    render();
+  }
+
   function pollState() {
     if (!serverSync) return;
     fetch('/__state?since=' + rev, { cache: 'no-store' })
       .then(r => (r.status === 200 ? r.json() : null))
-      .then(m => {
+      .then((m) => {
         if (!m) return;
-        // rev 倒退 = 服务重启过。不能当旧状态丢掉，否则页面会永远停在旧场景，
-        // 非要刷新一次才能恢复（这个坑让我们每次切阶段都得刷一遍）。
-        if (m.rev < rev) rev = 0;
-        if (m.rev <= rev) return;
-        rev = m.rev;
-        // 不再按 cid 过滤：阶段/静音/工作条是服务端改的，cid 仍是上一次页面的值，
-        // 按 cid 过滤会把别人的改动一起挡掉（切阶段不刷新就是这么来的）。
-        // 上一场留下的旧状态（尤其「黑场」）不该覆盖冷启动。
-        // 没有这行，隔天打开页面就是全黑 —— 而且看不出是坏了还是故意的。
         const age = (Date.now() / 1000) - (m.ts || 0);
         if (!m.ts || age > 900) return;
-        Object.assign(S, m.state);
-        render();
+        applyState(m);
       })
       .catch(() => {});
+  }
+
+  /* ---------------- 推送 ----------------
+     服务端盯文件，变了就推。页面不再轮询三个端点。
+     连不上就退回轮询 —— 老浏览器、代理挡了 SSE，都还能用。 */
+  let es = null;
+  function startEvents() {
+    if (!serverSync || !window.EventSource) return false;
+    try {
+      es = new EventSource('/__events');
+    } catch (e) {
+      return false;
+    }
+    es.addEventListener('state', (e) => {
+      try { applyState(JSON.parse(e.data)); } catch (err) {}
+    });
+    es.addEventListener('prep', () => { prepPoll(); });
+    es.onopen = () => { sseOK = true; };
+    es.onerror = () => {
+      // EventSource 自己会重连。真断了（readyState=CLOSED）就退回轮询。
+      if (es && es.readyState === 2) {
+        sseOK = false;
+        setInterval(pollState, 400);
+        setInterval(pollWork, 1200);
+        setInterval(prepPoll, 1500);
+      }
+    };
+    return true;
   }
 
   function commit() {
@@ -1044,6 +1075,7 @@
   if (new URLSearchParams(location.search).has('debug') && voice) {
     window.__voice = voice;
     window.__tr = renderTranscript;      // 验证转录窗用
+    window.__sse = () => (es ? es.readyState : -1);   // 0连接中 1已连 2关闭
     window.__muted = mutedNow;
   }
 
@@ -1148,10 +1180,12 @@
 
   /* 跨浏览器 / 跨设备同步：每 400ms 拉一次，同浏览器内由 BroadcastChannel 即时送达 */
   if (serverSync) {
-    pollState();
-    setInterval(pollState, 400);
-    pollWork();
-    setInterval(pollWork, 1200);
-    setInterval(prepPoll, 1500);
+    pollWork();                       // 先拉一次，别等第一次变化
+    if (!startEvents()) {             // 有 SSE 就不轮询
+      pollState();
+      setInterval(pollState, 400);
+      setInterval(pollWork, 1200);
+      setInterval(prepPoll, 1500);
+    }
   }
 })();

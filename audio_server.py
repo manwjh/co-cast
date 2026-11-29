@@ -41,6 +41,10 @@ from voice.vad import VadConfig, build_detector
 HERE = Path(__file__).resolve().parent
 SR_IN, SR_OUT = 16000, 48000
 PORT = int(os.environ.get("LIVE_AUDIO_PORT", "8766"))
+try:
+    from show.version import VERSION as _VERSION
+except Exception:
+    _VERSION = "0.0.0"
 VOICE = os.environ.get("LIVE_VOICE")
 
 # 人设即 prompt：它自己 + 它对面的那个人。缺一半，它就是个不认识你的空壳。
@@ -577,6 +581,7 @@ async def health_endpoint(request):
         "stream": bool(sess is not None and getattr(sess, "rtc_q", None) is not None),
         "engine": (ENGINE.name if ENGINE is not None else None),
         "phase": current_phase(),
+        "version": _VERSION,
         "reconnects": ACT.get("rtc_reconnects", 0),
         "last_asr_age": (round(time.monotonic() - ACT.get("last_asr", 0), 1)
                          if ACT.get("last_asr") else None),

@@ -85,6 +85,11 @@
   }
   .h .body:empty{display:none}
 
+  #ver{
+    position:fixed;right:14px;top:calc(10px + env(safe-area-inset-top));
+    color:var(--dim);font-size:11px;letter-spacing:.12em;opacity:.5;
+  }
+
   #status{
     position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);
     background:rgba(227,218,203,.1);color:var(--ink);border:1px solid var(--line);
@@ -116,6 +121,7 @@
     <div id="hist"></div>
   </div>
 
+  <div id="ver"></div>
   <div id="status"></div>
 
 <script>
@@ -257,6 +263,10 @@ $('#sub').addEventListener('click', async () => {
 });
 
 
+fetch('/__state').then(r=>r.json()).then(d=>{
+  const v = d && d.state && d.state.version;
+  if (v) $('#ver').textContent = 'v' + v;
+}).catch(()=>{});
 loadHist();
 setInterval(loadHist, 10000);
 </script>

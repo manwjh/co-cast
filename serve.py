@@ -10,6 +10,8 @@
 
 import json
 import os
+import queue
+import threading
 import socket
 import time
 import sys
@@ -66,6 +68,79 @@ def lan_ip():
         return "127.0.0.1"
     finally:
         s.close()
+
+
+# ---------------------------------------------------------------- 推送总线
+#
+# 以前三个东西各自轮询：状态 400ms、工作条 1.2s、准备记录 1.5s。
+# 轮询的代价不是流量，是**副本**：页面手里有一份状态，服务端有一份，
+# 谁的新？今晚一半的 bug 都是这么来的（切阶段不动、场景被旧值覆盖）。
+#
+# 现在反过来：服务端盯文件，变了就推一行 SSE。客户端没有副本要对账。
+
+SUBSCRIBERS = []
+SUB_LOCK = threading.Lock()
+_WATCH = {"rev": -1, "prep": -1, "work": ""}
+
+
+def _snapshot() -> dict:
+    """当前状态 + 准备记录条数 + 工作条，一次取齐。"""
+    from show import state as _st
+    with LOCK:
+        body = dict(STATE["state"])
+    try:
+        ss = _st.read()
+        body.update({k: ss[k] for k in ("phase", "muted", "work", "title") if k in ss})
+        if not body.get("scene"):
+            body["scene"] = ss.get("scene")
+        rev = max(int(STATE["rev"]), int(ss.get("rev") or 0))
+    except Exception:
+        rev = int(STATE["rev"])
+    try:
+        nprep = len(_prep_rows())
+    except Exception:
+        nprep = 0
+    body["rev"] = rev
+    body["prep_count"] = nprep
+    try:
+        from show.version import VERSION
+        body["version"] = VERSION
+    except Exception:
+        pass
+    return body
+
+
+def _publish(ev: str, payload: dict) -> None:
+    with SUB_LOCK:
+        dead = []
+        for q in SUBSCRIBERS:
+            try:
+                if q.full():
+                    q.get_nowait()      # 落后的直接丢一帧，不阻塞
+                q.put_nowait((ev, payload))
+            except Exception:
+                dead.append(q)
+        for q in dead:
+            try:
+                SUBSCRIBERS.remove(q)
+            except Exception:
+                pass
+
+
+def _watch_loop() -> None:
+    """服务端唯一的轮询。变了才推。"""
+    while True:
+        try:
+            snap = _snapshot()
+            if snap["rev"] != _WATCH["rev"]:
+                _WATCH["rev"] = snap["rev"]
+                _publish("state", snap)
+            if snap["prep_count"] != _WATCH["prep"]:
+                _WATCH["prep"] = snap["prep_count"]
+                _publish("prep", {"count": snap["prep_count"]})
+        except Exception:
+            pass
+        time.sleep(0.25)
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -354,6 +429,8 @@ class Handler(SimpleHTTPRequestHandler):
                 body["state"]["muted"] = ss["muted"]
                 body["state"]["work"] = ss["work"]
                 body["state"]["title"] = ss["title"]
+                from show.version import VERSION as _V
+                body["state"]["version"] = _V
                 body["state"]["subtitle"] = ss["subtitle"]
             except Exception:
                 pass
@@ -375,6 +452,42 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path.split("?")[0] == "/__events":
+            q = queue.Queue(maxsize=32)
+            with SUB_LOCK:
+                SUBSCRIBERS.append(q)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "keep-alive")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                # 先给一份当前快照 —— 连上就有东西，不用等第一次变化
+                snap = _snapshot()
+                self.wfile.write(("event: state\ndata: %s\n\n"
+                                  % json.dumps(snap, ensure_ascii=False)).encode())
+                self.wfile.flush()
+                _WATCH["rev"] = snap["rev"]
+                while True:
+                    try:
+                        ev, payload = q.get(timeout=15)
+                        chunk = "event: %s\ndata: %s\n\n" % (
+                            ev, json.dumps(payload, ensure_ascii=False))
+                    except queue.Empty:
+                        chunk = ": ping\n\n"        # 心跳，防代理掐断
+                    self.wfile.write(chunk.encode())
+                    self.wfile.flush()
+            except Exception:
+                pass
+            finally:
+                with SUB_LOCK:
+                    try:
+                        SUBSCRIBERS.remove(q)
+                    except Exception:
+                        pass
+            return
+
         if self.path.split("?")[0] == "/__sessions":
             from show.recorder import list_sessions, current_session
             try:
@@ -490,10 +603,12 @@ def main():
 
     srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     srv.daemon_threads = True
+    _start_watcher()          # 唯一的轮询：盯文件，变了就推给页面
 
     line = "─" * 52
     print(line)
-    print("  同台 · 直播前台已启动")
+    from show.version import VERSION
+    print("  co-cast v%s · 直播前台已启动" % VERSION)
     print(line)
     print("  舞台（共享这个窗口）")
     print("    http://localhost:%d/" % port)
@@ -515,6 +630,11 @@ def main():
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\n已停止")
+
+
+def _start_watcher():
+    t = threading.Thread(target=_watch_loop, name="watch", daemon=True)
+    t.start()
 
 
 if __name__ == "__main__":

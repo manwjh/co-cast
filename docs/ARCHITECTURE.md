@@ -44,6 +44,24 @@
 
 ## 三、数据流
 
+### 3.0 状态怎么到页面：推送，不是轮询
+
+```
+serve 里的 watcher（唯一轮询者，0.25s）
+   ├ 读 state.json 的 rev
+   └ 数 prep.jsonl 的条数
+        │ 变了
+        ▼
+   SSE /__events  ──event: state──► 舞台页 applyState()
+                   ──event: prep───► 舞台页 prepPoll()（只拉增量）
+
+连不上（老浏览器 / 代理挡了）→ readyState=CLOSED → 自动退回轮询
+```
+
+**为什么改**：三个轮询器各自维护一份状态副本，和服端对账。
+今晚一半的 bug（切阶段不动、场景被旧值覆盖、工作条读旧数据）都是"对账没对上"。
+**推送之后页面没有副本要维护。**
+
 ### 3.1 准备：打字只给导演
 
 ```
@@ -137,9 +155,10 @@ engine ◄──POST tool_result (call_id)── audio_server
 |---|---|---|---|---|
 | GET | `/` | — | 舞台 HTML | 浏览器 |
 | GET | `/console` | — | 控制台 HTML | 手机 |
-| GET | `/__state` | `?since=rev` | `{rev,state,ts}`；无变化 204 | 舞台（400ms） |
-| GET | `/__prep` | `?since=ts` | `{sid,title,subtitle,topics,category,rows,last}` | 舞台（1.5s） |
-| GET | `/__work` | — | `{label,started,steps}` | 舞台（1.2s） |
+| GET | `/__state` | `?since=rev` | `{rev,state,ts}` | 兼容/兜底（SSE 连不上时） |
+| GET | `/__events` | — | **SSE**：`state` / `prep` 两个事件 | 舞台（主通道） |
+| GET | `/__prep` | `?since=ts` | `{sid,title,subtitle,topics,category,rows,last}` | SSE 通知后拉增量 |
+| GET | `/__work` | — | `{label,started,steps}` | 舞台（启动时一次） |
 | GET | `/__cards` | — | `{cards}` | 舞台 |
 | GET | `/__summary` | `?sid=` | `{sid,meta,summary}` | 结束页 / 历史 |
 | GET | `/__sessions` | — | `{current,sessions[]}`（含 `problems`） | 控制台（10s） |
