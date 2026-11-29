@@ -34,7 +34,10 @@ def setup(service: str) -> logging.Logger:
     logger.addHandler(sh)
 
     try:
-        d = ROOT / ".private"
+        # 日志跟 state_file 走：沙盒测试（LIVE_STATE_FILE 指到临时目录）
+        # 就不会把"连接失败"这类预期日志写进真实服务的 .private/audio.log。
+        from .config import cfg
+        d = cfg.state_file.parent
         d.mkdir(parents=True, exist_ok=True)
         fh = logging.handlers.RotatingFileHandler(
             d / ("%s.log" % service), maxBytes=2 * 1024 * 1024, backupCount=5,
