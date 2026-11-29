@@ -234,6 +234,9 @@ engine ◄──POST tool_result (call_id)── audio_server
 | `.private/memory.md` | `memory` | 新场次的开场 | 上一场摘要 |
 | `.private/rtc.json` | 启动 | 适配器 | 引擎凭据（0600，**不进 git**） |
 
+**进程内状态 vs 磁盘状态**：`show/runtime.py` 里的 `CTX` 只活着一次运行（谁在台上、哪条会话），
+磁盘上的 `state.json` 才是跨重启的真源。测试用 `CTX.reset()` 清干净，不用重启进程。
+
 **为什么 meta.json 归场次自己不归指针**：指针只有一份，开新场次就被覆盖——历史场次的标题就是这么丢的。
 
 ---
@@ -251,6 +254,7 @@ test_ui.py         真浏览器渲染（8）
 test_console.py    每个按钮端到端（22）
 
 show/
+  runtime.py       进程内的活状态（ACT / SHOW / 引擎），带重置和单会话守卫
   state.py         唯一状态（文件锁 + rev）
   recorder.py      场次、事件流、meta、prune
   prep.py          准备记录

@@ -1,4 +1,4 @@
-# co-cast  ·  v0.1.1
+# co-cast  ·  v0.2.0
 
 **Two people on screen. Three in the room.**
 

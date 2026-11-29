@@ -196,9 +196,39 @@ def test_schema():
              schema.problems({"title": "x", "subtitle": "y", "topics": list("abcdefg")})))
 
 
+def test_runtime():
+    """运行时容器：能重置、守着"一条会话"、别名不漂移。"""
+    print("运行时")
+    print("-" * 54)
+    from show import runtime as rt
+
+    ctx = rt.CTX
+    ctx.reset()
+    case("reset 后没有 leader", ctx.act["leader"] is None)
+    case("reset 后没有会话", ctx.engine_count() == 0)
+    case("ACT 就是容器里那份", A.ACT is ctx.act)
+    case("SHOW 就是容器里那份", A.SHOW is ctx.show)
+
+    class FakeEng:
+        closed = False
+        def close(self):
+            self.closed = True
+
+    e1 = FakeEng()
+    ctx.install_engine("0001", e1)
+    case("装上一条会话", ctx.engine_count() == 1)
+    e2 = FakeEng()
+    ctx.install_engine("0001", e2)
+    case("装第二条时旧的被关掉", e1.closed is True)
+    case("仍然只有一条", ctx.engine_count() == 1)
+    ctx.reset()
+    case("重置后归零", ctx.engine_count() == 0)
+
+
 def main():
     test_surface()
     test_schema()
+    test_runtime()
     test_guard()
     test_triage()
     test_hotwords()

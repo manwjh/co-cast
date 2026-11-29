@@ -339,10 +339,12 @@ def build_prompt(sess, base):
     return "\n\n".join(parts)
 
 
-ACT = {"ws": None, "sess": None, "last": time.monotonic(), "kicks": 0}
+# 活状态住在 show/runtime.py 里：有主人、能重置、带单会话守卫。
+# 这里只是两个别名 —— 调用点保持原样，所有权变清楚。
+from show.runtime import CTX as _CTX
 
-# 直播会话属于**场次**，不属于连接：刷新页面不该丢上下文。
-SHOW = {"sid": None, "eng": None}
+ACT = _CTX.act
+SHOW = _CTX.show
 
 IDLE_KICK = float(os.environ.get("LIVE_IDLE_KICK", "0"))   # 0 = 关
 MAX_KICKS = int(os.environ.get("LIVE_MAX_KICKS", "6"))
@@ -629,7 +631,7 @@ async def get_show_engine():
         SHOW["eng"] = None
         SHOW["sid"] = sid
     if SHOW["eng"] is None:
-        SHOW["eng"] = registry.build()
+        _CTX.install_engine(sid, registry.build())
         log("直播会话已建立（场次 %s）", sid)
     return SHOW["eng"]
 
