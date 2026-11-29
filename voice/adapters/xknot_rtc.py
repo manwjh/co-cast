@@ -48,7 +48,7 @@ class XknotRTC(VoiceEngine):
     name = "xknot-rtc"
 
     caps = Capabilities(
-        owns_vad=True,                 # 服务端自己断句（finish_audio 也能主动切）
+        owns_vad=True,                 # 服务端 VAD 兜底断句（编排层本地 VAD 主判）
         owns_barge_in=True,            # 半双工 + cancel
         owns_memory=True,              # history / memory 在服务端
         streaming_asr=True,
@@ -137,8 +137,8 @@ class XknotRTC(VoiceEngine):
         await self._ws.send(json.dumps(obj, ensure_ascii=False))
 
     # ---------------- 流式（常开） ----------------
-    # 端点判断交给它：我们只持续推流，等它给 finish_text 再扣扳机。
-    # 这样"这句说没说完"就不需要我们在本地猜。
+    # 端点判定分层：编排层（audio_server）用本地 VAD 主判扣 trigger()，
+    # 服务端 finish_text 兜底（本地 VAD 关闭/漏判时）。适配器只持续推流。
 
     def stream_ready(self) -> bool:
         """流还活着吗。活着就别再发 session.config —— 那会把上下文清掉。"""
@@ -261,8 +261,12 @@ class XknotRTC(VoiceEngine):
         消费到本轮结束。所有协议细节都在这里，应用层看不到。
 
         结束条件**因模式而异** —— 这是实测发现的：
-          纯 ASR（bypass_llm + output=text）只发 finish_text，不发 response.done。
-          如果死等 response.done，会一直挂到超时。
+          纯 ASR（bypass_llm + output=text）在 finish_text 之后，服务端会补发
+          response.created + response.done 收尾（云端 rtc.py `_finish_turn` 里
+          `bypass_llm and response_task is None` 分支）。finish_text 才是本轮核心
+          产出，收到就该结束，剩下的 response.done 扫掉即可（见下方扫帧逻辑）。
+          早先的门面版本不补发 done，若死等 response.done 会一直挂到超时 ——
+          所以扫帧带了 1.5s 兜底，兼容新旧门面。
         """
         first = True
         while True:
@@ -295,8 +299,9 @@ class XknotRTC(VoiceEngine):
                 yield AsrFinal(text=m.get("text", ""))
                 if mode is Mode.ASR:
                     # 纯转写在 finish_text 就该结束，但**必须把后面的帧扫干净**：
-                    # 服务端随后还会发 response.done 等。不读完，这些帧会留到下一轮，
-                    # 被当成"下一轮已结束" —— TTS 直接拿不到音频。
+                    # 服务端随后还会补发 response.created + response.done。不读完，
+                    # 这些帧会留到下一轮，被当成"下一轮已结束" —— TTS 直接拿不到音频。
+                    # 1.5s 是兜底：旧版门面不补发 done 时，别在这里无限等。
                     try:
                         while True:
                             raw2 = await asyncio.wait_for(self._ws.recv(), 1.5)
