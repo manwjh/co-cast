@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-同台 · 实时语音通道（本机）
+同台 · 实时语音逻辑（库）
 
-  浏览器采集 ──WS──▶ 常开流（端点由引擎自己判）──▶ ASR
+  浏览器采集 ──WS──▶ 常开流（本地 VAD 判端点）──▶ ASR
                                      │
   浏览器播放 ◀──WS── 48k PCM ◀── TTS / 回显 / say
 
 三条硬约束（不是可选优化）：
   1. 播放必须在浏览器里 —— AEC 的参考信号才成立
-  2. AI 说话时麦克风不听 —— 所以她的话不会被当成主播的话（不需要回声消除）
+  2. AI 说话时麦克风不听 —— 所以她的话不会被她自己听见（不需要回声消除）
   3. 关门后再留 350ms 余量 —— 扬声器混响尾巴比人耳想的长的多
 
-启动：python3 audio_server.py           只绑 127.0.0.1
-打开：http://localhost:8766/
+**这个文件是库**：路由和启动都在 server.py。这里只提供 handler 与全局状态。
 """
 
 import asyncio
@@ -43,7 +42,6 @@ from voice.vad import VadConfig, build_detector
 HERE = Path(__file__).resolve().parent
 SR_IN, SR_OUT = 16000, 48000
 from show.config import cfg
-PORT = cfg.audio_port
 try:
     from show.version import VERSION as _VERSION
 except Exception:
@@ -1481,12 +1479,6 @@ async def session_info(request):
                               "engine": ENGINE.name if ENGINE else None})
 
 
-async def index(request):
-    """根路径只回一句说明：真正的界面在 8765。"""
-    return web.Response(text="语音通道在 /ws；舞台界面是 http://localhost:8765/",
-                        content_type="text/plain")
-
-
 async def static_file(request):
     name = request.match_info["name"]
     target = (HERE / name).resolve()
@@ -1495,23 +1487,6 @@ async def static_file(request):
     if not target.is_file():
         raise web.HTTPNotFound()
     return web.FileResponse(target)
-
-
-def make_app():
-    app = web.Application()
-    app.router.add_get("/", index)
-    app.router.add_get("/__session", session_info)
-    app.router.add_post("/__busy", busy_endpoint)
-    app.router.add_get("/__health", health_endpoint)
-    app.router.add_post("/__interrupt", interrupt_endpoint)
-    app.router.add_post("/__phase", phase_endpoint)
-    app.router.add_post("/__nudge", nudge_endpoint)
-    app.router.add_post("/__mute", mute_endpoint)
-    app.router.add_post("/__subtitle", subtitle_endpoint)
-    app.router.add_post("/__mic", mic_endpoint)
-    app.router.add_get("/ws", ws_handler)
-    app.router.add_get("/{name:.*}", static_file)
-    return app
 
 
 def _selfcheck():
@@ -1533,54 +1508,5 @@ def _selfcheck():
         print("✗ 启动自检失败，缺这些：%s" % ", ".join(missing), file=_sys.stderr)
         print("  这些名字通常是重构时被误删的。先修好再启动。", file=_sys.stderr)
         raise SystemExit(1)
-
-
-async def main():
-    _selfcheck()
-    global _TTS_LOCK
-    _TTS_LOCK = asyncio.Lock()
-    runner = web.AppRunner(make_app(), access_log=None)
-    await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", PORT).start()
-
-    # 带外干预（live.py tell/hush）需要 base + token。
-    # 不靠两边共用环境变量 —— 那是靠人记得住，迟早出错。
-    try:
-        tok = cfg.token_or()
-        base = ""
-        if ENGINE and getattr(ENGINE, "uri", ""):
-            base = ENGINE.uri.replace("wss://", "https://").replace("ws://", "http://")
-        if tok and base:
-            priv = HERE / ".private"
-            priv.mkdir(exist_ok=True)
-            f = priv / "rtc.json"
-            f.write_text(json.dumps({"base": base, "token": tok}), "utf-8")
-            os.chmod(f, 0o600)
-    except Exception as _e:
-        print("[warn] 写不了带外凭据：%s" % _e, flush=True)
-
-    # 启动就把引擎连上：否则 live.py tell 在开播前会"没有会话可用"。
-    asyncio.create_task(idle_watch())
-
-    if ENGINE is not None:
-        async def _eager():
-            try:
-                await ENGINE.open()
-                print("    引擎会话：%s" % (getattr(ENGINE, "session_id", "") or "?"), flush=True)
-            except Exception as e:
-                print("    [warn] 引擎预连失败：%s" % e, flush=True)
-        asyncio.create_task(_eager())
-
-    line = "─" * 56
-    print(line)
-    print("  同台 · 语音通道已启动")
-    print(line)
-    print("    http://localhost:%d/     ← 必须 localhost，否则没有麦克风权限" % PORT)
-    print("    端口 %d · 只监听本机 · 她说话时闭麦 · Ctrl+C 停止" % PORT)
-    print("    语音引擎：%s" % (ENGINE.name if ENGINE else "本地 say（未配置引擎）"))
-    print(line, flush=True)
-
-    await asyncio.Event().wait()
-
 
 

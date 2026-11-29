@@ -586,7 +586,8 @@ async def main():
     print("          http://%s:%d/" % (ip, PORT))
     print("  控制台  http://localhost:%d/console" % PORT)
     print("  语音引擎：%s" % (A.ENGINE.name if A.ENGINE else "本地 say"))
-    print("  本场记录：%s" % recorder.session_dir())
+    _sid = recorder.current_id()
+    print("  本场记录：%s" % (("sessions/" + _sid) if _sid else "（还没有场次，live.py start 开一场）"))
     print(line, flush=True)
 
     await asyncio.Event().wait()

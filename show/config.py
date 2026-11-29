@@ -39,10 +39,6 @@ class Config:
     def stage_port(self) -> int:
         return _int("LIVE_STAGE_PORT", 8765)
 
-    @property
-    def audio_port(self) -> int:
-        return _int("LIVE_AUDIO_PORT", 8766)
-
     # ---- 引擎 ----
     @property
     def engine(self) -> str:
@@ -139,7 +135,6 @@ class Config:
         """给 /__health 或调试用：一眼看清当前配置。"""
         return {
             "stage_port": self.stage_port,
-            "audio_port": self.audio_port,
             "engine": self.engine.split("?")[0].split("://")[-1] or "local",
             "has_token": bool(self.token_or()),
             "language": self.language,

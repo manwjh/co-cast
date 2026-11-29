@@ -54,14 +54,14 @@ def checks(engine_check: bool = False) -> list[tuple[str, str]]:
 
     # 5. 端口 / 服务
     if _port_listening(cfg.stage_port):
-        out.append(("ok", "舞台服务在听 :%d" % cfg.stage_port))
+        out.append(("ok", "服务在听 :%d" % cfg.stage_port))
     else:
-        out.append(("warn", "舞台服务没在跑（: %d）" % cfg.stage_port))
-    audio_up = _port_listening(cfg.audio_port)
+        out.append(("warn", "服务没在跑（: %d）" % cfg.stage_port))
+    audio_up = _port_listening(cfg.stage_port)
     if audio_up:
-        out.append(("ok", "语音服务在听 :%d" % cfg.audio_port))
+        out.append(("ok", "语音 WS 同端口可用 :%d" % cfg.stage_port))
     else:
-        out.append(("warn", "语音服务没在跑（: %d）" % cfg.audio_port))
+        out.append(("warn", "语音 WS 没在跑（: %d）" % cfg.stage_port))
 
     # 6. 引擎凭据 / 连通性
     if cfg.has_token():

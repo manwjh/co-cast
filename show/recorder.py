@@ -231,10 +231,6 @@ def start_session(title: str) -> dict:
     return meta
 
 
-def session_dir() -> Path:
-    return SESSIONS / current_session()["id"]
-
-
 class Recorder:
     """一条事件流。写失败就自动闭嘴，不抛异常。"""
 

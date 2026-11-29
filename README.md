@@ -234,7 +234,7 @@ python3 test_engine.py    # 引擎契约（RUN_ENGINE=1 才真连云端）
 python3 test_voice_e2e.py # 端到端语音：自己起模拟引擎+语音服务，跑一遍完整回合
 python3 test_console.py   # 控制台每个按钮 → 端点 → 状态真的变了
 
-python3 measure_latency.py 6   # 真实引擎延迟（要停 8766 释放会话）
+python3 measure_latency.py 6   # 真实引擎延迟（要停服务释放会话）
 python3 soak.py 200            # 200 轮稳定性压测（模拟引擎，独立沙盒）
 python3 test_reconnect.py      # 引擎断线恢复（模拟引擎挂掉→重连→下一轮）
 python3 live.py doctor         # 体检：依赖/端口/凭据/状态/磁盘

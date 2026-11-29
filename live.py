@@ -165,8 +165,8 @@ def cmd_start(args):
     problems = []
     if not _port_open(8765):
         problems.append("舞台服务没跑（8765）")
-    if not _port_open(8766):
-        problems.append("语音通道没跑（8766）—— 不影响出画面，但听不见")
+    if not _port_open(8765):
+        problems.append("服务没跑（8765）—— 画面和声音都出不来")
     page = _page_alive()
     if not page:
         problems.append("浏览器还没打开页面（听不到你说话，你也看不到画面更新）")
@@ -221,7 +221,7 @@ def cmd_start(args):
         for p in problems:
             print("  ! " + p)
     else:
-        print("  ✓ 页面在线  ✓ 舞台 8765  ✓ 语音 8766")
+        print("  ✓ 页面在线  ✓ 服务 8765（舞台 + 语音同进程）")
     print("  记录 %s" % (meta["id"]))
     return 0 if not problems else 1
 
@@ -460,7 +460,7 @@ def _busy(on, text=""):
     import urllib.request as ur
     try:
         body = json.dumps({"on": on, "text": text}).encode()
-        req = ur.Request("http://127.0.0.1:8766/__busy", data=body,
+        req = ur.Request("http://127.0.0.1:8765/__busy", data=body,
                          headers={"Content-Type": "application/json"})
         ur.urlopen(req, timeout=3).read()
     except Exception:
@@ -553,10 +553,10 @@ def cmd_discard():
 def _rtc():
     """从音频服务拿到引擎的会话信息和 HTTP 基地址。"""
     try:
-        with urllib.request.urlopen("http://127.0.0.1:8766/__session", timeout=3) as r:
+        with urllib.request.urlopen("http://127.0.0.1:8765/__session", timeout=3) as r:
             return json.loads(r.read().decode("utf-8"))
     except Exception:
-        die("拿不到引擎会话 —— 语音通道没跑？")
+        die("拿不到引擎会话 —— 服务没跑？")
 
 
 def cmd_tell(text):
@@ -599,7 +599,7 @@ def cmd_hush():
 
 def cmd_nudge():
     import urllib.request as ur
-    req = ur.Request("http://127.0.0.1:8766/__nudge", data=b"", method="POST")
+    req = ur.Request("http://127.0.0.1:8765/__nudge", data=b"", method="POST")
     try:
         with ur.urlopen(req, timeout=30) as r:
             d = json.loads(r.read().decode())

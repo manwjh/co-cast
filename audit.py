@@ -129,7 +129,7 @@ def main():
     need = ("SHOW", "ACT", "ENGINE", "Session", "current_phase", "set_phase",
             "is_filler", "is_muted", "rtc_loop", "ws_handler", "build_prompt",
             "handle_delegate", "get_show_engine", "_pump", "_broadcast",
-            "make_app", "main", "_selfcheck")
+            "_selfcheck")
     miss = [n for n in need if not hasattr(A, n)]
     (ok if not miss else bad)("audio_server 关键入口", ", ".join(miss) if miss else "")
 

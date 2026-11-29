@@ -5,7 +5,7 @@
 
   python3 measure_latency.py [轮数]
 
-注意：同一 token 只允许一条会话，所以先停掉 audio_server:8766，
+注意：同一 token 只允许一条会话，所以先停掉 server.py，
 并等几十秒让服务端释放旧会话。
 """
 import asyncio, os, subprocess, sys, tempfile, time

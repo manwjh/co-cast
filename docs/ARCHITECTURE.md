@@ -167,7 +167,7 @@ engine ◄──POST tool_result (call_id)── audio_server
 | POST | `/__link` | `{url}` | `{title,text}` | 舞台 |
 | POST | `/__phase` `/__interrupt` `/__mute` `/__mic` `/__subtitle` | 同下 | 原样转发 | 控制台（**同源代理**） |
 
-### 4.2 `audio_server.py :8766`（语音）
+### 4.2 `audio_server.py`（语音库，被 server.py 复用）
 
 | 方法 | 路径 | 入参 | 返回 | 说明 |
 |---|---|---|---|---|
