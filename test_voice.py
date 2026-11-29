@@ -164,8 +164,12 @@ async def main() -> int:
         r.add("local 拒绝 asr", False, "居然没报错")
     except EngineError:
         r.add("local 拒绝 asr", True)
-    evs, audio, _ = await usage(local, TurnRequest(mode=Mode.TTS, text="本地合成测试。"))
-    r.add("local 能出音频", len(audio) > 1000, f"{len(audio)}B rms={rms(audio):.3f}")
+    import shutil
+    if shutil.which("say"):
+        evs, audio, _ = await usage(local, TurnRequest(mode=Mode.TTS, text="本地合成测试。"))
+        r.add("local 能出音频", len(audio) > 1000, f"{len(audio)}B rms={rms(audio):.3f}")
+    else:
+        r.skip("local 能出音频（非 macOS，跳过）")
 
     return r.summary()
 
