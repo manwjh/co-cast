@@ -104,6 +104,12 @@ class Config:
         return os.environ.get("VAD_BACKEND") or "silero"
 
     @property
+    def vad_silence_ms(self) -> int:
+        # 说"完了"要连续静音多久。550 是稳的；往下压能更快开口，
+        # 但太短会把主持人的自然停顿切成两段。
+        return _int("VAD_MIN_SILENCE_MS", 550)
+
+    @property
     def handoff(self) -> bool:
         return _bool("LIVE_HANDOFF", False)
 

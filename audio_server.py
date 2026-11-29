@@ -791,7 +791,9 @@ async def rtc_loop(ws, sess, emit, R):
     # 云端 VAD 兜底（本地漏判/关闭时）。音频仍是实时透传，VAD 只判「说完」。
     # VAD_BACKEND=off 时不 build（也不尝试 silero 下载），vad=None 即关断。
     vad_backend = cfg.vad_backend
-    vad = build_detector(VadConfig(), backend=vad_backend) if vad_backend != "off" else None
+    _vc = VadConfig()
+    _vc.min_silence_ms = cfg.vad_silence_ms
+    vad = build_detector(_vc, backend=vad_backend) if vad_backend != "off" else None
 
     answering = False
     _ans = []                 # 这一轮她说的话，落记录用
