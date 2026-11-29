@@ -163,7 +163,7 @@ def main():
             ("http://localhost:8765/__prep", "GET", None, 200),
             ("http://localhost:8765/__work", "GET", None, 200),
             ("http://localhost:8765/console", "GET", None, 200),
-            ("http://localhost:8766/__health", "GET", None, 200),
+            ("http://localhost:8765/__health", "GET", None, 200),
             ("http://localhost:8765/__phrases", "GET", None, 404)]
     for url, m, b, expect in want:
         got = code(url, m, b)

@@ -35,13 +35,13 @@ async def main(n):
     env = dict(os.environ)
     env.update({"LIVE_STATE_FILE": os.path.join(sandbox, "state.json"),
                 "LIVE_SESSIONS_DIR": os.path.join(sandbox, "sessions"),
-                "LIVE_AUDIO_PORT": str(SRV), "VAD_BACKEND": "energy",
+                "LIVE_STAGE_PORT": str(SRV), "VAD_BACKEND": "energy",
                 "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc" % MOCK,
                 "LIVE_ECHO": "0", "LIVE_HANDOFF": "0"})
     subprocess.run([sys.executable, "live.py", "start", "压测", "稳定性"], env=env,
                    capture_output=True)
     log = open("/tmp/soak_srv.log", "w")
-    srv = subprocess.Popen([sys.executable, "audio_server.py"], env=env,
+    srv = subprocess.Popen([sys.executable, "server.py"], env=env,
                            stdout=log, stderr=subprocess.STDOUT)
     wait_port(SRV)
 

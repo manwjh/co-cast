@@ -89,7 +89,7 @@ box(40, 600, 400, 108, "命令行  live.py", [
 ], GREY, sub="导演（我）用它")
 
 # ── 中：本机服务 ─────────────────────────────────────
-box(560, 132, 540, 330, "serve.py   :8765", [
+box(560, 132, 540, 330, "server.py   :8765", [
     "GET  /            舞台页",
     "GET  /console     控制台",
     "GET  /__state     状态（带 rev，防回推覆盖）",
@@ -102,10 +102,10 @@ box(560, 132, 540, 330, "serve.py   :8765", [
     "POST /__upload    文件 → 文本",
     "POST /__link      链接 → 正文",
     "!POST /__phase /__interrupt /__mute /__mic",
-    "!        /__subtitle  → 代理到 8766",
+    "!        语音 WS + 状态 + 上传（单进程）",
 ], GREY, sub="页面与状态 · 只画不发声")
 
-box(560, 500, 540, 384, "audio_server.py   :8766", [
+box(560, 500, 540, 384, "audio_server.py（库，被 server.py 复用）", [
     "WS  /ws      麦克风上行（二进制）/ 事件下行",
     "",
     "#rtc_loop   一条常开流（单会话，多开就踢断）",
@@ -190,5 +190,7 @@ add(f'<rect x="838" y="898" width="50" height="18" rx="4" fill="{BG}" stroke="{L
 add(f'<text x="863" y="911.5" fill="{GREY}" font-size="11.5" text-anchor="middle">落盘</text>')
 
 add('</svg>')
-open("architecture.svg", "w", encoding="utf-8").write("\n".join(o))
+from pathlib import Path as _P
+_out = _P(__file__).resolve().parent / "architecture.svg"
+_out.write_text("\n".join(o), encoding="utf-8")
 print("  ok", len("\n".join(o)), "字节")

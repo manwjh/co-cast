@@ -40,7 +40,7 @@
 <text x="58" y="686.5" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">reply · work · prune · retitle</text>
 <rect x="560" y="132" width="540" height="330" rx="10" fill="#131314" stroke="#8A857A" stroke-opacity=".45"/>
 <rect x="560" y="132" width="4" height="330" rx="2" fill="#8A857A"/>
-<text x="578" y="160" fill="#8A857A" font-size="16" font-weight="600">serve.py   :8765</text>
+<text x="578" y="160" fill="#8A857A" font-size="16" font-weight="600">server.py   :8765</text>
 <text x="578" y="179" fill="#8A857A" font-size="12">页面与状态 · 只画不发声</text>
 <text x="578" y="200" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">GET  /            舞台页</text>
 <text x="578" y="218.5" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">GET  /console     控制台</text>
@@ -54,10 +54,10 @@
 <text x="578" y="366.5" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">POST /__upload    文件 → 文本</text>
 <text x="578" y="385.0" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">POST /__link      链接 → 正文</text>
 <text x="578" y="403.5" fill="#3FE0FF" font-size="12.5" font-family="ui-monospace,Menlo,monospace">POST /__phase /__interrupt /__mute /__mic</text>
-<text x="578" y="422.0" fill="#3FE0FF" font-size="12.5" font-family="ui-monospace,Menlo,monospace">        /__subtitle  → 代理到 8766</text>
+<text x="578" y="422.0" fill="#3FE0FF" font-size="12.5" font-family="ui-monospace,Menlo,monospace">        语音 WS + 状态 + 上传（单进程）</text>
 <rect x="560" y="500" width="540" height="384" rx="10" fill="#131314" stroke="#3FE0FF" stroke-opacity=".45"/>
 <rect x="560" y="500" width="4" height="384" rx="2" fill="#3FE0FF"/>
-<text x="578" y="528" fill="#3FE0FF" font-size="16" font-weight="600">audio_server.py   :8766</text>
+<text x="578" y="528" fill="#3FE0FF" font-size="16" font-weight="600">audio_server.py（库，被 server.py 复用）</text>
 <text x="578" y="547" fill="#8A857A" font-size="12">声音的唯一入口与出口</text>
 <text x="578" y="568" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">WS  /ws      麦克风上行（二进制）/ 事件下行</text>
 <text x="578" y="586.5" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace"></text>

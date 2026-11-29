@@ -42,7 +42,7 @@
 
   let micWant = null;
   const voice = isControl ? null : window.VoiceClient({
-    wsUrl: 'ws://localhost:8766/ws',
+    wsUrl: (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws',
     bargeEnabled: false,
 
     onAsr: (m) => {
@@ -1144,7 +1144,7 @@
     }, 500);
   }
 
-  /* 本地视觉：每 2.5 秒送一帧。画面只到本机的 8766，不上网。 */
+  /* 本地视觉：每 2.5 秒送一帧。画面只到本机，不上网。 */
   function pushFrame() {
     const v = $('#cam');
     if (!voice || !v || !v.videoWidth) return;

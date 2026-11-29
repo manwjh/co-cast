@@ -1603,7 +1603,7 @@ async def main():
 
 
 if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        pass
+    # 语音逻辑现在由 server.py 统一启动。这个文件是库模块（server.py 会 import 它）。
+    print("语音逻辑已并入 server.py —— 请用 `python3 server.py` 启动整个系统。")
+    import sys
+    sys.exit(2)

@@ -149,7 +149,7 @@ engine ◄──POST tool_result (call_id)── audio_server
 
 ## 四、接口
 
-### 4.1 `serve.py :8765`（舞台）
+### 4.1 `server.py :8765`（舞台 + 语音）
 
 | 方法 | 路径 | 入参 | 返回 | 谁调 |
 |---|---|---|---|---|
@@ -244,7 +244,7 @@ engine ◄──POST tool_result (call_id)── audio_server
 ## 六、模块
 
 ```
-serve.py           舞台 HTTP（页面、状态、上传、链接、代理）
+server.py          舞台 HTTP + 语音 WS（单进程，页面/状态/上传/链接/引擎）
 audio_server.py    语音 WS + 引擎编排
 live.py            命令行（导演用）
 monitor.py         只读监控，写 monitor.md

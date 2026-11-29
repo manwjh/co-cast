@@ -12,7 +12,7 @@
 """
 import json, shutil, subprocess, sys, time, urllib.request, urllib.error
 
-AUDIO = "http://127.0.0.1:8766"
+AUDIO = "http://127.0.0.1:8765"
 STAGE = "http://127.0.0.1:8765"
 OK, BAD = [], []
 

@@ -38,7 +38,7 @@ window.VoiceClient = (function () {
 
   return function create(opts) {
     const o = Object.assign({
-      wsUrl: 'ws://localhost:8766/ws',
+      wsUrl: (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws',
       bargeRatio: 0.25,        // 0.08 太敏感（空调都能触发），0.25 约等于「你盖过它」
       bargeEnabled: false,     // 关掉：改用控制台的「打断」按钮，不再猜谁能盖过谁
                                // 判据是「麦克风 ÷ 预期回声」的比值，不是绝对音量

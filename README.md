@@ -39,8 +39,7 @@ export VOICE_TOKEN="你的token"
 ### 起服务
 
 ```bash
-python3 serve.py 8765        # 舞台（页面、状态）
-python3 audio_server.py      # 耳朵和嘴（麦克风、播放、引擎）
+python3 server.py            # 一个进程：舞台 + 耳朵 + 嘴（默认 :8765）
 ```
 
 ### 开一场
@@ -197,8 +196,8 @@ sessions/
 ```
 index.html  app.css  app.js  voice-client.js  content.js   前台（无构建，改完刷新即生效）
 
-serve.py           舞台服务（8765）：页面、/__state、/__prep、/__work、上传、链接解析
-audio_server.py    语音服务（8766）：WebSocket、门控、回合、引擎编排、指令执行
+server.py          单进程（8765）：页面、状态、上传、链接 + 语音 WS、门控、回合、引擎编排
+audio_server.py    语音逻辑库（被 server.py 复用；不再单独启动）
 live.py            控制台客户端（所有命令）
 monitor.py         本场监控（只读，写 monitor.md）
 vision.py          本地视觉（OpenCV 人脸，不出机器）

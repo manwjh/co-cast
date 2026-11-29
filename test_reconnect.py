@@ -92,13 +92,13 @@ async def main():
     env = dict(os.environ)
     env.update({"LIVE_STATE_FILE": os.path.join(sandbox, "state.json"),
                 "LIVE_SESSIONS_DIR": os.path.join(sandbox, "sessions"),
-                "LIVE_AUDIO_PORT": str(SRV_PORT), "VAD_BACKEND": "energy",
+                "LIVE_STAGE_PORT": str(SRV_PORT), "VAD_BACKEND": "energy",
                 "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc" % MOCK_PORT,
                 "LIVE_ECHO": "0", "LIVE_HANDOFF": "0"})
     subprocess.run([sys.executable, "live.py", "start", "断线自测", "恢复"], env=env,
                    capture_output=True)
     srvlog = open("/tmp/reconnect_srv.log", "w")
-    srv = subprocess.Popen([sys.executable, "audio_server.py"], env=env,
+    srv = subprocess.Popen([sys.executable, "server.py"], env=env,
                            stdout=srvlog, stderr=subprocess.STDOUT)
     if not wait_port(SRV_PORT):
         bad("语音服务起来了"); srv.terminate(); mock.terminate(); return 1

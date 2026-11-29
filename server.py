@@ -1,0 +1,602 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+co-cast · 单进程服务
+
+一个 aiohttp 进程、一个端口，同时是舞台 + 耳朵 + 嘴。
+
+以前是两个进程两个框架（serve.py 用 http.server，audio_server.py 用 aiohttp），
+中间靠「文件 + HTTP 代理 + 文件监视器」商量 —— 今晚一半的 bug 都出在这层商量上。
+合并之后：状态就在同一个进程里，不需要跨进程同步，也不再有代理。
+
+用法：python3 server.py [端口]     默认 8765
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import re
+import socket
+import time
+
+from aiohttp import web
+
+import audio_server as A          # 复用它的 handler 和全局状态（ACT/SHOW/ENGINE…）
+from show import recorder
+from show.config import cfg
+
+HERE = A.HERE
+PORT = cfg.stage_port
+
+# 进程内标志：state._touch 看到它就不再自 POST（会堵自己），靠下面的 watcher 推。
+os.environ["LIVE_IN_PROCESS"] = "1"
+
+# ---------------------------------------------------------------- 舞台状态
+# 页面渲染状态（scene/card/ai/camVisible…），和 show.state（phase/muted/work）是两回事。
+STATE = {"rev": int(time.time()) % 100000000, "cid": "", "state": {}, "ts": 0.0}
+REC = recorder.get("stage", "serve")
+PREV = {"state": None}
+
+
+def record(state):
+    """每次状态变更落一条。只记变化，不记重复 POST。"""
+    prev = PREV["state"]
+    PREV["state"] = state
+    if prev is None:
+        REC.emit("show.start", scene=state.get("scene"))
+        return
+    if state.get("scene") != prev.get("scene"):
+        REC.emit("scene", to=state.get("scene"), prev=prev.get("scene"))
+    if state.get("cardIndex") != prev.get("cardIndex"):
+        REC.emit("card", index=state.get("cardIndex"))
+    new_ai = state.get("ai") or {}
+    old_ai = prev.get("ai") or {}
+    if new_ai.get("status") != old_ai.get("status"):
+        if old_ai.get("status") == "thinking" and old_ai.get("since"):
+            REC.emit("ai.think", ms=max(0, int(time.time() * 1000 - old_ai["since"])))
+        REC.emit("ai.status", to=new_ai.get("status"))
+    if (new_ai.get("text") or "") != (old_ai.get("text") or ""):
+        REC.emit("ai.text", text=new_ai.get("text") or "", status=new_ai.get("status"))
+
+
+def lan_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+# ---------------------------------------------------------------- 推送总线
+SUBSCRIBERS: list[asyncio.Queue] = []
+_WATCH = {"rev": -1, "prep": -1}
+
+
+def _prep_rows():
+    try:
+        from show import prep as _pp
+        return _pp.read()
+    except Exception:
+        return []
+
+
+def _snapshot() -> dict:
+    from show import state as _st
+    body = dict(STATE["state"])
+    try:
+        ss = _st.read()
+        body.update({k: ss[k] for k in ("phase", "muted", "work", "title") if k in ss})
+        if not body.get("scene"):
+            body["scene"] = ss.get("scene")
+        rev = max(int(STATE["rev"]), int(ss.get("rev") or 0))
+    except Exception:
+        rev = int(STATE["rev"])
+    try:
+        nprep = len(_prep_rows())
+    except Exception:
+        nprep = 0
+    body["rev"] = rev
+    body["prep_count"] = nprep
+    try:
+        from show.version import VERSION
+        body["version"] = VERSION
+    except Exception:
+        pass
+    return body
+
+
+async def _publish(ev: str, payload: dict) -> None:
+    dead = []
+    for q in list(SUBSCRIBERS):
+        try:
+            q.put_nowait((ev, payload))
+        except asyncio.QueueFull:
+            try:
+                q.get_nowait()                  # 落后的丢一帧，别阻塞
+                q.put_nowait((ev, payload))
+            except Exception:
+                dead.append(q)
+        except Exception:
+            dead.append(q)
+    for q in dead:
+        try:
+            SUBSCRIBERS.remove(q)
+        except Exception:
+            pass
+
+
+async def _watch_loop() -> None:
+    """唯一的轮询。文件变了才推。0.05s —— 进程内状态变更靠它兜底。"""
+    while True:
+        try:
+            snap = _snapshot()
+            if snap["rev"] != _WATCH["rev"]:
+                _WATCH["rev"] = snap["rev"]
+                await _publish("state", snap)
+            if snap["prep_count"] != _WATCH["prep"]:
+                _WATCH["prep"] = snap["prep_count"]
+                await _publish("prep", {"count": snap["prep_count"]})
+        except Exception:
+            pass
+        await asyncio.sleep(0.05)
+
+
+# ---------------------------------------------------------------- 舞台路由
+async def stage_index(request):
+    return web.FileResponse(HERE / "index.html")
+
+
+async def console_page(request):
+    return web.FileResponse(HERE / "console.html")
+
+
+async def get_state(request):
+    from show import state as _st
+    since = 0
+    if "since" in request.query:
+        try:
+            since = int(request.query["since"])
+        except ValueError:
+            since = 0
+    body = {"rev": STATE["rev"], "cid": STATE["cid"],
+            "state": dict(STATE["state"]), "ts": STATE["ts"]}
+    try:
+        ss = _st.read()
+        body["rev"] = max(int(body["rev"]), int(ss.get("rev") or 0))
+        if not body.get("ts"):
+            body["ts"] = ss.get("ts") or 0.0
+    except Exception:
+        pass
+    try:
+        ss = _st.read()
+        body["state"]["phase"] = ss["phase"]
+        if not body["state"].get("scene"):
+            body["state"]["scene"] = ss["scene"]
+        body["state"]["muted"] = ss["muted"]
+        body["state"]["work"] = ss["work"]
+        body["state"]["title"] = ss["title"]
+        body["state"]["subtitle"] = ss["subtitle"]
+        from show.version import VERSION
+        body["state"]["version"] = VERSION
+    except Exception:
+        pass
+    if body["rev"] <= since:
+        return web.Response(status=204)
+    return web.json_response(body)
+
+
+async def post_state(request):
+    from show import state as _st
+    data = await request.json()
+    try:
+        if data.get("state", {}).get("phase"):
+            _st.set_phase(data["state"]["phase"], data["state"].get("scene"))
+    except Exception:
+        pass
+    STATE["rev"] += 1
+    STATE["cid"] = data.get("cid", "")
+    STATE["state"] = data.get("state", {})
+    STATE["ts"] = time.time()
+    try:
+        record(STATE["state"])
+    except Exception:
+        pass
+    return web.json_response({"rev": STATE["rev"]})
+
+
+async def get_work(request):
+    from show import state as _st
+    return web.json_response(dict(_st.work(), now=time.time()))
+
+
+async def post_work(request):
+    from show import state as _st
+    data = await request.json()
+    label = (data.get("label") or "").strip()
+    if data.get("done") or (not label and not data.get("step")):
+        _st.set_work()
+    else:
+        _st.set_work(label=label, step=(data.get("step") or "").strip())
+    return web.json_response({"ok": True})
+
+
+def _prep_append(body):
+    from show import prep as _pp
+    n = _pp.append(body.get("who", "王哥"), body.get("text") or "",
+                   body.get("kind", "text"),
+                   name=body.get("name"), note=body.get("note"), done=body.get("done"))
+    return {"ok": True, "count": n}
+
+
+async def get_prep(request):
+    from show.recorder import current_session
+    try:
+        _m = current_session()
+        sid, title = _m["id"], _m.get("title", "")
+        sub = _m.get("subtitle", "")
+        tps = _m.get("topics") or []
+        cat = _m.get("category") or ""
+    except Exception:
+        sid, title, sub, tps, cat = "", "", "", [], ""
+    rows = _prep_rows()
+    since = 0.0
+    if "since" in request.query:
+        try:
+            since = float(request.query["since"])
+        except ValueError:
+            since = 0.0
+    if since:
+        rows = [r for r in rows if float(r.get("t") or 0) > since]
+    last = max([float(r.get("t") or 0) for r in _prep_rows()] or [0])
+    return web.json_response({"sid": sid, "title": title, "subtitle": sub,
+                              "topics": tps, "category": cat,
+                              "rows": rows, "last": last})
+
+
+async def post_prep(request):
+    return web.json_response(_prep_append(await request.json()))
+
+
+async def post_reply(request):
+    data = await request.json()
+    return web.json_response(_prep_append({"who": "导演", "text": data.get("text", ""),
+                                           "kind": data.get("kind", "text")}))
+
+
+async def get_cards(request):
+    try:
+        from show import brief as _b
+        from show.recorder import current_session
+        return web.json_response({"cards": _b.cards_for(current_session()["id"])})
+    except Exception:
+        return web.json_response({"cards": []})
+
+
+async def get_meta(request):
+    return web.json_response({"ts": STATE["ts"], "rev": STATE["rev"]})
+
+
+async def get_sessions(request):
+    from show.recorder import list_sessions, current_session
+    from show import schema as _sc
+    try:
+        cur = current_session()["id"]
+    except Exception:
+        cur = ""
+    rows = list_sessions(30)
+    for m in rows:
+        m["problems"] = _sc.problems(m)
+    return web.json_response({"current": cur, "sessions": rows})
+
+
+def _summary():
+    try:
+        from show.brief import cards_for
+        from show.recorder import current_session
+        sid = current_session()["id"]
+        rows = []
+        f = recorder.SESSIONS / sid / "audio.jsonl"
+        if f.exists():
+            for line in f.read_text("utf-8", errors="replace").splitlines():
+                try:
+                    rows.append(json.loads(line))
+                except Exception:
+                    continue
+        lines = []
+        sm = recorder.SESSIONS / sid / "summary.md"
+        if sm.exists():
+            for raw in sm.read_text("utf-8", errors="replace").splitlines():
+                t = raw.strip()
+                if not t:
+                    continue
+                if t.startswith("## "):
+                    lines.append({"who": "○", "text": t[3:].strip(), "head": True})
+                elif t.startswith("- "):
+                    lines.append({"who": "·", "text": t[2:].strip()})
+                else:
+                    lines.append({"who": "", "text": t})
+        if not lines:
+            for r in rows:
+                t = (r.get("text") or "").strip()
+                if not t:
+                    continue
+                if r.get("type") == "user.said":
+                    lines.append({"who": "王哥", "text": t[:60]})
+                elif r.get("type") == "ai.said":
+                    lines.append({"who": "半拍", "text": t[:60]})
+        dur = int(rows[-1]["t"]) if rows else 0
+        return {"title": current_session().get("title", ""), "minutes": dur // 60,
+                "lines": lines[-40:], "cards": cards_for(sid), "summarized": sm.exists()}
+    except Exception as e:
+        return {"title": "", "minutes": 0, "lines": [], "cards": [], "error": str(e)}
+
+
+async def get_summary(request):
+    sid = request.query.get("sid", "")
+    if sid:
+        from show.recorder import SESSIONS
+        f = SESSIONS / sid / "summary.md"
+        mf = SESSIONS / sid / "meta.json"
+        try:
+            meta = json.loads(mf.read_text("utf-8"))
+        except Exception:
+            meta = {"id": sid}
+        return web.json_response({"sid": sid, "meta": meta,
+                                  "summary": f.read_text("utf-8") if f.exists() else ""})
+    return web.json_response(_summary())
+
+
+def _read_doc(name: str, raw: bytes) -> str:
+    low = name.lower()
+    try:
+        if low.endswith(".pdf"):
+            import io
+            import fitz
+            doc = fitz.open(stream=raw, filetype="pdf")
+            pages = [p.get_text() for p in doc[:20]]
+            doc.close()
+            text = "\n".join(pages).strip()
+            return ("PDF %d 页：\n%s" % (len(pages), text[:1200])) if text else "PDF 里没提取到文字（可能是扫描件）"
+        if low.endswith(".docx"):
+            import io
+            import docx
+            d = docx.Document(io.BytesIO(raw))
+            text = "\n".join(p.text for p in d.paragraphs if p.text.strip())
+            return ("Word %d 段：\n%s" % (len(d.paragraphs), text[:1200])) if text else "Word 里没有正文"
+        if low.endswith(".xlsx"):
+            import io
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+            out = []
+            for ws in wb.worksheets[:3]:
+                out.append("［%s］" % ws.title)
+                for row in list(ws.iter_rows(values_only=True))[:40]:
+                    cells = [str(c) for c in row if c is not None]
+                    if cells:
+                        out.append(" | ".join(cells))
+            wb.close()
+            text = "\n".join(out)
+            return ("表格 %d 行：\n%s" % (len(out), text[:1200])) if text.strip() else "表格是空的"
+        return raw.decode("utf-8", errors="replace")[:900]
+    except Exception as e:
+        return "这个文件读不了（%s）：%.1f KB" % (e, len(raw) / 1024.0)
+
+
+async def post_upload(request):
+    from show.recorder import current_session
+    import time as _t
+    try:
+        data = await request.json()
+        sid = current_session()["id"]
+        d = recorder.SESSIONS / sid / "files"
+        d.mkdir(parents=True, exist_ok=True)
+        name = (data.get("name") or "file").replace("/", "_")[:80]
+        raw = base64.b64decode(data.get("data", "") or "")
+        (d / name).write_bytes(raw)
+        kind = data.get("kind", "file")
+        summary = ""
+        if kind == "image":
+            try:
+                import cv2
+                import numpy as np
+                from vision import observe
+                img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+                if img is not None:
+                    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                    v = observe(buf.tobytes())
+                    summary = "图片：%s" % (v.get("desc") or "看不清")
+                else:
+                    summary = "图片打不开"
+            except Exception as e:
+                summary = "图片解析失败：%s" % e
+        else:
+            summary = _read_doc(name, raw)
+        _prep_append({"who": "王哥", "kind": "file", "name": name,
+                      "text": summary, "note": "上传于 %s" % _t.strftime("%H:%M")})
+        return web.json_response({"ok": True, "name": name, "kind": kind, "summary": summary})
+    except Exception as e:
+        return web.json_response({"ok": False, "why": str(e)})
+
+
+async def post_link(request):
+    import urllib.request as _ur
+    data = await request.json()
+    url = (data.get("url") or "").strip()
+    if not re.match(r"^https?://", url):
+        return web.json_response({"ok": False, "why": "不是 http(s) 链接"})
+    try:
+        req = _ur.Request(url, headers={"User-Agent": "Mozilla/5.0 (Macintosh)"})
+        with _ur.urlopen(req, timeout=8) as r:
+            html = r.read(400_000).decode("utf-8", errors="replace")
+    except Exception as e:
+        return web.json_response({"ok": False, "why": "抓取失败：%s" % e})
+    title = ""
+    m = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+    if m:
+        title = re.sub(r"\s+", " ", m.group(1)).strip()[:120]
+    body_txt = re.sub(r"(?is)<(script|style|nav|footer)[^>]*>.*?</\1>", " ", html)
+    body_txt = re.sub(r"(?s)<[^>]+>", " ", body_txt)
+    body_txt = re.sub(r"\s+", " ", body_txt).strip()[:1200]
+    summary = ("%s\n%s" % (title, body_txt)).strip()
+    _prep_append({"who": "王哥", "kind": "link", "name": title or url,
+                  "text": summary, "note": url})
+    return web.json_response({"ok": True, "title": title or url, "summary": summary[:600]})
+
+
+async def post_touch(request):
+    # 状态刚被写过，立刻推 —— 不等 watcher 那一轮。
+    # （live.py 等外部进程写状态时仍会 POST 到这里）
+    snap = _snapshot()
+    if snap["rev"] != _WATCH["rev"]:
+        _WATCH["rev"] = snap["rev"]
+        await _publish("state", snap)
+    return web.json_response({"ok": True})
+
+
+async def events(request):
+    resp = web.StreamResponse(status=200, headers={
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+    })
+    await resp.prepare(request)
+    q: asyncio.Queue = asyncio.Queue(maxsize=32)
+    SUBSCRIBERS.append(q)
+    try:
+        snap = _snapshot()
+        await resp.write(("event: state\ndata: %s\n\n"
+                          % json.dumps(snap, ensure_ascii=False)).encode())
+        _WATCH["rev"] = snap["rev"]
+        while True:
+            try:
+                ev, payload = await asyncio.wait_for(q.get(), timeout=15)
+                chunk = "event: %s\ndata: %s\n\n" % (ev, json.dumps(payload, ensure_ascii=False))
+            except asyncio.TimeoutError:
+                chunk = ": ping\n\n"
+            await resp.write(chunk.encode())
+    finally:
+        try:
+            SUBSCRIBERS.remove(q)
+        except Exception:
+            pass
+    return resp
+
+
+def make_app():
+    app = web.Application()
+
+    # 舞台页面
+    app.router.add_get("/", stage_index)
+    app.router.add_get("/console", console_page)
+    app.router.add_get("/console/", console_page)
+
+    # 语音通道（来自 audio_server）
+    app.router.add_get("/__session", A.session_info)
+    app.router.add_post("/__busy", A.busy_endpoint)
+    app.router.add_get("/__health", A.health_endpoint)
+    app.router.add_post("/__interrupt", A.interrupt_endpoint)
+    app.router.add_post("/__phase", A.phase_endpoint)
+    app.router.add_post("/__nudge", A.nudge_endpoint)
+    app.router.add_post("/__mute", A.mute_endpoint)
+    app.router.add_post("/__subtitle", A.subtitle_endpoint)
+    app.router.add_post("/__mic", A.mic_endpoint)
+    app.router.add_get("/ws", A.ws_handler)
+
+    # 舞台状态 / 数据
+    app.router.add_get("/__state", get_state)
+    app.router.add_post("/__state", post_state)
+    app.router.add_get("/__work", get_work)
+    app.router.add_post("/__work", post_work)
+    app.router.add_get("/__prep", get_prep)
+    app.router.add_post("/__prep", post_prep)
+    app.router.add_post("/__reply", post_reply)
+    app.router.add_get("/__summary", get_summary)
+    app.router.add_get("/__cards", get_cards)
+    app.router.add_get("/__meta", get_meta)
+    app.router.add_get("/__sessions", get_sessions)
+    app.router.add_post("/__upload", post_upload)
+    app.router.add_post("/__link", post_link)
+    app.router.add_post("/__touch", post_touch)
+    app.router.add_get("/__events", events)
+
+    # 静态文件兜底
+    app.router.add_get("/{name:.*}", A.static_file)
+    return app
+
+
+def _selfcheck():
+    need = ("stage_index", "console_page", "get_state", "post_state", "get_work",
+            "post_work", "get_prep", "post_prep", "post_reply", "get_cards",
+            "get_meta", "get_sessions", "post_upload", "post_link", "post_touch",
+            "events", "_publish", "_watch_loop", "_snapshot")
+    missing = [n for n in need if n not in globals()]
+    if missing:
+        print("✗ 服务自检失败，缺：%s" % ", ".join(missing))
+        raise SystemExit(1)
+
+
+async def main():
+    _selfcheck()
+    A._selfcheck()
+    global _TTS_LOCK
+    A._TTS_LOCK = asyncio.Lock()
+
+    asyncio.create_task(_watch_loop())
+
+    # 带外凭据（live.py tell/hush 用）
+    try:
+        tok = cfg.token_or()
+        base = ""
+        if A.ENGINE and getattr(A.ENGINE, "uri", ""):
+            base = A.ENGINE.uri.replace("wss://", "https://").replace("ws://", "http://")
+        if tok and base:
+            priv = HERE / ".private"
+            priv.mkdir(exist_ok=True)
+            f = priv / "rtc.json"
+            f.write_text(json.dumps({"base": base, "token": tok}), "utf-8")
+            os.chmod(f, 0o600)
+    except Exception as e:
+        print("[warn] 写不了带外凭据：%s" % e, flush=True)
+
+    asyncio.create_task(A.idle_watch())
+    if A.ENGINE is not None:
+        async def _eager():
+            try:
+                await A.ENGINE.open()
+                print("    引擎会话：%s" % (getattr(A.ENGINE, "session_id", "") or "?"), flush=True)
+            except Exception as e:
+                print("    [warn] 引擎预连失败：%s" % e, flush=True)
+        asyncio.create_task(_eager())
+
+    runner = web.AppRunner(make_app(), access_log=None)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", PORT).start()
+
+    ip = lan_ip()
+    line = "─" * 56
+    from show.version import VERSION
+    print(line)
+    print("  co-cast v%s · 已启动（单进程）" % VERSION)
+    print(line)
+    print("  舞台    http://localhost:%d/" % PORT)
+    print("          http://%s:%d/" % (ip, PORT))
+    print("  控制台  http://localhost:%d/console" % PORT)
+    print("  语音引擎：%s" % (A.ENGINE.name if A.ENGINE else "本地 say"))
+    print("  本场记录：%s" % recorder.session_dir())
+    print(line, flush=True)
+
+    await asyncio.Event().wait()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("\n已停止")

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 同台 · 控制台客户端
-把命令推给正在跑的 serve.py，页面通过 SSE 推送即时跟上。
+把命令推给正在跑的 server.py，页面通过 SSE 推送即时跟上。
 
   python3 live.py open              # 用"应用模式"开窗口（无地址栏、无标签页）
   python3 live.py status
@@ -82,7 +82,7 @@ def get_state():
             data = json.loads(r.read().decode("utf-8"))
             return data.get("state") or copy.deepcopy(DEFAULT)
     except urllib.error.URLError:
-        die("连不上 %s —— 先跑 python3 serve.py" % BASE)
+        die("连不上 %s —— 先跑 python3 server.py" % BASE)
     except Exception as e:
         die("读状态失败：%s" % e)
 
@@ -96,7 +96,7 @@ def post_state(state):
         with urllib.request.urlopen(req, timeout=3) as r:
             r.read()
     except urllib.error.URLError:
-        die("推送失败 —— serve.py 还在跑吗？（%s）" % BASE)
+        die("推送失败 —— server.py 还在跑吗？（%s）" % BASE)
     except Exception as e:
         die("推送失败：%s" % e)
 
