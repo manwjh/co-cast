@@ -290,6 +290,22 @@ class Handler(SimpleHTTPRequestHandler):
                         "rows": rows, "last": last})
             return
         if self.path.split("?")[0] == "/__summary":
+            sid = ""
+            if "sid=" in self.path:
+                sid = self.path.split("sid=")[1].split("&")[0]
+            if sid:
+                # 历史场次：只回总结正文，够导演回顾用
+                from show.recorder import SESSIONS as _S
+                f = _S / sid / "summary.md"
+                mf = _S / sid / "meta.json"
+                try:
+                    import json as _j
+                    meta = _j.loads(mf.read_text("utf-8"))
+                except Exception:
+                    meta = {"id": sid}
+                self._json({"sid": sid, "meta": meta,
+                            "summary": f.read_text("utf-8") if f.exists() else ""})
+                return
             self._json(self._summary())
             return
         if self.path.split("?")[0] == "/__cards":
@@ -358,6 +374,14 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
+            return
+        if self.path.split("?")[0] == "/__sessions":
+            from show.recorder import list_sessions, current_session
+            try:
+                cur = current_session()["id"]
+            except Exception:
+                cur = ""
+            self._json({"current": cur, "sessions": list_sessions(30)})
             return
         super().do_GET()
 

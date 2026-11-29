@@ -28,6 +28,50 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SESSIONS = ROOT / "sessions"
 POINTER = SESSIONS / ".current.json"
+
+
+def _write_meta(meta: dict) -> None:
+    """把这一场的身份写进它自己的目录。
+
+    指针 .current.json 只有一个，开新场次就覆盖了 ——
+    历史场次的标题就是这么丢的。
+    """
+    try:
+        d = SESSIONS / meta["id"]
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "meta.json").write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+    except Exception:
+        pass
+
+
+def list_sessions(limit: int = 20) -> list[dict]:
+    """所有场次，新的在前。读各自的 meta.json，没有就退回目录名。"""
+    out = []
+    try:
+        dirs = sorted([d for d in SESSIONS.iterdir()
+                       if d.is_dir() and d.name.isdigit()], reverse=True)
+    except Exception:
+        return []
+    for d in dirs[:limit]:
+        meta = {"id": d.name, "no": int(d.name), "title": "", "started_at": ""}
+        try:
+            m = json.loads((d / "meta.json").read_text("utf-8"))
+            meta.update({k: m.get(k) for k in
+                         ("title", "subtitle", "started_at", "no", "topics")})
+        except Exception:
+            pass
+        # 统计：几轮对白、有没有总结
+        try:
+            rows = (d / "audio.jsonl").read_text("utf-8", errors="replace").splitlines()
+            kinds = [json.loads(r).get("type") for r in rows if r.strip()]
+            meta["turns"] = kinds.count("ai.said")
+        except Exception:
+            meta["turns"] = 0
+        meta["has_summary"] = (d / "summary.md").exists()
+        meta["size"] = sum(f.stat().st_size for f in d.iterdir() if f.is_file())
+        out.append(meta)
+    return out
 MAX_AGE_S = 8 * 3600          # 超过 8 小时视为新一场
 
 
@@ -91,6 +135,7 @@ def current_session(title: str | None = None) -> dict:
     elif title and meta.get("title") in (None, "", "未命名直播"):
         meta["title"] = title
         POINTER.write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+    _write_meta(meta)
 
     return meta
 
@@ -111,6 +156,7 @@ def set_taxonomy(topics: list[str] | None = None, category: str | None = None) -
     if category is not None:
         meta["category"] = category
     POINTER.write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+    _write_meta(meta)
     return meta
 
 
@@ -122,6 +168,7 @@ def set_identity(title: str | None = None, subtitle: str | None = None) -> dict:
     if subtitle is not None:
         meta["subtitle"] = subtitle
     POINTER.write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+    _write_meta(meta)
     return meta
 
 
@@ -141,6 +188,7 @@ def start_session(title: str) -> dict:
     }
     (SESSIONS / meta["id"]).mkdir(exist_ok=True)
     POINTER.write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+    _write_meta(meta)
     return meta
 
 
