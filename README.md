@@ -10,6 +10,9 @@ cueing during it, and staying out of the shot.
 
 **[架构与数据流 → docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** · [图](docs/architecture.svg)
 
+CI 在 push 时跑全部测试（`.github/workflows/ci.yml`）。
+实测延迟：**说完 → 第一声 2.4 秒**（中位，真实引擎，见架构文档第八节）。
+
 ---
 
 ## 一、开起来
@@ -202,6 +205,9 @@ python3 test_vad.py       # VAD 环境适应 + 起音不丢
 python3 test_engine.py    # 引擎契约（RUN_ENGINE=1 才真连云端）
 python3 test_voice_e2e.py # 端到端语音：自己起模拟引擎+语音服务，跑一遍完整回合
 python3 test_console.py   # 控制台每个按钮 → 端点 → 状态真的变了
+
+python3 measure_latency.py 6   # 真实引擎延迟（要停 8766 释放会话）
+python3 soak.py 200            # 200 轮稳定性压测（模拟引擎，独立沙盒）
 ```
 
 `test_voice.py` 是换引擎时的回归基准。
