@@ -167,7 +167,7 @@ async function loadHist() {
     list.forEach((m) => {
       const el = document.createElement('div');
       el.className = 'h' + (m.id === cur ? ' now' : '');
-      const when = (m.started_at || '').replace('T', ' ').slice(5, 16);
+      const when = (m.started_at || '').replace('T', ' ').slice(0, 16);   // 2026-11-29 10:02
       el.innerHTML = '<span class="no"></span><span class="ti"></span><span class="me"></span>';
       el.querySelector('.no').textContent = '第' + (m.no || m.id) + '场';
       el.querySelector('.ti').textContent = m.title || '（未命名）';

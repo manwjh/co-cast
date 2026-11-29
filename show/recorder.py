@@ -68,6 +68,14 @@ def list_sessions(limit: int = 20) -> list[dict]:
             meta["turns"] = kinds.count("ai.said")
         except Exception:
             meta["turns"] = 0
+        if not meta.get("started_at"):
+            try:
+                files = [f.stat().st_mtime for f in d.iterdir() if f.is_file()]
+                if files:
+                    meta["started_at"] = datetime.fromtimestamp(min(files)).isoformat(
+                        timespec="seconds")
+            except Exception:
+                pass
         meta["has_summary"] = (d / "summary.md").exists()
         meta["size"] = sum(f.stat().st_size for f in d.iterdir() if f.is_file())
         out.append(meta)
