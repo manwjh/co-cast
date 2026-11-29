@@ -159,6 +159,7 @@ engine ◄──POST tool_result (call_id)── audio_server
 | GET | `/__events` | — | **SSE**：`state` / `prep` 两个事件 | 舞台（主通道） |
 | POST | `/__state` | `{cid,state}` | `{rev}` | 页面（cam/ai 开关）/ CLI |
 | POST | `/__stage` | `{scene?,focus?,media?}` | `{ok,state,rev}` | 导演台（版面/侧重/主画面） |
+| POST | `/__rundown` | `{action,media?,show?}` | `{ok,rundown,index,media,scene}` | 舞台（素材带 add/next/prev/close/clear） |
 | GET | `/__prep` | `?since=ts` | `{sid,title,subtitle,topics,category,rows,last}` | SSE 通知后拉增量 |
 | GET | `/__work` | — | `{label,started,steps}` | 舞台（启动时一次） |
 | GET | `/__cards` | — | `{cards}` | 舞台 |

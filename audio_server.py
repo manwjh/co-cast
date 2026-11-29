@@ -490,7 +490,11 @@ async def set_phase(ph: str) -> bool:
             # 只有从准备页开播才默认回经典。
             now = (cur.get("scene") or "").strip()
             scene = "dual" if now in ("", "intro", "blank", "outro") else now
-        _st.update(phase=ph, scene=(scene or cur.get("scene")))
+        kw = {"phase": ph, "scene": (scene or cur.get("scene"))}
+        if ph == "live":
+            if not cur.get("live_at"):
+                kw["live_at"] = time.time()
+        _st.update(**kw)
         if ph == "live":
             ACT["live_since"] = time.monotonic()
         return True

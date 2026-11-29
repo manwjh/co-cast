@@ -47,6 +47,10 @@
   .media-in{display:flex;flex-wrap:wrap;gap:8px}
   .media-in .ph{flex:0 0 auto;padding:10px 14px;font-size:14px}
   .media-hint{font-size:12px;color:var(--dim);line-height:1.5;letter-spacing:.02em}
+  .now{
+    flex:0 0 auto;font-size:12.5px;line-height:1.4;color:var(--dim);
+    letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
   .sec{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
   .sec-h{display:flex;align-items:center;justify-content:space-between;color:var(--dim);font-size:13px;letter-spacing:.16em}
   #add{
@@ -106,6 +110,8 @@
 </head>
 <body>
   <h1>导演台</h1>
+
+  <div class="now" id="nowStrip">—</div>
 
   <button id="stop">打断 <small>停了让她听</small></button>
 
@@ -172,6 +178,7 @@ async function post(path, body) {
 let curScene = '';
 let curFocus = 'none';
 let curMedia = {};
+let liveSince = 0;
 
 async function loadStage() {
   try {
@@ -194,6 +201,27 @@ async function loadStage() {
     aw.disabled = !(curMedia.url && curMedia.kind !== 'none');
     $('#layoutNow').textContent =
       ({ dual: '经典', media: '观看', blank: '黑场' }[curScene] || curScene || '');
+
+    // 现场一行：已播 · 版面 · 素材进度 · 她最后一句
+    if (s.phase === 'live') {
+      const at = Number(s.live_at || 0) * 1000;   // 服务端第一次开播的时间
+      liveSince = at || (liveSince || Date.now());
+    } else liveSince = 0;
+    const parts = [];
+    if (liveSince) {
+      const sec = Math.max(0, Math.floor((Date.now() - liveSince) / 1000));
+      parts.push('已播 ' + String(Math.floor(sec / 60)).padStart(2, '0') + ':' +
+                 String(sec % 60).padStart(2, '0'));
+    }
+    parts.push({ dual: '经典', media: '观看', blank: '黑场', solo: '独讲',
+                 ai: 'AI 独白', card: '卡片' }[curScene] || curScene || '');
+    const lst = s.rundown || [];
+    if (lst.length) {
+      parts.push('素材 ' + (Math.max(0, s.rundownIndex || 0) + 1) + '/' + lst.length);
+    }
+    const her = ((s.ai || {}).text || '').replace(/\s+/g, ' ').slice(0, 16);
+    if (her) parts.push('她：' + her);
+    $('#nowStrip').textContent = parts.filter(Boolean).join(' · ');
   } catch (e) {}
 }
 

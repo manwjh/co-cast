@@ -53,6 +53,10 @@ DEFAULT = {
     # 版面三件套：scene 之外，focus / media 也在这里，服务重启后不丢。
     "focus": "none",
     "media": {"kind": "none", "url": "", "title": "", "sound": False, "mute_ai": True},
+    # 素材带：开播前排好，直播中一键下一个。index=-1 表示还没开始放。
+    "rundown": [],
+    "rundownIndex": -1,
+    "live_at": 0.0,
     "ts": 0.0,
 }
 
@@ -182,7 +186,10 @@ def work() -> dict:
 def set_phase(ph: str, scene: str | None = None) -> dict:
     if ph not in PHASES:
         raise ValueError("未知阶段：%s" % ph)
-    return update(phase=ph, scene=scene)
+    kw = {"phase": ph, "scene": scene}
+    if ph == "live" and not read().get("live_at"):
+        kw["live_at"] = time.time()   # 第一次开播的时间；暂停/恢复不重置
+    return update(**kw)
 
 
 def set_muted(on: bool) -> dict:

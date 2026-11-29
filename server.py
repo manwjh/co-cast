@@ -69,6 +69,9 @@ def record(state):
     if (state.get("media") or {}) != (prev.get("media") or {}):
         m = state.get("media") or {}
         REC.emit("media", kind=m.get("kind"), url=m.get("url"), title=m.get("title"))
+    if (state.get("rundown") or []) != (prev.get("rundown") or []):
+        REC.emit("rundown", count=len(state.get("rundown") or []),
+                 index=state.get("rundownIndex"))
 
 
 # ---------------------------------------------------------------- 推送总线
@@ -91,7 +94,8 @@ def _snapshot() -> dict:
         ss = _st.read()
         # phase/muted/work/title 是"场次级"状态；scene/focus/media 是"版面级"，
         # 现在都只有 show.state 一个真源，这里统一覆盖，重启也不丢。
-        for k in ("phase", "muted", "work", "title", "scene", "focus", "media"):
+        for k in ("phase", "muted", "work", "title", "scene", "focus", "media",
+                  "rundown", "rundownIndex", "live_at"):
             if k in ss:
                 body[k] = ss[k]
         rev = max(int(STATE["rev"]), int(ss.get("rev") or 0))
@@ -179,6 +183,9 @@ async def get_state(request):
         body["state"]["scene"] = ss.get("scene") or "intro"
         body["state"]["focus"] = ss.get("focus") or "none"
         body["state"]["media"] = ss.get("media") or clean_media({})
+        body["state"]["rundown"] = ss.get("rundown") or []
+        body["state"]["rundownIndex"] = ss.get("rundownIndex", -1)
+        body["state"]["live_at"] = ss.get("live_at") or 0
         body["state"]["muted"] = ss["muted"]
         body["state"]["work"] = ss["work"]
         body["state"]["title"] = ss["title"]
@@ -208,6 +215,10 @@ async def post_state(request):
             persist["focus"] = body_state["focus"]
         if "media" in body_state:
             persist["media"] = clean_media(body_state["media"])
+        if "rundown" in body_state:
+            persist["rundown"] = list(body_state["rundown"] or [])
+        if "rundownIndex" in body_state:
+            persist["rundownIndex"] = int(body_state["rundownIndex"] or -1)
         if persist:
             _st.update(**persist)
     except Exception:
@@ -271,6 +282,68 @@ async def post_stage(request):
         pass
     await _publish("state", _snapshot())
     return web.json_response({"ok": True, "state": s, "rev": STATE["rev"]})
+
+
+RUNDOWN_ACTIONS = ("add", "next", "prev", "close", "clear")
+
+
+async def post_rundown(request):
+    """素材带：开播前排好，直播中一键下一个。"""
+    from show import state as _st
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    action = str(data.get("action") or "")
+    if action not in RUNDOWN_ACTIONS:
+        return web.json_response({"ok": False, "why": "未知操作：%s" % action}, status=400)
+    ss = _st.read()
+    lst = list(ss.get("rundown") or [])
+    raw_idx = ss.get("rundownIndex", -1)
+    idx = int(raw_idx) if isinstance(raw_idx, (int, float)) else -1   # 0 是合法下标
+    media = dict(ss.get("media") or {})
+    scene = ss.get("scene") or "dual"
+    try:
+        if action == "add":
+            item = clean_media(data.get("media"))
+            if item.get("kind") == "none" or not item.get("url"):
+                raise ValueError("没有素材")
+            lst.append(item)
+            if data.get("show", True):
+                idx = len(lst) - 1
+                media, scene = item, "media"
+        elif action == "next":
+            if not lst:
+                raise ValueError("素材带是空的")
+            idx = (idx + 1) % len(lst) if idx >= 0 else 0
+            media, scene = lst[idx], "media"
+        elif action == "prev":
+            if not lst:
+                raise ValueError("素材带是空的")
+            idx = (idx - 1) % len(lst) if idx >= 0 else len(lst) - 1
+            media, scene = lst[idx], "media"
+        elif action == "close":
+            media, scene = clean_media({"kind": "none"}), "dual"
+        else:  # clear
+            lst, idx = [], -1
+            media, scene = clean_media({"kind": "none"}), "dual"
+    except ValueError as e:
+        return web.json_response({"ok": False, "why": str(e)}, status=400)
+    _st.update(rundown=lst, rundownIndex=idx, media=media, scene=scene)
+    s = dict(STATE["state"])
+    s.update({"rundown": lst, "rundownIndex": idx, "media": media, "scene": scene})
+    STATE["state"] = s
+    STATE["rev"] += 1
+    STATE["ts"] = time.time()
+    try:
+        record(s)
+    except Exception:
+        pass
+    await _publish("state", _snapshot())
+    return web.json_response({"ok": True, "rundown": lst, "index": idx,
+                              "media": media, "scene": scene})
 
 
 async def get_work(request):
@@ -616,6 +689,7 @@ def make_app():
     app.router.add_get("/__state", get_state)
     app.router.add_post("/__state", post_state)
     app.router.add_post("/__stage", post_stage)
+    app.router.add_post("/__rundown", post_rundown)
     app.router.add_get("/__work", get_work)
     app.router.add_post("/__work", post_work)
     app.router.add_get("/__prep", get_prep)
@@ -641,7 +715,7 @@ def _selfcheck():
     need = ("stage_index", "console_page", "get_state", "post_state", "get_work",
             "post_work", "get_prep", "post_prep", "post_reply", "get_cards",
             "get_meta", "get_sessions", "post_upload", "post_link", "post_touch",
-            "post_media_file", "media_file",
+            "post_media_file", "media_file", "post_rundown",
             "events", "_publish", "_watch_loop", "_snapshot")
     missing = [n for n in need if n not in globals()]
     if missing:

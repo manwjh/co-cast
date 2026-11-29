@@ -107,6 +107,19 @@ def post_state(state):
         die("推送失败：%s" % e)
 
 
+def post_json(path, obj):
+    body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(BASE + path, data=body,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return json.loads(r.read().decode() or "{}")
+    except urllib.error.URLError:
+        die("推送失败 —— server.py 还在跑吗？（%s）" % BASE)
+    except Exception as e:
+        die("推送失败：%s" % e)
+
+
 def brief(text):
     t = (text or "").replace("\n", " ⏎ ")
     return t if len(t) <= 24 else t[:24] + "…"
@@ -168,6 +181,65 @@ def cmd_focus(args):
     s["focus"] = args[0]
     post_state(s)
     print("✓ 侧重 → %s" % {"host": "人", "ai": "AI", "none": "平"}[args[0]])
+
+
+def cmd_rundown(args):
+    if not args:
+        die("用法：live.py rundown add <url> [--kind video|image|embed] [--title 标题] "
+            "[--no-show] | next | prev | close | clear | list")
+    action = args[0]
+    if action == "list":
+        s = get_state()
+        lst = s.get("rundown") or []
+        idx = s.get("rundownIndex", -1)
+        if not lst:
+            print("（素材带是空的）")
+            return
+        for i, it in enumerate(lst):
+            mark = "▶" if i == idx else " "
+            print("%s %d. %s  %s" % (mark, i + 1, it.get("kind"), brief(it.get("url", ""))))
+        return
+    if action == "add":
+        if len(args) < 2:
+            die("用法：live.py rundown add <url> [--kind ...] [--title ...] [--no-show]")
+        url = args[1].strip()
+        if not (url.startswith(("http://", "https://")) or
+                (url.startswith("/") and not url.startswith("//"))):
+            die("只接受 http(s) 链接或站内路径")
+        kind = _media_kind(url)
+        title, show = "", True
+        rest = args[2:]
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a == "--kind" and i + 1 < len(rest):
+                kind = rest[i + 1]; i += 2
+            elif a == "--title" and i + 1 < len(rest):
+                title = rest[i + 1]; i += 2
+            elif a == "--no-show":
+                show = False; i += 1
+            else:
+                die("用法：live.py rundown add <url> [--kind ...] [--title ...] [--no-show]")
+        if kind not in MEDIA_KINDS or kind == "none":
+            die("未知素材类型：%s" % kind)
+        d = post_json("/__rundown", {"action": "add", "show": show,
+                                     "media": {"kind": kind, "url": url, "title": title,
+                                               "sound": False, "mute_ai": True}})
+        n = len(d.get("rundown") or [])
+        if show:
+            print("✓ 加入素材带 %d/%d · 已上屏" % (d.get("index", n - 1) + 1, n))
+        else:
+            print("✓ 加入素材带 第 %d 个 · 待用" % n)
+        return
+    if action in ("next", "prev", "close", "clear"):
+        d = post_json("/__rundown", {"action": action})
+        names = {"next": "下一个", "prev": "上一个", "close": "收主画面", "clear": "清空素材带"}
+        extra = ""
+        if action in ("next", "prev"):
+            extra = "（%d/%d）" % (d.get("index", 0) + 1, len(d.get("rundown") or []))
+        print("✓ %s%s" % (names[action], extra))
+        return
+    die("未知操作：%s（add/next/prev/close/clear/list）" % action)
 
 
 def read_text(args):
@@ -257,7 +329,9 @@ def cmd_start(args):
     # 不重置的话，阶段会停上一场的 end —— 耳朵开着，它就会乱搭话。
     from show import state as _st
     _st.update(phase="prep", scene="intro", muted=False,
-               work={"label": "", "started": 0.0, "steps": []})
+               work={"label": "", "started": 0.0, "steps": []},
+               rundown=[], rundownIndex=-1, live_at=0.0,
+               media={"kind": "none", "url": "", "title": "", "sound": False, "mute_ai": True})
 
     # 拿上一场的记录做跨场记忆
     try:
@@ -581,14 +655,19 @@ def cmd_phase(args):
             _busy(False)
     # state 是整体替换，必须先取回当前状态再合并，
     # 否则 camVisible 之类的字段会被一起冲掉（画面会跳回默认场景）。
+    import time as _t
     from show import state as _st
     cur = _st.read()
+    kw = {"phase": ph}
     if ph == "live":
         now = (cur.get("scene") or "").strip()
         scene = "dual" if now in ("", "intro", "blank", "outro") else now
+        if not cur.get("live_at"):
+            kw["live_at"] = _t.time()   # 第一次开播；暂停/恢复不重置
     else:
         scene = PHASES[ph] if ph != "pause" else cur.get("scene")
-    _st.update(phase=ph, scene=scene)
+    kw["scene"] = scene
+    _st.update(**kw)
     print("✓ 阶段 → %s（%s）" % (ph, scene))
 
 
@@ -829,6 +908,10 @@ def main():
         return
 
     s = get_state()
+
+    if cmd == "rundown":
+        cmd_rundown(args)
+        return
 
     if cmd == "media":
         cmd_media(args)

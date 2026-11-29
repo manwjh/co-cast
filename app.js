@@ -22,6 +22,8 @@
     scene: P.get('scene') || 'blank',
     focus: P.get('focus') || 'none',           // none / host / ai（观看版面用）
     media: { kind: 'none', url: '', title: '', sound: false },
+    rundown: [],
+    rundownIndex: -1,
     camVisible: !camDisabled,
     aiVisible: true,
     mirror: true,
@@ -535,14 +537,13 @@
       if (veil) veil.hidden = true;
       const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
       const live = (S.phase || 'prep') === 'live';
-      if (live) {
-        const f = files.find((x) => /^image\/|^video\//.test(x.type || '') ||
-          /\.(png|jpe?g|gif|webp|avif|mp4|webm|mov|m4v)$/i.test(x.name || ''));
-        if (f) { uploadMediaFile(f); return; }
-        const url = (e.dataTransfer.getData('text/uri-list') ||
-                     e.dataTransfer.getData('text/plain') || '').trim().split('\n')[0];
-        if (url && /^https?:\/\//i.test(url)) { applyMedia(mediaKindOf(url), url); return; }
-      }
+      // 图片/视频进素材带：直播中直接上屏，准备阶段先排队
+      const f = files.find((x) => /^image\/|^video\//.test(x.type || '') ||
+        /\.(png|jpe?g|gif|webp|avif|mp4|webm|mov|m4v)$/i.test(x.name || ''));
+      if (f) { uploadMediaFile(f, live); return; }
+      const url = (e.dataTransfer.getData('text/uri-list') ||
+                   e.dataTransfer.getData('text/plain') || '').trim().split('\n')[0];
+      if (url && /^https?:\/\//i.test(url)) { applyMedia(mediaKindOf(url), url, live); return; }
       if (files.length && prep && prep.hidden) {
         prepAdd('半拍', '收到 ' + files.length + ' 个文件，先放到准备记录里。');
       }
@@ -557,9 +558,9 @@
       const cd = e.clipboardData;
       if (!cd) return;
       const img = Array.from(cd.items || []).find((it) => (it.type || '').startsWith('image/'));
-      if (img) { e.preventDefault(); uploadMediaFile(img.getAsFile()); return; }
+      if (img) { e.preventDefault(); uploadMediaFile(img.getAsFile(), true); return; }
       const text = (cd.getData('text/plain') || '').trim();
-      if (text && /^https?:\/\//i.test(text)) { e.preventDefault(); applyMedia(mediaKindOf(text), text); }
+      if (text && /^https?:\/\//i.test(text)) { e.preventDefault(); applyMedia(mediaKindOf(text), text, true); }
     });
   }
 
@@ -709,7 +710,7 @@
   /* ---------------- 观看版面：主画面 ----------------
      主画面是视频 / 图片 / 嵌入页；两个人退成下面的临场窗。
      素材只在签名变化时重建，否则每次 render 都会把视频打回 0 秒。 */
-  let mediaSig = '';
+  let mediaSig = '', mediaVideo = null;
 
   function embedUrl(url, sound) {
     try {
@@ -753,10 +754,12 @@
   function renderMedia() {
     const m = S.media || {};
     const kind = m.kind || 'none';
-    const sig = [kind, m.url || '', !!m.sound, m.title || ''].join('|');
+    const sig = [kind, m.url || '', !!m.sound, m.title || '',
+                 (S.rundown || []).length, S.rundownIndex].join('|');
     if (sig === mediaSig) return;
     mediaSig = sig;
     mediaMain.innerHTML = '';
+    mediaVideo = null;
     mediaMain.dataset.kind = kind;
 
     if (kind === 'none' || !m.url) {
@@ -770,6 +773,15 @@
       t.className = 'media-title';
       t.textContent = m.title;
       mediaMain.appendChild(t);
+    }
+
+    // 素材带进度：右上角，不抢画面。
+    const total = (S.rundown || []).length;
+    if (total > 1) {
+      const c = document.createElement('div');
+      c.className = 'media-count';
+      c.textContent = (Math.max(0, S.rundownIndex) + 1) + ' / ' + total;
+      mediaMain.appendChild(c);
     }
 
     if (kind === 'image') {
@@ -793,6 +805,7 @@
       v.muted = !m.sound;
       v.playsInline = true;
       v.setAttribute('playsinline', '');
+      mediaVideo = v;
       v.onerror = () => {
         mediaSig = '';
         mediaMain.innerHTML = '';
@@ -831,14 +844,13 @@
     return 'embed';
   }
 
-  function applyMedia(kind, url) {
+  function applyMedia(kind, url, show) {
     if (!url) return;
-    S.media = { kind, url, title: '', sound: false, mute_ai: true };
-    setScene('media');
-    postStage({ media: S.media });
+    postRundown({ action: 'add', show: show !== false,
+                  media: { kind, url, title: '', sound: false, mute_ai: true } });
   }
 
-  function uploadMediaFile(file) {
+  function uploadMediaFile(file, show) {
     return new Promise((resolve) => {
       if (!file) return resolve(false);
       const ok = /^image\//.test(file.type || '') || /^video\//.test(file.type || '') ||
@@ -854,7 +866,7 @@
         })
           .then((r) => r.json())
           .then((d) => {
-            if (d && d.ok && d.url) { applyMedia(d.kind, d.url); resolve(true); }
+            if (d && d.ok && d.url) { applyMedia(d.kind, d.url, show); resolve(true); }
             else resolve(false);
           })
           .catch(() => resolve(false));
@@ -862,6 +874,12 @@
       reader.onerror = () => resolve(false);
       reader.readAsDataURL(file);
     });
+  }
+
+  function toggleMediaPlay() {
+    if (!mediaVideo) return;
+    if (mediaVideo.paused) mediaVideo.play().catch(() => {});
+    else mediaVideo.pause();
   }
 
   function renderAI() {
@@ -1144,10 +1162,37 @@
       .catch(() => {});
   }
 
+  function postRundown(patch) {
+    if (!serverSync) return;
+    fetch('/__rundown', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch || {}),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (!d || !d.ok) return;
+        if (Array.isArray(d.rundown)) S.rundown = d.rundown;
+        if (typeof d.index === 'number') S.rundownIndex = d.index;
+        if (d.media) S.media = d.media;
+        if (d.scene) S.scene = d.scene;
+        render();
+      })
+      .catch(() => {});
+  }
+
+  function rundownJump(action) { postRundown({ action: action }); }
+
   function setScene(scene) {
     S.scene = scene;
     commit();
     postStage({ scene: scene });
+  }
+
+  function setFocus(f) {
+    S.focus = f;
+    commit();
+    postStage({ focus: f });
   }
 
   function commit() {
@@ -1221,6 +1266,16 @@
     if (scenes[k]) {
       if (k === '5' && S.scene === 'card') { nextCard(1); }
       else { setScene(scenes[k]); }
+      e.preventDefault(); return;
+    }
+
+    // 素材带 / 视频 / 侧重：手不离画面
+    if (k === ']') { rundownJump('next'); e.preventDefault(); return; }
+    if (k === '[') { rundownJump('prev'); e.preventDefault(); return; }
+    if (k === '0') { rundownJump('close'); e.preventDefault(); return; }
+    if (k === ' ') { toggleMediaPlay(); e.preventDefault(); return; }
+    if (k === 'h' || k === 'j' || k === 'k') {
+      setFocus({ h: 'host', j: 'ai', k: 'none' }[k]);
       e.preventDefault(); return;
     }
 

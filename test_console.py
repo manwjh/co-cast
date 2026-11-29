@@ -94,6 +94,23 @@ def main():
         (ok if st == 200 and (state().get("media") or {}).get("url") == d["url"]
          else bad)("站内路径可上主画面", str(d2)[:60])
 
+    # 2.6 素材带：add → add 待用 → next → close → clear
+    st, d = req(STAGE + "/__rundown", "POST", {
+        "action": "add", "show": True,
+        "media": {"kind": "image", "url": "/media/a.png", "title": "a"}})
+    (ok if st == 200 and d.get("index") == 0 and len(d.get("rundown") or []) == 1
+     else bad)("素材带 add", str(d)[:60])
+    st, d = req(STAGE + "/__rundown", "POST", {
+        "action": "add", "show": False,
+        "media": {"kind": "image", "url": "/media/b.png", "title": "b"}})
+    (ok if st == 200 and len(d.get("rundown") or []) == 2 else bad)("素材带 add 待用", str(d)[:60])
+    st, d = req(STAGE + "/__rundown", "POST", {"action": "next"})
+    (ok if st == 200 and d.get("index") == 1 else bad)("素材带 next", str(d)[:60])
+    st, d = req(STAGE + "/__rundown", "POST", {"action": "close"})
+    (ok if st == 200 and d.get("scene") == "dual" else bad)("素材带 close", str(d)[:60])
+    st, d = req(STAGE + "/__rundown", "POST", {"action": "clear"})
+    (ok if st == 200 and not d.get("rundown") else bad)("素材带 clear", str(d)[:60])
+
     # 3 历史
     st, d = req(STAGE + "/__sessions")
     ok("场次历史有数据") if st == 200 and isinstance(d, dict) and "sessions" in d \
