@@ -30,7 +30,10 @@ import base64
 import numpy as np
 from aiohttp import WSMsgType, web
 
-import vision
+try:
+    import vision
+except Exception:                     # 没装 opencv：视觉降级，服务照跑
+    vision = None
 
 from show import recorder
 from voice import registry
@@ -45,6 +48,12 @@ try:
     from show.version import VERSION as _VERSION
 except Exception:
     _VERSION = "0.0.0"
+try:
+    from show.logging_setup import get as _get_logger
+    _lg = _get_logger("audio")
+except Exception:
+    import logging as _logging
+    _lg = _logging.getLogger("co-cast.audio")
 VOICE = os.environ.get("LIVE_VOICE")
 
 # 人设即 prompt：它自己 + 它对面的那个人。缺一半，它就是个不认识你的空壳。
@@ -1244,6 +1253,8 @@ async def ws_handler(request):
                     try:
                         jpg = base64.b64decode(cmd.get("data", ""))
                         loop = asyncio.get_running_loop()
+                        if vision is None:
+                            continue
                         obs = await loop.run_in_executor(None, vision.observe, jpg)
                         ch = vision.delta(sess.vision, obs)
                         sess.vision, sess.vision_change = obs, ch
@@ -1381,7 +1392,15 @@ class _null_lock:
 
 
 def log(fmt, *a):
-    print("[audio %.1fs] %s" % (time.time() % 1000, fmt % a if a else fmt), flush=True)
+    """结构化日志。签名不变，但落的是可解析的行，同时进 stdout 和文件。
+
+    以前是 print + `time.time() % 1000`：时间戳每 1000 秒绕一圈，
+    对不上墙钟，也 grep 不出"几点出的事"。
+    """
+    try:
+        _lg.info(fmt, *a)
+    except Exception:
+        print("[audio] " + (fmt % a if a else fmt), flush=True)
 
 
 # ---------------------------------------------------------------- app
