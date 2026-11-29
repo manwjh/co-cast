@@ -1,0 +1,266 @@
+# 架构与数据流
+
+![architecture](architecture.png)
+
+> 图是形状，这份文档是**接口和时序**。
+
+---
+
+## 一、三层
+
+| 层 | 在哪 | 干什么 | 不干什么 |
+|---|---|---|---|
+| **页面** | 浏览器 | 采集、播放、渲染、把按钮变成 POST | 不做判断，不做状态 |
+| **本机服务** | `serve.py` / `audio_server.py` | 状态、语音、记录 | 不做界面 |
+| **云端引擎** | RTC | ASR → LLM → TTS | 不知道有"场次"这回事 |
+
+**一条铁律贯穿全部**：`同一 token 只允许一条引擎会话。`
+任何第二处 `registry.build()` 都会把正在跑的语音踢断——历史上五次"语音莫名断掉"全是这个。
+
+---
+
+## 二、一个页面，四个阶段
+
+```
+        live.py start "标题" "副标题"
+                 │
+                 ▼
+   ┌──────────► prep ──────► live ◄────► pause
+   │                        │
+   │                        ▼
+   └── 只能新建场次 ─────── end
+```
+
+| 阶段 | 麦克风 | 引擎会话 | 谁在说话 | 页面 |
+|---|---|---|---|---|
+| `prep` | **关** | **不建** | 导演（打字） | 标题 / 主播 / 话题 / 交办记录 |
+| `live` | 开 | 一条常开流 | 半拍（语音） | 同台两框 + 波形 |
+| `pause` | 关 | 保留 | 谁都别说 | 遮罩 |
+| `end` | 关 | 关 | — | 本场总结 |
+
+**回不到 prep**：`POST /__phase {"phase":"prep"}` → 409。
+
+---
+
+## 三、数据流
+
+### 3.1 准备：打字只给导演
+
+```
+舞台页 ──WS user_text──► audio_server
+                          │  阶段=prep → 直接 return，**不进引擎**
+                          ├─► sessions/<id>/prep.jsonl   (who=王哥)
+                          └─► {"type":"asr"} 回显
+
+舞台页 ──GET /__prep?since=T──► serve ──► 新增行（1.5s 一次，增量）
+导演   ──live.py reply "…"──► POST /__prep (who=导演)
+```
+
+### 3.2 开播
+
+```
+控制台 ──POST /__phase live──► serve 代理 ──► audio_server
+                                               │ 1 校验身份（show/schema.py）
+                                               │   缺标题/副标题 → 409，不开播
+                                               │ 2 提炼：prep.jsonl → LLM → 简报+卡片
+                                               │   写 .private/show.md、cards.json
+                                               │ 3 state.phase = live
+                                               ▼
+舞台页 ◄─ 400ms 轮询见到 phase=live ─► 开麦克风，建常开流
+```
+
+### 3.3 一轮对话
+
+```
+麦克风 ──20ms 帧──► WS ──► sess.rtc_q ──► engine.push_audio
+                                            │
+                          端点（谁先判到算谁的）
+                           ├ 本地 VAD：speech_stopped
+                           └ 云端：finish_text
+                                   ▼
+                          扣扳机 engine.trigger()  (finish_audio)
+                                   ▼
+        engine 事件 ─┬─ llm.delta  → {"ai_text"} → 页面逐字
+                     ├─ AudioChunk → 页面播放（同时 sess.speaking=True 闭麦）
+                     └─ response.done → ai_done，记 ai.said
+```
+
+**闭麦是这套设计里唯一的 AEC**：她出声 → 麦克风帧直接丢 → 引擎听不见自己。
+
+### 3.4 打断
+
+```
+控制台 ──POST /__interrupt──► audio_server
+   1 页面停止播放        {"type":"stop_play"} → 清空音频缓冲
+   2 sess.speaking=false 麦克风立刻能进
+   3 sess.cut=true       还在路上的 AudioChunk 全丢（否则"按了还在响"）
+   4 engine.cancel()     让她别算了
+   5 记一条 interrupt    上下文里留痕：这句是被抢的
+```
+
+### 3.5 只听不说
+
+```
+控制台 ──POST /__mute {"on":true}──► state.muted = true
+                                      │
+   她的音频 / 文字 → 全部丢弃          │
+   ASR 结果照发 ────────────────────► 页面：她的窗口变成**转录窗**
+```
+
+**不是静音，是"她在记"。** 转录归她，字就该出现在她那儿。
+
+### 3.6 下播
+
+```
+控制台 ──POST /__phase end──► 总结（LLM）→ sessions/<id>/summary.md
+                              → state.phase = end → 结束页滚动
+```
+
+### 3.7 委托（她要查东西时）
+
+```
+engine ──response.tool_call──► audio_server.handle_delegate
+                                  │ show/delegate.py：本场材料 → 外网 → 上一场 → …
+                                  ▼
+engine ◄──POST tool_result (call_id)── audio_server
+```
+
+**必须在 60 秒内回**，否则服务端直接关会话（实测，不是文档说的 20 秒）。
+
+---
+
+## 四、接口
+
+### 4.1 `serve.py :8765`（舞台）
+
+| 方法 | 路径 | 入参 | 返回 | 谁调 |
+|---|---|---|---|---|
+| GET | `/` | — | 舞台 HTML | 浏览器 |
+| GET | `/console` | — | 控制台 HTML | 手机 |
+| GET | `/__state` | `?since=rev` | `{rev,state,ts}`；无变化 204 | 舞台（400ms） |
+| GET | `/__prep` | `?since=ts` | `{sid,title,subtitle,topics,category,rows,last}` | 舞台（1.5s） |
+| GET | `/__work` | — | `{label,started,steps}` | 舞台（1.2s） |
+| GET | `/__cards` | — | `{cards}` | 舞台 |
+| GET | `/__summary` | `?sid=` | `{sid,meta,summary}` | 结束页 / 历史 |
+| GET | `/__sessions` | — | `{current,sessions[]}`（含 `problems`） | 控制台（10s） |
+| POST | `/__prep` | `{who,text,kind}` | `{ok,count}` | 舞台 / 导演 |
+| POST | `/__upload` | 文件 | `{text}` | 舞台 |
+| POST | `/__link` | `{url}` | `{title,text}` | 舞台 |
+| POST | `/__phase` `/__interrupt` `/__mute` `/__mic` `/__subtitle` | 同下 | 原样转发 | 控制台（**同源代理**） |
+
+### 4.2 `audio_server.py :8766`（语音）
+
+| 方法 | 路径 | 入参 | 返回 | 说明 |
+|---|---|---|---|---|
+| WS | `/ws` | 二进制=音频；JSON=事件 | JSON 事件流 | 只有**一个页面**能驱动引擎（leader） |
+| POST | `/__phase` | `{phase}` | `{ok,phase}` | 开播校验身份；下播前自动总结 |
+| POST | `/__interrupt` | — | `{ok,page}` | 打断 |
+| POST | `/__mute` | `{on}` | `{ok,muted}` | 只听不说 |
+| POST | `/__mic` | `{on}` | `{ok,mic}` | 关/开主播麦克风 |
+| POST | `/__subtitle` | `{on}` | `{ok,subtitle}` | 字幕口径 |
+| GET | `/__health` | — | 见下 | **排查第一站** |
+| POST | `/__busy` | `{on,text}` | `{ok}` | 遮罩（CLI 触发提炼时） |
+| POST | `/__nudge` | — | `{ok}` | 让她自己接一句（直播中拒绝） |
+| GET | `/__session` | — | 引擎/授权状态 | 调试 |
+
+### 4.3 `GET /__health`
+
+```json
+{
+  "leader": true,              // 台上那页在不在
+  "stream": true,              // 常开流建好没有
+  "phase": "live",
+  "reconnects": 0,             // 重连次数
+  "last_asr_age": 1.8,         // 你多久前说过话
+  "last_audio_sent_age": 0.4,  // 她多久前出过声这（服务端视角）
+  "audio_bytes_sent": 184320,
+  "player": {"ctx": "running", "playing": true, "got": 184320, "played": 184320}
+}
+```
+
+**没声音时按顺序看**：`stream` → `last_audio_sent_age` → `player.ctx`。
+哪一步是 `null` / `suspended`，问题就在哪。
+
+### 4.4 页面 ↔ 语音的 WS 事件
+
+| 方向 | type | 含义 |
+|---|---|---|
+| 上行 | 二进制 | 16k int16 麦克风帧（20ms） |
+| 上行 | `user_text` | 打字（只给导演，**不进引擎**） |
+| 上行 | `play` | `{state:"start"/"end"}` 播放状态 |
+| 上行 | `interrupt` | 页面侧打断 |
+| 上行 | `player` | `{ctx,bytes,played,playing}` 每 3s |
+| 上行 | `frame` | 摄像头 JPEG（本地视觉） |
+| 下行 | `asr` | `{text,final}` |
+| 下行 | `ai_text` | 她的文字（流式） |
+| 下行 | `ai_done` | `{canceled?,empty?}` |
+| 下行 | `turn` | `{state:"start"}` |
+| 下行 | `busy` | `{on,text}` 遮罩 |
+| 下行 | `directive` | `{name,state,label}` 指令条 |
+| 下行 | `muted` | `{on}` 切转录窗 |
+| 下行 | `stop_play` | 立刻停止播放 |
+
+---
+
+## 五、磁盘
+
+| 文件 | 谁写 | 谁读 | 内容 |
+|---|---|---|---|
+| `.private/state.json` | `show/state.py` | serve / audio / 页面 | **唯一状态真源**：阶段、场景、静音、工作条、标题；带 `rev` |
+| `sessions/<id>/meta.json` | `recorder` | 全部 | 本场身份（标题、副标题、话题、分类、开始时间） |
+| `sessions/<id>/prep.jsonl` | audio / serve | 导演、提炼 | 王哥 / 导演 / 后台 三类行 |
+| `sessions/<id>/audio.jsonl` | audio | 总结、重连补上下文 | `user.said` `ai.said` `ai.interrupted` `user.filler` `interrupt` |
+| `sessions/<id>/summary.md` | `distill` | 结束页、控制台历史 | 四段式总结 |
+| `.private/show.md` | `distill` | `build_prompt` | 开播时压出来的简报 |
+| `.private/memory.md` | `memory` | 新场次的开场 | 上一场摘要 |
+| `.private/rtc.json` | 启动 | 适配器 | 引擎凭据（0600，**不进 git**） |
+
+**为什么 meta.json 归场次自己不归指针**：指针只有一份，开新场次就被覆盖——历史场次的标题就是这么丢的。
+
+---
+
+## 六、模块
+
+```
+serve.py           舞台 HTTP（页面、状态、上传、链接、代理）
+audio_server.py    语音 WS + 引擎编排
+live.py            命令行（导演用）
+monitor.py         只读监控，写 monitor.md
+audit.py           静态 + 端点 + 日志自检
+test_flow.py       逻辑（38）
+test_ui.py         真浏览器渲染（8）
+test_console.py    每个按钮端到端（22）
+
+show/
+  state.py         唯一状态（文件锁 + rev）
+  recorder.py      场次、事件流、meta、prune
+  prep.py          准备记录
+  schema.py        场次必填约束
+  distill.py       准备→简报、直播→总结
+  memory.py        跨场记忆
+  hotwords.py      ASR 专名
+  delegate.py      委托执行
+  topics.py        话题与分类
+  brief.py         开播前素材
+  transcript.py    记录渲染
+
+voice/
+  ports.py         VoiceEngine 协议、Mode、Capabilities
+  registry.py      按 URI 选适配器
+  adapters/        xknot_rtc（云端）、local_say（本地兜底）
+  mock_server.py   模拟引擎，测协议用
+```
+
+---
+
+## 七、可测性
+
+```bash
+python3 audit.py          # 17 项：语法 / 未定义名字 / 死代码 / 关键入口 / 端点 / 日志
+python3 test_flow.py      # 38 项：语气词、门控、委托、场次结构
+python3 test_ui.py        # 8 项：真开浏览器，标题副标题话题有没有渲染出来
+python3 test_console.py   # 22 项：每个按钮 → 端点 → 状态真的变了
+```
+
+`audit.py` 的第 4 项「关键入口」是专门堵"重构时误删函数"的——
+今晚这类错误出现过五次，每次的表现都是**页面能开、接口 200、就是不理人**。

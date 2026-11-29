@@ -8,6 +8,8 @@ cueing during it, and staying out of the shot.
 
 <img src="docs/stage-portrait.png" width="320" alt="the stage">
 
+**[架构与数据流 → docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** · [图](docs/architecture.svg)
+
 ---
 
 ## 一、开起来
