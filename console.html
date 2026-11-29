@@ -171,6 +171,11 @@ async function loadHist() {
       el.innerHTML = '<span class="no"></span><span class="ti"></span><span class="me"></span>';
       el.querySelector('.no').textContent = '第' + (m.no || m.id) + '场';
       el.querySelector('.ti').textContent = m.title || '（未命名）';
+      if (m.problems && m.problems.length) {       // 缺身份：标出来，点开能看缺什么
+        const w = document.createElement('i');
+        w.textContent = '⚠ ' + m.problems[0];
+        el.querySelector('.ti').appendChild(w);
+      }
       const meta = [];
       if (m.id === cur) meta.push('进行中');
       if (when) meta.push(when);
@@ -190,7 +195,10 @@ async function loadHist() {
         try {
           const rr = await fetch('/__summary?sid=' + m.id, { cache: 'no-store' });
           const dd = await rr.json();
-          body.textContent = plain((dd && dd.summary) || '这一场没有总结。');
+          let txt = plain((dd && dd.summary) || '这一场没有总结。');
+          const miss = (m.problems || []);
+          if (miss.length) txt = '缺：' + miss.join('；') + '\n\n' + txt;
+          body.textContent = txt;
         } catch (e) {
           body.textContent = '读不到这场记录。';
         }

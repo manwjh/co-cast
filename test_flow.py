@@ -181,8 +181,24 @@ def test_guard():
         A.ACT["sess"] = None
 
 
+def test_schema():
+    """一场直播必须有身份：标题 + 副标题。"""
+    print("场次结构")
+    print("-" * 54)
+    from show import schema
+    case("空场次不合规", not schema.ok({}))
+    case("只有标题不合规", not schema.ok({"title": "x"}))
+    case("占位标题不合规", not schema.ok({"title": "未命名直播", "subtitle": "y"}))
+    case("标题+副标题合规", schema.ok({"title": "x", "subtitle": "y"}))
+    case("能说清缺什么", any("副标题" in m for m in schema.problems({"title": "x"})))
+    case("话题超 6 个会提醒",
+         any("话题太多" in m for m in
+             schema.problems({"title": "x", "subtitle": "y", "topics": list("abcdefg")})))
+
+
 def main():
     test_surface()
+    test_schema()
     test_guard()
     test_triage()
     test_hotwords()

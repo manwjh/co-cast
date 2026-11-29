@@ -125,6 +125,11 @@ def current_session(title: str | None = None) -> dict:
     meta = None
     try:
         meta = json.loads(POINTER.read_text("utf-8"))
+        # 身份以场次自己的 meta.json 为准。指针只有一个，容易和它不一致
+        # （以前只改 meta.json 时，开播校验读的是指针 → 校验等于没做）。
+        side = SESSIONS / meta["id"] / "meta.json"
+        if side.exists():
+            meta.update(json.loads(side.read_text("utf-8")))
     except Exception:
         meta = None
 

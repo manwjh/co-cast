@@ -13,7 +13,7 @@
   python3 live.py say -             # 从 stdin 读（多行文本用这个）
   python3 live.py think             # 思考中 · 计时
   python3 live.py reset             # 清场，回到开场（每场结束用）
-  python3 live.py start "标题"      # 开播：自检 + 开新场次 + 切开场
+  python3 live.py start "标题" "副标题"   # 开播（两个都必填）
   python3 live.py tail              # 看最近几轮对话（我和它说了什么）
   python3 live.py tell "……"         # 带外插话：不改场景，直接给它一句指令
   python3 live.py hush              # 打断它正在说的话
@@ -30,6 +30,7 @@
   python3 live.py mute / unmute     # 让台上闭嘴 / 放开（准备期间用）
   python3 live.py reply "……"        # 以导演身份回一句（准备页可见）
   python3 live.py title "主标题" "副标题"   # 改本场标题
+  python3 live.py retitle 0003 "主标题" "副标题"   # 给历史场次补标题
   python3 live.py topics "A股,闲聊"  # 设话题标签（平台靠它分发）
   python3 live.py category "财经 · 闲聊"
   python3 live.py work "正在查…"     # 后台工作条（会走时间）  work --done 结束
@@ -137,11 +138,19 @@ def _page_alive():
 
 
 
-def cmd_start(title):
-    """
-    开播 = 一套固定动作，不是"按个按钮"。
-    先自检，任何一项不过就先说清楚，别让直播带着病上线。
-    """
+def cmd_start(args):
+    """开一场。标题和副标题都是必填 —— 没有它们，这场在历史里就是个编号。"""
+    if not args:
+        die('用法：live.py start "主标题" "副标题"\n'
+            '  副标题就是这一期一句话的说明。')
+    title = (args[0] if args else "").strip()
+    subtitle = " ".join(args[1:]).strip()
+    if not subtitle:
+        die('还缺副标题。一场直播必须能一句话说清聊什么：\n'
+            '  python3 live.py start "%s" "AI 对就业的影响"' % title)
+
+    # 开播 = 一套固定动作，不是"按个按钮"。
+    # 先自检，任何一项不过就先说清楚，别让直播带着病上线。
     from show.recorder import start_session
 
     problems = []
@@ -166,7 +175,10 @@ def cmd_start(title):
     from show.recorder import peek_current
     prev = peek_current()
 
-    meta = start_session(title or brief_title or "未命名直播")
+    meta = start_session(title)
+    if subtitle:
+        from show.recorder import set_identity
+        meta = set_identity(title, subtitle)
 
     # 新场次必须从「准备」开始。
     # 不重置的话，阶段会停上一场的 end —— 耳朵开着，它就会乱搭话。
@@ -290,6 +302,30 @@ def cmd_title(args):
     print("✓ %s" % label(m))
     if m.get("subtitle"):
         print("  副标题：%s" % m["subtitle"])
+
+
+def cmd_retitle(args):
+    """给历史场次补标题。早期那些场次没存过身份。"""
+    if len(args) < 2:
+        die('用法：live.py retitle 0003 "主标题" "副标题"')
+    sid = args[0].strip()
+    title = args[1].strip()
+    subtitle = " ".join(args[2:]).strip()
+    from show.recorder import SESSIONS, _write_meta
+    import json as _j
+    f = SESSIONS / sid / "meta.json"
+    if not f.exists():
+        die("没有这一场：%s" % sid)
+    m = _j.loads(f.read_text("utf-8"))
+    m["title"] = title
+    if subtitle:
+        m["subtitle"] = subtitle
+    _write_meta(m)
+    from show import schema
+    left = schema.problems(m)
+    print("✓ 第 %s 场 → %s" % (sid, title))
+    if left:
+        print("  还缺：%s" % "；".join(left))
 
 
 def cmd_topics(args):
@@ -600,6 +636,10 @@ def main():
         cmd_title(args)
         return
 
+    if cmd == "retitle":
+        cmd_retitle(args)
+        return
+
     if cmd == "topics":
         cmd_topics(args)
         return
@@ -663,7 +703,7 @@ def main():
         return
 
     if cmd == "start":
-        raise SystemExit(cmd_start(" ".join(args)))
+        raise SystemExit(cmd_start(args))
 
     if cmd == "open":
         cmd_open()

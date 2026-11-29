@@ -381,7 +381,11 @@ class Handler(SimpleHTTPRequestHandler):
                 cur = current_session()["id"]
             except Exception:
                 cur = ""
-            self._json({"current": cur, "sessions": list_sessions(30)})
+            from show import schema as _sc
+            rows = list_sessions(30)
+            for m in rows:
+                m["problems"] = _sc.problems(m)
+            self._json({"current": cur, "sessions": rows})
             return
         super().do_GET()
 

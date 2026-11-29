@@ -490,6 +490,21 @@ async def phase_endpoint(request):
     labels = {"prep": "准备", "live": "直播中", "pause": "暂停", "end": "结束"}
 
     if ph == "live":
+        # 身份不全不许开播：没标题没副标题，这场在历史里就是一个编号
+        try:
+            from show import schema as _sc
+            from show.recorder import current_session as _cur
+            _m = _cur()
+            bad = _sc.problems(_m)
+            log("开播校验：%s（title=%r subtitle=%r）", bad or "合规",
+                _m.get("title"), _m.get("subtitle"))
+            if bad:
+                return web.json_response(
+                    {"ok": False, "why": "；".join(bad),
+                     "fix": "python3 live.py start \"标题\" \"副标题\""}, status=409)
+        except Exception as e:
+            log("身份校验跳过：%s", e)
+
         await _broadcast({"type": "busy", "on": True, "text": "正在提炼本场简报"})
         try:
             from show.distill import distill
