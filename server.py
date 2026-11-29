@@ -16,7 +16,6 @@ import base64
 import json
 import os
 import re
-import socket
 import time
 
 from aiohttp import web
@@ -57,17 +56,6 @@ def record(state):
         REC.emit("ai.status", to=new_ai.get("status"))
     if (new_ai.get("text") or "") != (old_ai.get("text") or ""):
         REC.emit("ai.text", text=new_ai.get("text") or "", status=new_ai.get("status"))
-
-
-def lan_ip():
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect(("8.8.8.8", 80))
-        return s.getsockname()[0]
-    except Exception:
-        return "127.0.0.1"
-    finally:
-        s.close()
 
 
 # ---------------------------------------------------------------- 推送总线
@@ -574,16 +562,14 @@ async def main():
 
     runner = web.AppRunner(make_app(), access_log=None)
     await runner.setup()
-    await web.TCPSite(runner, "0.0.0.0", PORT).start()
+    await web.TCPSite(runner, "127.0.0.1", PORT).start()
 
-    ip = lan_ip()
     line = "─" * 56
     from show.version import VERSION
     print(line)
-    print("  co-cast v%s · 已启动（单进程）" % VERSION)
+    print("  co-cast v%s · 已启动（单机）" % VERSION)
     print(line)
     print("  舞台    http://localhost:%d/" % PORT)
-    print("          http://%s:%d/" % (ip, PORT))
     print("  控制台  http://localhost:%d/console" % PORT)
     print("  语音引擎：%s" % (A.ENGINE.name if A.ENGINE else "本地 say"))
     _sid = recorder.current_id()
