@@ -43,7 +43,8 @@ PROMPT = """你是这场直播的策划。下面是开播前主播和搭档的�
 """
 
 
-async def _run_plan(prompt: str) -> str:
+async def _run_plan(prompt: str, image_b64: str | None = None,
+                    image_mime: str = "image/png") -> str:
     """只出文字的一次调用。不出声、不打扰现场。"""
     from voice.adapters.xknot_rtc import XknotRTC
     from voice.ports import Mode, TextDelta, TurnRequest
@@ -64,7 +65,9 @@ async def _run_plan(prompt: str) -> str:
     eng = XknotRTC(uri, tok)
     out = []
     try:
-        async for ev in eng.turn(TurnRequest(mode=Mode.PLAN, text=prompt)):
+        async for ev in eng.turn(TurnRequest(mode=Mode.PLAN, text=prompt,
+                                             image_b64=image_b64,
+                                             image_mime=image_mime)):
             if isinstance(ev, TextDelta):
                 out.append(ev.text)
     finally:

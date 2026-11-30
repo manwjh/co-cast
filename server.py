@@ -698,8 +698,14 @@ async def post_upload(request):
         (d / name).write_bytes(raw)
         kind = data.get("kind", "file")
         if kind == "image":
-            # 准备阶段要的是“这是什么文件”，不是人脸检测
-            summary = "图片：%s（%d KB）" % (name, max(1, len(raw) // 1024))
+            # 主 agent 有视觉：直接把图交给它，让导演知道“这是什么”
+            try:
+                from show.director import describe_image
+                desc = await describe_image(str(d / name))
+                summary = "图片：%s" % (desc or name)
+            except Exception as e:
+                summary = "图片：%s（%d KB，看图失败：%s）" % (
+                    name, max(1, len(raw) // 1024), e)
         else:
             summary = _read_doc(name, raw)
         _prep_append({"who": "王哥", "kind": "file", "name": name,

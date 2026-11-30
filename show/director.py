@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 PROMPT = """你是这场直播的导演。主播王哥在准备阶段发来想法、材料、链接。
 你的工作不是复述，是帮他把这场直播展开成能直接开工的东西。
 
@@ -45,3 +47,17 @@ async def reply(rows: list[dict]) -> str:
     if not content.strip():
         return ""
     return await _run_plan(PROMPT.format(content=content))
+
+
+async def describe_image(path: str) -> str:
+    """把一张图交给主 agent 的视觉，回一句它是什么。"""
+    from .distill import _run_plan
+    import base64
+    raw = Path(path).read_bytes()
+    ext = Path(path).suffix.lower()
+    mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+            ".webp": "image/webp", ".gif": "image/gif"}.get(ext, "image/png")
+    b64 = base64.b64encode(raw).decode()
+    prompt = ("看这张图，用一两句中文说清楚它是什么、画的是什么结构或界面。"
+              "不要猜不存在的字。")
+    return await _run_plan(prompt, image_b64=b64, image_mime=mime)

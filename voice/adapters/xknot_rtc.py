@@ -241,6 +241,9 @@ class XknotRTC(VoiceEngine):
         if req.mode in (Mode.TTS, Mode.CHAT, Mode.PLAN):
             if not req.text:
                 raise EngineError("%s 模式需要 text" % req.mode.value)
+            if getattr(req, "image_b64", None):
+                await self._send({"event": "image", "data": req.image_b64,
+                                  "mime": req.image_mime or "image/png"})
             await self._send({"event": "text", "text": req.text})
             await self._send({"event": "finish_text"})
         else:

@@ -69,6 +69,8 @@ class TurnRequest:
     prompt: str | None = None         # 系统提示词（本轮覆盖）
     voice: str | None = None          # 音色
     language: str | None = None       # zh / en / auto
+    image_b64: str | None = None       # 图片（base64），主 agent 有多模态时用
+    image_mime: str | None = None      # image/png 等
 
 
 # ---------------------------------------------------------------- 事件
