@@ -48,6 +48,13 @@ PROMPT = """你是这场直播的策划。下面是开播前主播和搭档的�
 async def _run_plan(prompt: str, image_b64: str | None = None,
                     image_mime: str = "image/png") -> str:
     """只出文字的一次调用。不出声、不打扰现场。"""
+    from .runtime import CTX
+    sess = CTX.act.get("sess")
+    if sess is not None and getattr(sess, "rtc_q", None) is not None:
+        # 直播常开流在跑：同一 token 只允许一条会话，这里再开会把直播语音踢断。
+        # 这是「语音莫名断掉」的一个漏网入口 —— 宁可慢活失败，也不许踢断直播。
+        raise RuntimeError("直播常开流活跃，禁止另开引擎会话")
+
     from voice.adapters.xknot_rtc import XknotRTC
     from voice.ports import Mode, TextDelta, TurnRequest
 

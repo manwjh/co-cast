@@ -111,7 +111,7 @@ async def main():
 
     try:
         async with aiohttp.ClientSession() as s:
-            async with s.ws_connect("http://127.0.0.1:%d/ws" % SRV_PORT) as ws:
+            async with s.ws_connect("http://127.0.0.1:%d/ws?role=stage" % SRV_PORT) as ws:
                 await asyncio.sleep(1.0)          # 让常开流开起来
                 r1 = await run_turn(ws, hot, quiet)
                 (ok if r1 else bad)("断线前第一轮正常", "")

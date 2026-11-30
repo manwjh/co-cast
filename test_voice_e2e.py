@@ -82,7 +82,7 @@ async def main():
 
     try:
         async with aiohttp.ClientSession() as s:
-            async with s.ws_connect("http://127.0.0.1:%d/ws" % SRV_PORT) as ws:
+            async with s.ws_connect("http://127.0.0.1:%d/ws?role=stage" % SRV_PORT) as ws:
                 text, audio, done = [], [0], asyncio.Event()
 
                 async def drain():

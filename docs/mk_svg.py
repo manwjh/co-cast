@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
-"""生成架构图：正交连线，三层（浏览器 / 本机 / 云端）+ 底部存储。"""
+"""生成架构图：正交连线，三层（浏览器 / 本机 / 云端）+ 底部存储。
 
-W, H = 1720, 1200
+三个人：王哥（主播）、半拍（RTC 引擎）、导演（DSH）。
+"""
+
+W, H = 1720, 1360
 BG, INK, DIM = "#0B0B0C", "#E3DACB", "#8A857A"
 LINE = "rgba(227,218,203,.16)"
 WARM, COOL, GREEN, RED, GREY = "#FF7A45", "#3FE0FF", "#D9FF43", "#FF4D3D", "#8A857A"
@@ -57,7 +60,7 @@ add('</defs>')
 add(f'<rect width="{W}" height="{H}" fill="{BG}"/>')
 
 add(f'<text x="40" y="50" fill="{INK}" font-size="25" font-weight="600">co-cast · 架构与数据流</text>')
-add(f'<text x="40" y="75" fill="{DIM}" font-size="13.5">One page, four phases. Two speakers, one voice channel, one source of truth on disk.</text>')
+add(f'<text x="40" y="75" fill="{DIM}" font-size="13.5">Three people on screen: 王哥（主播）· 半拍（RTC 引擎）· 导演（DSH）。One source of truth on disk.</text>')
 
 # ── 分栏标题 ─────────────────────────────────────────
 tag(40, 118, "浏览器")
@@ -65,130 +68,145 @@ tag(560, 118, "本机进程")
 tag(1250, 118, "云端")
 
 # ── 左：浏览器 ───────────────────────────────────────
-box(40, 132, 400, 236, "舞台页", [
-    "#index.html + app.js",
+box(40, 132, 400, 210, "舞台页", [
+    "#index.html + app.js + face.js",
     "voice-client.js  麦克风 / 播放 / 波形",
-    "",
-    "400ms  /__state       1.5s  /__prep",
-    "",
-    "prep  打字 → 导演",
-    "live  说话 → 半拍",
-    "pause 遮罩   end 总结",
+    "SSE /__events  推送状态（页面无副本）",
+    "400ms /__state  兜底轮询",
+    "prep 打字→导演 · live 说话→半拍",
+    "pause 遮罩 · end 总结",
 ], WARM, sub="被直播工具捕获的那一页")
 
-box(40, 400, 400, 168, "控制台", [
+box(40, 372, 400, 180, "控制台", [
     "打断 · 开始直播 · 暂停 · 结束",
-    "只听不说 · 关我的麦 · 字幕",
+    "只听不说 · 话语权 · 翻译 · 声音",
+    "版面 · 素材带 · 字幕",
     "场次历史（点开看总结）",
     "!所有请求走 serve 代理（同源）",
 ], COOL, sub="主播的手机 / 第二屏")
 
-box(40, 600, 400, 108, "命令行  live.py", [
-    "start · title · topics · phase",
+box(40, 582, 400, 110, "命令行  live.py", [
+    "start · phase · scene · media",
     "reply · work · prune · retitle",
+    "doctor 体检",
 ], GREY, sub="导演（我）用它")
 
 # ── 中：本机服务 ─────────────────────────────────────
-box(560, 132, 540, 330, "server.py   :8765", [
-    "GET  /            舞台页",
-    "GET  /console     控制台",
-    "GET  /__state     状态（带 rev，防回推覆盖）",
-    "GET  /__prep      准备记录（?since= 增量）",
-    "GET  /__work      后台工作条",
-    "GET  /__cards     本场卡片",
-    "GET  /__summary   总结（?sid= 历史场次）",
-    "GET  /__sessions  场次历史",
-    "POST /__prep      写一条准备记录",
-    "POST /__upload    文件 → 文本",
-    "POST /__link      链接 → 正文",
-    "!POST /__phase /__interrupt /__mute /__mic",
-    "!        语音 WS + 状态 + 上传（单进程）",
+box(560, 132, 560, 210, "server.py   :8765", [
+    "GET  / /console /media  页面与素材",
+    "GET  /__state /__prep /__cards",
+    "GET  /__summary /__sessions  历史",
+    "POST /__upload /__link /__media",
+    "POST /__phase /__interrupt /__mute /__mic",
+    "!转发给 audio_server（同进程复用）",
 ], GREY, sub="页面与状态 · 只画不发声")
 
-box(560, 500, 540, 384, "audio_server.py（库，被 server.py 复用）", [
-    "WS  /ws      麦克风上行（二进制）/ 事件下行",
-    "",
-    "#rtc_loop   一条常开流（单会话，多开就踢断）",
-    "  ├ 本地 VAD 判说完 ─┐",
-    "  ├ 云端 finish_text ─┴→ 扣扳机 finish_audio",
-    "  ├ llm.delta      → 文字",
-    "  ├ AudioChunk     → 音频（她说话时闭麦）",
-    "  └ tool_call      → 委托 → tool_result",
-    "",
-    "POST /__phase      切阶段（开播前提炼/下播前总结）",
-    "POST /__interrupt  打断：停播 + 取消 + 开门",
-    "POST /__mute       只听不说（转写，不出声）",
-    "POST /__mic        关/开主播麦克风",
-    "POST /__subtitle   字幕口径",
-    "GET  /__health     leader/stream/audio/player",
+box(560, 372, 560, 250, "audio_server.py（库，被 server.py 复用）", [
+    "WS /ws  麦克风上行 / 事件下行",
+    "#rtc_loop  一条常开流（单会话，多开就踢断）",
+    "端点：本地 VAD + 云端 finish_text → 扣扳机",
+    "llm.delta→文字 · AudioChunk→音频（闭麦）",
+    "tool_call → delegate 委托",
+    "/__phase /__interrupt /__mute /__mic",
+    "GET /__health  leader/stream/player",
 ], COOL, sub="声音的唯一入口与出口")
 
+box(560, 652, 560, 220, "show/  逻辑库", [
+    "state 唯一真源（文件锁+rev）· runtime 活状态",
+    "recorder 事件流 · schema 必填约束",
+    "distill 简报/总结 · memory 跨场记忆",
+    "director + dsh_director 导演 · delegate 委托",
+    "hotwords 专名 · topics · notes · config · doctor",
+], WARM, sub="纯逻辑，被 server / audio 复用")
+
+box(560, 902, 560, 140, "voice/  引擎适配", [
+    "ports  VoiceEngine 协议（Mode/Capabilities）",
+    "registry  按 URI 选适配器",
+    "adapters  xknot_rtc（云端）· local_say（兜底）",
+    "vad  本地端点（可选）",
+], GREY, sub="换引擎不动上层")
+
 # ── 右：云端引擎 ─────────────────────────────────────
-box(1250, 132, 430, 236, "RTC 引擎", [
+box(1250, 132, 430, 230, "RTC 引擎", [
     "+ASR  →  LLM  →  TTS",
     "",
-    "收：session.config / PCMA 帧",
-    "    finish_audio / cancel",
-    "发：text(ASR) / finish_text / llm.delta",
-    "    AudioChunk / response.done",
-    "    response.tool_call",
-    "",
+    "收：session.config / 音频帧 / 触发",
+    "发：ASR 文本 / llm.delta / AudioChunk",
+    "发：response.done / tool_call",
     "-同一 token 只允许一条会话",
-], GREEN, sub="wss://…/v1/tools/rtc")
+], GREEN, sub="wss://…/v1/tools/rtc · 半拍")
+
+box(1250, 652, 430, 160, "DSH 导演", [
+    "准备阶段把想法展开成可开播的东西",
+    "本机 headless CLI 调用，跑完退出",
+    "回导演回复（live.py reply）",
+    "-与半拍（RTC）两条独立会话",
+], RED, sub="deepseek-flash · 三个人里的第三个")
 
 # ── 底：磁盘 ─────────────────────────────────────────
-tag(560, 918, "磁盘 · 唯一真源")
-box(560, 932, 1120, 200, "文件", [
-    "#.private/state.json        阶段 / 静音 / 工作条 / 标题",
-    "sessions/<id>/meta.json     本场身份（标题、副标题、话题、开始时间）",
+tag(560, 1060, "磁盘 · 唯一真源")
+box(560, 1074, 1120, 250, "文件", [
+    "#.private/state.json        唯一真源：阶段/画面/静音/工作条/标题（rev 单调）",
+    "sessions/<id>/meta.json     本场身份（标题·副标题·话题·开始时间）",
     "sessions/<id>/prep.jsonl    准备记录（王哥 / 导演 / 后台）",
-    "sessions/<id>/audio.jsonl   对白（user.said / ai.said / ai.interrupted）",
-    "sessions/<id>/brief.md     本场简报（live 阶段 prompt 读这个）",
-    "sessions/<id>/summary.md   下播总结",
-    "sessions/<id>/memory.md    本场记忆（下播时归档）",
-    "-.private/memory.md          最后一场记忆指针 · rtc.json 凭据（0600）",
+    "sessions/<id>/audio.jsonl   对白（user.said / ai.said / interrupt）",
+    "sessions/<id>/notes.jsonl   聆听素材（转录/静默，非对话）",
+    "sessions/<id>/brief.md      本场简报（live 阶段 prompt 只读这个）",
+    "sessions/<id>/summary.md    下播总结",
+    "sessions/<id>/cards.json   卡片 · stage.jsonl 画面变化 · hotwords.json 专名",
+    "-.private/memory.md          最后一场记忆指针 · rtc.json 凭据 · media/ 素材",
 ], WARM)
 
 # ── 连线（正交）──────────────────────────────────────
-# 舞台 → 语音：麦克风音频（走廊 x=492）
-path([(440, 190), (492, 190), (492, 548), (556, 548)], WARM)
-vlabel(492, 380, "麦克风音频 WS")
+# 舞台 → 语音：麦克风音频（走廊 x=500）
+path([(440, 200), (500, 200), (500, 460), (556, 460)], WARM)
+vlabel(500, 340, "麦克风音频 WS")
 
-# 语音 → 舞台：事件（走廊 x=520）
-path([(556, 640), (520, 640), (520, 240), (444, 240)], COOL)
-vlabel(520, 470, "asr / 文本 / 音频")
+# 语音 → 舞台：事件（走廊 x=526）
+path([(556, 560), (526, 560), (526, 235), (444, 235)], COOL)
+vlabel(526, 410, "asr / 文本 / 音频")
 
-# 舞台 ↔ 服务：轮询
+# 舞台 ↔ 服务：状态推送
 path([(440, 300), (556, 300)], GREY, dash=True)
-add(f'<rect x="448" y="288" width="66" height="18" rx="4" fill="{BG}" stroke="{LINE}"/>')
-add(f'<text x="481" y="301.5" fill="{GREY}" font-size="11.5" text-anchor="middle">轮询</text>')
+add(f'<rect x="448" y="288" width="90" height="18" rx="4" fill="{BG}" stroke="{LINE}"/>')
+add(f'<text x="493" y="301.5" fill="{GREY}" font-size="11.5" text-anchor="middle">SSE / 轮询</text>')
 
 # 控制台 → 服务（代理）
-path([(440, 470), (480, 470), (480, 420), (556, 420)], COOL)
-add(f'<rect x="424" y="432" width="86" height="18" rx="4" fill="{BG}" stroke="{LINE}"/>')
-add(f'<text x="467" y="445.5" fill="{COOL}" font-size="11.5" text-anchor="middle">按钮 → POST</text>')
+path([(440, 470), (556, 470)], COOL)
+add(f'<rect x="424" y="458" width="86" height="18" rx="4" fill="{BG}" stroke="{LINE}"/>')
+add(f'<text x="467" y="471.5" fill="{COOL}" font-size="11.5" text-anchor="middle">按钮 → POST</text>')
 
-# CLI → 服务 / 语音
-path([(440, 648), (466, 648), (466, 386), (556, 386)], GREY, dash=True)
-path([(440, 686), (506, 686), (506, 790), (556, 790)], GREY, dash=True)
-vlabel(466, 520, "live.py")
+# CLI → 服务
+path([(440, 630), (556, 630)], GREY, dash=True)
+add(f'<rect x="440" y="618" width="52" height="18" rx="4" fill="{BG}" stroke="{LINE}"/>')
+add(f'<text x="466" y="631.5" fill="{GREY}" font-size="11.5" text-anchor="middle">live.py</text>')
 
-# 语音 ↔ 引擎
-path([(1100, 540), (1172, 540), (1172, 214), (1246, 214)], COOL)
-vlabel(1172, 380, "WS 上行")
-path([(1246, 286), (1208, 286), (1208, 640), (1100, 640)], GREEN)
-vlabel(1208, 470, "事件下行")
+# server → audio（复用）
+path([(800, 342), (800, 372)], GREY)
+add(f'<rect x="758" y="350" width="46" height="18" rx="4" fill="{BG}" stroke="{LINE}"/>')
+add(f'<text x="781" y="363.5" fill="{GREY}" font-size="11.5" text-anchor="middle">复用</text>')
 
-# 委托闭环
-path([(1246, 250), (1146, 250), (1146, 716), (1100, 716)], GREEN)
-vlabel(1146, 830, "tool_call")
+# audio → show
+path([(700, 622), (700, 652)], GREY)
+# audio → voice（右侧绕行，走廊 x=1150）
+path([(1120, 600), (1150, 600), (1150, 940), (1120, 940)], GREY)
 
-# 服务 → 磁盘（右侧绕行，不穿语音框）
-path([(1082, 430), (1124, 430), (1124, 942)], GREY, dash=True)
-# 语音 → 磁盘
-path([(830, 886), (830, 932)], GREY)
-add(f'<rect x="838" y="898" width="50" height="18" rx="4" fill="{BG}" stroke="{LINE}"/>')
-add(f'<text x="863" y="911.5" fill="{GREY}" font-size="11.5" text-anchor="middle">落盘</text>')
+# voice → RTC（走廊 x=1170）
+path([(1120, 1000), (1170, 1000), (1170, 250), (1246, 250)], COOL)
+vlabel(1170, 620, "WS 上行")
+# RTC → audio（事件下行，走廊 x=1200）
+path([(1246, 300), (1200, 300), (1200, 580), (1120, 580)], GREEN)
+vlabel(1200, 440, "事件下行")
+
+# show → DSH（导演，headless CLI）
+path([(1120, 720), (1250, 720)], RED, dash=True)
+add(f'<rect x="1122" y="708" width="118" height="18" rx="4" fill="{BG}" stroke="{LINE}"/>')
+add(f'<text x="1181" y="721.5" fill="{RED}" font-size="11.5" text-anchor="middle">headless CLI</text>')
+
+# show → 磁盘（落盘）
+path([(700, 872), (700, 1074)], GREY)
+add(f'<rect x="708" y="950" width="50" height="18" rx="4" fill="{BG}" stroke="{LINE}"/>')
+add(f'<text x="733" y="963.5" fill="{GREY}" font-size="11.5" text-anchor="middle">落盘</text>')
 
 add('</svg>')
 from pathlib import Path as _P

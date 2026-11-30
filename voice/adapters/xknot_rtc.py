@@ -203,6 +203,58 @@ class XknotRTC(VoiceEngine):
             print("[adapter] tool_result 异常 %s" % e, flush=True)
             return False
 
+    async def inject(self, text: str) -> bool:
+        """
+        带外注入：把一段指令塞进正在跑的那一轮，让它接着接话/纠偏。
+
+        和 tool_result 不同：这是导演的主动干预，不是回传委托结果。
+        复用当前会话（不另开会话），所以直播中安全 —— 这正是「带外管理」的通道。
+        """
+        if not self.session_id or not (text or "").strip():
+            return False
+        base = self.uri.replace("wss://", "https://").replace("ws://", "http://")
+        url = "%s/sessions/%s/inject" % (base, self.session_id)
+        body = json.dumps({"text": text}).encode("utf-8")
+        try:
+            import aiohttp
+            async with aiohttp.ClientSession() as sess:
+                async with sess.post(url, data=body, timeout=15, headers={
+                        "Authorization": "Bearer " + self.token,
+                        "Content-Type": "application/json"}) as r:
+                    ok = r.status == 200
+                    if not ok:
+                        hint = await r.text()
+                        print("[adapter] inject 失败 %s %s" % (r.status, hint[:120]), flush=True)
+                    return ok
+        except Exception as e:
+            print("[adapter] inject 异常 %s" % e, flush=True)
+            return False
+
+    async def interrupt_http(self) -> bool:
+        """
+        带外打断：停掉它正在说的那一轮。
+
+        和 inject 搭配是完整的带外纠偏：先 interrupt 掐断跑题/卡壳的这句，
+        再 inject 灌一句纠偏指令。语义对应 live.py 的 hush 命令。
+        """
+        if not self.session_id:
+            return False
+        base = self.uri.replace("wss://", "https://").replace("ws://", "http://")
+        url = "%s/sessions/%s/interrupt" % (base, self.session_id)
+        try:
+            import aiohttp
+            async with aiohttp.ClientSession() as sess:
+                async with sess.post(url, data=b"", timeout=15, headers={
+                        "Authorization": "Bearer " + self.token}) as r:
+                    ok = r.status == 200
+                    if not ok:
+                        hint = await r.text()
+                        print("[adapter] interrupt 失败 %s %s" % (r.status, hint[:120]), flush=True)
+                    return ok
+        except Exception as e:
+            print("[adapter] interrupt 异常 %s" % e, flush=True)
+            return False
+
     async def recv_event(self, timeout: float = 30.0):
         """读一个事件（原始 JSON 或 None）。超时返回 None。"""
         try:

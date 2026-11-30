@@ -1536,6 +1536,158 @@ async def idle_watch():
             log("idle_watch: %s", e)
 
 
+def _director_context(note: str) -> str:
+    """导演观察用的上下文：一句场景说明 + 最近对白。"""
+    parts = [note] if note else []
+    try:
+        from show.recorder import current_session, SESSIONS
+        p = SESSIONS / current_session()["id"] / "audio.jsonl"
+        if p.exists():
+            rows = []
+            for line in p.read_text("utf-8", errors="replace").splitlines()[-20:]:
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    continue
+                t = d.get("type")
+                if t == "user.said":
+                    rows.append("王哥：" + (d.get("text") or "")[:120])
+                elif t == "ai.said":
+                    rows.append("半拍：" + (d.get("text") or "")[:120])
+                elif t == "ai.interrupted":
+                    rows.append("半拍（被打断）：" + (d.get("text") or "")[:100])
+                elif t == "interrupt":
+                    rows.append("—— 王哥打断 ——")
+            if rows:
+                parts.append("最近对白：\n" + "\n".join(rows[-8:]))
+    except Exception:
+        pass
+    return "\n\n".join(parts)
+
+
+async def _director_engine():
+    """拿直播场次常驻引擎（复用，不另开会话）。"""
+    try:
+        eng = await get_show_engine()
+    except Exception as e:
+        log("导演拿引擎失败 %s", e)
+        return None
+    return eng
+
+
+async def _director_inject(text: str) -> bool:
+    """导演带外递话：复用直播引擎会话 inject，不另开连接，直播中安全。"""
+    if not (text or "").strip():
+        return False
+    eng = await _director_engine()
+    if eng is None or not hasattr(eng, "inject"):
+        log("导演注入跳过：引擎不支持 inject（%s）", getattr(eng, "name", "?"))
+        return False
+    return await eng.inject(text.strip())
+
+
+async def _director_hush(text: str) -> bool:
+    """导演纠偏：先打断她正在说的这一轮，再注入纠偏指令。"""
+    if not (text or "").strip():
+        return False
+    eng = await _director_engine()
+    if eng is None or not hasattr(eng, "interrupt_http"):
+        log("导演纠偏跳过：引擎不支持 interrupt（%s）", getattr(eng, "name", "?"))
+        return False
+    ok_int = await eng.interrupt_http()
+    if not ok_int:
+        log("导演纠偏：打断失败，跳过注入")
+        return False
+    ok_inj = await eng.inject(text.strip())
+    return ok_inj
+
+
+async def director_watch():
+    """导演自主化：冷场/跑题时让 DSH 决定是否带外递话或纠偏打断。
+
+    两个场景，都是「把判断交给导演（DSH）」：
+      1. 冷场递话 —— 冷场超过 cooldown，导演决定要不要让搭档补一句（inject）。
+      2. 纠偏打断 —— 搭档开口后持续过久（可能跑题/卡壳），导演决定要不要
+         打断并纠偏（interrupt + inject）。风险高，由 director_hush 单独控制。
+
+    都不另开引擎连接 —— 直播中安全。
+    """
+    gated_since = 0.0          # 她这一轮从什么时候开始说话（0 = 没在说）
+    while True:
+        await asyncio.sleep(cfg.director_tick)
+        try:
+            if not cfg.director:
+                continue
+            if current_phase() != "live":
+                gated_since = 0.0
+                continue
+            sess = ACT.get("sess")
+            if sess is None:
+                continue
+            if is_muted(sess) or is_watching():
+                gated_since = 0.0
+                continue
+            if ACT.get("director_busy"):
+                continue                      # 上一轮导演还在决策，别叠
+            # 刚开播这一小段让给人，导演别抢开场
+            if time.monotonic() - ACT.get("live_since", 0) < cfg.director_cooldown:
+                continue
+
+            now = time.monotonic()
+            # 追踪「她正在说」的持续时间
+            if sess.gated():
+                if gated_since == 0.0:
+                    gated_since = now
+            else:
+                gated_since = 0.0
+
+            # 场景 2：纠偏打断（她持续说太久，且开启了这个高风险开关）
+            if (cfg.director_hush and gated_since
+                    and now - gated_since >= cfg.director_hush_after):
+                ACT["director_busy"] = True
+                try:
+                    from show import director as _dir
+                    ctx = _director_context(
+                        "搭档（半拍）已经连续说了 %.0f 秒，可能跑题或卡壳。" % (
+                            now - gated_since))
+                    instr = await _dir.decide(ctx)
+                    if instr and instr.strip(" 。.，,！!？?~～") != "无":
+                        ok = await _director_hush(instr)
+                        if ok:
+                            log("导演纠偏打断：%s", instr[:40].replace("\n", " "))
+                        else:
+                            log("导演纠偏失败")
+                    gated_since = 0.0         # 无论成败，这一轮不再重复打断
+                finally:
+                    ACT["director_busy"] = False
+                continue
+
+            # 场景 1：冷场递话
+            since = now - max(ACT.get("last_asr", 0.0), ACT.get("last_ai_done", 0.0))
+            if since < cfg.director_cooldown:
+                continue                      # 还没冷到要介入
+            ACT["director_busy"] = True
+            try:
+                from show import director as _dir
+                instr = await _dir.decide(_director_context("冷场时长：%.0f 秒" % since))
+                if not instr or instr.strip(" 。.，,！!？?~～") == "无":
+                    continue
+                ok = await _director_inject(instr)
+                if ok:
+                    log("导演带外递话：%s", instr[:40].replace("\n", " "))
+                    # 重置冷场计时，避免导演连环递话
+                    ACT["last_asr"] = time.monotonic()
+                    ACT["last_ai_done"] = time.monotonic()
+                else:
+                    log("导演递话失败（inject 未成功）")
+            finally:
+                ACT["director_busy"] = False
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log("导演观察：%s", e)
+
+
 async def stream_engine_tts(ws, text):
     """
     按端口取音频并**边收边发**。
@@ -1725,6 +1877,10 @@ async def ws_handler(request):
         ACT.update({"ws": ws, "sess": sess, "emit": emit})
         ACT["loop_task"] = asyncio.create_task(_rtc_supervisor())
         ACT["tr_task"] = asyncio.create_task(_tr_supervisor())
+        old_dw = ACT.get("dwatch_task")
+        if old_dw is not None and not old_dw.done():
+            old_dw.cancel()
+        ACT["dwatch_task"] = asyncio.create_task(director_watch())
         log("这一页接管引擎（leader）")
         return True
 
@@ -1924,6 +2080,10 @@ async def ws_handler(request):
             if tt is not None and not tt.done():
                 tt.cancel()
             ACT["tr_task"] = None
+            dw = ACT.get("dwatch_task")
+            if dw is not None and not dw.done():
+                dw.cancel()         # 导演观察跟着 leader 一起停
+            ACT["dwatch_task"] = None
             log("leader 页已断开（常开流已停）")
         if ACT.get("ws") is ws:
             ACT.update({"ws": None, "sess": None, "emit": None})

@@ -103,6 +103,33 @@ class Config:
     def handoff(self) -> bool:
         return _bool("LIVE_HANDOFF", False)
 
+    @property
+    def director(self) -> bool:
+        # 导演自主化：冷场/跑题时让 DSH 决定是否带外 inject 递话。
+        # 默认关 —— 新功能，需要显式开启验证。
+        return _bool("LIVE_DIRECTOR", False)
+
+    @property
+    def director_cooldown(self) -> float:
+        # 冷场多久才让导演观察一次（秒）。太小会频繁调 DSH、太大会显得木。
+        return _float("LIVE_DIRECTOR_COOLDOWN", 8.0)
+
+    @property
+    def director_tick(self) -> float:
+        # 导演观察周期（秒）。
+        return _float("LIVE_DIRECTOR_TICK", 4.0)
+
+    @property
+    def director_hush(self) -> bool:
+        # 纠偏打断：她开口后持续太久（可能跑题/卡壳），让导演判断是否
+        # 打断 + 注入纠偏。风险高（可能误伤正常长回答），单独开关，默认关。
+        return _bool("LIVE_DIRECTOR_HUSH", False)
+
+    @property
+    def director_hush_after(self) -> float:
+        # 她持续说多久（秒）才让导演考虑打断纠偏。设长一点，别误伤。
+        return _float("LIVE_DIRECTOR_HUSH_AFTER", 30.0)
+
     # ---- 存储 ----
     @property
     def state_file(self) -> Path:
