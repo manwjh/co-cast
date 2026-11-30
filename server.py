@@ -24,7 +24,7 @@ import audio_server as A          # 复用它的 handler 和全局状态（ACT/S
 from show import recorder
 from show.config import cfg
 # 版面 / 侧重 / 素材的合法值和校验，只有一个出处（show.state），这里不另抄。
-from show.state import SCENES, FOCUSES, PHASES, STUDIOS, FLOORS, TRANSLATE_DIRS, clean_media
+from show.state import SCENES, PHASES, STUDIOS, FLOORS, TRANSLATE_DIRS, clean_media
 
 HERE = A.HERE
 PORT = cfg.stage_port
@@ -64,8 +64,6 @@ def record(state):
         REC.emit("ai.status", to=new_ai.get("status"))
     if (new_ai.get("text") or "") != (old_ai.get("text") or ""):
         REC.emit("ai.text", text=new_ai.get("text") or "", status=new_ai.get("status"))
-    if (state.get("focus") or "none") != (prev.get("focus") or "none"):
-        REC.emit("focus", to=state.get("focus") or "none")
     if (state.get("media") or {}) != (prev.get("media") or {}):
         m = state.get("media") or {}
         REC.emit("media", kind=m.get("kind"), url=m.get("url"), title=m.get("title"))
@@ -92,9 +90,9 @@ def _snapshot() -> dict:
     body = dict(STATE["state"])
     try:
         ss = _st.read()
-        # phase/muted/work/title 是"场次级"状态；scene/focus/media 是"版面级"，
+        # phase/muted/work/title 是"场次级"状态；scene/media 是"版面级"，
         # 现在都只有 show.state 一个真源，这里统一覆盖，重启也不丢。
-        for k in ("phase", "muted", "work", "title", "subtitle", "scene", "focus",
+        for k in ("phase", "muted", "work", "title", "subtitle", "scene",
                   "studio", "translate", "translateDir", "floor",
                   "voice", "rate",
                   "media", "rundown", "rundownIndex", "live_at"):
@@ -189,7 +187,6 @@ async def get_state(request):
         ss = _st.read()
         body["state"]["phase"] = ss["phase"]
         body["state"]["scene"] = ss.get("scene") or "intro"
-        body["state"]["focus"] = ss.get("focus") or "none"
         body["state"]["media"] = ss.get("media") or clean_media({})
         body["state"]["rundown"] = ss.get("rundown") or []
         body["state"]["rundownIndex"] = ss.get("rundownIndex", -1)
@@ -222,9 +219,6 @@ async def post_state(request):
     scene = body_state.get("scene")
     if scene is not None and scene not in SCENES:
         return web.json_response({"ok": False, "why": "未知版面：%s" % scene}, status=400)
-    focus = body_state.get("focus")
-    if focus is not None and focus not in FOCUSES:
-        return web.json_response({"ok": False, "why": "未知侧重：%s" % focus}, status=400)
     phase = body_state.get("phase")
     if phase is not None and phase not in PHASES:
         return web.json_response({"ok": False, "why": "未知阶段：%s" % phase}, status=400)
@@ -257,13 +251,11 @@ async def post_state(request):
     try:
         if phase:
             _st.set_phase(phase, scene)
-        # 版面三件套也落 show.state：scene 走上面的 set_phase，focus/media 这里补。
+        # 版面也落 show.state：scene 走上面的 set_phase，media 这里补。
         # 只有带 phase 的整包（live.py）才会同时带 scene，别重复写 scene。
         persist = {}
         if not phase and scene is not None:
             persist["scene"] = scene
-        if focus is not None:
-            persist["focus"] = focus
         if studio is not None:
             persist["studio"] = studio
         if fl is not None:
@@ -318,12 +310,6 @@ async def post_stage(request):
                 raise ValueError("未知版面：%s" % scene)
             s["scene"] = scene
             persist["scene"] = scene
-        if "focus" in data:
-            focus = str(data.get("focus") or "none")
-            if focus not in FOCUSES:
-                raise ValueError("未知侧重：%s" % focus)
-            s["focus"] = focus
-            persist["focus"] = focus
         if "studio" in data:
             studio = str(data.get("studio") or "talk")
             if studio not in STUDIOS:
@@ -419,7 +405,7 @@ async def post_newshow(request):
             A.log("上一场记忆归档失败：%s", e)
     _st.update(phase="prep", scene="intro", muted=False,
                work={"label": "", "started": 0.0, "steps": []},
-               rundown=[], rundownIndex=-1, live_at=0.0, focus="none",
+               rundown=[], rundownIndex=-1, live_at=0.0,
                studio="talk", translate=True, floor="auto",
                title=title, subtitle=subtitle, media=clean_media({}))
     try:
@@ -467,7 +453,7 @@ async def post_restart(request):
         return web.json_response({"ok": False, "why": "重开失败：%s" % e}, status=500)
     _st.update(phase="live", scene="dual", muted=False,
                work={"label": "", "started": 0.0, "steps": []},
-               rundown=[], rundownIndex=-1, live_at=time.time(), focus="none",
+               rundown=[], rundownIndex=-1, live_at=time.time(),
                studio="talk", translate=True, floor="auto",
                title=old.get("title") or "", subtitle=old.get("subtitle") or "",
                media=clean_media({}))

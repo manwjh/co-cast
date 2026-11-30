@@ -134,9 +134,118 @@ body[data-scene="dual"] .ai-panel{
   border:1px solid var(--line);        /* 和他的边框同权重 */
 }
 body[data-scene="dual"] .cam-slot{border:1px solid var(--line)}
-body[data-scene="ai"] .ai-panel{border-left:0}
-body[data-scene="ai"][data-orient="portrait"] .ai-panel{height:100%;padding-bottom:14vh;justify-content:center}
-body[data-scene="ai"] .ai-body{flex:0 1 auto}
+/* ---------- 版面：画面归谁 ----------
+   同台（dual）一个像素都不动。看人（solo）= 他满屏，她收成底部一条子。
+   看她（ai）= 她是那个圆，他退到右上角。
+   光圈只有一条规则：谁在说，谁亮；一次只亮一个。
+   --lvl 是当前说话人的电平（app.js 每帧写），--is-host / --is-her 决定这一圈归谁。 */
+body{--lvl:0;--is-host:0;--is-her:0;
+     --lh:calc(var(--lvl) * var(--is-host));
+     --lr:calc(var(--lvl) * var(--is-her))}
+body[data-who="host"]{--is-host:1}
+body[data-who="ai"]{--is-her:1}
+
+/* 她：没有摄像头，圆就是她的形状。不是头像框，是她的「体」。 */
+.presence{
+  display:none;position:relative;flex:0 0 auto;
+  width:58vw;aspect-ratio:1/1;border-radius:50%;
+  background:radial-gradient(circle at 50% 47%,
+    rgba(217,255,67,.035) 0%, rgba(217,255,67,.03) 62%,
+    rgba(217,255,67,.10) 82%, rgba(217,255,67,.34) 94%, rgba(217,255,67,.62) 100%);
+  box-shadow:0 0 0 1.5px rgba(217,255,67,.62),
+             0 0 calc(14px + var(--lr) * 26px) rgba(217,255,67,.20),
+             inset 0 0 24px rgba(217,255,67,.10);
+  opacity:calc(.80 + var(--lr) * .20);
+  transition:box-shadow .14s linear, opacity .14s linear;
+}
+/* 余波两圈：比主环慢一点，像呼吸，不像音量条 */
+.presence::before,.presence::after{content:"";position:absolute;border-radius:50%;
+  border:1px solid rgba(217,255,67,.16)}
+.presence::before{inset:-5%;opacity:calc(.30 + var(--lr) * .55)}
+.presence::after{inset:-11%;opacity:calc(.16 + var(--lr) * .40)}
+/* 声纹：一圈细条，由真实下行电平驱动，条长就是她那一下的音量 */
+.ring{position:absolute;inset:0;width:100%;height:100%;overflow:visible;color:var(--accent)}
+.ring line{stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
+
+/* ---------- 看人：他满屏，她一条子 ---------- */
+body[data-scene="solo"] .stage{display:block;padding:0}
+body[data-scene="solo"] .cam-slot{
+  position:absolute;inset:0;width:100%;height:100%;
+  border:0;border-radius:0;background:#000;
+}
+body[data-scene="solo"] .cam-slot video{object-position:50% 38%}
+/* 光圈画在画面边上，不把人裁成头像：整块画面在呼吸 */
+body[data-scene="solo"] .cam-slot::after{
+  content:"";position:absolute;inset:0;z-index:5;pointer-events:none;
+  box-shadow:inset 0 0 0 calc(1px + var(--lh) * 2px) rgba(217,255,67,.55),
+             inset 0 0 calc(16px + var(--lh) * 34px) rgba(217,255,67,.30);
+  opacity:calc(.10 + var(--lh) * .90);
+  transition:opacity .14s linear, box-shadow .14s linear;
+}
+body[data-scene="solo"] .ai-panel{
+  position:absolute;left:0;right:0;bottom:0;top:auto;z-index:6;
+  height:auto;max-height:46vh;
+  padding:8vh 5vw calc(var(--bottom-pad) - 1vh);
+  border:0;border-radius:0;gap:1vh;
+  background:linear-gradient(to top,
+    rgba(6,6,7,.97) 34%, rgba(6,6,7,.88) 68%, rgba(6,6,7,0));
+}
+body[data-scene="solo"] .ai-panel::before,
+body[data-scene="solo"] .ai-panel::after{display:none}
+body[data-scene="solo"] .ai-panel .nameplate{position:static;align-self:flex-start}
+body[data-scene="solo"] .halo{display:none}
+body[data-scene="solo"] .wave{display:none}
+body[data-scene="solo"] .ai-body{
+  flex:0 1 auto;font-size:calc(var(--fs-live) * .92);line-height:1.5;
+  color:#D5CDBD;transition:color .2s;
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
+}
+body[data-scene="solo"][data-who="ai"] .ai-body{color:#F2EDE3}
+body[data-scene="solo"] .ai-body::after{margin-left:.1em}
+body[data-scene="solo"] .ai-meta{display:none}
+
+/* ---------- 看她：她一个圆，他在角上 ---------- */
+body[data-scene="ai"] .stage{display:block;padding:0}
+body[data-scene="ai"] .cam-slot{
+  position:absolute;right:4vw;top:7vh;z-index:8;
+  width:27vw;height:calc(27vw * .75);
+  border:1px solid rgba(227,218,203,.18);border-radius:8px;background:#0E0E0F;
+  opacity:.55;transition:opacity .2s;
+}
+body[data-scene="ai"][data-who="host"] .cam-slot{opacity:.95;
+  box-shadow:0 0 0 1px rgba(217,255,67,.5), 0 0 18px rgba(217,255,67,.16)}
+body[data-scene="ai"] .cam-slot .nameplate{left:5%;top:5%;font-size:calc(var(--fs-kicker)*.62);padding:2px 6px}
+body[data-scene="ai"] .cam-slot .mic-off,
+body[data-scene="ai"] .cam-slot .cam-caption,
+body[data-scene="ai"] .cam-slot .cam-input,
+body[data-scene="ai"] .cam-slot .cam-ph em{display:none}
+body[data-scene="ai"] .cam-ph{font-size:calc(var(--fs-kicker)*.66);gap:.3em}
+body[data-scene="ai"] .topbar{display:flex;top:5vh;height:auto;padding:0 5vw}
+body[data-scene="ai"] .topbar h1{font-size:calc(var(--fs-kicker)*1.05);color:#CFC6B5;opacity:.85;font-weight:500}
+body[data-scene="ai"] .topbar p{display:none}
+body[data-scene="ai"] .ai-panel{
+  position:absolute;inset:0;z-index:6;
+  align-items:center;justify-content:center;gap:2.4vh;
+  padding:13vh 7vw calc(var(--bottom-pad) + 3vh);
+  border:0;background:transparent;
+}
+body[data-scene="ai"] .ai-panel::before,
+body[data-scene="ai"] .ai-panel::after{display:none}
+body[data-scene="ai"] .halo{display:none}
+body[data-scene="ai"] .wave{display:none}
+body[data-scene="ai"] .presence{display:block}
+body[data-scene="ai"] .nameplate{position:static;background:none;border:0;padding:0;
+  letter-spacing:.34em;font-size:calc(var(--fs-kicker)*.92);color:var(--dim);backdrop-filter:none}
+body[data-scene="ai"] .ai-body{
+  flex:0 1 auto;text-align:center;font-size:var(--fs-live);line-height:1.52;
+  max-width:100%;
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
+}
+body[data-scene="ai"] .ai-meta{border-top:0;padding-top:0;
+  font-size:calc(var(--fs-kicker)*.85);justify-content:center;gap:.5em}
+body[data-scene="ai"][data-orient="landscape"] .presence{width:34vh}
+body[data-scene="ai"][data-orient="landscape"] .cam-slot{width:22vw;height:calc(22vw * .75)}
+body[data-scene="ai"][data-orient="landscape"] .ai-panel{padding:13vh 22vw calc(var(--bottom-pad) + 3vh)}
 
 /* ---------- 观看：主画面 + 两个临场窗 ----------
    经典（dual）一个像素都不动；这里只是一块新的舞台。
@@ -205,20 +314,6 @@ body[data-scene="media"] .ai-meta{font-size:calc(var(--fs-kicker) * .8);padding-
 body[data-scene="media"] .nameplate{font-size:calc(var(--fs-kicker) * .72);padding:3px 8px}
 body[data-scene="media"] .cam-caption{font-size:calc(var(--fs-live) * .72);padding:16px 5% 14px}
 body[data-scene="media"] .cam-input{display:none}
-
-/* 侧重：只改观看版面的比例。经典版面不受影响。 */
-body[data-scene="media"][data-focus="host"] .stage{grid-template-columns:1.2fr .8fr}
-body[data-scene="media"][data-focus="ai"] .stage{grid-template-columns:.8fr 1.2fr}
-body[data-scene="media"][data-orient="landscape"][data-focus="host"] .stage{
-  grid-template-columns:minmax(0,1.42fr) minmax(0,.58fr);grid-template-rows:1.2fr .8fr;
-}
-body[data-scene="media"][data-orient="landscape"][data-focus="ai"] .stage{
-  grid-template-columns:minmax(0,1.42fr) minmax(0,.58fr);grid-template-rows:.8fr 1.2fr;
-}
-body[data-scene="media"][data-focus="host"] .cam-slot,
-body[data-scene="media"][data-focus="ai"] .ai-panel{border-color:rgba(217,255,67,.45)}
-body[data-scene="media"][data-focus="host"] .ai-panel,
-body[data-scene="media"][data-focus="ai"] .cam-slot{opacity:.82}
 
 .ai-meta{display:flex;align-items:center;gap:.7em;flex:0 0 auto;padding-top:1.3vh;
   border-top:1px solid var(--line);font-size:var(--fs-kicker);letter-spacing:.08em;color:var(--dim)}

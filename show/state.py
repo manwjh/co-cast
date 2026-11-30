@@ -10,7 +10,7 @@
 字段：
   rev       单调递增；跨重启不回退（从上次的值继续）
   phase     prep / live / pause / end —— 单向：prep → live ⇄ pause → end
-  scene     画面布局（intro / solo / dual / ai / card / media / outro / blank）
+  scene     画面布局 = 画面归谁（intro / solo 看人 / dual 同台 / ai 看她 / card / media / blank）
   muted     台上是否闭嘴
   work      后台在干什么（label / started / steps），空表示没在干
   title     本场主标题
@@ -34,9 +34,9 @@ LOCK = ROOT / ".private" / "state.lock"
 
 PHASES = ("prep", "live", "pause", "end")
 
-# 版面 / 侧重 / 主画面素材的合法值。server 和 live.py 都从这里读，不再各自抄一份。
+# 版面 / 主画面素材的合法值。server 和 live.py 都从这里读，不再各自抄一份。
+# 版面只有一条轴：画面归谁。老的「侧重」（focus）已经并进版面，不再单独存在。
 SCENES = ("intro", "solo", "dual", "ai", "card", "blank", "media")
-FOCUSES = ("none", "host", "ai")
 MEDIA_KINDS = ("none", "video", "image", "embed")
 STUDIOS = ("talk", "listen")
 FLOORS = ("auto", "human")
@@ -53,8 +53,7 @@ DEFAULT = {
     "cam": True,
     "panel": True,
     "card": 1,
-    # 版面三件套：scene 之外，focus / media 也在这里，服务重启后不丢。
-    "focus": "none",
+    # 版面：scene 之外，media 也在这里，服务重启后不丢。
     "media": {"kind": "none", "url": "", "title": "", "sound": False, "mute_ai": True},
     # 素材带：开播前排好，直播中一键下一个。index=-1 表示还没开始放。
     "rundown": [],
@@ -113,6 +112,7 @@ def read() -> dict:
         out = dict(DEFAULT)
         out.update(d or {})
         out.pop("aiMode", None)   # v0.13 起用 studio / translate / floor
+        out.pop("focus", None)    # v0.22 起并进 scene，老状态文件里还留着，读时丢掉
         if not isinstance(out.get("work"), dict):
             out["work"] = {"label": "", "started": 0.0, "steps": []}
         return out
@@ -182,10 +182,6 @@ def scene() -> str:
 
 def muted() -> bool:
     return bool(read().get("muted"))
-
-
-def focus() -> str:
-    return read().get("focus") or "none"
 
 
 def media() -> dict:

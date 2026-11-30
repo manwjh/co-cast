@@ -91,6 +91,11 @@
 
   <section class="ai-panel" id="aiPanel">
     <span class="halo" id="halo"></span>
+    <!-- 「看她」版面的那个圆：她没有摄像头，圆就是她的形状。
+         里面的细条是她的声纹，由真实下行电平驱动，不是装饰。 -->
+    <span class="presence" id="presence" aria-hidden="true">
+      <svg class="ring" id="ring" viewBox="0 0 300 300"></svg>
+    </span>
     <span class="nameplate">半拍</span>
     <div class="wave" id="wave"></div>
     <div class="ai-body" id="aiBody"></div>
@@ -127,9 +132,9 @@
   <div class="grp">
     <h2>场景</h2>
     <div class="row" id="sceneRow">
-            <button data-scene="solo">2 独讲</button>
+            <button data-scene="solo">2 看人</button>
       <button data-scene="dual">3 同台</button>
-      <button data-scene="ai">4 AI 独白</button>
+      <button data-scene="ai">4 看她</button>
       <button data-scene="card">5 卡片</button>
       <button data-scene="blank">6 黑场</button>
       <button data-scene="media">7 观看</button>

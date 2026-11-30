@@ -102,14 +102,14 @@ def test_session_gate():
 
 
 def test_stage_state():
-    """版面三件套（scene/focus/media）与观看模式的纯逻辑。CI 里也跑，不依赖服务。"""
+    """版面（scene）与观看模式的纯逻辑。CI 里也跑，不依赖服务。"""
     print("版面与观看模式")
     print("-" * 54)
     from show import state as _st
-    from show.state import clean_media, SCENES, FOCUSES, MEDIA_KINDS
+    from show.state import clean_media, SCENES, MEDIA_KINDS
 
     case("scene 白名单含 media", "media" in SCENES and "dual" in SCENES)
-    case("focus 白名单", set(FOCUSES) == {"none", "host", "ai"})
+    case("版面只剩一条轴（没有 focus）", "focus" not in _st.read())
     case("media kind 白名单", set(MEDIA_KINDS) == {"none", "video", "image", "embed"})
 
     case("clean_media 默认 mute_ai=True",
@@ -322,12 +322,12 @@ def test_http():
 
             # 版面端点：200 / 400 + 部分合并（不冲掉别的字段）
             import urllib.error as _ue
-            r = post("/__stage", {"scene": "media", "focus": "host",
+            r = post("/__stage", {"scene": "media",
                                   "media": {"kind": "image", "url": "https://example.com/x.png",
                                             "title": "t", "mute_ai": True}})
             case("/__stage 切版面 200", r.get("ok") is True)
             st = get("/__state")["state"]
-            case("/__stage 状态生效", st.get("scene") == "media" and st.get("focus") == "host")
+            case("/__stage 状态生效", st.get("scene") == "media")
             try:
                 post("/__stage", {"scene": "nope"})
                 case("/__stage 非法版面 400", False)
@@ -338,7 +338,7 @@ def test_http():
             st = get("/__state")["state"]
             case("post_state 合并不冲 scene", st.get("scene") == "media")
             case("post_state 合并保留 media", (st.get("media") or {}).get("kind") == "image")
-            post("/__stage", {"scene": "dual", "focus": "none",
+            post("/__stage", {"scene": "dual",
                               "media": {"kind": "none", "url": "", "title": "",
                                         "sound": False, "mute_ai": True}})
             post("/__state", {"cid": "t", "state": {"camVisible": True}})

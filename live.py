@@ -10,7 +10,7 @@
   python3 live.py media <url>       # 观看版面：主画面放视频/图片/嵌入（默认 AI 只看不说）
   python3 live.py media <url> --talk  # 同上，但允许 AI 接话讨论
   python3 live.py media off         # 收掉主画面，回经典
-  python3 live.py focus host|ai|none # 观看版面里谁被放大
+  python3 live.py focus host|ai|none # 旧命令，已并进版面：host=看人 ai=看她
   python3 live.py dual              # 简写：intro / solo / dual / blank
   python3 live.py say "要显示的一句话"
   python3 live.py say --now "不要打字机效果"
@@ -55,13 +55,12 @@ import urllib.error
 import urllib.request
 
 from show.config import cfg
-from show.state import SCENES, FOCUSES, MEDIA_KINDS
+from show.state import SCENES, MEDIA_KINDS
 PORT = str(cfg.stage_port)
 BASE = "http://127.0.0.1:%s" % PORT
 
 DEFAULT = {
     "scene": "intro",
-    "focus": "none",
     "media": {"kind": "none", "url": "", "title": "", "sound": False, "mute_ai": True},
     "camVisible": True,
     "aiVisible": True,
@@ -139,10 +138,9 @@ def cmd_media(args):
     s = get_state()
     if not args or args[0] in ("off", "stop", "clear"):
         s["media"] = {"kind": "none", "url": "", "title": "", "sound": False, "mute_ai": True}
-        s["focus"] = "none"
         s["scene"] = "dual"
         post_state(s)
-        print("✓ 主画面已收，回经典")
+        print("✓ 主画面已收，回同台")
         return
     url = args[0].strip()
     if not url.startswith(("http://", "https://")):
@@ -168,7 +166,6 @@ def cmd_media(args):
         die("未知素材类型：%s" % kind)
     s["media"] = {"kind": kind, "url": url, "title": title, "sound": sound,
                   "mute_ai": mute_ai}
-    s["focus"] = "none"
     s["scene"] = "media"
     post_state(s)
     print("✓ 版面 → 观看 · %s · %s%s" % (kind, brief(url), "" if mute_ai else "（AI 可接话）"))
@@ -228,12 +225,15 @@ def cmd_yield():
 
 
 def cmd_focus(args):
-    if not args or args[0] not in FOCUSES:
-        die("用法：live.py focus host|ai|none")
+    """旧命令，留着只为别断掉手边的脚本：现在它就是切版面。"""
+    if not args or args[0] not in ("host", "ai", "none"):
+        die("用法：live.py focus host|ai|none（= 看人 / 看她 / 观看）")
+    scene = {"host": "solo", "ai": "ai", "none": "media"}[args[0]]
     s = get_state()
-    s["focus"] = args[0]
+    s["scene"] = scene
     post_state(s)
-    print("✓ 侧重 → %s" % {"host": "人", "ai": "AI", "none": "平"}[args[0]])
+    print("✓ 版面 → %s（侧重已并进版面）"
+          % {"solo": "看人", "ai": "看她", "media": "观看"}[scene])
 
 
 def cmd_rundown(args):
@@ -946,10 +946,9 @@ def main():
             secs = " %.0fs" % (time.time() - ai["since"] / 1000.0)
         media = s.get("media") or {}
         print(
-            "scene=%-5s focus=%-4s cam=%s panel=%s card=%d  media=%s  ai=%s%s %r"
+            "scene=%-5s cam=%s panel=%s card=%d  media=%s  ai=%s%s %r"
             % (
                 s.get("scene"),
-                s.get("focus") or "none",
                 "on" if s.get("camVisible") else "off",
                 "on" if s.get("aiVisible") else "off",
                 s.get("cardIndex", 0) + 1,
@@ -1026,7 +1025,6 @@ def main():
 
     if cmd == "reset":
         s["scene"] = "intro"
-        s["focus"] = "none"
         s["media"] = {"kind": "none", "url": "", "title": "", "sound": False}
         s["ai"] = {"text": "", "status": "idle", "since": 0}
         post_state(s)

@@ -222,19 +222,16 @@
   <div class="block">
     <div class="sec-h"><span>版面</span><span id="layoutNow"></span></div>
     <div class="grid" id="layoutRow">
-      <button class="ph" data-layout="dual">经典</button>
+      <button class="ph" data-layout="dual">同台</button>
+      <button class="ph" data-layout="solo">看人</button>
+      <button class="ph" data-layout="ai">看她</button>
       <button class="ph" data-layout="media">观看</button>
       <button class="ph" data-layout="blank">黑场</button>
-    </div>
-    <div class="grid" id="focusRow">
-      <button class="ph" data-focus="host">看人</button>
-      <button class="ph" data-focus="ai">看 AI</button>
-      <button class="ph" data-focus="none">平</button>
     </div>
     <div class="media-in">
       <button id="aiWatch" class="ph tog">AI 只看不说</button>
     </div>
-    <div class="media-hint">素材：在舞台拖图片/视频，或 ⌘V 粘贴链接</div>
+    <div class="media-hint">版面 = 画面归谁。同台两块等大 · 看人他满屏 · 看她她一个圆 · 观看素材为主 · 黑场只剩标题</div>
   </div>
 
   <div class="sec">
@@ -345,9 +342,8 @@ async function post(path, body) {
   return r.ok ? d : Object.assign({ ok: false }, d);
 }
 
-/* ---------- 版面：经典 / 观看 / 黑场，外加强调谁 ---------- */
+/* ---------- 版面：画面归谁。同台 / 看人 / 看她 / 观看 / 黑场 ---------- */
 let curScene = '';
-let curFocus = 'none';
 let curMedia = {};
 let liveSince = 0;
 let curPhase = 'prep', curStudio = 'talk', curFloor = 'auto', curTranslate = true;
@@ -359,7 +355,6 @@ async function loadStage() {
     const d = await r.json();
     const s = (d && d.state) || {};
     curScene = s.scene || '';
-    curFocus = s.focus || 'none';
     curMedia = s.media || {};
 
     curPhase = s.phase || 'prep';
@@ -385,10 +380,6 @@ async function loadStage() {
 
     document.querySelectorAll('[data-layout]').forEach((b) => {
       b.classList.toggle('on', b.dataset.layout === curScene);
-    });
-    document.querySelectorAll('[data-focus]').forEach((b) => {
-      b.classList.toggle('on', b.dataset.focus === curFocus);
-      b.disabled = curScene !== 'media';
     });
     document.querySelectorAll('[data-work]').forEach((b) => {
       b.classList.toggle('on', b.dataset.work === (curPhase === 'pause' ? 'pause' : curStudio));
@@ -420,7 +411,7 @@ async function loadStage() {
     aw.classList.toggle('on', curMedia.mute_ai !== false);
     aw.disabled = !(curMedia.url && curMedia.kind !== 'none');
     $('#layoutNow').textContent =
-      ({ dual: '经典', media: '观看', blank: '黑场', solo: '独讲',
+      ({ dual: '同台', media: '观看', blank: '黑场', solo: '看人',
          ai: 'AI 独白', card: '卡片', intro: '开场', outro: '结束' }[curScene] || curScene || '');
 
     // 现场一行：阶段 · 已播 · 版面 · 素材 · 她最后一句
@@ -443,7 +434,7 @@ async function loadStage() {
     }
     if (onAir) {
       parts.push({ dual: '经典', media: '观看', blank: '黑场', solo: '独讲',
-                   ai: 'AI 独白', card: '卡片' }[curScene] || curScene || '');
+                   ai: '看她', card: '卡片' }[curScene] || curScene || '');
     }
     const lst = s.rundown || [];
     if (lst.length) {
@@ -691,12 +682,6 @@ document.querySelectorAll('[data-layout]').forEach((b) => {
   b.addEventListener('click', () => setStage({ scene: b.dataset.layout }, '版面：' + b.textContent));
 });
 
-document.querySelectorAll('[data-focus]').forEach((b) => {
-  b.addEventListener('click', () => {
-    if (curScene !== 'media') { toast('先切到「观看」版面'); return; }
-    setStage({ focus: b.dataset.focus }, '侧重：' + b.textContent);
-  });
-});
 
 $('#aiWatch').addEventListener('click', () => {
   const on = !$('#aiWatch').classList.contains('on');

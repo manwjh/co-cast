@@ -55,20 +55,20 @@ def main():
     st, body = req(STAGE + "/console")
     ok("控制台页面可访问", "") if st == 200 else bad("控制台页面可访问", str(st))
     for btn in ("打断", "开始直播", "暂停", "结束", "聆听", "对话", "说完了",
-                "声音", "试听", "应用", "字幕", "版面", "观看", "看人", "看 AI",
+                "声音", "试听", "应用", "字幕", "版面", "同台", "看人", "看她",
                 "AI 只看不说"):
         (ok if btn in str(body) else bad)("按钮存在：%s" % btn)
 
-    # 2 版面：观看 + 侧重 + 主画面，全部只改传入字段
+    # 2 版面：观看 + 主画面，全部只改传入字段
     st, d = req(STAGE + "/__stage", "POST", {
-        "scene": "media", "focus": "host",
+        "scene": "media",
         "media": {"kind": "video", "url": "https://example.com/demo.mp4",
                   "title": "演示", "sound": False},
     })
     (ok if st == 200 and d.get("ok") else bad)("切到观看版面", str(d)[:60])
     s = state()
     (ok if s.get("scene") == "media" else bad)("状态 scene=media", str(s.get("scene")))
-    (ok if s.get("focus") == "host" else bad)("状态 focus=host", str(s.get("focus")))
+    (ok if "focus" not in s else bad)("状态里已没有 focus", str(s.get("focus")))
     (ok if (s.get("media") or {}).get("url") == "https://example.com/demo.mp4"
      else bad)("状态 media.url", str((s.get("media") or {}).get("url")))
     (ok if (s.get("media") or {}).get("mute_ai") is True
@@ -129,9 +129,9 @@ def main():
                                      "floor": "auto", "translateDir": "en2zh",
                                      "voice": "", "rate": 1.0})
 
-    # 2.4 坏状态被拒：版面/侧重/素材都只认白名单
+    # 2.4 坏状态被拒：版面/素材都只认白名单
     for bad_state in ({"state": {"scene": "nope"}},
-                      {"state": {"focus": "nope"}},
+                      {"state": {"studio": "nope"}},
                       {"state": {"media": {"kind": "image", "url": "file:///x"}}}):
         st, d = req(STAGE + "/__state", "POST", bad_state)
         (ok if st == 400 else bad)("坏状态被拒 %s" % list(bad_state["state"])[0], str(st))
@@ -268,7 +268,6 @@ def main():
     # 还原现场
     req(STAGE + "/__stage", "POST", {
         "scene": "blank" if before_phase == "prep" else "dual",
-        "focus": "none",
         "media": {"kind": "none", "url": "", "title": "", "sound": False},
     })
     _st.update(phase=before_phase if before_phase != "prep" else "prep",

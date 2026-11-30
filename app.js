@@ -20,7 +20,6 @@
   /* ---------------- 状态 ---------------- */
   const S = {
     scene: P.get('scene') || 'blank',
-    focus: P.get('focus') || 'none',           // none / host / ai（观看版面用）
     media: { kind: 'none', url: '', title: '', sound: false },
     rundown: [],
     rundownIndex: -1,
@@ -722,12 +721,12 @@
     const orient = forcedOrient || (window.innerWidth >= window.innerHeight ? 'landscape' : 'portrait');
     document.body.dataset.orient = orient;
     document.body.dataset.scene = S.scene;
-    document.body.dataset.focus = S.focus || 'none';
     document.body.classList.toggle('guides', !!S.guides);
 
     const prepOn = (S.phase || 'prep') === 'prep';
     camSlot.hidden = !(S.camVisible &&
-      (prepOn || S.scene === 'solo' || S.scene === 'dual' || S.scene === 'media'));
+      (prepOn || S.scene === 'solo' || S.scene === 'dual'
+       || S.scene === 'media' || S.scene === 'ai'));
 
     // 准备阶段：把摄像头**关掉**（释放设备，指示灯灭），不是遮挡。
     // 开播才打开。所有打开都走 camOn，那里也有一道同样的拦截。
@@ -737,7 +736,8 @@
       camOn();
     }
     aiPanel.hidden = !(S.aiVisible &&
-      (S.scene === 'dual' || S.scene === 'ai' || S.scene === 'media'));
+      (S.scene === 'dual' || S.scene === 'ai' || S.scene === 'media'
+       || S.scene === 'solo'));
     mediaMain.hidden = S.scene !== 'media';
     if (S.scene === 'media') {
       renderMedia();
@@ -970,7 +970,13 @@
     } else if (a.text !== lastText || (a.status === 'typing' && lastStatus !== 'typing')) {
       // 同一段文本重新推送 = 重新说一遍，打字机要重放
       lastText = a.text;
-      typeOut(a.text, a.status !== 'typing');
+      if (liveText) {
+        // 引擎正在流式吐字：以 liveText 为准，别再让打字机写一遍（会叠字）
+        clearInterval(typeTimer);
+        aiBody.textContent = liveText;
+      } else {
+        typeOut(a.text, a.status !== 'typing');
+      }
       // 只在「新推送且要开口」时出声。刷新页面带回的旧文本不该重放。
       liveText = '';
       const cap0 = $('#camCaption');
@@ -1024,7 +1030,6 @@
     ctl.querySelector('[data-toggle="guides"]').classList.toggle('on', S.guides);
     stat.textContent =
       'scene   ' + S.scene + '\n' +
-      'focus   ' + (S.focus || 'none') + '\n' +
       'media   ' + ((S.media && S.media.kind) || 'none') +
         ((S.media && S.media.url) ? '  ' + S.media.url : '') + '\n' +
       'orient  ' + document.body.dataset.orient + '\n' +
@@ -1079,6 +1084,47 @@
         halo.style.opacity = (0.16 + p * 0.84).toFixed(3);
         halo.style.transform = 'scale(' + (0.72 + p * 0.58).toFixed(3) + ')';
       }
+      // 一个数，三个版面共用：看人的画框、看她的那个圆，都读它。
+      document.body.style.setProperty('--lvl', p.toFixed(3));
+    }
+
+    /* 谁在说。一次只有一个 —— 这是光圈唯一能被读懂的前提。 */
+    function who(w) {
+      if (document.body.dataset.who !== w) document.body.dataset.who = w;
+    }
+
+    /* 她的声纹：圆上一圈细条。长度就是实时电平，不是装饰动画。 */
+    const ringSvg = $('#ring');
+    const RING_N = 64, RING_R = 118;
+    let ringBars = [];
+    function buildRing() {
+      if (!ringSvg || ringBars.length) return;
+      const NS = 'http://www.w3.org/2000/svg';
+      for (let i = 0; i < RING_N; i++) {
+        const ln = document.createElementNS(NS, 'line');
+        ln.setAttribute('opacity', '0.16');
+        ringSvg.appendChild(ln);
+        ringBars.push(ln);
+      }
+    }
+    function renderRing(arr, breath) {
+      if (!ringSvg || document.body.dataset.scene !== 'ai') return;
+      if (!ringBars.length) buildRing();
+      const n = arr ? arr.length : 0;
+      for (let i = 0; i < RING_N; i++) {
+        const a = (i / RING_N) * Math.PI * 2 - Math.PI / 2;
+        const cx = Math.cos(a), cy = Math.sin(a);
+        const x = 150 + cx * RING_R, y = 150 + cy * RING_R;
+        let v = 0;
+        if (n) v = Math.min(1, Math.max(0, arr[Math.min(n - 1, Math.round(i / RING_N * (n - 1)))] || 0));
+        const h = 3 + Math.pow(v, 0.7) * 15 + (breath || 0);
+        const ln = ringBars[i];
+        ln.setAttribute('x1', x.toFixed(1));
+        ln.setAttribute('y1', y.toFixed(1));
+        ln.setAttribute('x2', (x + cx * h).toFixed(1));
+        ln.setAttribute('y2', (y + cy * h).toFixed(1));
+        ln.setAttribute('opacity', (0.16 + Math.min(0.7, v * 1.1)).toFixed(2));
+      }
     }
 
     function pulse(v) { updateHalo(v == null ? 0.7 : v); }
@@ -1114,11 +1160,16 @@
       if (mode === 'speak' && downs) {
         renderFrom(downs);
         updateHalo(levelOf(downs) * 1.05);
+        who('ai');
+        renderRing(downs);
         return;
       }
       if (mode === 'listen' && ups) {
         renderFrom(ups);
         updateHalo(0.10 + levelOf(ups) * 0.45);
+        who(levelOf(ups) > 0.02 ? 'host' : '');
+        // 她听的时候圆是静的：这圈声纹是「她的声音」，不是麦克风的
+        renderRing(null, 0);
         return;
       }
       if (mode === 'think') {
@@ -1130,6 +1181,8 @@
           bars[i].style.opacity = (0.12 + (0.12 + 0.22 * b) * sh).toFixed(2);
         }
         updateHalo(0.30 + 0.20 * b);
+        who('');
+        renderRing(null, 1.5 * b);
         return;
       }
       // idle：接近平，光晕只留一点点"还在"
@@ -1140,6 +1193,8 @@
         bars[i].style.opacity = (0.12 + beat * 1.1).toFixed(2);
       }
       updateHalo(0.10);
+      who('');
+      renderRing(null, 0);
     }
 
     setInterval(() => frame(performance.now()), 33);
