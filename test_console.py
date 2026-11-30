@@ -54,8 +54,9 @@ def main():
     # 1 页面
     st, body = req(STAGE + "/console")
     ok("控制台页面可访问", "") if st == 200 else bad("控制台页面可访问", str(st))
-    for btn in ("打断", "开始直播", "暂停", "结束", "只听不说", "关我的麦", "字幕",
-                "版面", "观看", "看人", "看 AI", "AI 只看不说"):
+    for btn in ("打断", "开始直播", "暂停", "结束", "半拍窗口", "讲话", "转录",
+                "转录+翻译", "关我的麦", "字幕", "版面", "观看", "看人", "看 AI",
+                "AI 只看不说"):
         (ok if btn in str(body) else bad)("按钮存在：%s" % btn)
 
     # 2 版面：观看 + 侧重 + 主画面，全部只改传入字段
@@ -75,12 +76,20 @@ def main():
     st, d = req(STAGE + "/__stage", "POST", {"scene": "nope"})
     (ok if st == 400 else bad)("未知版面被拒", str(st))
 
+    # 2.3 半拍窗口模式
+    st, d = req(STAGE + "/__stage", "POST", {"aiMode": "transcript"})
+    (ok if st == 200 and state().get("aiMode") == "transcript" else bad)(
+        "窗口模式 transcript", str(st))
+    st, d = req(STAGE + "/__stage", "POST", {"aiMode": "nope"})
+    (ok if st == 400 else bad)("未知窗口模式被拒", str(st))
+    req(STAGE + "/__stage", "POST", {"aiMode": "talk"})
+
     # 2.4 坏状态被拒：版面/侧重/素材都只认白名单
-    for bad in ({"state": {"scene": "nope"}},
-                {"state": {"focus": "nope"}},
-                {"state": {"media": {"kind": "image", "url": "file:///x"}}}):
-        st, d = req(STAGE + "/__state", "POST", bad)
-        (ok if st == 400 else bad)("坏状态被拒 %s" % list(bad["state"])[0], str(st))
+    for bad_state in ({"state": {"scene": "nope"}},
+                      {"state": {"focus": "nope"}},
+                      {"state": {"media": {"kind": "image", "url": "file:///x"}}}):
+        st, d = req(STAGE + "/__state", "POST", bad_state)
+        (ok if st == 400 else bad)("坏状态被拒 %s" % list(bad_state["state"])[0], str(st))
 
     # 2.5 舞台拖素材：上传 + 播放 + 站内路径能上主画面
     png = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8"
@@ -100,6 +109,12 @@ def main():
                      {"media": {"kind": "image", "url": d["url"], "title": "t"}})
         (ok if st == 200 and (state().get("media") or {}).get("url") == d["url"]
          else bad)("站内路径可上主画面", str(d2)[:60])
+
+    # 2.55 RTC 翻译（没有凭据时 503 也算接上了）
+    st, d = req(STAGE + "/__translate", "POST", {"text": "今天聊 AI", "target": "en"}, timeout=40)
+    good = (st == 200 and d.get("ok") and str(d.get("text", "")).strip()) or \
+           (st == 503 and "翻译" in str(d))
+    (ok if good else bad)("RTC 翻译", "%s %s" % (st, str(d)[:60]))
 
     # 2.6 素材带：add → add 待用 → next → close → clear
     st, d = req(STAGE + "/__rundown", "POST", {

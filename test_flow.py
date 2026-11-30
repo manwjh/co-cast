@@ -198,6 +198,26 @@ def test_hold_gate():
             A.ACT.pop(k, None)
 
 
+def test_ai_mode():
+    """半拍窗口模式：转录/转录+翻译时她不出声，讲话时出声。"""
+    print("半拍窗口模式")
+    print("-" * 54)
+    from show import state as _st
+    old = _st.read
+    try:
+        _st.read = lambda: {"aiMode": "transcript", "muted": False, "scene": "dual", "media": {}}
+        case("转录 = 不出声", A.is_muted(None) is True)
+        _st.read = lambda: {"aiMode": "transcript_translate", "muted": False,
+                            "scene": "dual", "media": {}}
+        case("转录+翻译 = 不出声", A.is_muted(None) is True)
+        _st.read = lambda: {"aiMode": "talk", "muted": False, "scene": "dual", "media": {}}
+        case("讲话 = 出声", A.is_muted(None) is False)
+        _st.read = lambda: {"aiMode": "talk", "muted": True, "scene": "dual", "media": {}}
+        case("静默开关仍然有效", A.is_muted(None) is True)
+    finally:
+        _st.read = old
+
+
 def test_http():
     print("舞台服务端点")
     print("-" * 54)
@@ -379,6 +399,7 @@ def main():
     test_stage_state()
     test_phase_scene()
     test_hold_gate()
+    test_ai_mode()
     test_http()
     print("-" * 54)
     print(f"{sum(OK)}/{len(OK)} 通过")

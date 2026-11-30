@@ -38,6 +38,7 @@ PHASES = ("prep", "live", "pause", "end")
 SCENES = ("intro", "solo", "dual", "ai", "card", "blank", "media")
 FOCUSES = ("none", "host", "ai")
 MEDIA_KINDS = ("none", "video", "image", "embed")
+AI_MODES = ("talk", "transcript", "transcript_translate")
 
 DEFAULT = {
     "rev": 0,
@@ -56,6 +57,8 @@ DEFAULT = {
     # 素材带：开播前排好，直播中一键下一个。index=-1 表示还没开始放。
     "rundown": [],
     "rundownIndex": -1,
+    # 半拍窗口：讲话 / 转录 / 转录+翻译
+    "aiMode": "talk",
     "live_at": 0.0,
     "ts": 0.0,
 }

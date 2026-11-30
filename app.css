@@ -667,12 +667,21 @@ body[data-phase="prep"] .cam-prep{display:flex}
    不是"静音"，是"她在记"。所以字体要小一点、位置贴顶、像记事本。 */
 .ai-body.transcript{
   font-size:calc(var(--fs-live) * .62);
-  line-height:1.65;
-  color:#B9B2A4;
+  line-height:1.55;
+  color:#D8D1C4;
   align-self:stretch;
   margin-top:0;
   padding-top:.4em;
-  white-space:pre-wrap;
-  overflow:hidden;
+  overflow-y:auto;
+  overflow-x:hidden;
+  white-space:normal;
+  scrollbar-width:none;
 }
+.ai-body.transcript::-webkit-scrollbar{display:none}
 .ai-body.transcript::after{display:none}
+.tline{margin:0 0 .65em}
+.tline:last-child{margin-bottom:0}
+.tmeta{display:block;font-size:.66em;color:var(--dim);opacity:.75;letter-spacing:.06em;line-height:1.4}
+.ttext{display:block;color:#D8D1C4}
+.tline.live .ttext{opacity:.55}
+.ttr{display:block;color:#8FD8E8;opacity:.92;font-size:.84em;line-height:1.5;margin-top:.12em}

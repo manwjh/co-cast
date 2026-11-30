@@ -51,6 +51,7 @@
   .ph.on{border-color:var(--warm);color:var(--warm)}
   .ph[disabled]{opacity:.35}
   .grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .tog.on{border-color:var(--warm);color:var(--warm);background:rgba(255,122,69,.08)}
   .block{flex:0 0 auto;display:flex;flex-direction:column;gap:8px}
   #layoutNow{font-size:12px;color:var(--dim);letter-spacing:.06em}
@@ -161,11 +162,20 @@
 
   <div class="block">
     <div class="sec-h"><span>开关</span></div>
-    <div class="grid">
-      <button class="ph tog" id="listen">只听不说</button>
+    <div class="grid2">
       <button class="ph tog" id="mic">关我的麦</button>
       <button class="ph tog" id="sub">字幕</button>
     </div>
+  </div>
+
+  <div class="block">
+    <div class="sec-h"><span>半拍窗口</span></div>
+    <div class="grid" id="modeRow">
+      <button class="ph" data-mode="talk">讲话</button>
+      <button class="ph" data-mode="transcript">转录</button>
+      <button class="ph" data-mode="transcript_translate">转录+翻译</button>
+    </div>
+    <div class="media-hint">转录：她不出声，只记。翻译走 RTC 文本轮。</div>
   </div>
 
   <div class="block">
@@ -242,6 +252,9 @@ async function loadStage() {
     document.querySelectorAll('[data-focus]').forEach((b) => {
       b.classList.toggle('on', b.dataset.focus === curFocus);
       b.disabled = curScene !== 'media';
+    });
+    document.querySelectorAll('[data-mode]').forEach((b) => {
+      b.classList.toggle('on', b.dataset.mode === (s.aiMode || 'talk'));
     });
     const aw = $('#aiWatch');
     aw.classList.toggle('on', curMedia.mute_ai !== false);
@@ -427,11 +440,13 @@ function toggle(btn, on, path, body) {
   });
 }
 
-let muted = false, micOn = true;
-$('#listen').addEventListener('click', () => {
-  muted = !muted;
-  toggle($('#listen'), muted, '/__mute', { on: muted });
-  toast(muted ? '只听不说：她不出声了' : '放开说话');
+let micOn = true;
+document.querySelectorAll('[data-mode]').forEach((b) => {
+  b.addEventListener('click', async () => {
+    const r = await post('/__stage', { aiMode: b.dataset.mode });
+    if (r && r.ok) { toast('半拍：' + b.textContent); loadStage(); }
+    else toast('没切成：' + ((r && r.why) || '服务没应'));
+  });
 });
 
 $('#mic').addEventListener('click', () => {

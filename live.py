@@ -174,6 +174,17 @@ def cmd_media(args):
     print("✓ 版面 → 观看 · %s · %s%s" % (kind, brief(url), "" if mute_ai else "（AI 可接话）"))
 
 
+def cmd_mode(args):
+    """半拍窗口：talk | transcript | translate。"""
+    m = {"talk": "talk", "transcript": "transcript", "translate": "transcript_translate"}
+    if not args or args[0] not in m:
+        die("用法：live.py mode talk|transcript|translate")
+    s = get_state()
+    s["aiMode"] = m[args[0]]
+    post_state(s)
+    print("✓ 半拍窗口 → %s（%s）" % (args[0], m[args[0]]))
+
+
 def cmd_focus(args):
     if not args or args[0] not in FOCUSES:
         die("用法：live.py focus host|ai|none")
@@ -915,6 +926,10 @@ def main():
 
     if cmd == "media":
         cmd_media(args)
+        return
+
+    if cmd == "mode":
+        cmd_mode(args)
         return
 
     if cmd == "focus":

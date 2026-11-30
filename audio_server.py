@@ -315,6 +315,8 @@ def is_muted(sess) -> bool:
     try:
         from show import state as _st
         s = _st.read()          # 热路径：只读一次，别 muted 读一次 watching 再读一次
+        if (s.get("aiMode") or "talk") != "talk":
+            return True         # 转录 / 转录+翻译：窗口在记，不出声
         if s.get("muted") or _watching(s):
             return True
     except Exception:

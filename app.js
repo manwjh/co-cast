@@ -29,6 +29,7 @@
     mirror: true,
     guides: false,
     cardIndex: 0,
+    aiMode: 'talk',                 // talk / transcript / transcript_translate
     ai: { text: '', status: 'idle', since: 0 }
   };
 
@@ -53,7 +54,7 @@
     onAsr: (m) => {
       // 只听不说：她的窗口变成转录窗。
       // 这不是「静音」——职责是她在听、她在记，字就该出现在她那儿。
-      if (mutedNow()) {
+      if ((S.aiMode || 'talk') !== 'talk') {
         renderTranscript(m.text, m.final);
         return;
       }
@@ -71,6 +72,7 @@
     },
 
     onTurn: (m) => {
+      if ((S.aiMode || 'talk') !== 'talk') return;
       if (!m || m.state !== 'start') return;
       // 新的一轮开始：把上一轮的文字缓冲清掉（否则会一轮轮累加），
       // 但界面先保留上一句并压暗，观众知道它还在。
@@ -127,10 +129,6 @@
 
     onMuted: (m) => {
       S.muted = !!(m && m.on);
-      if (!S.muted && aiBody && aiBody.classList.contains('transcript')) {
-        aiBody.className = 'ai-body';
-        aiBody.textContent = '';
-      }
       render();
     },
 
@@ -148,6 +146,7 @@
     },
 
     onAiDone: (m) => {
+      if ((S.aiMode || 'talk') !== 'talk') return;
       if ((S.phase || 'prep') === 'prep') {
         const t = (prepAiBuf || '').trim();
         const noise = /^(无|嗯|哦|啊|。|……)$/.test(t);
@@ -192,29 +191,96 @@
   /* ---------------- 渲染 ---------------- */
   let lastText = null, lastStatus = null, typeTimer = null, tickTimer = null;
 
-  /* 只听不说时的转录窗：她说不出话，但把你说的每个字记下来。 */
-  const transcript = [];          // 已定稿的行
-  let transcriptLive = '';        // 还没定稿的那半句
+  /* 半拍窗口的转录：transcript / transcript_translate 共用。
+     行 = {text, t, tr}；保留最近 40 行，可滚动。 */
+  const transcript = [];
+  let transcriptLive = '';
+  let transcriptTrError = false;
+  let lastAiMode = 'talk';
 
   function mutedNow() {
     return !!S.muted;
   }
 
+  function stamp() {
+    const d = new Date();
+    return String(d.getHours()).padStart(2, '0') + ':' +
+           String(d.getMinutes()).padStart(2, '0');
+  }
+
+  function paintTranscript() {
+    if (!aiBody) return;
+    aiBody.className = 'ai-body transcript';
+    aiBody.innerHTML = '';
+    for (const line of transcript) {
+      const row = document.createElement('div');
+      row.className = 'tline';
+      const meta = document.createElement('span');
+      meta.className = 'tmeta';
+      meta.textContent = (line.t ? line.t + '  ' : '') + '王哥';
+      const text = document.createElement('span');
+      text.className = 'ttext';
+      text.textContent = line.text;
+      row.appendChild(meta);
+      row.appendChild(text);
+      if (line.tr) {
+        const tr = document.createElement('span');
+        tr.className = 'ttr';
+        tr.textContent = line.tr;
+        row.appendChild(tr);
+      }
+      aiBody.appendChild(row);
+    }
+    if (transcriptLive) {
+      const row = document.createElement('div');
+      row.className = 'tline live';
+      const text = document.createElement('span');
+      text.className = 'ttext';
+      text.textContent = transcriptLive;
+      row.appendChild(text);
+      aiBody.appendChild(row);
+    }
+    if (aiStatus) {
+      const trans = (S.aiMode || 'talk') === 'transcript_translate';
+      aiStatus.textContent = transcriptTrError
+        ? '转录中 · 翻译未接'
+        : (trans ? '转录中 · 翻译' : '转录中 · 不说话');
+    }
+    Wave.setMode('listen');
+    aiBody.scrollTop = aiBody.scrollHeight;
+  }
+
+  function requestTranslate(line) {
+    if (transcriptTrError || line.tr || line.trPending) return;
+    line.trPending = true;
+    fetch('/__translate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: line.text, target: 'en' }),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        line.trPending = false;
+        if (d && d.ok && d.text) { line.tr = d.text; paintTranscript(); }
+        else { transcriptTrError = true; paintTranscript(); }
+      })
+      .catch(() => { line.trPending = false; transcriptTrError = true; paintTranscript(); });
+  }
+
   function renderTranscript(text, final) {
     if (!aiBody) return;
     if (final) {
-      if (text && text.trim()) transcript.push(text.trim());
-      if (transcript.length > 7) transcript.shift();
+      if (text && text.trim()) {
+        const line = { text: text.trim(), t: stamp(), tr: '', trPending: false };
+        transcript.push(line);
+        if (transcript.length > 40) transcript.shift();
+        if ((S.aiMode || 'talk') === 'transcript_translate') requestTranslate(line);
+      }
       transcriptLive = '';
     } else {
       transcriptLive = text || '';
     }
-    const lines = transcript.slice();
-    if (transcriptLive) lines.push(transcriptLive);
-    aiBody.className = 'ai-body transcript';
-    aiBody.textContent = lines.join('\n');
-    if (aiStatus) aiStatus.textContent = '转录中 · 不说话';
-    Wave.setMode('listen');
+    paintTranscript();
   }
 
   function fmt(ms) {
@@ -635,13 +701,21 @@
   }
 
   function renderInner() {
-    // 只听不说 ↔ 正常：两种模式的样子要能干净切换
-    if (aiBody && !mutedNow() && aiBody.classList.contains('transcript')) {
+    // 半拍窗口：讲话 / 转录 / 转录+翻译，三种模式干净切换
+    const aiMode = S.aiMode || 'talk';
+    const transcriptMode = aiMode !== 'talk';
+    if (aiBody && !transcriptMode && aiBody.classList.contains('transcript')) {
       aiBody.className = 'ai-body';
       aiBody.textContent = '';
       transcript.length = 0;
       transcriptLive = '';
+      transcriptTrError = false;
     }
+    if (aiBody && transcriptMode) {
+      if (aiMode !== lastAiMode) transcriptTrError = false;
+      paintTranscript();
+    }
+    lastAiMode = aiMode;
 
     // 准备阶段不采集麦克风：那时候是导演和主播在打字。
     if (voice && voice.setMic && !isControl) {
@@ -889,6 +963,7 @@
   }
 
   function renderAI() {
+    if ((S.aiMode || 'talk') !== 'talk') return;   // 转录窗不走常规渲染
     const a = S.ai;
     if (Date.now() >= statusFlashUntil) aiStatus.textContent = statusLabel();
 

@@ -24,7 +24,7 @@ import audio_server as A          # 复用它的 handler 和全局状态（ACT/S
 from show import recorder
 from show.config import cfg
 # 版面 / 侧重 / 素材的合法值和校验，只有一个出处（show.state），这里不另抄。
-from show.state import SCENES, FOCUSES, PHASES, clean_media
+from show.state import SCENES, FOCUSES, PHASES, AI_MODES, clean_media
 
 HERE = A.HERE
 PORT = cfg.stage_port
@@ -95,7 +95,7 @@ def _snapshot() -> dict:
         # phase/muted/work/title 是"场次级"状态；scene/focus/media 是"版面级"，
         # 现在都只有 show.state 一个真源，这里统一覆盖，重启也不丢。
         for k in ("phase", "muted", "work", "title", "subtitle", "scene", "focus",
-                  "media", "rundown", "rundownIndex", "live_at"):
+                  "aiMode", "media", "rundown", "rundownIndex", "live_at"):
             if k in ss:
                 body[k] = ss[k]
         rev = max(int(STATE["rev"]), int(ss.get("rev") or 0))
@@ -193,6 +193,7 @@ async def get_state(request):
         body["state"]["rundownIndex"] = ss.get("rundownIndex", -1)
         body["state"]["live_at"] = ss.get("live_at") or 0
         body["state"]["hold"] = bool(A.ACT.get("hold_once"))
+        body["state"]["aiMode"] = ss.get("aiMode") or "talk"
         body["state"]["muted"] = ss["muted"]
         body["state"]["work"] = ss["work"]
         body["state"]["title"] = ss["title"]
@@ -220,6 +221,9 @@ async def post_state(request):
     phase = body_state.get("phase")
     if phase is not None and phase not in PHASES:
         return web.json_response({"ok": False, "why": "未知阶段：%s" % phase}, status=400)
+    ai_mode = body_state.get("aiMode")
+    if ai_mode is not None and ai_mode not in AI_MODES:
+        return web.json_response({"ok": False, "why": "未知窗口模式：%s" % ai_mode}, status=400)
     media = None
     if "media" in body_state:
         try:
@@ -236,6 +240,8 @@ async def post_state(request):
             persist["scene"] = scene
         if focus is not None:
             persist["focus"] = focus
+        if ai_mode is not None:
+            persist["aiMode"] = ai_mode
         if media is not None:
             persist["media"] = media
         if "rundown" in body_state:
@@ -284,6 +290,12 @@ async def post_stage(request):
                 raise ValueError("未知侧重：%s" % focus)
             s["focus"] = focus
             persist["focus"] = focus
+        if "aiMode" in data:
+            mode = str(data.get("aiMode") or "talk")
+            if mode not in AI_MODES:
+                raise ValueError("未知窗口模式：%s" % mode)
+            s["aiMode"] = mode
+            persist["aiMode"] = mode
         if "media" in data:
             s["media"] = clean_media(data.get("media"))
             persist["media"] = s["media"]
@@ -622,6 +634,27 @@ async def post_upload(request):
         return web.json_response({"ok": False, "why": str(e)})
 
 
+async def post_translate(request):
+    """半拍窗口的逐行翻译。后端可插，没配就明确说没配。"""
+    from show.translate import translate, TranslateError
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    text = (data.get("text") or "").strip()
+    if not text:
+        return web.json_response({"ok": False, "why": "空文本"}, status=400)
+    target = (data.get("target") or "en").strip()[:8]
+    source = (data.get("source") or "zh-CN").strip()[:8]
+    try:
+        out = await translate(text, source, target)
+        return web.json_response({"ok": True, "text": out})
+    except TranslateError as e:
+        return web.json_response({"ok": False, "why": str(e)}, status=503)
+    except Exception as e:
+        return web.json_response({"ok": False, "why": str(e)}, status=500)
+
+
 async def post_media_file(request):
     """舞台拖进来的图片/视频：落盘，返回一个站内可播的 URL。"""
     import hashlib
@@ -765,6 +798,7 @@ def make_app():
     app.router.add_get("/__sessions", get_sessions)
     app.router.add_post("/__upload", post_upload)
     app.router.add_post("/__media", post_media_file)
+    app.router.add_post("/__translate", post_translate)
     app.router.add_get("/media/{name:.*}", media_file)
     app.router.add_post("/__link", post_link)
     app.router.add_post("/__touch", post_touch)
@@ -780,6 +814,7 @@ def _selfcheck():
             "post_work", "get_prep", "post_prep", "post_reply", "get_cards",
             "get_meta", "get_sessions", "post_upload", "post_link", "post_touch",
             "post_media_file", "media_file", "post_rundown", "post_newshow",
+            "post_translate",
             "events", "_publish", "_watch_loop", "_snapshot")
     missing = [n for n in need if n not in globals()]
     if missing:
