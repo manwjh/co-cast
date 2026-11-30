@@ -654,15 +654,6 @@ body[data-phase="prep"] .cam-prep{display:flex}
 .prep-msg.pending .say::before{content:""}
 
 
-/* 准备页的「开播」：主播不用记命令 */
-.prep-go{
-  background:transparent;border:1px solid rgba(255,122,69,.55);color:#FF7A45;
-  font:inherit;font-size:clamp(14px,2.8vw,26px);border-radius:3px;
-  padding:0 1.2vw;letter-spacing:.08em;cursor:pointer;
-}
-.prep-go:active{background:rgba(255,122,69,.12)}
-
-
 /* ---------- 只听不说：她的窗口是转录窗 ----------
    不是"静音"，是"她在记"。所以字体要小一点、位置贴顶、像记事本。 */
 .ai-body.transcript{

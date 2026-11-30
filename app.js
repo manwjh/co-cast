@@ -468,27 +468,6 @@
       + tps.map((t) => '<span class="tag">' + String(t).replace(/</g, '&lt;') + '</span>').join('');
   }
 
-  /* 开播按钮：走和语音指令同一条路（会弹遮罩 + 提炼） */
-  const goBtn = $('#prepGo');
-  if (goBtn) {
-    goBtn.addEventListener('click', async () => {
-      goBtn.disabled = true;
-      try {
-        const r = await fetch('/__phase', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phase: 'live' }),
-        });
-        const d = await r.json().catch(() => ({}));
-        if (!d || !d.ok) goBtn.textContent = '开播失败';
-      } catch (e) {
-        goBtn.textContent = '开播失败';
-      } finally {
-        goBtn.disabled = false;
-      }
-    });
-  }
-
   function prepPoll() {
     fetch('/__prep?since=' + prepLast, { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
