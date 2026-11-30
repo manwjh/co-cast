@@ -595,7 +595,12 @@
       // 图片/视频进素材带：直播中直接上屏，准备阶段先排队
       const f = files.find((x) => /^image\/|^video\//.test(x.type || '') ||
         /\.(png|jpe?g|gif|webp|avif|mp4|webm|mov|m4v)$/i.test(x.name || ''));
-      if (f) { uploadMediaFile(f, live); return; }
+      // 直播里图片/视频上主画面；准备阶段要进准备记录（给导演看），不能走素材带
+      if (f) {
+        if (live) uploadMediaFile(f, true);
+        else prepUpload(f);
+        return;
+      }
       const url = (e.dataTransfer.getData('text/uri-list') ||
                    e.dataTransfer.getData('text/plain') || '').trim().split('\n')[0];
       if (url && /^https?:\/\//i.test(url)) { applyMedia(mediaKindOf(url), url, live); return; }
