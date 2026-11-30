@@ -636,6 +636,27 @@ async def set_phase(ph: str) -> bool:
         return False
 
 
+async def _director_reply() -> None:
+    """准备阶段：把当前 prep 全量交给导演，结果写回 prep 并发给控制台。"""
+    from show import prep as _pp
+    try:
+        rows = _pp.read()
+        from show import director
+        text = await director.reply(rows)
+        if not text.strip():
+            text = "（导演没给出内容）"
+        _pp.append("导演", text, "text")
+        log("导演已回：%d 字", len(text))
+        await _broadcast({"type": "prep", "count": len(_pp.read())})
+    except Exception as e:
+        log("导演失败：%s", e)
+        try:
+            _pp.append("导演", "（导演没回：%s）" % e, "text")
+            await _broadcast({"type": "prep", "count": len(_pp.read())})
+        except Exception:
+            pass
+
+
 async def _broadcast(obj):
     """把一条消息发给台上那一页（leader）。CLI 触发时也要能弹遮罩。"""
     ws = ACT.get("leader")
@@ -1755,6 +1776,10 @@ async def ws_handler(request):
                     await emit({"type": "asr", "text": text, "final": True})
                     if current_phase() == "prep":
                         log("准备阶段打字：交给导演")
+                        t = ACT.get("director_task")
+                        if t is not None and not t.done():
+                            t.cancel()
+                        ACT["director_task"] = asyncio.create_task(_director_reply())
                     else:
                         # 直播里打字不送引擎 —— 那会另开一条会话，把语音踢断。
                         await emit({"type": "directive", "name": "note",
