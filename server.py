@@ -701,7 +701,12 @@ async def post_upload(request):
             # 主 agent 有视觉：直接把图交给它，让导演知道“这是什么”
             try:
                 from show.director import describe_image
-                desc = await describe_image(str(d / name))
+                from show import prep as _pp
+                from show.distill import render
+                m = current_session()
+                ctx = "本场：%s（%s）\n%s" % (m.get("title", ""), m.get("subtitle", ""),
+                                              render(_pp.read()))
+                desc = await describe_image(str(d / name), ctx)
                 summary = "图片：%s" % (desc or name)
             except Exception as e:
                 summary = "图片：%s（%d KB，看图失败：%s）" % (

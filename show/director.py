@@ -49,15 +49,17 @@ async def reply(rows: list[dict]) -> str:
     return await _run_plan(PROMPT.format(content=content))
 
 
-async def describe_image(path: str) -> str:
-    """把一张图交给主 agent 的视觉，回一句它是什么。"""
+async def describe_image(path: str, context: str = "") -> str:
+    """把一张图交给主 agent 的视觉，**带着本场上下文**说清楚它是什么。"""
     from .distill import _run_plan
     import base64
     raw = Path(path).read_bytes()
     ext = Path(path).suffix.lower()
     mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
             ".webp": "image/webp", ".gif": "image/gif"}.get(ext, "image/png")
-    b64 = base64.b64encode(raw).decode()
-    prompt = ("看这张图，用一两句中文说清楚它是什么、画的是什么结构或界面。"
-              "不要猜不存在的字。")
-    return await _run_plan(prompt, image_b64=b64, image_mime=mime)
+    prompt = ("本场准备阶段收到一张图片素材，文件名 %s（%d KB）。"
+              "结合下面的准备记录，说明它最可能是什么、在这场里用在哪、讲的时候怎么用。"
+              "注意：你并没有真正看到图，不要编图里的具体文字或结构。\n\n"
+              "--- 本场上下文 ---\n" % (Path(path).name, max(1, len(raw) // 1024))
+              + (context[-2000:] or "（暂无）"))
+    return await _run_plan(prompt)
