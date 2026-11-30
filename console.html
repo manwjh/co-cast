@@ -47,14 +47,17 @@
   .media-in{display:flex;flex-wrap:wrap;gap:8px}
   .media-in .ph{flex:0 0 auto;padding:10px 14px;font-size:14px}
   .media-hint{font-size:12px;color:var(--dim);line-height:1.5;letter-spacing:.02em}
-  .newshow{flex:0 0 auto;border:1px solid var(--line);border-radius:12px;padding:0 12px}
+  .newshow{
+    flex:0 0 auto;border:1px solid rgba(255,122,69,.55);border-radius:12px;
+    padding:0 12px;background:rgba(255,122,69,.06);
+  }
   .newshow summary{
-    cursor:pointer;font-size:13px;color:var(--dim);letter-spacing:.08em;
-    padding:10px 0;list-style:none;
+    cursor:pointer;font-size:14px;color:var(--warm);letter-spacing:.1em;
+    padding:13px 0;list-style:none;text-align:center;font-weight:500;
   }
   .newshow summary::-webkit-details-marker{display:none}
-  .newshow summary::before{content:'+ ';color:var(--warm)}
-  .newshow[open] summary::before{content:'– '}
+  .newshow summary::before{content:'＋ ';}
+  .newshow[open] summary::before{content:'－ ';}
   .newshow input{
     width:100%;box-sizing:border-box;font:inherit;font-size:14px;
     background:var(--panel);color:var(--ink);border:1px solid var(--line);

@@ -152,12 +152,17 @@ async def _watch_loop() -> None:
 
 
 # ---------------------------------------------------------------- 舞台路由
+def _nocache(resp):
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 async def stage_index(request):
-    return web.FileResponse(HERE / "index.html")
+    return _nocache(web.FileResponse(HERE / "index.html"))
 
 
 async def console_page(request):
-    return web.FileResponse(HERE / "console.html")
+    return _nocache(web.FileResponse(HERE / "console.html"))
 
 
 async def get_state(request):

@@ -1535,7 +1535,10 @@ async def static_file(request):
         raise web.HTTPNotFound()
     if not target.is_file():
         raise web.HTTPNotFound()
-    return web.FileResponse(target)
+    resp = web.FileResponse(target)
+    if target.suffix in (".html", ".js", ".css"):
+        resp.headers["Cache-Control"] = "no-store"   # 本地工具：刷新就该是新代码
+    return resp
 
 
 def _selfcheck():
