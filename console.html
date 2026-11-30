@@ -162,6 +162,7 @@
     <input id="newTitle" placeholder="标题：这一场叫什么" enterkeyhint="next">
     <input id="newSub" placeholder="副标题：一句话说明这期聊什么" enterkeyhint="go">
     <button id="newGo" class="ph">开新场 · 进准备</button>
+    <button id="restart" class="ph">重开直播 <small>保留准备</small></button>
   </details>
 
   <div class="block">
@@ -306,9 +307,23 @@ $('#prepForm')?.addEventListener('submit', async (e) => {
   await fetch('/__prep', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                            body: JSON.stringify({ who: '王哥', text: t, kind: 'text' }) });
 });
+$('#restart')?.addEventListener('click', async () => {
+  if (!confirm('重开直播？保留本场准备，新建场次并直接开播。')) return;
+  toast('重开中…');
+  try {
+    const r = await fetch('/__restart', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const d = await r.json();
+    if (!d.ok) { toast('重开失败：' + (d.why || '')); return; }
+    toast('已重开，进入直播');
+    setTimeout(() => location.reload(), 400);
+  } catch (e) { toast('重开失败：' + e); }
+});
+
 if (window.EventSource) {
   const es = new EventSource('/__events');
   es.addEventListener('prep', () => loadPrep());
+  es.addEventListener('open', () => loadPrep());
 }
 loadPrep();
 

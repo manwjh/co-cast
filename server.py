@@ -438,6 +438,46 @@ async def post_newshow(request):
 RUNDOWN_ACTIONS = ("add", "next", "prev", "close", "clear")
 
 
+async def post_restart(request):
+    """重开直播：保留本场准备（prep/简报/卡片/文件），新建场次，直接进直播。"""
+    import shutil
+    from show import state as _st
+    from show.recorder import SESSIONS, current_session, start_session, set_identity
+    try:
+        old = current_session()
+    except Exception as e:
+        return web.json_response({"ok": False, "why": "没有当前场次：%s" % e}, status=400)
+    try:
+        meta = start_session(old.get("title") or "重开")
+        meta = set_identity(old.get("title") or "", old.get("subtitle") or "")
+        nid = meta["id"]
+        src, dst = SESSIONS / old["id"], SESSIONS / nid
+        for name in ("prep.jsonl", "brief.md", "cards.json", "hotwords.json"):
+            if (src / name).exists():
+                shutil.copy2(src / name, dst / name)
+        if (src / "files").is_dir():
+            shutil.copytree(src / "files", dst / "files", dirs_exist_ok=True)
+    except Exception as e:
+        return web.json_response({"ok": False, "why": "重开失败：%s" % e}, status=500)
+    _st.update(phase="live", scene="intro", muted=False,
+               work={"label": "", "started": 0.0, "steps": []},
+               rundown=[], rundownIndex=-1, live_at=time.time(), focus="none",
+               studio="talk", translate=True, floor="auto",
+               title=old.get("title") or "", subtitle=old.get("subtitle") or "",
+               media=clean_media({}))
+    try:
+        await A.reset_context()
+    except Exception as e:
+        A.log("重开清上下文失败：%s", e)
+    STATE["state"] = {}
+    STATE["rev"] += 1
+    STATE["ts"] = time.time()
+    await _publish("state", _snapshot())
+    await _publish("prep", {"count": 0})
+    return web.json_response({"ok": True, "id": nid, "phase": "live",
+                              "title": old.get("title") or ""})
+
+
 async def post_rundown(request):
     """素材带：开播前排好，直播中一键下一个。"""
     from show import state as _st
@@ -897,6 +937,7 @@ def make_app():
     app.router.add_post("/__state", post_state)
     app.router.add_post("/__stage", post_stage)
     app.router.add_post("/__newshow", post_newshow)
+    app.router.add_post("/__restart", post_restart)
     app.router.add_post("/__rundown", post_rundown)
     app.router.add_get("/__work", get_work)
     app.router.add_post("/__work", post_work)
@@ -925,7 +966,8 @@ def _selfcheck():
     need = ("stage_index", "console_page", "get_state", "post_state", "get_work",
             "post_work", "get_prep", "post_prep", "post_reply", "get_cards",
             "get_meta", "get_sessions", "post_upload", "post_link", "post_touch",
-            "post_media_file", "media_file", "post_rundown", "post_newshow", "post_yield",
+            "post_media_file", "media_file", "post_rundown", "post_newshow", "post_restart",
+            "post_yield",
             "post_voice_preview",
             "events", "_publish", "_watch_loop", "_snapshot")
     missing = [n for n in need if n not in globals()]
