@@ -388,7 +388,7 @@
     } else if (kind === 'file' && extra) {
       body = '<b>' + (extra.name || '') + '</b><br>' + body;
     }
-    const label = isWork ? '' : (isDir ? '导演' : (me ? '王哥' : '半拍'));
+    const label = isWork ? '' : (isDir ? '导演' : (me ? '王哥' : '系统'));
     d.innerHTML = '<span class="who">' + label + '</span>'
                 + '<span class="say">' + body + '</span>';
     log.appendChild(d);
@@ -425,7 +425,7 @@
     if (!prepStreamEl) {
       prepStreamEl = document.createElement('div');
       prepStreamEl.className = 'prep-msg';
-      prepStreamEl.innerHTML = '<span class="who">半拍</span><span class="say"></span>';
+      prepStreamEl.innerHTML = '<span class="who">导演</span><span class="say"></span>';
       log.appendChild(prepStreamEl);
     }
     const say = prepStreamEl.querySelector('.say');
@@ -513,8 +513,8 @@
         body: JSON.stringify({ url: text }) })
         .then((r) => r.json())
         .then((d) => {
-          if (!d.ok) { prepAdd('半拍', '这个链接打不开：' + (d.why || '')); return; }
-          prepAdd('半拍', '看完了一遍。' + (d.summary || '').slice(0, 120) + '…');
+          if (!d.ok) { prepAdd('系统', '这个链接打不开：' + (d.why || '')); return; }
+          prepAdd('系统', '导演看了一遍。' + (d.summary || '').slice(0, 120) + '…');
         })
         .catch(() => {});
       return;
@@ -522,10 +522,8 @@
     // 不再 POST：服务端收到 WS 消息时会自己记，
     // 两边都写会出现两条一样的。
     // 同一个入口：准备阶段交给导演，直播阶段进引擎。
-    if (voice) {
-      const ok = voice.sayText(text);
-      if (!ok) prepAdd('半拍', '（语音通道没连上，这句只记下了）');
-    }
+    // 准备阶段半拍不参与：只把话交给导演（user_text 走 WS，服务端起导演）
+    if (voice) voice.sayText(text);
   }
 
   function prepUpload(file) {
@@ -538,8 +536,8 @@
         body: JSON.stringify({ name: file.name, kind, data: b64 }) })
         .then((r) => r.json())
         .then((d) => {
-          if (!d.ok) { prepAdd('半拍', '这个文件没处理成：' + (d.why || '')); return; }
-          prepAdd('半拍', d.summary || '收下了。');
+          if (!d.ok) { prepAdd('系统', '这个文件没处理成：' + (d.why || '')); return; }
+          prepAdd('系统', d.summary || '收下了。');
         })
         .catch(() => {});
     };
@@ -605,7 +603,7 @@
                    e.dataTransfer.getData('text/plain') || '').trim().split('\n')[0];
       if (url && /^https?:\/\//i.test(url)) { applyMedia(mediaKindOf(url), url, live); return; }
       if (files.length && prep && prep.hidden) {
-        prepAdd('半拍', '收到 ' + files.length + ' 个文件，先放到准备记录里。');
+        prepAdd('系统', '收到 ' + files.length + ' 个文件，先放到准备记录里。');
       }
       files.forEach(prepUpload);
     });
