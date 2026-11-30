@@ -412,7 +412,7 @@
     const d = document.createElement('div');
     d.className = 'prep-msg pending';
     d.id = 'prepPending';
-    d.innerHTML = '<span class="who"></span><span class="say">⟳ 已交给导演，等他回</span>';
+    d.innerHTML = '<span class="who"></span><span class="say">⟳ 导演正在看…</span>';
     log.appendChild(d);
     log.scrollTop = log.scrollHeight;
   }
