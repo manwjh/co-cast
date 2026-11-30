@@ -644,7 +644,7 @@ def cmd_distill():
         print("– 没有提炼：%s" % r.get("why", ""))
         return
     print("✓ 提炼完成 %d 字，%d 张卡" % (r["chars"], r["cards"]))
-    print("  已写入 .private/show.md（live 阶段会读）")
+    print("  已写入 sessions/<id>/brief.md（live 阶段读这个）")
 
 
 def _busy(on, text=""):

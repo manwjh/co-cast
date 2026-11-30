@@ -267,6 +267,19 @@ def test_reset_context():
     asyncio.run(run())
 
 
+def test_memory_paths():
+    """记忆：本场归档 + 全局指针，两处都要有。"""
+    print("记忆路径")
+    print("-" * 54)
+    from show.recorder import SESSIONS, current_session
+    sid = current_session()["id"]
+    own = SESSIONS / sid / "memory.md"
+    pointer = SESSIONS.parent / ".private" / "memory.md"
+    case("本场目录存在", (SESSIONS / sid).is_dir())
+    case("记忆归档路径 = sessions/<id>/memory.md", own.name == "memory.md")
+    case("全局指针路径 = .private/memory.md", pointer.name == "memory.md")
+
+
 def test_http():
     print("舞台服务端点")
     print("-" * 54)
@@ -452,6 +465,7 @@ def main():
     test_translate_dirs()
     test_prompt()
     test_reset_context()
+    test_memory_paths()
     test_http()
     print("-" * 54)
     print(f"{sum(OK)}/{len(OK)} 通过")

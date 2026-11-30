@@ -207,9 +207,5 @@ async def distill(sid: str | None = None) -> dict:
     cards = cards_from_brief(text)
     (d / "cards.json").write_text(json.dumps(cards, ensure_ascii=False, indent=2), "utf-8")
 
-    # live 阶段读这个
-    p = SESSIONS.parent / ".private" / "show.md"
-    p.parent.mkdir(exist_ok=True)
-    p.write_text("【本场素材】以下是开播前定下的简报。按它聊，但别照念标题。\n\n" + text, "utf-8")
-
+    # live 阶段的 prompt 读的是本场 brief.md（build_prompt 会加【本场简报】标签）
     return {"ok": True, "chars": len(text), "cards": len(cards), "text": text}

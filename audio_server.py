@@ -708,8 +708,11 @@ async def phase_endpoint(request):
             from show.distill import summarize_show
             r = await summarize_show()
             log("下播总结：%s", ("%d 字" % r["chars"]) if r.get("ok") else r.get("why"))
+            from show.memory import write_memory_file
+            m = write_memory_file()
+            log("本场记忆：%d 字（归档到 sessions/<id>/memory.md）", len(m or ""))
         except Exception as e:
-            log("总结失败（不影响下播）：%s", e)
+            log("总结/记忆失败（不影响下播）：%s", e)
 
     ok = await set_phase(ph)
     if ph == "live":

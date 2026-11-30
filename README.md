@@ -337,3 +337,22 @@ python3 live.py doctor         # 体检：依赖/端口/凭据/状态/磁盘
 
 **观众看到的是两个人；实际是三个人在配合。**
 导演不该出现在画面里，但必须能看见、能控制。
+
+## 场次数据：对话 / 素材 / 记忆 分开存
+
+每一场在 `sessions/<id>/` 下独立归档：
+
+- `audio.jsonl`：对白（user.said / ai.said）
+- `notes.jsonl`：聆听素材（不是对话）
+- `prep.jsonl`：准备记录
+- `brief.md`：本场简报（live 阶段 prompt 只读这个）
+- `summary.md`：下播总结
+- `memory.md`：本场记忆（下播/开新场时归档）
+
+`.private/` 只放指针和当前状态：
+
+- `state.json`：当前阶段/工作条/标题
+- `memory.md`：最后一场记忆（delegate 召回用）
+- `rtc.json`：凭据
+
+新场不会读上一场的 `brief.md`；上一场记忆只通过 `delegate` 显式召回。

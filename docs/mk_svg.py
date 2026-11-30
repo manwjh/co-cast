@@ -143,9 +143,10 @@ box(560, 932, 1120, 200, "文件", [
     "sessions/<id>/meta.json     本场身份（标题、副标题、话题、开始时间）",
     "sessions/<id>/prep.jsonl    准备记录（王哥 / 导演 / 后台）",
     "sessions/<id>/audio.jsonl   对白（user.said / ai.said / ai.interrupted）",
-    "sessions/<id>/summary.md    下播总结",
-    ".private/show.md            本场简报（开播时写，live 阶段读）",
-    "-.private/memory.md          上一场摘要 · .private/rtc.json 凭据（0600）",
+    "sessions/<id>/brief.md     本场简报（live 阶段 prompt 读这个）",
+    "sessions/<id>/summary.md   下播总结",
+    "sessions/<id>/memory.md    本场记忆（下播时归档）",
+    "-.private/memory.md          最后一场记忆指针 · rtc.json 凭据（0600）",
 ], WARM)
 
 # ── 连线（正交）──────────────────────────────────────

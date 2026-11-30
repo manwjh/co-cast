@@ -147,17 +147,6 @@ def consume(sid: str) -> dict:
     cards = build_cards(text)
     (d / "cards.json").write_text(json.dumps(cards, ensure_ascii=False, indent=2), "utf-8")
 
-    # 给它看的素材摘要：太长会挤占 prompt，截到 1800 字
-    show_brief = ""
-    if text:
-        show_brief = ("【本场素材】以下是王哥为这场准备的材料。你可以引用它，"
-                      "但不要照本宣科，也不要念标题。\n\n" + text[:1800])
-
-    from show.recorder import SESSIONS
-    p = SESSIONS.parent / ".private" / "show.md"
-    p.parent.mkdir(exist_ok=True)
-    p.write_text(show_brief, "utf-8")
-
     # 素材是给这一场的。用完清空暂存区，
     # 否则下一场会莫名其妙继承上一场的材料。
     discard()

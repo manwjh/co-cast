@@ -102,6 +102,7 @@ def write_memory_file(prev_id: str | None = None) -> str:
     它没内容时才往前一场找。
     """
     text = ""
+    found = None
     order = ([prev_id] if prev_id else []) + [current_session()["id"], previous_session()]
     for sid in order:
         if not sid:
@@ -111,6 +112,7 @@ def write_memory_file(prev_id: str | None = None) -> str:
         except Exception:
             text = ""
         if text:
+            found = sid
             break
     if text:
         # 这段要写成"你的记忆"，不能写成"上一场的记录"——
@@ -119,6 +121,12 @@ def write_memory_file(prev_id: str | None = None) -> str:
                 + text
                 + "\n细节记不清就直说记不清，但不要否认这些事发生过。"
                 + "\n不要复述你并不确定的原话——宁可不提。")
+    # 场次归档：这份记忆属于刚才那一场
+    if found:
+        own = SESSIONS / found / "memory.md"
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_text(text, "utf-8")
+    # 全局指针：只保留“最后一场”的记忆，给 delegate 召回
     p = SESSIONS.parent / ".private" / "memory.md"
     p.parent.mkdir(exist_ok=True)
     p.write_text(text, "utf-8")

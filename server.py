@@ -403,11 +403,20 @@ async def post_newshow(request):
         return web.json_response({"ok": False, "why": "副标题要填：一句话说明这期聊什么"}, status=400)
     if A.current_phase() in ("live", "pause"):
         return web.json_response({"ok": False, "why": "正在直播/暂停，先结束这一场再开新场"}, status=409)
+    from show.recorder import current_session as _cur
+    old_id = (_cur() or {}).get("id")
     try:
         meta = start_session(title)
         meta = set_identity(title, subtitle)
     except Exception as e:
         return web.json_response({"ok": False, "why": "建场失败：%s" % e}, status=500)
+    # 兜底：如果上一场没走 end 的归档，这里补上
+    if old_id and old_id != meta.get("id"):
+        try:
+            from show.memory import write_memory_file
+            write_memory_file(prev_id=old_id)
+        except Exception as e:
+            A.log("上一场记忆归档失败：%s", e)
     _st.update(phase="prep", scene="intro", muted=False,
                work={"label": "", "started": 0.0, "steps": []},
                rundown=[], rundownIndex=-1, live_at=0.0, focus="none",
