@@ -110,9 +110,12 @@ class XknotRTC(VoiceEngine):
         await self._send({"event": "session.config", "language": self.language, **self._cfg_base()})
 
     def _cfg_base(self) -> dict:
-        # 不给上限就用服务端默认，长回复会被截在半句；PLAN 是一次性长文本，放宽
-        cfg = {"agent": AGENT_TOOL, "auto_deep": AUTO_DEEP,
-               "max_tokens": int(os.environ.get("RTC_MAX_TOKENS") or 2048)}
+        # 字段以平台 TESTING.md §5 为准：
+        #   max_tokens 不存在（之前传了也没用），只有 fast/deep 两段上限
+        #   max_answer_chars 在服务平台侧，客户端改不了
+        cfg = {"agent": AGENT_TOOL, "auto_deep": AUTO_DEEP, "memory": True,
+               "fast_max_tokens": int(os.environ.get("RTC_FAST_MAX_TOKENS") or 128),
+               "deep_max_tokens": int(os.environ.get("RTC_DEEP_MAX_TOKENS") or 1024)}
         if self.prompt:
             cfg["prompt"] = self.prompt
         if self.voice:
