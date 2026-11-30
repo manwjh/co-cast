@@ -1090,12 +1090,13 @@ async def rtc_loop(ws, sess, emit, R):
                     said = apply_fixes(said, _hots())
                 except Exception:
                     pass
-                await emit({"type": "asr", "text": said, "final": True})
+                filler = is_filler(said)
+                await emit({"type": "asr", "text": said, "final": True,
+                            "filler": filler})
 
-                # 语气词：不算一轮有效发言。端点判定现在是本地 VAD 主判——
-                # 若它已扣扳机，云端会确定性静默（纯语气词不进 LLM）；若还没扣
-                # （本地 VAD 关闭/漏判），这里仍兜底不扣扳机。
-                if is_filler(said):
+                # 语气词：不算一轮有效发言。端点判定现在是云端 finish_text 主判——
+                # 纯语气词进来就静默，不扣扳机。
+                if filler:
                     log("语气词：%r%s", said[:12],
                         "（VAD 已扣，云端静默）" if answering else "")
                     R.emit("user.filler", text=said)      # 单独记，别混进"说过的话"

@@ -60,6 +60,8 @@
         renderTranscript(m.text, m.final);
         return;
       }
+      // 语气词（嗯/啊/呃）不上主播字幕：服务端已标 filler
+      if (m.filler) return;
       // 他说的话，显示在他自己的方框里 —— 两个人的话都在各自的位置上
       const cap = $('#camCaption');
       if (!cap || !m.text) return;
