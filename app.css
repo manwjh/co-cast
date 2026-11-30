@@ -203,6 +203,19 @@ body[data-scene="solo"] .ai-body{
 body[data-scene="solo"][data-who="ai"] .ai-body{color:#F2EDE3}
 body[data-scene="solo"] .ai-body::after{margin-left:.1em}
 body[data-scene="solo"] .ai-meta{display:none}
+/* 他的话放上面，她的话放下面：一条画面里两个说话人，各有各的位置 */
+body[data-scene="solo"] .cam-caption{
+  top:0;bottom:auto;
+  padding:calc(var(--title-h) * .9) 6% 20px;
+  background:linear-gradient(to bottom,
+    rgba(6,6,7,.88) 0%, rgba(6,6,7,.42) 55%, rgba(6,6,7,0) 100%);
+  transform:translateY(-6px);
+}
+body[data-scene="solo"] .cam-caption.on{transform:none}
+/* 打字框：满屏的时候别把它摆在画面上，鼠标移上去才出现 */
+body[data-scene="solo"] .cam-input{opacity:0;transition:opacity .18s}
+body[data-scene="solo"] .cam-slot:hover .cam-input,
+body[data-scene="solo"] .cam-input:focus-within{opacity:1}
 
 /* ---------- 看她：她一个圆，他在角上 ---------- */
 body[data-scene="ai"] .stage{display:block;padding:0}
@@ -224,7 +237,7 @@ body[data-scene="ai"] .topbar{display:flex;top:5vh;height:auto;padding:0 5vw}
 body[data-scene="ai"] .topbar h1{font-size:calc(var(--fs-kicker)*1.05);color:#CFC6B5;opacity:.85;font-weight:500}
 body[data-scene="ai"] .topbar p{display:none}
 body[data-scene="ai"] .ai-panel{
-  position:absolute;inset:0;z-index:6;
+  position:absolute;inset:0;z-index:6;height:100%;
   align-items:center;justify-content:center;gap:2.4vh;
   padding:13vh 7vw calc(var(--bottom-pad) + 3vh);
   border:0;background:transparent;
@@ -237,7 +250,7 @@ body[data-scene="ai"] .presence{display:block}
 body[data-scene="ai"] .nameplate{position:static;background:none;border:0;padding:0;
   letter-spacing:.34em;font-size:calc(var(--fs-kicker)*.92);color:var(--dim);backdrop-filter:none}
 body[data-scene="ai"] .ai-body{
-  flex:0 1 auto;text-align:center;font-size:var(--fs-live);line-height:1.52;
+  flex:0 1 auto;margin:0;text-align:center;font-size:var(--fs-live);line-height:1.52;
   max-width:100%;
   display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
 }

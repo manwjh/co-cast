@@ -425,19 +425,34 @@ RUNDOWN_ACTIONS = ("add", "next", "prev", "close", "clear")
 
 
 async def post_restart(request):
-    """重开直播：保留本场准备（prep/简报/卡片/文件），新建场次，直接进直播。"""
+    """重开直播：复用指定场次（默认当前场）的准备/文件/简报，新建场次直接开播。"""
     import shutil
     from show import state as _st
     from show.recorder import SESSIONS, current_session, start_session, set_identity
     try:
-        old = current_session()
-    except Exception as e:
-        return web.json_response({"ok": False, "why": "没有当前场次：%s" % e}, status=400)
+        data = await request.json()
+    except Exception:
+        data = {}
+    from_sid = (data.get("from") or "").strip()
+    if from_sid:
+        try:
+            src = SESSIONS / from_sid
+            m = json.loads((src / "meta.json").read_text("utf-8"))
+            title, subtitle = m.get("title", ""), m.get("subtitle", "")
+        except Exception as e:
+            return web.json_response({"ok": False, "why": "找不到这一场：%s" % e}, status=404)
+    else:
+        try:
+            old = current_session()
+        except Exception as e:
+            return web.json_response({"ok": False, "why": "没有当前场次：%s" % e}, status=400)
+        from_sid = old["id"]
+        title, subtitle = old.get("title", ""), old.get("subtitle", "")
     try:
-        meta = start_session(old.get("title") or "重开")
-        meta = set_identity(old.get("title") or "", old.get("subtitle") or "")
+        meta = start_session(title or "重开")
+        meta = set_identity(title, subtitle)
         nid = meta["id"]
-        src, dst = SESSIONS / old["id"], SESSIONS / nid
+        dst = SESSIONS / nid
         for name in ("prep.jsonl", "brief.md", "cards.json", "hotwords.json"):
             if (src / name).exists():
                 shutil.copy2(src / name, dst / name)
@@ -455,7 +470,7 @@ async def post_restart(request):
                work={"label": "", "started": 0.0, "steps": []},
                rundown=[], rundownIndex=-1, live_at=time.time(),
                studio="talk", translate=True, floor="auto",
-               title=old.get("title") or "", subtitle=old.get("subtitle") or "",
+               title=title, subtitle=subtitle,
                media=clean_media({}))
     try:
         await A.reset_context()
@@ -466,8 +481,7 @@ async def post_restart(request):
     STATE["ts"] = time.time()
     await _publish("state", _snapshot())
     await _publish("prep", {"count": 0})
-    return web.json_response({"ok": True, "id": nid, "phase": "live",
-                              "title": old.get("title") or ""})
+    return web.json_response({"ok": True, "id": nid, "phase": "live", "title": title})
 
 
 async def post_rundown(request):

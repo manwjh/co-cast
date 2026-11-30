@@ -110,7 +110,7 @@
     padding-bottom:80px;
   }
   .h{
-    display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:baseline;
+    display:grid;grid-template-columns:auto 1fr auto auto;gap:10px;align-items:baseline;
     background:var(--panel);border:1px solid var(--line);border-radius:10px;
     padding:11px 12px;
   }
@@ -120,6 +120,13 @@
   .h .ti i{font-style:normal;color:var(--dim);font-size:.82em;margin-left:.5em}
   .h .me{color:var(--dim);font-size:12px;white-space:nowrap}
   .h.now .no{color:var(--warm)}
+  .h-re{
+    align-self:center;background:transparent;border:1px solid var(--line);
+    border-radius:7px;color:var(--warm);font:inherit;font-size:12px;
+    padding:4px 10px;cursor:pointer;white-space:nowrap;
+  }
+  .h-re:active{opacity:.55}
+  .h-re:disabled{opacity:.4;color:var(--dim)}
 
   .h{cursor:pointer}
   .h .body{
@@ -513,6 +520,28 @@ async function loadHist() {
       if (when) meta.push(when);
       if (m.turns) meta.push(m.turns + '轮');
       el.querySelector('.me').textContent = meta.join(' · ');
+
+      // 重开这一场：复用它的准备/文件/简报，新建场次直接开播
+      const re = document.createElement('button');
+      re.className = 'h-re';
+      re.type = 'button';
+      re.textContent = '重开';
+      re.title = '复用这一场的准备，新建一场直接开播';
+      re.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        if (!confirm('重开「' + (m.title || m.id) + '」？\n复用它的准备，新建一场并直接开播。')) return;
+        re.disabled = true; re.textContent = '…';
+        try {
+          const rr = await fetch('/__restart', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ from: m.id }) });
+          const dd = await rr.json();
+          if (!dd.ok) { toast('重开失败：' + (dd.why || '')); re.disabled = false; re.textContent = '重开'; return; }
+          toast('已重开第' + (m.no || m.id) + '场，进入直播');
+          setTimeout(() => location.reload(), 500);
+        } catch (e) { toast('重开失败：' + e); re.disabled = false; re.textContent = '重开'; }
+      });
+      el.appendChild(re);
 
       /* 点一下展开那场的总结。不弹窗 —— 弹窗会挡住「打断」。 */
       const body = document.createElement('div');
