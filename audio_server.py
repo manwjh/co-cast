@@ -174,8 +174,8 @@ def _file_cached(rel, box, ttl=30):
         return box["text"]
     box["ts"] = now
     try:
-        f = HERE / rel
-        box["text"] = f.read_text("utf-8").strip() if f.exists() else ""
+        f = rel if hasattr(rel, "is_absolute") and rel.is_absolute() else HERE / rel
+        box["text"] = f.read_text("utf-8").strip() if Path(f).exists() else ""
     except Exception:
         box["text"] = ""
     return box["text"]
@@ -188,7 +188,8 @@ def _memory() -> str:
         return _MEM["text"]
     _MEM["ts"] = now
     try:
-        f = HERE / ".private" / "memory.md"
+        from show.recorder import SESSIONS
+        f = SESSIONS.parent / ".private" / "memory.md"
         _MEM["text"] = f.read_text("utf-8").strip() if f.exists() else ""
     except Exception:
         _MEM["text"] = ""
@@ -429,7 +430,7 @@ def _notes_block(limit: int = 15) -> str:
         rs = rows(limit)
         if not rs:
             return ""
-        lines = ["【你记的笔记 · 素材，不是对方刚说的话】"
+        lines = ["【本场素材 · 聆听笔记（不是对话）】"
                  "（转录/静默时记下的，参考用，不要逐条回应）"]
         for r in rs:
             t = (r.get("text") or "").strip()
@@ -441,24 +442,31 @@ def _notes_block(limit: int = 15) -> str:
 
 
 def build_prompt(sess, base):
-    """
-        记忆和画面是**两件独立的事**。
-        画面关了不该把记忆一起丢掉。
+    """本场 prompt 只放本场的东西：本场简报 / 本场素材 / 本场专名 / 镜头。
+
+    上一场的记忆不在这里——它只走 delegate 的显式召回。
     """
     parts = [base] if base else []
 
-    show = _file_cached(".private/show.md", _SHOW)
+    brief = None
+    try:
+        from show.recorder import current_session, SESSIONS
+        brief = SESSIONS / current_session()["id"] / "brief.md"
+    except Exception:
+        pass
+
+    show = _file_cached(brief, _SHOW) if brief is not None else ""
     if show:
-        parts.append(show)
+        parts.append("【本场简报】\n" + show)
     else:
-        # 还没提炼出简报 —— 把准备记录直接给它，别让打字的内容丢掉
+        # 还没提炼出简报 —— 把本场的准备记录给它，别让打字的内容丢掉
         prep = _prep_context()
         if prep:
-            parts.append(prep)
+            parts.append("【本场准备记录（简报未提炼）】\n" + prep)
 
     hots = _hotwords_block()
     if hots:
-        parts.append(hots)
+        parts.append("【本场专名】\n" + hots)
 
     notes = _notes_block()
     if notes:
@@ -927,7 +935,7 @@ async def rtc_loop(ws, sess, emit, R):
         base = build_prompt(sess, ENGINE.prompt or "")
         recent = _recent_block()
         if recent:
-            base = base + "\n\n" + recent
+            base = base + "\n\n【本场对话 · 最近几轮（重连补回）】\n" + recent
             log("重连补上刚才的对话（%d 字）", len(recent))
         await eng.open_stream(prompt=base)
     q: asyncio.Queue = asyncio.Queue(maxsize=200)

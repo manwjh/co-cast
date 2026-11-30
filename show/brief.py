@@ -153,7 +153,8 @@ def consume(sid: str) -> dict:
         show_brief = ("【本场素材】以下是王哥为这场准备的材料。你可以引用它，"
                       "但不要照本宣科，也不要念标题。\n\n" + text[:1800])
 
-    p = ROOT / ".private" / "show.md"
+    from show.recorder import SESSIONS
+    p = SESSIONS.parent / ".private" / "show.md"
     p.parent.mkdir(exist_ok=True)
     p.write_text(show_brief, "utf-8")
 
