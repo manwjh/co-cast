@@ -232,7 +232,11 @@
       if (line.tr) {
         const tr = document.createElement('span');
         tr.className = 'ttr';
-        tr.textContent = (line.dir === 'zh2en' ? '中→英  ' : '英→中  ') + line.tr;
+        const tag = document.createElement('span');
+        tag.className = 'tdir';
+        tag.textContent = line.dir === 'zh2en' ? '英' : '中';   // 单字，标目标语言
+        tr.appendChild(tag);
+        tr.appendChild(document.createTextNode(' ' + line.tr));
         row.appendChild(tr);
       }
       aiBody.appendChild(row);

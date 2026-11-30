@@ -691,3 +691,4 @@ body[data-phase="prep"] .cam-prep{display:flex}
 .ttext{display:block;color:#D8D1C4}
 .tline.live .ttext{opacity:.55}
 .ttr{display:block;color:#8FD8E8;opacity:.92;font-size:.84em;line-height:1.5;margin-top:.12em}
+.tdir{opacity:.55;font-size:.86em;letter-spacing:.05em}
