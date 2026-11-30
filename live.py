@@ -176,9 +176,10 @@ def cmd_media(args):
 
 def cmd_mode(args):
     """半拍窗口：talk | transcript | translate。"""
-    m = {"talk": "talk", "transcript": "transcript", "translate": "transcript_translate"}
+    m = {"talk": "talk", "transcript": "transcript", "translate": "transcript_translate",
+         "silent": "silent"}
     if not args or args[0] not in m:
-        die("用法：live.py mode talk|transcript|translate")
+        die("用法：live.py mode talk|transcript|translate|silent")
     s = get_state()
     s["aiMode"] = m[args[0]]
     post_state(s)

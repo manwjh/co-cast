@@ -679,6 +679,12 @@ body[data-phase="prep"] .cam-prep{display:flex}
 }
 .ai-body.transcript::-webkit-scrollbar{display:none}
 .ai-body.transcript::after{display:none}
+.ai-body.quiet{
+  font-size:calc(var(--fs-live) * .8);
+  color:var(--dim);
+  align-self:stretch;
+  letter-spacing:.14em;
+}
 .tline{margin:0 0 .65em}
 .tline:last-child{margin-bottom:0}
 .tmeta{display:block;font-size:.66em;color:var(--dim);opacity:.75;letter-spacing:.06em;line-height:1.4}

@@ -52,9 +52,10 @@
     bargeEnabled: false,
 
     onAsr: (m) => {
-      // 只听不说：她的窗口变成转录窗。
-      // 这不是「静音」——职责是她在听、她在记，字就该出现在她那儿。
-      if ((S.aiMode || 'talk') !== 'talk') {
+      const mode0 = S.aiMode || 'talk';
+      if (mode0 === 'silent') return;          // 两边都不出声：谁的窗口都不留字
+      // 转录：她的窗口变成转录窗。职责是她在听、她在记，字就该出现在她那儿。
+      if (mode0 !== 'talk') {
         renderTranscript(m.text, m.final);
         return;
       }
@@ -66,8 +67,12 @@
       cap.style.fontStyle = m.final ? 'normal' : 'normal';
       cap.style.opacity = m.final ? '1' : '0.65';
       clearTimeout(cap._t);
+      clearTimeout(cap._tHide);
       if (m.final) {
         cap._t = setTimeout(() => { cap.style.opacity = '1'; }, 50);
+        cap._tHide = setTimeout(() => {
+          if (cap.textContent === m.text) cap.classList.remove('on');
+        }, 5000);
       }
     },
 
@@ -83,7 +88,7 @@
     },
 
     onAiText: (m) => {
-      if (mutedNow()) return;        // 只听不说：她的回答不上屏
+      if (mutedNow() || (S.aiMode || 'talk') !== 'talk') return;   // 非讲话模式不上屏
       if ((S.phase || 'prep') === 'prep') {
         // 边到边显示：不能等 ai_done —— 连接一断，ai_done 永远不来，
         // 音频已经放出去了，字却还压在缓冲里，会造成音字不同步。
@@ -701,10 +706,22 @@
   }
 
   function renderInner() {
-    // 半拍窗口：讲话 / 转录 / 转录+翻译，三种模式干净切换
+    // 半拍窗口：讲话 / 转录 / 转录+翻译 / 静默，干净切换。
+    // 只要不是「讲话」，人的窗口就不该留字 —— 转录是她的活儿。
     const aiMode = S.aiMode || 'talk';
-    const transcriptMode = aiMode !== 'talk';
-    if (aiBody && !transcriptMode && aiBody.classList.contains('transcript')) {
+    const transcriptMode = aiMode === 'transcript' || aiMode === 'transcript_translate';
+    const silentMode = aiMode === 'silent';
+    const quietMode = transcriptMode || silentMode;
+    if (quietMode) {
+      const cap = $('#camCaption');
+      if (cap) {
+        clearTimeout(cap._tHide); clearTimeout(cap._t2);
+        cap.classList.remove('on');
+        cap.textContent = '';
+      }
+    }
+    if (aiBody && !quietMode &&
+        (aiBody.classList.contains('transcript') || aiBody.classList.contains('quiet'))) {
       aiBody.className = 'ai-body';
       aiBody.textContent = '';
       transcript.length = 0;
@@ -714,6 +731,12 @@
     if (aiBody && transcriptMode) {
       if (aiMode !== lastAiMode) transcriptTrError = false;
       paintTranscript();
+    }
+    if (aiBody && silentMode) {
+      aiBody.className = 'ai-body quiet';
+      aiBody.textContent = '';
+      if (aiStatus) aiStatus.textContent = '静默 · 在听';
+      Wave.setMode('listen');
     }
     lastAiMode = aiMode;
 

@@ -210,6 +210,8 @@ def test_ai_mode():
         _st.read = lambda: {"aiMode": "transcript_translate", "muted": False,
                             "scene": "dual", "media": {}}
         case("转录+翻译 = 不出声", A.is_muted(None) is True)
+        _st.read = lambda: {"aiMode": "silent", "muted": False, "scene": "dual", "media": {}}
+        case("静默 = 不出声", A.is_muted(None) is True)
         _st.read = lambda: {"aiMode": "talk", "muted": False, "scene": "dual", "media": {}}
         case("讲话 = 出声", A.is_muted(None) is False)
         _st.read = lambda: {"aiMode": "talk", "muted": True, "scene": "dual", "media": {}}

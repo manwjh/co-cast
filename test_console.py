@@ -55,7 +55,7 @@ def main():
     st, body = req(STAGE + "/console")
     ok("控制台页面可访问", "") if st == 200 else bad("控制台页面可访问", str(st))
     for btn in ("打断", "开始直播", "暂停", "结束", "半拍窗口", "讲话", "转录",
-                "转录+翻译", "关我的麦", "字幕", "版面", "观看", "看人", "看 AI",
+                "转录+翻译", "静默", "关我的麦", "字幕", "版面", "观看", "看人", "看 AI",
                 "AI 只看不说"):
         (ok if btn in str(body) else bad)("按钮存在：%s" % btn)
 
@@ -77,9 +77,10 @@ def main():
     (ok if st == 400 else bad)("未知版面被拒", str(st))
 
     # 2.3 半拍窗口模式
-    st, d = req(STAGE + "/__stage", "POST", {"aiMode": "transcript"})
-    (ok if st == 200 and state().get("aiMode") == "transcript" else bad)(
-        "窗口模式 transcript", str(st))
+    for mode in ("transcript", "silent"):
+        st, d = req(STAGE + "/__stage", "POST", {"aiMode": mode})
+        (ok if st == 200 and state().get("aiMode") == mode else bad)(
+            "窗口模式 %s" % mode, str(st))
     st, d = req(STAGE + "/__stage", "POST", {"aiMode": "nope"})
     (ok if st == 400 else bad)("未知窗口模式被拒", str(st))
     req(STAGE + "/__stage", "POST", {"aiMode": "talk"})

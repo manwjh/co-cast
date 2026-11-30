@@ -38,7 +38,7 @@ PHASES = ("prep", "live", "pause", "end")
 SCENES = ("intro", "solo", "dual", "ai", "card", "blank", "media")
 FOCUSES = ("none", "host", "ai")
 MEDIA_KINDS = ("none", "video", "image", "embed")
-AI_MODES = ("talk", "transcript", "transcript_translate")
+AI_MODES = ("talk", "transcript", "transcript_translate", "silent")
 
 DEFAULT = {
     "rev": 0,
