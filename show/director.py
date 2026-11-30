@@ -68,7 +68,6 @@ async def reply(rows: list[dict]) -> str:
 
 async def describe_image(path: str, context: str = "") -> str:
     """把一张图交给主 agent 的视觉，**带着本场上下文**说清楚它是什么。"""
-    from .distill import _run_plan
     raw = Path(path).read_bytes()
     ext = Path(path).suffix.lower()
     mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
