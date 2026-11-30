@@ -131,6 +131,20 @@ def main():
     before = _R.peek_current()
     before_ids = {d.name for d in _R.SESSIONS.iterdir() if d.is_dir() and d.name.isdigit()}
 
+    # 2.7 开新场：空标题被拒；直播中 409；非直播中能建
+    st, d = req(STAGE + "/__newshow", "POST", {"title": "", "subtitle": "x"})
+    (ok if st == 400 else bad)("新场空标题被拒", str(st))
+    if before_phase in ("live", "pause"):
+        st, d = req(STAGE + "/__newshow", "POST", {"title": "x", "subtitle": "y"})
+        (ok if st == 409 else bad)("直播中开新场被拒", str(st))
+    else:
+        st, d = req(STAGE + "/__newshow", "POST", {"title": "新场测试", "subtitle": "换一场"})
+        (ok if st == 200 and d.get("ok") else bad)("开新场", str(d)[:60])
+        if st == 200:
+            s = state()
+            (ok if s.get("phase") == "prep" and s.get("title") == "新场测试" else bad)(
+                "新场身份就位", "%s/%s" % (s.get("phase"), s.get("title")))
+
     # 先开一场身份齐全的（测试会切阶段，得有自己的场次）
     subprocess.run([sys.executable, "live.py", "start",
                     "控制台自测", "按顺序点一遍每个按钮"], capture_output=True)

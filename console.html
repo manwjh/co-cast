@@ -47,6 +47,20 @@
   .media-in{display:flex;flex-wrap:wrap;gap:8px}
   .media-in .ph{flex:0 0 auto;padding:10px 14px;font-size:14px}
   .media-hint{font-size:12px;color:var(--dim);line-height:1.5;letter-spacing:.02em}
+  .newshow{flex:0 0 auto;border:1px solid var(--line);border-radius:12px;padding:0 12px}
+  .newshow summary{
+    cursor:pointer;font-size:13px;color:var(--dim);letter-spacing:.08em;
+    padding:10px 0;list-style:none;
+  }
+  .newshow summary::-webkit-details-marker{display:none}
+  .newshow summary::before{content:'+ ';color:var(--warm)}
+  .newshow[open] summary::before{content:'– '}
+  .newshow input{
+    width:100%;box-sizing:border-box;font:inherit;font-size:14px;
+    background:var(--panel);color:var(--ink);border:1px solid var(--line);
+    border-radius:10px;padding:10px 12px;margin-bottom:8px;
+  }
+  .newshow .ph{width:100%;box-sizing:border-box;padding:12px;font-size:14px;margin-bottom:12px}
   .now{
     flex:0 0 auto;font-size:12.5px;line-height:1.4;color:var(--dim);
     letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
@@ -120,6 +134,13 @@
     <button id="pz" class="ph">暂停</button>
     <button id="end" class="ph">结束</button>
   </div>
+
+  <details class="newshow">
+    <summary>新的一场</summary>
+    <input id="newTitle" placeholder="标题：这一场叫什么" enterkeyhint="next">
+    <input id="newSub" placeholder="副标题：一句话说明这期聊什么" enterkeyhint="go">
+    <button id="newGo" class="ph">开新场并开播</button>
+  </details>
 
   <div class="grid">
     <button class="ph tog" id="listen">只听不说</button>
@@ -323,6 +344,32 @@ async function doPhase(ph, btn) {
 $('#go').addEventListener('click', (e) => doPhase('live', e.currentTarget));
 $('#pz').addEventListener('click', (e) => doPhase('pause', e.currentTarget));
 $('#end').addEventListener('click', (e) => doPhase('end', e.currentTarget));
+
+/* 新的一场：标题 + 副标题 → 建场 → 直接开播 */
+$('#newGo').addEventListener('click', async () => {
+  const t = $('#newTitle'), s = $('#newSub'), b = $('#newGo');
+  const title = (t.value || '').trim(), subtitle = (s.value || '').trim();
+  if (!title || !subtitle) { toast('标题和副标题都要填'); return; }
+  b.disabled = true;
+  const r = await post('/__newshow', { title, subtitle });
+  if (!r || !r.ok) {
+    b.disabled = false;
+    toast('没开成：' + ((r && r.why) || '服务没应'));
+    return;
+  }
+  const p = await post('/__phase', { phase: 'live' });
+  b.disabled = false;
+  if (p && p.ok) {
+    toast('新的一场已开播');
+    t.value = ''; s.value = '';
+    loadStage(); loadHist();
+  } else {
+    toast('新场建好了，开播没成：' + ((p && p.why) || '服务没应'));
+  }
+});
+$('#newSub').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); $('#newGo').click(); }
+});
 
 /* 三个开关。状态在按下的瞬间翻，不等服务端回话（回话只用来校验）。 */
 function toggle(btn, on, path, body) {
