@@ -51,7 +51,7 @@
 
   let micWant = null;
   const voice = isControl ? null : window.VoiceClient({
-    wsUrl: (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws',
+    wsUrl: (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?role=stage',
     bargeEnabled: false,
 
     onAsr: (m) => {

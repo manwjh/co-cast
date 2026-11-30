@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>同台 · 直播前台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="app.css?v=0.21.2">
 </head>
 <body data-orient="landscape" data-scene="blank">
 
@@ -167,7 +167,15 @@
   </div>
 </aside>
 
-<script src="voice-client.js"></script>
-<script src="app.js"></script>
+<script src="voice-client.js?v=0.21.2"></script>
+<script>
+window.addEventListener('error', function (e) {
+  var d = document.createElement('div');
+  d.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:99999;background:#c00;color:#fff;font:12px/1.5 monospace;padding:10px;white-space:pre-wrap';
+  d.textContent = 'JS 错误: ' + (e.message || e.error) + '\n' + (e.filename || '') + ':' + (e.lineno || '');
+  document.body.appendChild(d);
+});
+</script>
+<script src="app.js?v=0.21.2"></script>
 </body>
 </html>
