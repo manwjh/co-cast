@@ -419,7 +419,7 @@ async function loadStage() {
     aw.disabled = !(curMedia.url && curMedia.kind !== 'none');
     $('#layoutNow').textContent =
       ({ dual: '同台', media: '观看', blank: '黑场', solo: '看人',
-         ai: 'AI 独白', card: '卡片', intro: '开场', outro: '结束' }[curScene] || curScene || '');
+         ai: '看她', card: '卡片', intro: '开场', outro: '结束' }[curScene] || curScene || '');
 
     // 现场一行：阶段 · 已播 · 版面 · 素材 · 她最后一句
     const phaseLabel = { prep: '准备中', live: '直播中', pause: '暂停',
@@ -440,7 +440,7 @@ async function loadStage() {
                  String(sec % 60).padStart(2, '0'));
     }
     if (onAir) {
-      parts.push({ dual: '经典', media: '观看', blank: '黑场', solo: '独讲',
+      parts.push({ dual: '同台', media: '观看', blank: '黑场', solo: '看人',
                    ai: '看她', card: '卡片' }[curScene] || curScene || '');
     }
     const lst = s.rundown || [];

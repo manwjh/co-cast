@@ -139,33 +139,59 @@ body[data-scene="dual"] .cam-slot{border:1px solid var(--line)}
    看她（ai）= 她是那个圆，他退到右上角。
    光圈只有一条规则：谁在说，谁亮；一次只亮一个。
    --lvl 是当前说话人的电平（app.js 每帧写），--is-host / --is-her 决定这一圈归谁。 */
-body{--lvl:0;--is-host:0;--is-her:0;
-     --lh:calc(var(--lvl) * var(--is-host));
-     --lr:calc(var(--lvl) * var(--is-her))}
+body{--lvl:0;--is-host:0;--lh:calc(var(--lvl) * var(--is-host))}
 body[data-who="host"]{--is-host:1}
-body[data-who="ai"]{--is-her:1}
 
-/* 她：没有摄像头，圆就是她的形状。不是头像框，是她的「体」。 */
-.presence{
-  display:none;position:relative;flex:0 0 auto;
-  width:58vw;aspect-ratio:1/1;border-radius:50%;
-  background:radial-gradient(circle at 50% 47%,
-    rgba(217,255,67,.035) 0%, rgba(217,255,67,.03) 62%,
-    rgba(217,255,67,.10) 82%, rgba(217,255,67,.34) 94%, rgba(217,255,67,.62) 100%);
-  box-shadow:0 0 0 1.5px rgba(217,255,67,.62),
-             0 0 calc(14px + var(--lr) * 26px) rgba(217,255,67,.20),
-             inset 0 0 24px rgba(217,255,67,.10);
-  opacity:calc(.80 + var(--lr) * .20);
-  transition:box-shadow .14s linear, opacity .14s linear;
+/* ---------- 她的脸（face.js 组件） ----------
+   一个圆、一圈刻度、一段绕圈的亮弧。组件只负责数据和自己的帧，样子全在这里。
+   尺寸：--face-scale（1 = 默认）；状态：data-state（idle / listen / think / speak）。
+   圆里不铺任何底色 —— 铺了在黑底上就是一层雾。 */
+.face{
+  --face-scale:1;
+  --face-size:52vw;
+  display:block;position:relative;flex:0 0 auto;
+  width:calc(var(--face-size) * var(--face-scale));
+  aspect-ratio:1/1;border-radius:50%;
+  box-shadow:0 0 0 2px rgba(217,255,67,.52);   /* 平时只有一条线，一点光晕都不给 */
+  transition:box-shadow .22s ease;
 }
-/* 余波两圈：比主环慢一点，像呼吸，不像音量条 */
-.presence::before,.presence::after{content:"";position:absolute;border-radius:50%;
-  border:1px solid rgba(217,255,67,.16)}
-.presence::before{inset:-5%;opacity:calc(.30 + var(--lr) * .55)}
-.presence::after{inset:-11%;opacity:calc(.16 + var(--lr) * .40)}
-/* 声纹：一圈细条，由真实下行电平驱动，条长就是她那一下的音量 */
-.ring{position:absolute;inset:0;width:100%;height:100%;overflow:visible;color:var(--accent)}
-.ring line{stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
+/* 开口才加粗发光；其余状态环一直亮着，只是不刺眼 */
+.face[data-state="speak"]{
+  box-shadow:0 0 0 2.5px rgba(217,255,67,.92),
+             0 0 calc(8px + var(--face-level, 0) * 18px) rgba(217,255,67,.26);
+}
+.face[data-state="think"]{
+  box-shadow:0 0 0 2.5px rgba(217,255,67,.62), 0 0 14px rgba(217,255,67,.12);
+}
+/* 呼吸：听往里收，想微微涨 */
+.face[data-state="listen"]{animation:face-listen 3.6s ease-in-out infinite}
+.face[data-state="think"]{animation:face-think 2.6s ease-in-out infinite}
+@keyframes face-listen{0%,100%{transform:scale(1)}50%{transform:scale(.988)}}
+@keyframes face-think{0%,100%{transform:scale(1)}50%{transform:scale(1.01)}}
+
+.face-ring{position:absolute;inset:0;width:100%;height:100%;overflow:visible;color:var(--accent)}
+.face-ring line{stroke:currentColor;stroke-width:2.4;stroke-linecap:round}
+
+/* 想的时候，环上一段亮弧绕着走 —— 光看条长，手机上分不出来 */
+.face-sweep{
+  position:absolute;inset:0;border-radius:50%;opacity:0;pointer-events:none;
+  background:conic-gradient(from 0deg,
+    rgba(255,255,255,0) 0 68%, rgba(240,255,190,.95) 85%, rgba(255,255,255,0) 96%);
+  filter:drop-shadow(0 0 6px rgba(217,255,67,.55));
+  -webkit-mask:radial-gradient(circle closest-side,
+    transparent calc(100% - 4.5px), #000 calc(100% - 4.5px));
+  mask:radial-gradient(circle closest-side,
+    transparent calc(100% - 4.5px), #000 calc(100% - 4.5px));
+}
+.face[data-state="think"] .face-sweep{opacity:1;animation:face-sweep 2.2s linear infinite}
+@keyframes face-sweep{to{transform:rotate(360deg)}}
+
+/* 名字刻在圆心上 */
+.face-name{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  letter-spacing:.3em;text-indent:.3em;font-size:calc(var(--fs-kicker)*1.12);
+  color:#D3CBBA;white-space:nowrap;pointer-events:none;
+}
 
 /* ---------- 看人：他满屏，她一条子 ---------- */
 body[data-scene="solo"] .stage{display:block;padding:0}
@@ -206,7 +232,7 @@ body[data-scene="solo"] .ai-meta{display:none}
 /* 他的话放上面，她的话放下面：一条画面里两个说话人，各有各的位置 */
 body[data-scene="solo"] .cam-caption{
   top:0;bottom:auto;
-  padding:calc(var(--title-h) * .9) 6% 20px;
+  padding:calc(var(--title-h) * 1.05) 6% 20px;
   background:linear-gradient(to bottom,
     rgba(6,6,7,.88) 0%, rgba(6,6,7,.42) 55%, rgba(6,6,7,0) 100%);
   transform:translateY(-6px);
@@ -223,11 +249,15 @@ body[data-scene="ai"] .cam-slot{
   position:absolute;right:4vw;top:7vh;z-index:8;
   width:27vw;height:calc(27vw * .75);
   border:1px solid rgba(227,218,203,.18);border-radius:8px;background:#0E0E0F;
-  opacity:.55;transition:opacity .2s;
+  transition:border-color .25s ease, box-shadow .25s ease;
 }
-body[data-scene="ai"][data-who="host"] .cam-slot{opacity:.95;
-  box-shadow:0 0 0 1px rgba(217,255,67,.5), 0 0 18px rgba(217,255,67,.16)}
-body[data-scene="ai"] .cam-slot .nameplate{left:5%;top:5%;font-size:calc(var(--fs-kicker)*.62);padding:2px 6px}
+/* 他说话，边框亮 —— 不压他的画面。任何整体透明度都是一层膜。 */
+body[data-scene="ai"][data-who="host"] .cam-slot{
+  border-color:rgba(217,255,67,.62);
+  box-shadow:0 0 0 1px rgba(217,255,67,.22), 0 0 16px rgba(217,255,67,.12)}
+body[data-scene="ai"] .cam-slot .nameplate{
+  left:5%;top:5%;font-size:calc(var(--fs-kicker)*.62);padding:2px 6px;
+  backdrop-filter:none;background:rgba(8,8,9,.58);border-color:rgba(242,239,233,.14)}
 body[data-scene="ai"] .cam-slot .mic-off,
 body[data-scene="ai"] .cam-slot .cam-caption,
 body[data-scene="ai"] .cam-slot .cam-input,
@@ -238,25 +268,34 @@ body[data-scene="ai"] .topbar h1{font-size:calc(var(--fs-kicker)*1.05);color:#CF
 body[data-scene="ai"] .topbar p{display:none}
 body[data-scene="ai"] .ai-panel{
   position:absolute;inset:0;z-index:6;height:100%;
-  align-items:center;justify-content:center;gap:2.4vh;
-  padding:13vh 7vw calc(var(--bottom-pad) + 3vh);
-  border:0;background:transparent;
+  display:block;padding:0;border:0;background:transparent;
 }
 body[data-scene="ai"] .ai-panel::before,
 body[data-scene="ai"] .ai-panel::after{display:none}
 body[data-scene="ai"] .halo{display:none}
 body[data-scene="ai"] .wave{display:none}
-body[data-scene="ai"] .presence{display:block}
-body[data-scene="ai"] .nameplate{position:static;background:none;border:0;padding:0;
-  letter-spacing:.34em;font-size:calc(var(--fs-kicker)*.92);color:var(--dim);backdrop-filter:none}
+body[data-scene="ai"] .ai-panel > .nameplate{display:none}
+/* 三个东西各钉一个位置：脸不会被字推走，字不会被字推走。
+   想换构图只改这两个数。 */
+body[data-scene="ai"]{--face-top:24vh; --say-top:60vh}
+body[data-scene="ai"][data-orient="landscape"]{--face-top:14vh; --say-top:57vh}
+/* 脸贴着字的上沿长：放大是往上长，不会压到字 */
+body[data-scene="ai"] .face{
+  position:absolute;left:50%;top:auto;
+  bottom:calc(100vh - var(--say-top) + 4.5vh);
+  margin-left:calc(var(--face-size) * var(--face-scale) * -0.5);
+}
 body[data-scene="ai"] .ai-body{
-  flex:0 1 auto;margin:0;text-align:center;font-size:var(--fs-live);line-height:1.52;
-  max-width:100%;
+  position:absolute;left:7vw;right:7vw;top:var(--say-top);margin:0;
+  text-align:center;font-size:var(--fs-live);line-height:1.52;
   display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
 }
-body[data-scene="ai"] .ai-meta{border-top:0;padding-top:0;
-  font-size:calc(var(--fs-kicker)*.85);justify-content:center;gap:.5em}
-body[data-scene="ai"][data-orient="landscape"] .presence{width:34vh}
+body[data-scene="ai"] .ai-meta{
+  position:absolute;left:0;right:0;
+  top:calc(var(--say-top) + var(--fs-live) * 4.56 + 1.4vh);
+  border-top:0;padding:0;margin:0;
+  font-size:calc(var(--fs-kicker)*.82);justify-content:center;gap:.5em}
+body[data-scene="ai"][data-orient="landscape"] .face{--face-size:40vh}
 body[data-scene="ai"][data-orient="landscape"] .cam-slot{width:22vw;height:calc(22vw * .75)}
 body[data-scene="ai"][data-orient="landscape"] .ai-panel{padding:13vh 22vw calc(var(--bottom-pad) + 3vh)}
 

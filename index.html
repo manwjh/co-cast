@@ -93,9 +93,7 @@
     <span class="halo" id="halo"></span>
     <!-- 「看她」版面的那个圆：她没有摄像头，圆就是她的形状。
          里面的细条是她的声纹，由真实下行电平驱动，不是装饰。 -->
-    <span class="presence" id="presence" aria-hidden="true">
-      <svg class="ring" id="ring" viewBox="0 0 300 300"></svg>
-    </span>
+    <div class="face" id="face" aria-hidden="true"></div>
     <span class="nameplate">半拍</span>
     <div class="wave" id="wave"></div>
     <div class="ai-body" id="aiBody"></div>
@@ -173,6 +171,7 @@
 </aside>
 
 <script src="voice-client.js?v=0.21.2"></script>
+<script src="face.js?v=0.22.2"></script>
 <script>
 window.addEventListener('error', function (e) {
   var d = document.createElement('div');

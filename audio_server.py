@@ -583,7 +583,25 @@ def build_secondary(what: str = ""):
 
 
 async def handle_delegate(task: str) -> str:
-    """委托执行：交给 show.delegate，这里只负责把上下文递进去。"""
+    """RTC 决策的暗线：先交给主 agent（导演），答不了再回本地兜底。"""
+    # ① 主 agent（导演）
+    try:
+        from show import director
+        ctx = ""
+        try:
+            from show import prep as _pp
+            from show.distill import render
+            ctx = render(_pp.read())
+        except Exception:
+            pass
+        a = await director.answer(task, ctx)
+        if (a or "").strip():
+            log("导演代答：%s", a[:40].replace("\n", " "))
+            return a.strip()
+    except Exception as e:
+        log("导演代答失败（回退本地）：%s", e)
+
+    # ② 本地兜底（材料/笔记/记忆/时间/画面）
     from show import delegate as _dl
     sess = ACT.get("sess")
     v = getattr(sess, "vision", None) if sess else None

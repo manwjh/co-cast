@@ -79,3 +79,14 @@ async def describe_image(path: str, context: str = "") -> str:
               "--- 本场上下文 ---\n" % (Path(path).name, max(1, len(raw) // 1024))
               + (context[-2000:] or "（暂无）"))
     return await _run_plan(prompt)
+
+
+async def answer(task: str, context: str = "") -> str:
+    """RTC 决策时的暗线：它在直播里问一个外部问题，导演给一段可直接转述的答复。"""
+    from .distill import _run_plan
+    prompt = ("你是这场直播的导演，也是主 agent。直播中的 RTC 在决策时向你请求外部答复，"
+              "它问的是：\n" + (task or "") + "\n\n"
+              "结合本场上下文，用中文给一段不超过 120 字的答复，直接可被它转述给观众。"
+              "只用已有材料，不编事实；答不了就说不知道。\n\n"
+              "--- 本场上下文 ---\n" + (context[-1500:] or "（暂无）"))
+    return await _run_plan(prompt)
