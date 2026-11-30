@@ -658,15 +658,22 @@ async def _director_reply() -> None:
 
 
 async def _broadcast(obj):
-    """把一条消息发给台上那一页（leader）。CLI 触发时也要能弹遮罩。"""
+    """把一条消息发给台上那一页（leader），同时推给 SSE。"""
+    ok = False
     ws = ACT.get("leader")
-    if ws is None or getattr(ws, "closed", False):
-        return False
+    if ws is not None and not getattr(ws, "closed", False):
+        try:
+            await ws.send_json(obj)
+            ok = True
+        except Exception:
+            pass
+    # 关键：同时进 SSE，控制台/多页面才能即时刷新，而不是等轮询
     try:
-        await ws.send_json(obj)
-        return True
-    except Exception:
-        return False
+        from server import _publish
+        await _publish(str(obj.get("type") or "prep"), obj)
+    except Exception as e:
+        log("SSE 广播失败：%s", e)
+    return ok
 
 
 async def phase_endpoint(request):
