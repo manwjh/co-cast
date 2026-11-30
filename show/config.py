@@ -91,7 +91,7 @@ class Config:
 
     @property
     def vad_backend(self) -> str:
-        return os.environ.get("VAD_BACKEND") or "silero"
+        return os.environ.get("VAD_BACKEND") or "off"
 
     @property
     def vad_silence_ms(self) -> int:

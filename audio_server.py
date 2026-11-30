@@ -970,28 +970,61 @@ async def rtc_loop(ws, sess, emit, R):
     _interrupted = False      # 这一轮有没有被主播打断
     _mute_cut = False         # 本轮是否已因"只听不说"掐掉
 
+    TURN_TIMEOUT = 20.0       # 扣了扳机一直没出声
+    TURN_STALL = 12.0         # 出声后音频停太久
+    _turn_seq = 0
+    _turn_id = 0
+    _turn_tasks = set()
+
+    async def _watch_turn(tid):
+        """这一轮卡住就强制收尾：不让 answering 把后面的轮次全吞掉。"""
+        nonlocal answering, _turn_t0, _turn_first_audio, _turn_id
+        while True:
+            await asyncio.sleep(2.0)
+            if not answering or _turn_id != tid:
+                return
+            now = time.monotonic()
+            if _turn_first_audio == 0:
+                if now - _turn_t0 <= TURN_TIMEOUT:
+                    continue
+                why = "没有出声"
+            else:
+                last = ACT.get("last_audio", _turn_first_audio)
+                if now - last <= TURN_STALL:
+                    continue
+                why = "音频停了 %.1fs" % (now - last)
+            log("这一轮卡住（%s），重开：%0.1fs", why, now - _turn_t0)
+            answering = False
+            _turn_id = 0
+            _turn_t0 = _turn_first_audio = 0.0
+            _ans.clear()
+            sess.cut = True
+            try:
+                await eng.cancel()
+            except Exception:
+                pass
+            try:
+                sess.play_end(force=True)
+            except Exception:
+                pass
+            await emit({"type": "ai_done", "timeout": True})
+            return
+
     async def pump():
-        nonlocal answering
         while True:
             data = await q.get()
             try:
                 await eng.push_audio(data)
             except Exception:
                 return
-            # 本地 VAD 判「说完」：扣扳机。之后 finish_text 只负责落记录。
+            # 本地 VAD 只做「提前 flush」：让云端早点出 finish_text。
+            # 这一轮该不该答由云端 finish_text 决定；本地不再碰 answering/turn。
             for ev_name in vad.feed(data) if vad is not None else ():
-                if (ev_name == "speech_stopped" and not answering
-                        and not is_watching() and not is_muted(sess)):
-                    if _floor() == "human":
-                        continue          # 人拿话权：等「说完了」
-                    if _hold():
-                        log("这一轮别接：跳过（本地 VAD）")
-                        continue
-                    answering = True
-                    _turn_t0 = time.monotonic()
-                    await emit({"type": "turn", "state": "start"})
-                    await eng.trigger()
-                    log("本地 VAD 判说完，扣扳机")
+                if ev_name == "speech_stopped":
+                    try:
+                        await eng.trigger()
+                    except Exception:
+                        pass
 
     pump_task = asyncio.create_task(pump())
     try:
@@ -1101,8 +1134,14 @@ async def rtc_loop(ws, sess, emit, R):
                         continue
                     ACT["last_trigger_text"] = said
                     ACT["last_trigger_at"] = time.monotonic()
+                    _turn_first_audio = 0.0
+                    _turn_seq += 1
+                    _turn_id = _turn_seq
                     answering = True
                     _turn_t0 = time.monotonic()
+                    _wt = asyncio.create_task(_watch_turn(_turn_id))
+                    _turn_tasks.add(_wt)
+                    _wt.add_done_callback(_turn_tasks.discard)
                     await emit({"type": "turn", "state": "start"})
                     await eng.trigger()
             elif name == "llm.delta":
@@ -1139,34 +1178,38 @@ async def rtc_loop(ws, sess, emit, R):
                 # 被打断：记下"没说完的那半句"，并告诉页面收尾
                 _interrupted = True
                 answering = False
+                _turn_first_audio = 0.0
                 sess.cut = True
                 if _ans:
                     R.emit("ai.interrupted", text="".join(_ans))
                     _ans.clear()
                 await emit({"type": "ai_done", "canceled": True})
-            elif name == "response.done":
+            elif name in ("response.done", "done"):
+                # 服务端收尾可能是 response.done，也可能补一个 done；都算这轮结束。
+                was = answering
                 answering = False
+                sess.play_end(force=True)       # 音频/播放收尾，麦克风立刻开
                 if _ans:
                     ACT["last_ai_said"] = "".join(_ans)[:200]
-                async def _open_later(delay=8.0):
-                    await asyncio.sleep(delay)
-                    if not answering:
-                        sess.play_end(force=True)
-                asyncio.create_task(_open_later())
                 _mute_cut = False
-                if _ans:
-                    lat = (int((_turn_first_audio - _turn_t0) * 1000)
-                           if (_turn_t0 and _turn_first_audio > _turn_t0) else None)
-                    R.emit("ai.said", text="".join(_ans), ttfb_ms=lat)
+                if was:
+                    if _ans:
+                        lat = (int((_turn_first_audio - _turn_t0) * 1000)
+                               if (_turn_t0 and _turn_first_audio > _turn_t0) else None)
+                        R.emit("ai.said", text="".join(_ans), ttfb_ms=lat)
+                        _ans.clear()
+                    _turn_t0 = _turn_first_audio = 0.0
+                    await emit({"type": "ai_done"})
+                    ACT["last_ai_done"] = time.monotonic()
+                    _schedule_handoff(ws, sess, emit)
+                else:
                     _ans.clear()
-                _turn_t0 = _turn_first_audio = 0.0
-                await emit({"type": "ai_done"})
-                ACT["last_ai_done"] = time.monotonic()
-                _schedule_handoff(ws, sess, emit)
     except Exception as e:
         log("rtc_loop: %s", e)
     finally:
         pump_task.cancel()
+        for _t in list(_turn_tasks):
+            _t.cancel()
         sess.rtc_q = None
         # 不关：它是场次的会话，下一个连接还要接着用
 
@@ -1258,7 +1301,7 @@ async def translate_loop(ws, sess, emit, R):
                         piece = ev.get("text") or ev.get("delta") or ""
                         if piece:
                             await emit({"type": "translation", "text": piece})
-                    elif name in ("response.done", "response.canceled"):
+                    elif name in ("response.done", "response.canceled", "done"):
                         answering = False
                         await emit({"type": "translation", "final": True})
                 if current_phase() != "live" or \
@@ -1723,13 +1766,15 @@ async def ws_handler(request):
                         log("vision 失败：%s", e)
 
                 elif t == "play":
-                    # 客户端上报真实播放状态，比服务端估的准
+                    # 客户端上报真实播放状态，比服务端估的准；只在状态翻转时打日志
                     if cmd.get("state") == "start":
+                        if not sess.speaking:
+                            log("play start（她正在说话）")
                         sess.play_start(max(0, int(cmd.get("ms") or 0)))
                     else:
+                        if sess.speaking:
+                            log("play end（她没说话）")
                         sess.play_end()
-                    log("play %s（她%s说话）", cmd.get("state"),
-                        "正在" if sess.gated() else "没")
 
                 elif t == "player":
                     ACT["player"] = {

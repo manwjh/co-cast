@@ -822,6 +822,11 @@ async def events(request):
             except asyncio.TimeoutError:
                 chunk = ": ping\n\n"
             await resp.write(chunk.encode())
+    except (ConnectionResetError, asyncio.CancelledError):
+        pass
+    except Exception as e:
+        if "Cannot write to closing transport" not in str(e):
+            A.log("SSE 写失败：%s", e)
     finally:
         try:
             SUBSCRIBERS.remove(q)

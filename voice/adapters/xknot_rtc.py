@@ -311,7 +311,8 @@ class XknotRTC(VoiceEngine):
                             if isinstance(raw2, bytes):
                                 continue
                             if json.loads(raw2).get("event") in ("response.done",
-                                                                 "response.canceled"):
+                                                                 "response.canceled",
+                                                                 "done"):
                                 break
                     except Exception:
                         pass
@@ -322,7 +323,7 @@ class XknotRTC(VoiceEngine):
                 yield TextDelta(text=m.get("text") or m.get("delta") or "")
             elif ev == "response.tool_call":
                 yield ToolCall(name=m.get("name", ""), arguments=m.get("arguments") or {})
-            elif ev == "response.done":
+            elif ev in ("response.done", "done"):
                 yield ResponseDone()
                 return
             elif ev == "response.canceled":

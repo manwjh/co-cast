@@ -111,6 +111,8 @@ open http://localhost:8765/console
 
 **翻译方向**：默认**英→中**，控制台可切**中→英**（或 `live.py direction en2zh|zh2en`）；译文行用单字前缀 `中` / `英`（目标语言）。ASR 语言默认 `auto`（`VOICE_LANGUAGE`），先听对再翻译。
 
+**端点**：默认 `VAD_BACKEND=off`——端点只认云端 `finish_text`，本地 VAD **不再决定**这一轮该不该答（打开也只提前 flush，不做主判）。云端收尾 `response.done` 和 `done` 都算一轮结束；20s 没出声 / 出声后音频停 12s 会触发回答看门狗，强制 `cancel` + 复位 + `ai_done(timeout)`，不让 `answering` 吞掉后续轮次。实测：云端点约 2.1–3.0s，但 0.7s 停顿不会切句，两句话完整进 ASR；本地 VAD 会在停顿处抢先答并吞掉后半句。
+
 **声音**：RTC 的 `session.config` 实测支持 `voice_id`（音色），**不支持 `speed`**——发 `speed` 会让服务端直接关会话。所以「语速」做成本地播放速度（舞台和试听同一条路径，0.75–1.4），不改 TTS 合成，音高会跟着略变。音色在下一场开播时生效（本场换声会清上下文）；试听立即。
 
 **记录归记录**：聆听时，麦克风**只进专职聆听会话**（`input=audio, output=text`），主搭档会话不听。原文进 `notes.jsonl`（本场素材），**不进** `audio.jsonl`（对话）；译文由同一条会话的 `llm.delta` 直接推给页面。暂停时两条会话都不进。她之后可以用 `delegate` 或重连时的 prompt 把笔记当素材取用。
