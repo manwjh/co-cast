@@ -158,6 +158,7 @@ window.VoiceClient = (function () {
           else if (m.type === 'ai_text' && o.onAiText) o.onAiText(m);
           else if (m.type === 'ai_done' && o.onAiDone) o.onAiDone(m);
           else if (m.type === 'asr' && o.onAsr) o.onAsr(m);
+          else if (m.type === 'translation' && o.onTranslation) o.onTranslation(m);
           else if (m.type === 'directive' && o.onDirective) o.onDirective(m);
           else if (m.type === 'subtitle' && o.onSubtitle) o.onSubtitle(m);
           else if (m.type === 'busy' && o.onBusy) o.onBusy(m);

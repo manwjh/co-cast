@@ -88,6 +88,19 @@
       Wave.setMode('think');
     },
 
+    onTranslation: (m) => {
+      const line = transcript[transcript.length - 1];
+      if (!line) return;
+      line.dir = S.translateDir || 'en2zh';
+      if (m.final) {
+        line.tr = (line.tr || '').trim();
+        line.trPending = false;
+      } else {
+        line.tr = (line.tr || '') + (m.text || '');
+      }
+      paintTranscript();
+    },
+
     onAiText: (m) => {
       if (mutedNow() || (S.aiMode || 'talk') !== 'talk') return;   // 非讲话模式不上屏
       if ((S.phase || 'prep') === 'prep') {
@@ -201,7 +214,6 @@
      行 = {text, t, tr}；保留最近 40 行，可滚动。 */
   const transcript = [];
   let transcriptLive = '';
-  let transcriptTrError = false;
   let lastAiMode = 'talk';
 
   function mutedNow() {
@@ -252,43 +264,20 @@
     }
     if (aiStatus) {
       const trans = (S.aiMode || 'talk') === 'transcript_translate';
-      aiStatus.textContent = transcriptTrError
-        ? '转录中 · 翻译未接'
-        : (trans ? '转录中 · 翻译' : '转录中 · 不说话');
+      aiStatus.textContent = trans ? '转录中 · 翻译' : '转录中 · 不说话';
     }
     Wave.setMode('listen');
     aiBody.scrollTop = aiBody.scrollHeight;
-  }
-
-  function requestTranslate(line) {
-    if (transcriptTrError || line.tr || line.trPending) return;
-    const dir = S.translateDir || 'en2zh';
-    const source = dir === 'zh2en' ? 'zh-CN' : 'en';
-    const target = dir === 'zh2en' ? 'en' : 'zh-CN';
-    line.trPending = true;
-    line.dir = dir;
-    fetch('/__translate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: line.text, source, target }),
-    })
-      .then((r) => r.json())
-      .then((d) => {
-        line.trPending = false;
-        if (d && d.ok && d.text) { line.tr = d.text; paintTranscript(); }
-        else { transcriptTrError = true; paintTranscript(); }
-      })
-      .catch(() => { line.trPending = false; transcriptTrError = true; paintTranscript(); });
   }
 
   function renderTranscript(text, final) {
     if (!aiBody) return;
     if (final) {
       if (text && text.trim()) {
-        const line = { text: text.trim(), t: stamp(), tr: '', trPending: false };
+        const line = { text: text.trim(), t: stamp(), tr: '', trPending: false,
+                       dir: S.translateDir || 'en2zh' };
         transcript.push(line);
         if (transcript.length > 40) transcript.shift();
-        if ((S.aiMode || 'talk') === 'transcript_translate') requestTranslate(line);
       }
       transcriptLive = '';
     } else {
@@ -735,10 +724,8 @@
       aiBody.textContent = '';
       transcript.length = 0;
       transcriptLive = '';
-      transcriptTrError = false;
     }
     if (aiBody && transcriptMode) {
-      if (aiMode !== lastAiMode) transcriptTrError = false;
       paintTranscript();
     }
     if (aiBody && silentMode) {

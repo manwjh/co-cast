@@ -114,6 +114,8 @@ class Session:
         self.speaking = False        # 她正在说话 → 麦克风不听
         self.cut = False             # 刚被打断：这一轮剩下的音频全部丢弃
         self.rtc_q = None            # 常开流的送音队列
+        self.tr_q = None             # 翻译会话的送音队列（转录/翻译模式）
+        self.tr_engine = None        # 翻译会话
         self.send_lock = asyncio.Lock()   # 常开流和别的写手共用同一个 socket
         self.engine = None           # 当前正在回答的引擎；打断时要 cancel 它
         self.tool_tasks = {}         # 委托：call_id → 任务描述
@@ -338,6 +340,41 @@ def _hold() -> bool:
             return True
         return False
     return now < ACT.get("hold_guard", 0)
+
+
+def _ai_mode() -> str:
+    try:
+        from show import state as _st
+        return (_st.read().get("aiMode") or "talk")
+    except Exception:
+        return "talk"
+
+
+def is_translate_mode() -> bool:
+    """转录 / 转录+翻译：麦克风只进专职翻译会话。"""
+    return _ai_mode() in ("transcript", "transcript_translate")
+
+
+def is_silent_mode() -> bool:
+    """静默：两边都不出声，麦克风哪条会话都不进。"""
+    return _ai_mode() == "silent"
+
+
+_LANG_CN = {"en": "英文", "zh": "中文"}
+
+
+def _translate_langs() -> tuple[str, str]:
+    try:
+        from show import state as _st
+        d = _st.read().get("translateDir") or "en2zh"
+    except Exception:
+        d = "en2zh"
+    return ("zh", "en") if d == "zh2en" else ("en", "zh")
+
+
+def _translate_prompt(src: str, tgt: str) -> str:
+    return ("你是翻译。把用户的%s翻译成%s，只输出译文，不要解释、不要加引号。"
+            % (_LANG_CN.get(src, src), _LANG_CN.get(tgt, tgt)))
 
 
 def is_notes_mode() -> bool:
@@ -1069,6 +1106,114 @@ async def rtc_loop(ws, sess, emit, R):
         # 不关：它是场次的会话，下一个连接还要接着用
 
 
+async def translate_loop(ws, sess, emit, R):
+    """专职翻译会话：转录/翻译模式下，麦克风只进这条。
+
+    input=audio, output=text；转录模式 bypass_llm=True（只转写），
+    转录+翻译 bypass_llm=False（转写 + LLM 译文）。
+    finish_text → 原文（notes + 页面）；llm.delta → 译文（页面）。
+    """
+    while True:
+        if ACT.get("leader") is not ws:
+            return
+        if not is_translate_mode():
+            sess.tr_q = None
+            await asyncio.sleep(0.3)
+            continue
+        mode = _ai_mode()
+        src, tgt = _translate_langs()
+        key = (mode, src, tgt)
+        eng = None
+        pump_task = None
+        try:
+            from voice.adapters.xknot_rtc import XknotRTC
+            uri = getattr(ENGINE, "uri", "") if ENGINE is not None else ""
+            tok = getattr(ENGINE, "token", "") if ENGINE is not None else ""
+            if not uri:
+                from show.config import cfg as _cfg
+                uri, tok = _cfg.uri, _cfg.token
+            if not uri or not tok:
+                raise RuntimeError("没有引擎凭据")
+            bypass = (mode == "transcript")
+            prompt = None if bypass else _translate_prompt(src, tgt)
+            eng = XknotRTC(uri, tok, language=src)
+            await eng.open_stream(prompt=prompt, output="text", bypass_llm=bypass)
+            q = asyncio.Queue(maxsize=200)
+            sess.tr_q = q
+            sess.tr_engine = eng
+            pre = list(getattr(sess, "tr_pre", []) or [])
+            sess.tr_pre = []
+            for b in pre:
+                try:
+                    q.put_nowait(b)
+                except asyncio.QueueFull:
+                    break
+            _vc = VadConfig()
+            _vc.min_silence_ms = cfg.vad_silence_ms
+            vad = (build_detector(_vc, backend=cfg.vad_backend)
+                   if cfg.vad_backend != "off" else None)
+            answering = False
+
+            async def pump():
+                nonlocal answering
+                while True:
+                    data = await q.get()
+                    try:
+                        await eng.push_audio(data)
+                    except Exception:
+                        return
+                    for ev_name in vad.feed(data) if vad is not None else ():
+                        if ev_name == "speech_stopped" and not answering:
+                            answering = True
+                            try:
+                                await eng.trigger()
+                            except Exception:
+                                pass
+
+            pump_task = asyncio.create_task(pump())
+            log("翻译会话已开（%s %s→%s）", mode, src, tgt)
+            while True:
+                ev = await eng.recv_event(1.0)
+                if ev is None:
+                    if (_ai_mode(), *_translate_langs()) != key:
+                        break
+                    continue
+                if isinstance(ev, dict):
+                    name = ev.get("event", "")
+                    if name == "text":
+                        await emit({"type": "asr", "text": ev.get("text", ""),
+                                    "final": False})
+                    elif name == "finish_text":
+                        said = (ev.get("text") or "").strip()
+                        await emit({"type": "asr", "text": said, "final": True})
+                        if said:
+                            _record_said(said, R)
+                    elif name == "llm.delta":
+                        piece = ev.get("text") or ev.get("delta") or ""
+                        if piece:
+                            await emit({"type": "translation", "text": piece})
+                    elif name in ("response.done", "response.canceled"):
+                        answering = False
+                        await emit({"type": "translation", "final": True})
+                if (_ai_mode(), *_translate_langs()) != key:
+                    break
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log("翻译会话失败：%s", e)
+        finally:
+            if pump_task is not None:
+                pump_task.cancel()
+            sess.tr_q = None
+            sess.tr_engine = None
+            if eng is not None:
+                try:
+                    await eng.close()
+                except Exception:
+                    pass
+        await asyncio.sleep(0.3)
+
+
 _HANDOFF = {"task": None}
 
 
@@ -1282,6 +1427,19 @@ async def ws_handler(request):
             if ACT.get("leader") is not ws:
                 return
 
+    async def _tr_supervisor(ws=ws, sess=sess, emit=emit, REC=REC):
+        """翻译会话的守护：它自己会等模式；这里只兜崩溃。"""
+        while True:
+            try:
+                await translate_loop(ws, sess, emit, REC)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log("翻译会话异常：%s", e)
+            if ACT.get("leader") is not ws:
+                return
+            await asyncio.sleep(0.5)
+
     async def become_leader():
         """把引擎接过来。刷新时新旧连接会短暂重叠，所以这个动作可能发生在
         连接之后（旧 leader 断开、这一页的下一个音频帧）。"""
@@ -1294,6 +1452,7 @@ async def ws_handler(request):
         ACT["leader"] = ws
         ACT.update({"ws": ws, "sess": sess, "emit": emit})
         ACT["loop_task"] = asyncio.create_task(_rtc_supervisor())
+        ACT["tr_task"] = asyncio.create_task(_tr_supervisor())
         log("这一页接管引擎（leader）")
         return True
 
@@ -1301,6 +1460,16 @@ async def ws_handler(request):
         await become_leader()
     else:
         log("已有一页在跑，这一页只同步画面")
+
+    # 模式缓存：每帧都读 state 会打满磁盘，0.5 秒一次足够
+    _mode_cache = {"t": 0.0, "mode": "talk"}
+
+    def _mode_now():
+        now = time.monotonic()
+        if now - _mode_cache["t"] > 0.5:
+            _mode_cache["mode"] = _ai_mode()
+            _mode_cache["t"] = now
+        return _mode_cache["mode"]
 
     try:
         async for msg in ws:
@@ -1316,6 +1485,23 @@ async def ws_handler(request):
                 _mic_keep(msg.data)
                 if ACT.get("leader") is None:
                     await become_leader()      # 上一页刚断开：这一帧就把引擎接过来
+                # 转录/翻译：只进专职翻译会话；静默：谁都不进
+                _m = _mode_now()
+                if _m == "silent":
+                    continue
+                if _m in ("transcript", "transcript_translate"):
+                    if getattr(sess, "tr_q", None) is not None:
+                        try:
+                            sess.tr_q.put_nowait(msg.data)
+                        except asyncio.QueueFull:
+                            pass
+                        continue
+                    if not hasattr(sess, "tr_pre"):
+                        sess.tr_pre = []
+                    sess.tr_pre.append(msg.data)
+                    if len(sess.tr_pre) > 90:
+                        sess.tr_pre.pop(0)
+                    continue
                 if getattr(sess, "rtc_q", None) is not None and not sess.gated():
                     try:
                         sess.rtc_q.put_nowait(msg.data)
@@ -1458,6 +1644,10 @@ async def ws_handler(request):
             if t is not None and not t.done():
                 t.cancel()          # 页面没了，常开流必须跟着停
             ACT["loop_task"] = None
+            tt = ACT.get("tr_task")
+            if tt is not None and not tt.done():
+                tt.cancel()
+            ACT["tr_task"] = None
             log("leader 页已断开（常开流已停）")
         if ACT.get("ws") is ws:
             ACT.update({"ws": None, "sess": None, "emit": None})

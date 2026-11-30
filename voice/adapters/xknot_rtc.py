@@ -149,10 +149,11 @@ class XknotRTC(VoiceEngine):
             return False
 
     async def open_stream(self, prompt: str | None = None,
-                          output: str = "audio+text") -> None:
+                          output: str = "audio+text",
+                          bypass_llm: bool = False) -> None:
         await self.open()
         cfg = {"event": "session.config", "input": "audio", "output": output,
-               "bypass_llm": False, "agent": AGENT_TOOL}
+               "bypass_llm": bypass_llm, "agent": AGENT_TOOL}
         if prompt:
             cfg["prompt"] = prompt
         await self._send(cfg)
