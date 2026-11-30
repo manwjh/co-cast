@@ -220,6 +220,25 @@ def test_ai_mode():
         _st.read = old
 
 
+def test_notes_mode():
+    """转录/静默 = 笔记模式：字进 notes，不进对话。"""
+    print("笔记模式")
+    print("-" * 54)
+    from show import state as _st
+    old = _st.read
+    try:
+        _st.read = lambda: {"aiMode": "transcript"}
+        case("转录 = 笔记模式", A.is_notes_mode() is True)
+        _st.read = lambda: {"aiMode": "transcript_translate"}
+        case("转录+翻译 = 笔记模式", A.is_notes_mode() is True)
+        _st.read = lambda: {"aiMode": "silent"}
+        case("静默 = 笔记模式", A.is_notes_mode() is True)
+        _st.read = lambda: {"aiMode": "talk"}
+        case("讲话 = 不是笔记模式", A.is_notes_mode() is False)
+    finally:
+        _st.read = old
+
+
 def test_http():
     print("舞台服务端点")
     print("-" * 54)
@@ -402,6 +421,7 @@ def main():
     test_phase_scene()
     test_hold_gate()
     test_ai_mode()
+    test_notes_mode()
     test_http()
     print("-" * 54)
     print(f"{sum(OK)}/{len(OK)} 通过")

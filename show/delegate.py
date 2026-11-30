@@ -44,6 +44,18 @@ def handle(task: str, vision: dict | None = None, memory: str = "") -> str:
         except Exception:
             pass
 
+    # ①.5 本场笔记（转录/静默时记的素材）
+    if any(k in t for k in ("记了", "笔记", "记下", "刚才记")):
+        try:
+            from .notes import rows
+            rs = rows(20)
+            if rs:
+                return ("你记的笔记（素材，不是对话）：\n"
+                        + "\n".join("- " + (r.get("text") or "")[:160] for r in rs))
+            return "这一场还没记笔记。"
+        except Exception as e:
+            return "读笔记失败：%s" % e
+
     # ② 外网一律先挡：没有检索后端就不许编
     if any(k in t for k in OUTBOUND):
         return "我没有联网能力，查不了实时信息。"

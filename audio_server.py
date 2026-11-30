@@ -340,6 +340,32 @@ def _hold() -> bool:
     return now < ACT.get("hold_guard", 0)
 
 
+def is_notes_mode() -> bool:
+    """转录 / 转录+翻译 / 静默：记下的字进 notes（素材），不进对话。"""
+    try:
+        from show import state as _st
+        return (_st.read().get("aiMode") or "talk") != "talk"
+    except Exception:
+        return False
+
+
+def _record_said(said: str, rec=None) -> None:
+    """他说的话落记录：正常进对话；笔记模式只进本场笔记。"""
+    if not said:
+        return
+    try:
+        if is_notes_mode():
+            from show.notes import append as _note
+            _note(said)
+        else:
+            if rec is None:
+                from show.recorder import get as _rec
+                rec = _rec("audio", "audio_server")
+            rec.emit("user.said", text=said)
+    except Exception:
+        pass
+
+
 def current_phase() -> str:
     """现在哪个阶段。直接读状态文件，不走 HTTP、不缓存。"""
     try:
@@ -347,6 +373,23 @@ def current_phase() -> str:
         return _st.phase() or "prep"
     except Exception:
         return "prep"
+
+
+def _notes_block(limit: int = 15) -> str:
+    try:
+        from show.notes import rows
+        rs = rows(limit)
+        if not rs:
+            return ""
+        lines = ["【你记的笔记 · 素材，不是对方刚说的话】"
+                 "（转录/静默时记下的，参考用，不要逐条回应）"]
+        for r in rs:
+            t = (r.get("text") or "").strip()
+            if t:
+                lines.append("- " + t[:200])
+        return "\n".join(lines)
+    except Exception:
+        return ""
 
 
 def build_prompt(sess, base):
@@ -372,6 +415,10 @@ def build_prompt(sess, base):
     mem = _memory()
     if mem:
         parts.append(mem)
+
+    notes = _notes_block()
+    if notes:
+        parts.append(notes)
 
     v = sess.vision
     if v and v.get("ok"):
@@ -422,7 +469,7 @@ async def _pump(ws, req, emit, sess, R, tag, engine=None):
                 log("语气词，忽略（兜底）：%r", said)
                 skip = True
                 continue
-            R.emit("user.said", text=said)
+            _record_said(said, R)
             await emit({"type": "asr", "text": ev.text, "final": True})
         elif isinstance(ev, TextDelta):
             if skip:
@@ -843,7 +890,8 @@ async def rtc_loop(ws, sess, emit, R):
                 return
             # 本地 VAD 判「说完」：扣扳机。之后 finish_text 只负责落记录。
             for ev_name in vad.feed(data) if vad is not None else ():
-                if ev_name == "speech_stopped" and not answering and not is_watching():
+                if (ev_name == "speech_stopped" and not answering
+                        and not is_watching() and not is_muted(sess)):
                     if _hold():
                         log("这一轮别接：跳过（本地 VAD）")
                         continue
@@ -922,7 +970,7 @@ async def rtc_loop(ws, sess, emit, R):
                         await emit({"type": "ai_done", "empty": True})
                     continue
                 if said:
-                    R.emit("user.said", text=said)
+                    _record_said(said, R)
                     # 出怪话时，这一段就在 .private/last-mic.wav
                     try:
                         _mic_dump()
@@ -945,7 +993,7 @@ async def rtc_loop(ws, sess, emit, R):
                        and time.monotonic() - ACT.get("last_trigger_at", 0) < 4.0)
                 if dup:
                     log("重复端点，忽略：%r", said[:16])
-                if not answering and not dup and not is_watching():
+                if not answering and not dup and not is_watching() and not is_muted(sess):
                     if _hold():
                         log("这一轮别接：跳过（finish_text）")
                         continue
