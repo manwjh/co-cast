@@ -153,7 +153,7 @@
     <summary>新的一场</summary>
     <input id="newTitle" placeholder="标题：这一场叫什么" enterkeyhint="next">
     <input id="newSub" placeholder="副标题：一句话说明这期聊什么" enterkeyhint="go">
-    <button id="newGo" class="ph">开新场并开播</button>
+    <button id="newGo" class="ph">开新场 · 进准备</button>
   </details>
 
   <div class="block">
@@ -291,6 +291,8 @@ async function loadStage() {
     if (yl) yl.disabled = !(curPhase === 'live' && curStudio === 'talk' && curFloor === 'human');
     const stp = $('#stop');
     if (stp) stp.disabled = !(curPhase === 'live' && curStudio === 'talk');
+    const ng = $('#newGo');
+    if (ng) ng.disabled = curPhase === 'live' || curPhase === 'pause';
     $('#phaseNow').textContent = { prep: '准备', live: '直播', pause: '暂停', end: '结束' }[curPhase] || curPhase;
     $('#studioNow').textContent = { listen: '聆听', talk: '对话' }[curStudio] || '';
     $('#floorNow').textContent = { auto: '自动', human: '人' }[curFloor] || '';
@@ -445,7 +447,7 @@ async function doPhase(ph, btn) {
 $('#go').addEventListener('click', (e) => doPhase('live', e.currentTarget));
 $('#end').addEventListener('click', (e) => doPhase('end', e.currentTarget));
 
-/* 新的一场：标题 + 副标题 → 建场 → 直接开播 */
+/* 新的一场：建场 → 进入准备；开播仍由「开始直播 / 开播」触发 */
 $('#newGo').addEventListener('click', async () => {
   const t = $('#newTitle'), s = $('#newSub'), b = $('#newGo');
   const title = (t.value || '').trim(), subtitle = (s.value || '').trim();
@@ -457,15 +459,10 @@ $('#newGo').addEventListener('click', async () => {
     toast('没开成：' + ((r && r.why) || '服务没应'));
     return;
   }
-  const p = await post('/__phase', { phase: 'live' });
   b.disabled = false;
-  if (p && p.ok) {
-    toast('新的一场已开播');
-    t.value = ''; s.value = '';
-    loadStage(); loadHist();
-  } else {
-    toast('新场建好了，开播没成：' + ((p && p.why) || '服务没应'));
-  }
+  toast('新的一场已建好 · 进入准备');
+  t.value = ''; s.value = '';
+  loadStage(); loadHist();
 });
 $('#newSub').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); $('#newGo').click(); }
