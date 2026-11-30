@@ -30,6 +30,7 @@ def _pos(x, y, w, h, W, H) -> tuple[str, str, str]:
 
 
 def observe(jpeg: bytes) -> dict:
+    global _FACE
     arr = np.frombuffer(jpeg, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is None:
@@ -37,7 +38,15 @@ def observe(jpeg: bytes) -> dict:
 
     H, W = img.shape[:2]
     g = cv2.equalizeHist(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
-    faces = _FACE.detectMultiScale(g, scaleFactor=1.1, minNeighbors=6, minSize=(56, 56))
+    try:
+        faces = _FACE.detectMultiScale(g, scaleFactor=1.1, minNeighbors=6, minSize=(56, 56))
+    except Exception:
+        # OpenCV cascade 偶发失效（scaleIdx 断言），重载一次再试
+        try:
+            _FACE = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+            faces = _FACE.detectMultiScale(g, scaleFactor=1.1, minNeighbors=6, minSize=(56, 56))
+        except Exception as e:
+            return {"ok": False, "faces": 0, "desc": "视觉暂不可用：%s" % e, "w": W, "h": H}
 
     if len(faces) == 0:
         return {"ok": True, "faces": 0, "desc": "画面里没有看到人脸", "w": W, "h": H}

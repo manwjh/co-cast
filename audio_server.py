@@ -927,6 +927,8 @@ def _recent_block(limit: int = 10) -> str:
             except Exception:
                 continue
             t = d.get("type")
+            if t == "user.filler":
+                continue          # 语气词不补，否则模型会以为"只接到一串嗯"
             if t == "user.said":
                 rows.append("王哥：" + (d.get("text") or "")[:120])
             elif t == "ai.said":
