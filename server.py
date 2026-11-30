@@ -107,6 +107,7 @@ def _snapshot() -> dict:
         nprep = 0
     body["rev"] = rev
     body["prep_count"] = nprep
+    body["hold"] = bool(A.ACT.get("hold_once"))
     try:
         from show.version import VERSION
         body["version"] = VERSION
@@ -191,6 +192,7 @@ async def get_state(request):
         body["state"]["rundown"] = ss.get("rundown") or []
         body["state"]["rundownIndex"] = ss.get("rundownIndex", -1)
         body["state"]["live_at"] = ss.get("live_at") or 0
+        body["state"]["hold"] = bool(A.ACT.get("hold_once"))
         body["state"]["muted"] = ss["muted"]
         body["state"]["work"] = ss["work"]
         body["state"]["title"] = ss["title"]
@@ -741,6 +743,7 @@ def make_app():
     app.router.add_post("/__phase", A.phase_endpoint)
     app.router.add_post("/__nudge", A.nudge_endpoint)
     app.router.add_post("/__mute", A.mute_endpoint)
+    app.router.add_post("/__hold", A.hold_endpoint)
     app.router.add_post("/__subtitle", A.subtitle_endpoint)
     app.router.add_post("/__mic", A.mic_endpoint)
     app.router.add_get("/ws", A.ws_handler)

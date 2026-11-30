@@ -175,6 +175,29 @@ def test_phase_scene():
         _st.read, _st.update = old_read, old_update
 
 
+def test_hold_gate():
+    """「这一轮别接」：挡一轮 + 同轮两条路径 + 自动恢复。"""
+    import time
+    print("这一轮别接")
+    print("-" * 54)
+    for k in ("hold_once", "hold_until", "hold_guard"):
+        A.ACT.pop(k, None)
+    try:
+        A.ACT["hold_once"] = True
+        A.ACT["hold_until"] = time.monotonic() + 10
+        case("armed 时挡住", A._hold() is True)
+        case("同轮第二条路径也挡", A._hold() is True)
+        case("用过就清掉", not A.ACT.get("hold_once"))
+        A.ACT["hold_guard"] = 0
+        case("guard 过期后恢复", A._hold() is False)
+        A.ACT["hold_once"] = True
+        A.ACT["hold_until"] = time.monotonic() - 1
+        case("过期不挡", A._hold() is False)
+    finally:
+        for k in ("hold_once", "hold_until", "hold_guard"):
+            A.ACT.pop(k, None)
+
+
 def test_http():
     print("舞台服务端点")
     print("-" * 54)
@@ -355,6 +378,7 @@ def main():
     test_session_gate()
     test_stage_state()
     test_phase_scene()
+    test_hold_gate()
     test_http()
     print("-" * 54)
     print(f"{sum(OK)}/{len(OK)} 通过")

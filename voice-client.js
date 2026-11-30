@@ -233,6 +233,7 @@ window.VoiceClient = (function () {
        开着采集既没用，也会让人以为"它在听"。 */
     async function setMic(on) {
       micOn = !!on;
+      if (o.onMic) o.onMic(micOn);
       if (!micOn) {
         upLevels.fill(0);          // 波形立刻压平，别让人误以为在传
         if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }

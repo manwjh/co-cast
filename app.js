@@ -120,6 +120,11 @@
       b.hidden = false;
     },
 
+    onMic: (on) => {
+      const el = $('#micOff');
+      if (el) el.hidden = !!on;      // 麦开着就藏，关了就亮
+    },
+
     onMuted: (m) => {
       S.muted = !!(m && m.on);
       if (!S.muted && aiBody && aiBody.classList.contains('transcript')) {

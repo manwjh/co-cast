@@ -180,6 +180,13 @@ def main():
     st, d = req(AUDIO + "/__subtitle", "POST", {"on": False})
     (ok if st == 200 and d.get("subtitle") is False else bad)("字幕 关", str(d)[:40])
 
+    # 6.5 这一轮别接
+    st, d = req(STAGE + "/__hold", "POST", {"on": True})
+    (ok if st == 200 and d.get("hold") is True else bad)("别接 armed", str(d)[:40])
+    (ok if state().get("hold") is True else bad)("状态 hold=true", str(state().get("hold")))
+    st, d = req(STAGE + "/__hold", "POST", {"on": False})
+    (ok if st == 200 and state().get("hold") is False else bad)("别接 取消", str(st))
+
     # 7 关我的麦 / 开
     for on in (False, True):
         st, d = req(AUDIO + "/__mic", "POST", {"on": on})

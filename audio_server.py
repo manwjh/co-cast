@@ -322,6 +322,22 @@ def is_muted(sess) -> bool:
     return getattr(sess, "mode", "talk") == "silent"
 
 
+def _hold() -> bool:
+    """「这一轮别接」：按一次只挡下一轮。
+
+    本地 VAD 和云端 finish_text 是同一轮的两条触发路径，都要挡；
+    所以第一次命中后留 4 秒 guard，让第二条路径也安静。
+    """
+    now = time.monotonic()
+    if ACT.get("hold_once"):
+        ACT["hold_once"] = False
+        if now <= ACT.get("hold_until", 0):
+            ACT["hold_guard"] = now + 4.0
+            return True
+        return False
+    return now < ACT.get("hold_guard", 0)
+
+
 def current_phase() -> str:
     """现在哪个阶段。直接读状态文件，不走 HTTP、不缓存。"""
     try:
@@ -826,6 +842,9 @@ async def rtc_loop(ws, sess, emit, R):
             # 本地 VAD 判「说完」：扣扳机。之后 finish_text 只负责落记录。
             for ev_name in vad.feed(data) if vad is not None else ():
                 if ev_name == "speech_stopped" and not answering and not is_watching():
+                    if _hold():
+                        log("这一轮别接：跳过（本地 VAD）")
+                        continue
                     answering = True
                     _turn_t0 = time.monotonic()
                     await emit({"type": "turn", "state": "start"})
@@ -925,6 +944,9 @@ async def rtc_loop(ws, sess, emit, R):
                 if dup:
                     log("重复端点，忽略：%r", said[:16])
                 if not answering and not dup and not is_watching():
+                    if _hold():
+                        log("这一轮别接：跳过（finish_text）")
+                        continue
                     ACT["last_trigger_text"] = said
                     ACT["last_trigger_at"] = time.monotonic()
                     answering = True
@@ -1472,6 +1494,21 @@ async def subtitle_endpoint(request):
     return web.json_response({"ok": True, "subtitle": on})
 
 
+async def hold_endpoint(request):
+    """这一轮别接：按一次，只挡下一轮；之后自动恢复。"""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    on = bool(data.get("on", True))
+    ACT["hold_once"] = on
+    ACT["hold_until"] = (time.monotonic() + 120) if on else 0.0
+    if not on:
+        ACT["hold_guard"] = 0.0
+    log("这一轮别接：%s", "armed" if on else "取消")
+    return web.json_response({"ok": True, "hold": on})
+
+
 async def mute_endpoint(request):
     """准备期间让台上闭嘴 / 或放它说话。"""
     try:
@@ -1552,7 +1589,7 @@ def _selfcheck():
             # 每个路由的处理函数都必须在 —— 挂了一个不存在的名字，
             # 服务会直接起不来（控制台的「关我的麦」就这么哑过一次）
             "health_endpoint", "interrupt_endpoint", "phase_endpoint",
-            "mute_endpoint", "mic_endpoint", "subtitle_endpoint",
+            "mute_endpoint", "hold_endpoint", "mic_endpoint", "subtitle_endpoint",
             "busy_endpoint", "nudge_endpoint")
     import sys as _sys
     missing = [n for n in need if n not in globals()]

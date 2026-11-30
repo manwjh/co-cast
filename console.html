@@ -31,6 +31,16 @@
   #stop:active{transform:translateY(2px);filter:brightness(1.15)}
   #stop small{font-size:.34em;font-weight:400;opacity:.75;letter-spacing:.08em}
 
+  /* 按次闸门：不是开关，按一次只挡下一轮 */
+  #hold{
+    flex:0 0 auto;height:46px;border:1px solid var(--line);border-radius:10px;
+    background:transparent;color:var(--dim);font:inherit;font-size:14px;letter-spacing:.08em;
+    display:flex;align-items:center;justify-content:center;gap:.45em;
+  }
+  #hold small{font-size:.76em;opacity:.65;letter-spacing:.04em}
+  #hold.on{border-color:var(--warm);color:var(--warm);background:rgba(255,122,69,.08)}
+  #hold[disabled]{opacity:.35}
+
   .row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;flex:0 0 auto}
   .ph{
     background:var(--panel);border:1px solid var(--line);color:var(--ink);
@@ -131,6 +141,7 @@
   <div class="now" id="nowStrip">—</div>
 
   <button id="stop">打断 <small>停了让她听</small></button>
+  <button id="hold" class="ph">这一轮别接 <small>下次停顿不接话</small></button>
 
   <div class="block">
     <div class="sec-h"><span>阶段</span></div>
@@ -219,6 +230,12 @@ async function loadStage() {
     curFocus = s.focus || 'none';
     curMedia = s.media || {};
 
+    const hold = $('#hold');
+    if (hold) {
+      hold.classList.toggle('on', !!s.hold);
+      hold.disabled = s.phase !== 'live';
+    }
+
     document.querySelectorAll('[data-layout]').forEach((b) => {
       b.classList.toggle('on', b.dataset.layout === curScene);
     });
@@ -280,6 +297,18 @@ $('#stop').addEventListener('click', async () => {
   const r = await post('/__interrupt', {});
   toast(r && r.ok ? '已打断 · 麦克风开着' : '打断失败（服务没应）');
   if (navigator.vibrate) navigator.vibrate(30);
+});
+
+$('#hold').addEventListener('click', async () => {
+  const h = $('#hold');
+  const on = !h.classList.contains('on');
+  const r = await post('/__hold', { on });
+  if (r && r.ok) {
+    h.classList.toggle('on', on);
+    toast(on ? '这一轮不接话' : '已取消');
+  } else {
+    toast('没设成：' + ((r && r.why) || '服务没应'));
+  }
 });
 
 /* 去掉 Markdown 记号：这里是界面，不是渲染器 */

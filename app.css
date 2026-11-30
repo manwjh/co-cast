@@ -87,6 +87,15 @@ body[data-scene="dual"] .topbar{display:flex}
   border-radius:5px;padding:4px 10px;backdrop-filter:blur(6px);
 }
 
+/* ---------- 麦已关：主播这一格的角标，别再靠波形猜 ---------- */
+.mic-off{
+  position:absolute;right:4.5%;top:4%;z-index:7;
+  font-size:calc(var(--fs-kicker) * .72);letter-spacing:.08em;
+  color:#FFB199;background:rgba(8,8,9,.72);
+  border:1px solid rgba(255,122,69,.5);border-radius:5px;padding:3px 8px;
+  backdrop-filter:blur(6px);pointer-events:none;
+}
+
 /* ---------- 摄像头槽位（可插拔：?cam=none 时整块不出现，改由 OBS/平台叠加人物） ---------- */
 .cam-slot{position:relative;overflow:hidden;display:grid;place-items:center;min-width:0;min-height:0;background:#0E0E0F}
 .cam-slot video{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .4s}
