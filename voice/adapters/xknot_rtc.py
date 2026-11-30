@@ -16,6 +16,8 @@ xknot_rtc 适配器。
 
 from __future__ import annotations
 
+import os
+
 import asyncio
 import json
 from typing import AsyncIterator
@@ -108,7 +110,9 @@ class XknotRTC(VoiceEngine):
         await self._send({"event": "session.config", "language": self.language, **self._cfg_base()})
 
     def _cfg_base(self) -> dict:
-        cfg = {"agent": AGENT_TOOL, "auto_deep": AUTO_DEEP}
+        # 不给上限就用服务端默认，长回复会被截在半句；PLAN 是一次性长文本，放宽
+        cfg = {"agent": AGENT_TOOL, "auto_deep": AUTO_DEEP,
+               "max_tokens": int(os.environ.get("RTC_MAX_TOKENS") or 2048)}
         if self.prompt:
             cfg["prompt"] = self.prompt
         if self.voice:

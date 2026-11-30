@@ -11,42 +11,59 @@ from __future__ import annotations
 
 from pathlib import Path
 
-PROMPT = """你是这场直播的导演。主播王哥在准备阶段发来想法、材料、链接。
-你的工作不是复述，是帮他把这场直播展开成能直接开工的东西。
+# 这条 PLAN 通道单次输出约 300 字就断，所以每节单独问一次。
+PROMPTS = {
+    "主线": """你是这场直播的导演。下面是主播王哥的准备记录。
 
-按下面四节回，每节用 ## 开头，短句，中文：
-
-## 我理解的主线
-一两句。他到底想讲什么，不要场面话。
-
-## 建议的段落
-3-5 段，每段一行：这段讲什么、用什么例子/材料。
-
-## 需要他补的
-最多 3 条，具体到"补什么"，不要泛泛说"完善一下"。
-
-## 可能被问到的
-2-3 条，每条带一句应对方向。
-
-要求：
-- 只用他给的材料，不编事实、数字、人名、链接。
-- 短，能扫一眼就用。
-- 如果他只是在补充材料，就基于新材料更新以上四节。
+只写一节，标题 ## 我理解的主线，一两句中文，说他到底想讲什么，不要场面话。
+只用他给的材料，不编事实、数字、人名、链接。
 
 --- 准备记录 ---
 {content}
-"""
+""",
+    "段落": """你是这场直播的导演。下面是主播王哥的准备记录。
+
+只写一节，标题 ## 建议的段落，最多 2 条，每条一行、尽量短（不超过40字）：
+这段讲什么、用什么例子/材料。
+只用他给的材料，不编事实、数字、人名、链接。
+
+--- 准备记录 ---
+{content}
+""",
+    "补料": """你是这场直播的导演。下面是主播王哥的准备记录。
+
+只写一节，标题 ## 需要他补的，最多 3 条，具体到"补什么"，中文短句，不要泛泛说"完善一下"。
+
+--- 准备记录 ---
+{content}
+""",
+    "疑问": """你是这场直播的导演。下面是主播王哥的准备记录。
+
+只写一节，标题 ## 可能被问到的，最多 2 条，每条带一句应对方向，中文短句。
+
+--- 准备记录 ---
+{content}
+""",
+}
 
 MAX_INPUT = 6000
 
 
 async def reply(rows: list[dict]) -> str:
-    """读准备记录，回一条导演意见。慢调用，由调用方放后台任务。"""
+    """读准备记录，分节问导演，避开单次 300 字上限。"""
     from .distill import _run_plan, render
     content = render(rows)[-MAX_INPUT:]
     if not content.strip():
         return ""
-    return await _run_plan(PROMPT.format(content=content))
+    out = []
+    for key in ("主线", "段落", "补料", "疑问"):
+        try:
+            t = await _run_plan(PROMPTS[key].format(content=content))
+            if t.strip():
+                out.append(t.strip())
+        except Exception:
+            continue
+    return "\n\n".join(out).strip()
 
 
 async def describe_image(path: str, context: str = "") -> str:
