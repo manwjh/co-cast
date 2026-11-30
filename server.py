@@ -457,6 +457,12 @@ async def post_restart(request):
                 shutil.copy2(src / name, dst / name)
         if (src / "files").is_dir():
             shutil.copytree(src / "files", dst / "files", dirs_exist_ok=True)
+        # 这是一场完整的新场次：把复用的准备压成它自己的简报/卡片
+        try:
+            from show.distill import distill
+            await distill(nid)
+        except Exception as e:
+            A.log("重开时提炼简报失败（继续开播）：%s", e)
     except Exception as e:
         return web.json_response({"ok": False, "why": "重开失败：%s" % e}, status=500)
     _st.update(phase="live", scene="intro", muted=False,
