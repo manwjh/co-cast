@@ -547,7 +547,16 @@ async def get_prep(request):
 
 
 async def post_prep(request):
-    return web.json_response(_prep_append(await request.json()))
+    data = await request.json()
+    n = _prep_append(data)
+    # 王哥发的准备，一律交给导演；导演自己写的行不重复触发
+    if (data.get("who") or "王哥") == "王哥":
+        try:
+            import asyncio as _aio
+            _aio.create_task(A._director_reply())
+        except Exception as e:
+            A.log("prep 后导演没起来：%s", e)
+    return web.json_response(n)
 
 
 async def post_reply(request):

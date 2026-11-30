@@ -1687,7 +1687,14 @@ async def ws_handler(request):
 
     async def become_leader():
         """把引擎接过来。刷新时新旧连接会短暂重叠，所以这个动作可能发生在
-        连接之后（旧 leader 断开、这一页的下一个音频帧）。"""
+        连接之后（旧 leader 断开、这一页的下一个音频帧）。
+
+        只有舞台页（?role=stage）能接管；控制台、脚本、检查连接都不抢 leader，
+        否则它们一断，直播页的常开流就被带停。
+        """
+        if request.query.get("role") != "stage":
+            log("非舞台连接，不接管 leader")
+            return False
         if ACT.get("leader") is not None:
             return False
         old = ACT.get("loop_task")
