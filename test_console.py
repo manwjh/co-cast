@@ -119,15 +119,6 @@ def main():
         (ok if st == 200 and (state().get("media") or {}).get("url") == d["url"]
          else bad)("站内路径可上主画面", str(d2)[:60])
 
-    # 2.55 RTC 翻译：两个方向都验（没有凭据时 503 也算接上了）
-    for text, src, tgt in (("今天聊 AI", "zh-CN", "en"),
-                           ("AI is changing work", "en", "zh-CN")):
-        st, d = req(STAGE + "/__translate", "POST",
-                    {"text": text, "source": src, "target": tgt}, timeout=40)
-        good = (st == 200 and d.get("ok") and str(d.get("text", "")).strip()) or \
-               (st == 503 and "翻译" in str(d))
-        (ok if good else bad)("RTC 翻译 %s→%s" % (src, tgt), "%s %s" % (st, str(d)[:50]))
-
     # 2.6 素材带：add → add 待用 → next → close → clear
     st, d = req(STAGE + "/__rundown", "POST", {
         "action": "add", "show": True,

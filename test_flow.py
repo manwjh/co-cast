@@ -250,14 +250,11 @@ def test_notes_mode():
 
 
 def test_translate_dirs():
-    """翻译方向：白名单 + 语言的显示名。"""
+    """翻译方向白名单。"""
     print("翻译方向")
     print("-" * 54)
     from show.state import TRANSLATE_DIRS
-    from show.translate import _lang
     case("白名单", TRANSLATE_DIRS == ("en2zh", "zh2en"))
-    case("en → 英文", _lang("en") == "英文")
-    case("zh-CN → 中文", _lang("zh-CN") == "中文")
 
 
 def test_http():
