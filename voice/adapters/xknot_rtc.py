@@ -156,6 +156,8 @@ class XknotRTC(VoiceEngine):
                "bypass_llm": bypass_llm, "agent": AGENT_TOOL}
         if prompt:
             cfg["prompt"] = prompt
+        if self.voice:
+            cfg["voice_id"] = self.voice
         await self._send(cfg)
         self._streamed = True
 

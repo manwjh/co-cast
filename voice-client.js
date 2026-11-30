@@ -46,7 +46,7 @@ window.VoiceClient = (function () {
       onAiText: null, onAiDone: null, onAsr: null, onTurn: null
     }, opts || {});
 
-    let ctx = null, stream = null, ws = null, running = false, node = null;
+    let ctx = null, stream = null, ws = null, running = false, node = null, rate = 1;
     let nextPlay = 0, playUntil = 0, spkLevel = 0;
     let sources = [], lastReport = false, bargeHits = 0, bytes = 0;
     /* 上行音频的电平（真正发到 ASR 侧的那些帧）。
@@ -191,14 +191,15 @@ window.VoiceClient = (function () {
 
       const src = ctx.createBufferSource();
       src.buffer = buf;
+      src.playbackRate.value = rate;
       src.connect(ctx.destination);
       sources.push(src);
       src.onended = () => { sources = sources.filter((x) => x !== src); };
 
       const t = Math.max(ctx.currentTime + 0.06, nextPlay);
       src.start(t);
-      nextPlay = t + buf.duration;
-      playUntil = Math.max(playUntil, performance.now() + (t - ctx.currentTime + buf.duration) * 1000);
+      nextPlay = t + buf.duration / rate;
+      playUntil = Math.max(playUntil, performance.now() + (t - ctx.currentTime + buf.duration / rate) * 1000);
       const rms = rmsF(ch);
       spkLevel = Math.max(spkLevel, rms);
       downLevels[downIndex] = Math.min(1, rms);
@@ -324,6 +325,11 @@ window.VoiceClient = (function () {
       },
       connected: () => !!(ws && ws.readyState === 1),
       setMic: (on) => setMic(on),
+
+      /** 播放速度（0.75–1.4）。只影响舞台本地播放，不改服务端合成。 */
+      setRate: (r) => {
+        rate = Math.max(0.75, Math.min(1.4, Number(r) || 1));
+      },
 
       start, speak, interrupt,
       get micRms() { return micRms; },

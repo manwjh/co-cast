@@ -702,6 +702,8 @@
       paintTranscript();
     }
 
+    if (voice && voice.setRate) voice.setRate(Number(S.rate || 1));
+
     // 准备阶段不采集麦克风：那时候是导演和主播在打字。
     if (voice && voice.setMic && !isControl) {
       const want = (S.phase || 'prep') === 'live';

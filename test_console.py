@@ -55,7 +55,8 @@ def main():
     st, body = req(STAGE + "/console")
     ok("控制台页面可访问", "") if st == 200 else bad("控制台页面可访问", str(st))
     for btn in ("打断", "开始直播", "暂停", "结束", "聆听", "对话", "说完了",
-                "字幕", "版面", "观看", "看人", "看 AI", "AI 只看不说"):
+                "声音", "试听", "应用", "字幕", "版面", "观看", "看人", "看 AI",
+                "AI 只看不说"):
         (ok if btn in str(body) else bad)("按钮存在：%s" % btn)
 
     # 2 版面：观看 + 侧重 + 主画面，全部只改传入字段
@@ -100,8 +101,33 @@ def main():
     (ok if st == 400 else bad)("未知翻译方向被拒", str(st))
     st, d = req(STAGE + "/__yield", "POST", {})
     (ok if st in (200, 409) else bad)("说完了", str(st))
+
+    # 2.35 声音：音色 / 语速 / 试听
+    for voice, rate in (("alloy", 0.9), ("", 1.0)):
+        st, d = req(STAGE + "/__stage", "POST", {"voice": voice, "rate": rate})
+        cur = state()
+        (ok if st == 200 and cur.get("voice") == voice
+         and abs(float(cur.get("rate") or 0) - rate) < 0.001 else bad)(
+            "声音 %s/%.2f" % (voice or "默认", rate), str(st))
+    st, d = req(STAGE + "/__stage", "POST", {"voice": "bad id!"})
+    (ok if st == 400 else bad)("坏音色被拒", str(st))
+    st, d = req(STAGE + "/__stage", "POST", {"rate": "abc"})
+    (ok if st == 400 else bad)("坏语速被拒", str(st))
+    try:
+        rq = urllib.request.Request(
+            STAGE + "/__voice/preview", data=b'{"voice":"alloy"}', method="POST",
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(rq, timeout=40) as r:
+            body = r.read()
+            ctype = r.headers.get("Content-Type")
+        good = ctype == "audio/wav" and body[:4] == b"RIFF"
+    except urllib.error.HTTPError as e:
+        good = e.code == 503
+    (ok if good else bad)("试听 alloy", "wav" if good else "no")
+
     req(STAGE + "/__stage", "POST", {"studio": "talk", "translate": True,
-                                     "floor": "auto", "translateDir": "en2zh"})
+                                     "floor": "auto", "translateDir": "en2zh",
+                                     "voice": "", "rate": 1.0})
 
     # 2.4 坏状态被拒：版面/侧重/素材都只认白名单
     for bad_state in ({"state": {"scene": "nope"}},

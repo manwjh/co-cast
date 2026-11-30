@@ -66,6 +66,9 @@ DEFAULT = {
     "translateDir": "en2zh",
     # 话语权：自动 / 人
     "floor": "auto",
+    # 声音：音色 ID（空 = 服务默认）+ 语速
+    "voice": "",
+    "rate": 1.0,
     "live_at": 0.0,
     "ts": 0.0,
 }

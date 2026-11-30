@@ -816,7 +816,16 @@ async def get_show_engine():
     if SHOW["eng"] is None:
         _CTX.install_engine(sid, registry.build())
         log("直播会话已建立（场次 %s）", sid)
-    return SHOW["eng"]
+    eng = SHOW["eng"]
+    try:
+        from show import state as _st
+        st = _st.read()
+        voice = (st.get("voice") or "").strip()
+        if eng is not None and voice:
+            eng.voice = voice
+    except Exception:
+        pass
+    return eng
 
 # 最近的麦克风原始音频（10 秒）。出怪话时存成 wav，一听就知道是哪儿来的。
 MIC_KEEP = int(16000 * 10)
@@ -1442,6 +1451,45 @@ async def stream_engine_tts(ws, text):
             await ws.send_bytes(a.tobytes())
             sent += len(ev.pcm)
     return sent > 0
+
+
+async def preview_voice(text: str, voice: str = "") -> bytes:
+    """试听：单独开一条短会话合成，别碰她正在用的那条。"""
+    import io
+    import wave
+    from voice.adapters.xknot_rtc import XknotRTC
+    uri = getattr(ENGINE, "uri", "") if ENGINE is not None else ""
+    tok = getattr(ENGINE, "token", "") if ENGINE is not None else ""
+    if not uri:
+        from show.config import cfg as _cfg
+        uri, tok = _cfg.uri, _cfg.token
+    if not uri or not tok:
+        raise RuntimeError("没有引擎凭据")
+    eng = XknotRTC(uri, tok, voice=voice or None)
+    pcm = bytearray()
+    try:
+        await eng.open()
+        async for ev in eng.turn(TurnRequest(mode=Mode.TTS, text=text, sr=SR_OUT,
+                                                voice=voice or None)):
+            if isinstance(ev, AudioChunk):
+                a = np.frombuffer(ev.pcm, dtype=np.int16)
+                if ev.sr != SR_OUT:
+                    a = resample(a, SR_OUT, ev.sr)
+                pcm += a.tobytes()
+    finally:
+        try:
+            await eng.close()
+        except Exception:
+            pass
+    if not pcm:
+        raise RuntimeError("没有合成出音频")
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR_OUT)
+        w.writeframes(bytes(pcm))
+    return buf.getvalue()
 
 
 def render_say(text):

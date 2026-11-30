@@ -96,6 +96,7 @@ def _snapshot() -> dict:
         # 现在都只有 show.state 一个真源，这里统一覆盖，重启也不丢。
         for k in ("phase", "muted", "work", "title", "subtitle", "scene", "focus",
                   "studio", "translate", "translateDir", "floor",
+                  "voice", "rate",
                   "media", "rundown", "rundownIndex", "live_at"):
             if k in ss:
                 body[k] = ss[k]
@@ -198,6 +199,8 @@ async def get_state(request):
         body["state"]["translate"] = bool(ss.get("translate", True))
         body["state"]["translateDir"] = ss.get("translateDir") or "en2zh"
         body["state"]["floor"] = ss.get("floor") or "auto"
+        body["state"]["voice"] = ss.get("voice") or ""
+        body["state"]["rate"] = float(ss.get("rate") or 1.0)
         body["state"]["muted"] = ss["muted"]
         body["state"]["work"] = ss["work"]
         body["state"]["title"] = ss["title"]
@@ -231,6 +234,17 @@ async def post_state(request):
     fl = body_state.get("floor")
     if fl is not None and fl not in FLOORS:
         return web.json_response({"ok": False, "why": "未知话语权：%s" % fl}, status=400)
+    voice = body_state.get("voice")
+    if voice is not None:
+        voice = str(voice).strip()
+        if len(voice) > 64 or (voice and not re.fullmatch(r"[A-Za-z0-9_.:-]+", voice)):
+            return web.json_response({"ok": False, "why": "音色 ID 不合法"}, status=400)
+    rate = body_state.get("rate")
+    if rate is not None:
+        try:
+            rate = float(rate)
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "why": "语速不合法"}, status=400)
     tdir = body_state.get("translateDir")
     if tdir is not None and tdir not in TRANSLATE_DIRS:
         return web.json_response({"ok": False, "why": "未知翻译方向：%s" % tdir}, status=400)
@@ -256,6 +270,10 @@ async def post_state(request):
             persist["floor"] = fl
         if "translate" in body_state:
             persist["translate"] = bool(body_state["translate"])
+        if voice is not None:
+            persist["voice"] = voice
+        if rate is not None:
+            persist["rate"] = max(0.75, min(1.4, rate))
         if tdir is not None:
             persist["translateDir"] = tdir
         if media is not None:
@@ -321,6 +339,20 @@ async def post_stage(request):
         if "translate" in data:
             s["translate"] = bool(data["translate"])
             persist["translate"] = s["translate"]
+        if "voice" in data:
+            voice = str(data.get("voice") or "").strip()
+            if len(voice) > 64 or (voice and not re.fullmatch(r"[A-Za-z0-9_.:-]+", voice)):
+                raise ValueError("音色 ID 不合法")
+            s["voice"] = voice
+            persist["voice"] = voice
+        if "rate" in data:
+            try:
+                rate = float(data["rate"])
+            except (TypeError, ValueError):
+                raise ValueError("语速不合法")
+            rate = max(0.75, min(1.4, rate))
+            s["rate"] = rate
+            persist["rate"] = rate
         if "translateDir" in data:
             tdir = str(data.get("translateDir") or "en2zh")
             if tdir not in TRANSLATE_DIRS:
@@ -678,6 +710,22 @@ async def post_yield(request):
     return web.json_response({"ok": True})
 
 
+async def post_voice_preview(request):
+    """试听：用当前音色/语速合成一句，返回 wav 给控制台播放。"""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    text = (data.get("text") or "").strip()[:120] or "你好，我是半拍。今天想和你聊点有意思的。"
+    voice = str(data.get("voice") or "").strip()[:64]
+    try:
+        wav = await A.preview_voice(text, voice)
+    except Exception as e:
+        return web.json_response({"ok": False, "why": str(e)}, status=503)
+    return web.Response(body=wav, content_type="audio/wav",
+                        headers={"Cache-Control": "no-store"})
+
+
 async def post_media_file(request):
     """舞台拖进来的图片/视频：落盘，返回一个站内可播的 URL。"""
     import hashlib
@@ -821,6 +869,7 @@ def make_app():
     app.router.add_get("/__sessions", get_sessions)
     app.router.add_post("/__upload", post_upload)
     app.router.add_post("/__media", post_media_file)
+    app.router.add_post("/__voice/preview", post_voice_preview)
     app.router.add_post("/__yield", post_yield)
     app.router.add_get("/media/{name:.*}", media_file)
     app.router.add_post("/__link", post_link)
@@ -837,6 +886,7 @@ def _selfcheck():
             "post_work", "get_prep", "post_prep", "post_reply", "get_cards",
             "get_meta", "get_sessions", "post_upload", "post_link", "post_touch",
             "post_media_file", "media_file", "post_rundown", "post_newshow", "post_yield",
+            "post_voice_preview",
             "events", "_publish", "_watch_loop", "_snapshot")
     missing = [n for n in need if n not in globals()]
     if missing:

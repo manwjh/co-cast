@@ -75,6 +75,14 @@
     border-radius:10px;padding:10px 12px;margin-bottom:8px;
   }
   .newshow .ph{width:100%;box-sizing:border-box;padding:12px;font-size:14px;margin-bottom:12px}
+  .voice-id{
+    width:100%;box-sizing:border-box;font:inherit;font-size:14px;
+    background:var(--panel);color:var(--ink);border:1px solid var(--line);
+    border-radius:10px;padding:10px 12px;margin-bottom:8px;
+  }
+  .voice-row{display:flex;justify-content:space-between;align-items:baseline;
+    color:var(--dim);font-size:13px;margin:2px 0 4px}
+  #rate{width:100%;accent-color:var(--warm);margin:0 0 10px}
   .now{
     flex:0 0 auto;font-size:12.5px;line-height:1.4;color:var(--dim);
     letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
@@ -189,6 +197,27 @@
     <button id="hold" class="ph">这一轮别接 <small>下次停顿不接话</small></button>
   </div>
 
+  <div class="block" id="voiceBlock">
+    <div class="sec-h"><span>声音</span><span id="voiceNow"></span></div>
+    <input id="voiceId" class="voice-id" list="voiceList" autocomplete="off"
+           placeholder="音色 ID（留空 = 服务默认）">
+    <datalist id="voiceList">
+      <option value="alloy"></option>
+      <option value="echo"></option>
+      <option value="fable"></option>
+      <option value="onyx"></option>
+      <option value="nova"></option>
+      <option value="shimmer"></option>
+    </datalist>
+    <div class="voice-row"><span>语速</span><span id="rateNow">1.0</span></div>
+    <input id="rate" type="range" min="0.75" max="1.4" step="0.05" value="1">
+    <div class="grid2">
+      <button id="voiceTry" class="ph">试听</button>
+      <button id="voiceApply" class="ph">应用</button>
+    </div>
+    <div class="media-hint">试听立即；音色下一场生效（本场不换声，免得清掉上下文）；语速是播放速度，音高会略变。</div>
+  </div>
+
   <div class="block">
     <div class="sec-h"><span>版面</span><span id="layoutNow"></span></div>
     <div class="grid" id="layoutRow">
@@ -242,6 +271,7 @@ let curFocus = 'none';
 let curMedia = {};
 let liveSince = 0;
 let curPhase = 'prep', curStudio = 'talk', curFloor = 'auto', curTranslate = true;
+let curVoice = '', curRate = 1.0;
 
 async function loadStage() {
   try {
@@ -256,6 +286,16 @@ async function loadStage() {
     curStudio = s.studio || 'talk';
     curFloor = s.floor || 'auto';
     curTranslate = s.translate !== false;
+    curVoice = s.voice || '';
+    curRate = Number(s.rate || 1) || 1;
+    const vi = $('#voiceId');
+    if (vi && document.activeElement !== vi) vi.value = curVoice;
+    const rt = $('#rate');
+    if (rt && document.activeElement !== rt) rt.value = String(curRate);
+    if ($('#rateNow')) $('#rateNow').textContent = curRate.toFixed(2);
+    if ($('#voiceNow')) {
+      $('#voiceNow').textContent = (curVoice || '服务默认') + ' · ' + curRate.toFixed(2) + 'x';
+    }
 
     const hold = $('#hold');
     if (hold) {
@@ -497,6 +537,57 @@ $('#translate').addEventListener('click', () => {
 $('#yield').addEventListener('click', async () => {
   const r = await post('/__yield', {});
   toast(r && r.ok ? '说完了 · 让她接' : ('没接上：' + ((r && r.why) || '服务没应')));
+});
+
+$('#rate').addEventListener('input', () => {
+  const v = Number($('#rate').value) || 1;
+  $('#rateNow').textContent = v.toFixed(2);
+});
+
+$('#voiceApply').addEventListener('click', async () => {
+  const voice = ($('#voiceId').value || '').trim();
+  const rate = Number($('#rate').value) || 1;
+  const r = await post('/__stage', { voice, rate });
+  if (r && r.ok) {
+    toast('声音已存：音色下一场生效，语速立即');
+    loadStage();
+  } else {
+    toast('没存上：' + ((r && r.why) || '服务没应'));
+  }
+});
+
+$('#voiceTry').addEventListener('click', async () => {
+  const voice = ($('#voiceId').value || '').trim();
+  const rate = Number($('#rate').value) || 1;
+  const b = $('#voiceTry');
+  b.disabled = true;
+  try {
+    const r = await fetch('/__voice/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voice, rate }),
+    });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      toast('试听失败：' + (d.why || r.status));
+      return;
+    }
+    const bytes = await r.arrayBuffer();
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    const actx = new Ctx();
+    const buf = await actx.decodeAudioData(bytes);
+    const src = actx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    src.connect(actx.destination);
+    src.onended = () => { try { actx.close(); } catch (e) {} };
+    src.start();
+    toast('试听：' + (voice || '服务默认') + ' · ' + rate.toFixed(2) + 'x');
+  } catch (e) {
+    toast('试听失败：' + ((e && e.message) || e));
+  } finally {
+    b.disabled = false;
+  }
 });
 
 document.querySelectorAll('[data-dir]').forEach((b) => {
