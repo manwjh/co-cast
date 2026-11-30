@@ -56,6 +56,7 @@
     onAsr: (m) => {
       // 聆听：她的窗口变成转录窗。职责是她在听、她在记，字就该出现在她那儿。
       if (S.studio === 'listen') {
+        if (m.filler) return;     // 语气词（嗯/啊/呃）不进转录
         renderTranscript(m.text, m.final);
         return;
       }
@@ -1331,12 +1332,6 @@
     postStage({ scene: scene });
   }
 
-  function setFocus(f) {
-    S.focus = f;
-    commit();
-    postStage({ focus: f });
-  }
-
   function commit() {
     render();
     if (BC) BC.postMessage({ type: 'state', state: S });
@@ -1411,15 +1406,15 @@
       e.preventDefault(); return;
     }
 
-    // 素材带 / 视频 / 侧重：手不离画面
+    // 素材带 / 视频 / 版面：手不离画面
     if (k === ']') { rundownJump('next'); e.preventDefault(); return; }
     if (k === '[') { rundownJump('prev'); e.preventDefault(); return; }
     if (k === '0') { rundownJump('close'); e.preventDefault(); return; }
     if (k === ' ') { toggleMediaPlay(); e.preventDefault(); return; }
-    if (k === 'h' || k === 'j' || k === 'k') {
-      setFocus({ h: 'host', j: 'ai', k: 'none' }[k]);
-      e.preventDefault(); return;
-    }
+    // h / j / k：三个主版面，和老习惯对得上（原来是侧重，现在就是版面）
+    if (k === 'h') { setScene('solo'); e.preventDefault(); return; }
+    if (k === 'j') { setScene('ai'); e.preventDefault(); return; }
+    if (k === 'k') { setScene('dual'); e.preventDefault(); return; }
 
     switch (k) {
       case 'c': case 'C': stream ? camOff() : camOn(); break;
