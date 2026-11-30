@@ -621,7 +621,15 @@ async def get_cards(request):
 
 
 async def get_meta(request):
-    return web.json_response({"ts": STATE["ts"], "rev": STATE["rev"]})
+    from show.recorder import current_session
+    out = {"ts": STATE["ts"], "rev": STATE["rev"]}
+    try:
+        m = current_session()
+        out.update({"title": m.get("title", ""), "subtitle": m.get("subtitle", ""),
+                    "topics": m.get("topics") or [], "category": m.get("category", "")})
+    except Exception:
+        pass
+    return web.json_response(out)
 
 
 async def get_sessions(request):
