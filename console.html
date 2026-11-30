@@ -22,11 +22,11 @@
 
   /* 打断：整块大红，闭着眼也能按到 */
   #stop{
-    flex:0 0 auto;height:26vh;min-height:130px;border:0;border-radius:16px;
+    flex:0 0 auto;height:72px;min-height:72px;border:0;border-radius:14px;
     background:linear-gradient(180deg,#FF5B4A,#D8321F);color:#fff;
-    font-size:clamp(24px,7vw,40px);font-weight:700;letter-spacing:.12em;
-    box-shadow:0 8px 30px rgba(255,77,61,.28);
-    display:flex;align-items:center;justify-content:center;gap:.2em;
+    font-size:clamp(20px,5.5vw,26px);font-weight:700;letter-spacing:.14em;
+    box-shadow:0 6px 22px rgba(255,77,61,.22);
+    display:flex;align-items:center;justify-content:center;gap:.25em;
   }
   #stop:active{transform:translateY(2px);filter:brightness(1.15)}
   #stop small{font-size:.34em;font-weight:400;opacity:.75;letter-spacing:.08em}
@@ -132,10 +132,13 @@
 
   <button id="stop">打断 <small>停了让她听</small></button>
 
-  <div class="row3">
-    <button id="go" class="ph">开始直播</button>
-    <button id="pz" class="ph">暂停</button>
-    <button id="end" class="ph">结束</button>
+  <div class="block">
+    <div class="sec-h"><span>阶段</span></div>
+    <div class="row3">
+      <button id="go" class="ph">开始直播</button>
+      <button id="pz" class="ph">暂停</button>
+      <button id="end" class="ph">结束</button>
+    </div>
   </div>
 
   <details class="newshow">
@@ -145,10 +148,13 @@
     <button id="newGo" class="ph">开新场并开播</button>
   </details>
 
-  <div class="grid">
-    <button class="ph tog" id="listen">只听不说</button>
-    <button class="ph tog" id="mic">关我的麦</button>
-    <button class="ph tog" id="sub">字幕</button>
+  <div class="block">
+    <div class="sec-h"><span>开关</span></div>
+    <div class="grid">
+      <button class="ph tog" id="listen">只听不说</button>
+      <button class="ph tog" id="mic">关我的麦</button>
+      <button class="ph tog" id="sub">字幕</button>
+    </div>
   </div>
 
   <div class="block">
@@ -224,24 +230,34 @@ async function loadStage() {
     aw.classList.toggle('on', curMedia.mute_ai !== false);
     aw.disabled = !(curMedia.url && curMedia.kind !== 'none');
     $('#layoutNow').textContent =
-      ({ dual: '经典', media: '观看', blank: '黑场' }[curScene] || curScene || '');
+      ({ dual: '经典', media: '观看', blank: '黑场', solo: '独讲',
+         ai: 'AI 独白', card: '卡片', intro: '开场', outro: '结束' }[curScene] || curScene || '');
 
-    // 现场一行：已播 · 版面 · 素材进度 · 她最后一句
-    if (s.phase === 'live') {
+    // 现场一行：阶段 · 已播 · 版面 · 素材 · 她最后一句
+    const phaseLabel = { prep: '准备中', live: '直播中', pause: '暂停',
+                         end: '已结束' }[s.phase] || (s.phase || '');
+    const onAir = s.phase === 'live' || s.phase === 'pause';
+    if (onAir) {
       const at = Number(s.live_at || 0) * 1000;   // 服务端第一次开播的时间
       liveSince = at || (liveSince || Date.now());
-    } else liveSince = 0;
-    const parts = [];
+    } else {
+      liveSince = 0;
+    }
+    const parts = phaseLabel ? [phaseLabel] : [];
     if (liveSince) {
       const sec = Math.max(0, Math.floor((Date.now() - liveSince) / 1000));
       parts.push('已播 ' + String(Math.floor(sec / 60)).padStart(2, '0') + ':' +
                  String(sec % 60).padStart(2, '0'));
     }
-    parts.push({ dual: '经典', media: '观看', blank: '黑场', solo: '独讲',
-                 ai: 'AI 独白', card: '卡片' }[curScene] || curScene || '');
+    if (onAir) {
+      parts.push({ dual: '经典', media: '观看', blank: '黑场', solo: '独讲',
+                   ai: 'AI 独白', card: '卡片' }[curScene] || curScene || '');
+    }
     const lst = s.rundown || [];
     if (lst.length) {
-      parts.push('素材 ' + (Math.max(0, s.rundownIndex || 0) + 1) + '/' + lst.length);
+      const ri = Number(s.rundownIndex);
+      parts.push(ri >= 0 ? '素材 ' + (ri + 1) + '/' + lst.length
+                         : '素材 ' + lst.length + ' 个待用');
     }
     const her = ((s.ai || {}).text || '').replace(/\s+/g, ' ').slice(0, 16);
     if (her) parts.push('她：' + her);
