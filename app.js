@@ -29,7 +29,9 @@
     mirror: true,
     guides: false,
     cardIndex: 0,
-    aiMode: 'talk',                 // talk / transcript / transcript_translate / silent
+    studio: 'talk',                 // talk / listen
+    translate: true,                // 聆听时翻不翻
+    floor: 'auto',                  // auto / human
     translateDir: 'en2zh',          // en2zh（默认）/ zh2en
     ai: { text: '', status: 'idle', since: 0 }
   };
@@ -53,10 +55,8 @@
     bargeEnabled: false,
 
     onAsr: (m) => {
-      const mode0 = S.aiMode || 'talk';
-      if (mode0 === 'silent') return;          // 两边都不出声：谁的窗口都不留字
-      // 转录：她的窗口变成转录窗。职责是她在听、她在记，字就该出现在她那儿。
-      if (mode0 !== 'talk') {
+      // 聆听：她的窗口变成转录窗。职责是她在听、她在记，字就该出现在她那儿。
+      if (S.studio === 'listen') {
         renderTranscript(m.text, m.final);
         return;
       }
@@ -78,7 +78,7 @@
     },
 
     onTurn: (m) => {
-      if ((S.aiMode || 'talk') !== 'talk') return;
+      if (S.studio === 'listen') return;
       if (!m || m.state !== 'start') return;
       // 新的一轮开始：把上一轮的文字缓冲清掉（否则会一轮轮累加），
       // 但界面先保留上一句并压暗，观众知道它还在。
@@ -102,7 +102,7 @@
     },
 
     onAiText: (m) => {
-      if (mutedNow() || (S.aiMode || 'talk') !== 'talk') return;   // 非讲话模式不上屏
+      if (mutedNow() || S.studio === 'listen') return;   // 聆听不上屏
       if ((S.phase || 'prep') === 'prep') {
         // 边到边显示：不能等 ai_done —— 连接一断，ai_done 永远不来，
         // 音频已经放出去了，字却还压在缓冲里，会造成音字不同步。
@@ -165,7 +165,7 @@
     },
 
     onAiDone: (m) => {
-      if ((S.aiMode || 'talk') !== 'talk') return;
+      if (S.studio === 'listen') return;
       if ((S.phase || 'prep') === 'prep') {
         const t = (prepAiBuf || '').trim();
         const noise = /^(无|嗯|哦|啊|。|……)$/.test(t);
@@ -214,7 +214,6 @@
      行 = {text, t, tr}；保留最近 40 行，可滚动。 */
   const transcript = [];
   let transcriptLive = '';
-  let lastAiMode = 'talk';
 
   function mutedNow() {
     return !!S.muted;
@@ -263,8 +262,8 @@
       aiBody.appendChild(row);
     }
     if (aiStatus) {
-      const trans = (S.aiMode || 'talk') === 'transcript_translate';
-      aiStatus.textContent = trans ? '转录中 · 翻译' : '转录中 · 不说话';
+      aiStatus.textContent = S.translate !== false
+        ? '转录中 · 翻译' : '转录中 · 不说话';
     }
     Wave.setMode('listen');
     aiBody.scrollTop = aiBody.scrollHeight;
@@ -704,13 +703,9 @@
   }
 
   function renderInner() {
-    // 半拍窗口：讲话 / 转录 / 转录+翻译 / 静默，干净切换。
-    // 只要不是「讲话」，人的窗口就不该留字 —— 转录是她的活儿。
-    const aiMode = S.aiMode || 'talk';
-    const transcriptMode = aiMode === 'transcript' || aiMode === 'transcript_translate';
-    const silentMode = aiMode === 'silent';
-    const quietMode = transcriptMode || silentMode;
-    if (quietMode) {
+    // 聆听：AI 窗口是转录窗，人的窗口不留字；对话：正常。
+    const listening = S.studio === 'listen';
+    if (listening) {
       const cap = $('#camCaption');
       if (cap) {
         clearTimeout(cap._tHide); clearTimeout(cap._t2);
@@ -718,23 +713,15 @@
         cap.textContent = '';
       }
     }
-    if (aiBody && !quietMode &&
-        (aiBody.classList.contains('transcript') || aiBody.classList.contains('quiet'))) {
+    if (aiBody && !listening && aiBody.classList.contains('transcript')) {
       aiBody.className = 'ai-body';
       aiBody.textContent = '';
       transcript.length = 0;
       transcriptLive = '';
     }
-    if (aiBody && transcriptMode) {
+    if (aiBody && listening) {
       paintTranscript();
     }
-    if (aiBody && silentMode) {
-      aiBody.className = 'ai-body quiet';
-      aiBody.textContent = '';
-      if (aiStatus) aiStatus.textContent = '静默 · 在听';
-      Wave.setMode('listen');
-    }
-    lastAiMode = aiMode;
 
     // 准备阶段不采集麦克风：那时候是导演和主播在打字。
     if (voice && voice.setMic && !isControl) {
@@ -982,7 +969,7 @@
   }
 
   function renderAI() {
-    if ((S.aiMode || 'talk') !== 'talk') return;   // 转录窗不走常规渲染
+    if (S.studio === 'listen') return;   // 聆听窗不走常规渲染
     const a = S.ai;
     if (Date.now() >= statusFlashUntil) aiStatus.textContent = statusLabel();
 

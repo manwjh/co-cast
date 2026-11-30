@@ -54,9 +54,8 @@ def main():
     # 1 页面
     st, body = req(STAGE + "/console")
     ok("控制台页面可访问", "") if st == 200 else bad("控制台页面可访问", str(st))
-    for btn in ("打断", "开始直播", "暂停", "结束", "半拍窗口", "讲话", "转录",
-                "转录+翻译", "静默", "关我的麦", "字幕", "版面", "观看", "看人", "看 AI",
-                "AI 只看不说"):
+    for btn in ("打断", "开始直播", "暂停", "结束", "聆听", "对话", "说完了",
+                "字幕", "版面", "观看", "看人", "看 AI", "AI 只看不说"):
         (ok if btn in str(body) else bad)("按钮存在：%s" % btn)
 
     # 2 版面：观看 + 侧重 + 主画面，全部只改传入字段
@@ -76,22 +75,33 @@ def main():
     st, d = req(STAGE + "/__stage", "POST", {"scene": "nope"})
     (ok if st == 400 else bad)("未知版面被拒", str(st))
 
-    # 2.3 半拍窗口模式
-    for mode in ("transcript", "silent"):
-        st, d = req(STAGE + "/__stage", "POST", {"aiMode": mode})
-        (ok if st == 200 and state().get("aiMode") == mode else bad)(
-            "窗口模式 %s" % mode, str(st))
+    # 2.3 工作状态 / 翻译 / 话语权
+    for sv in ("listen", "talk"):
+        st, d = req(STAGE + "/__stage", "POST", {"studio": sv})
+        (ok if st == 200 and state().get("studio") == sv else bad)(
+            "工作状态 %s" % sv, str(st))
+    st, d = req(STAGE + "/__stage", "POST", {"studio": "nope"})
+    (ok if st == 400 else bad)("未知工作状态被拒", str(st))
+    for on in (True, False):
+        st, d = req(STAGE + "/__stage", "POST", {"translate": on})
+        (ok if st == 200 and state().get("translate") is on else bad)(
+            "翻译 %s" % ("开" if on else "关"), str(st))
+    for fl in ("auto", "human"):
+        st, d = req(STAGE + "/__stage", "POST", {"floor": fl})
+        (ok if st == 200 and state().get("floor") == fl else bad)(
+            "话语权 %s" % fl, str(st))
+    st, d = req(STAGE + "/__stage", "POST", {"floor": "nope"})
+    (ok if st == 400 else bad)("未知话语权被拒", str(st))
     for tdir in ("en2zh", "zh2en"):
         st, d = req(STAGE + "/__stage", "POST", {"translateDir": tdir})
         (ok if st == 200 and state().get("translateDir") == tdir else bad)(
             "翻译方向 %s" % tdir, str(st))
     st, d = req(STAGE + "/__stage", "POST", {"translateDir": "nope"})
     (ok if st == 400 else bad)("未知翻译方向被拒", str(st))
-    req(STAGE + "/__stage", "POST", {"translateDir": "en2zh"})
-
-    st, d = req(STAGE + "/__stage", "POST", {"aiMode": "nope"})
-    (ok if st == 400 else bad)("未知窗口模式被拒", str(st))
-    req(STAGE + "/__stage", "POST", {"aiMode": "talk"})
+    st, d = req(STAGE + "/__yield", "POST", {})
+    (ok if st in (200, 409) else bad)("说完了", str(st))
+    req(STAGE + "/__stage", "POST", {"studio": "talk", "translate": True,
+                                     "floor": "auto", "translateDir": "en2zh"})
 
     # 2.4 坏状态被拒：版面/侧重/素材都只认白名单
     for bad_state in ({"state": {"scene": "nope"}},

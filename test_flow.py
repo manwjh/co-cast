@@ -198,53 +198,27 @@ def test_hold_gate():
             A.ACT.pop(k, None)
 
 
-def test_ai_mode():
-    """半拍窗口模式：转录/转录+翻译时她不出声，讲话时出声。"""
-    print("半拍窗口模式")
+def test_studio():
+    """工作状态：聆听不出声、进笔记；对话出声；话语权。"""
+    print("工作状态")
     print("-" * 54)
     from show import state as _st
     old = _st.read
     try:
-        _st.read = lambda: {"aiMode": "transcript", "muted": False, "scene": "dual", "media": {}}
-        case("转录 = 不出声", A.is_muted(None) is True)
-        _st.read = lambda: {"aiMode": "transcript_translate", "muted": False,
-                            "scene": "dual", "media": {}}
-        case("转录+翻译 = 不出声", A.is_muted(None) is True)
-        _st.read = lambda: {"aiMode": "silent", "muted": False, "scene": "dual", "media": {}}
-        case("静默 = 不出声", A.is_muted(None) is True)
-        _st.read = lambda: {"aiMode": "transcript"}
-        case("转录 = 翻译会话", A.is_translate_mode() is True)
-        case("转录不是静默", A.is_silent_mode() is False)
-        _st.read = lambda: {"aiMode": "transcript_translate"}
-        case("转录+翻译 = 翻译会话", A.is_translate_mode() is True)
-        _st.read = lambda: {"aiMode": "silent"}
-        case("静默不是翻译会话", A.is_translate_mode() is False)
-        case("静默", A.is_silent_mode() is True)
-        _st.read = lambda: {"aiMode": "talk"}
-        case("讲话不是翻译会话", A.is_translate_mode() is False)
-        _st.read = lambda: {"aiMode": "talk", "muted": False, "scene": "dual", "media": {}}
-        case("讲话 = 出声", A.is_muted(None) is False)
-        _st.read = lambda: {"aiMode": "talk", "muted": True, "scene": "dual", "media": {}}
+        _st.read = lambda: {"studio": "listen", "muted": False, "scene": "dual", "media": {}}
+        case("聆听 = 不出声", A.is_muted(None) is True)
+        case("聆听 = 听众会话", A.is_listen_mode() is True)
+        case("聆听 = 笔记模式", A.is_notes_mode() is True)
+        _st.read = lambda: {"studio": "talk", "muted": False, "scene": "dual", "media": {}}
+        case("对话 = 出声", A.is_muted(None) is False)
+        case("对话不是听众会话", A.is_listen_mode() is False)
+        case("对话不是笔记模式", A.is_notes_mode() is False)
+        _st.read = lambda: {"studio": "talk", "muted": True, "scene": "dual", "media": {}}
         case("静默开关仍然有效", A.is_muted(None) is True)
-    finally:
-        _st.read = old
-
-
-def test_notes_mode():
-    """转录/静默 = 笔记模式：字进 notes，不进对话。"""
-    print("笔记模式")
-    print("-" * 54)
-    from show import state as _st
-    old = _st.read
-    try:
-        _st.read = lambda: {"aiMode": "transcript"}
-        case("转录 = 笔记模式", A.is_notes_mode() is True)
-        _st.read = lambda: {"aiMode": "transcript_translate"}
-        case("转录+翻译 = 笔记模式", A.is_notes_mode() is True)
-        _st.read = lambda: {"aiMode": "silent"}
-        case("静默 = 笔记模式", A.is_notes_mode() is True)
-        _st.read = lambda: {"aiMode": "talk"}
-        case("讲话 = 不是笔记模式", A.is_notes_mode() is False)
+        _st.read = lambda: {"studio": "talk", "floor": "human"}
+        case("话语权 = 人", A._floor() == "human")
+        _st.read = lambda: {"studio": "talk", "floor": "auto"}
+        case("话语权 = 自动", A._floor() == "auto")
     finally:
         _st.read = old
 
@@ -438,8 +412,7 @@ def main():
     test_stage_state()
     test_phase_scene()
     test_hold_gate()
-    test_ai_mode()
-    test_notes_mode()
+    test_studio()
     test_translate_dirs()
     test_http()
     print("-" * 54)

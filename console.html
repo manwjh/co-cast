@@ -141,14 +141,10 @@
 
   <div class="now" id="nowStrip">—</div>
 
-  <button id="stop">打断 <small>停了让她听</small></button>
-  <button id="hold" class="ph">这一轮别接 <small>下次停顿不接话</small></button>
-
   <div class="block">
-    <div class="sec-h"><span>阶段</span></div>
-    <div class="row3">
+    <div class="sec-h"><span>阶段</span><span id="phaseNow"></span></div>
+    <div class="grid2">
       <button id="go" class="ph">开始直播</button>
-      <button id="pz" class="ph">暂停</button>
       <button id="end" class="ph">结束</button>
     </div>
   </div>
@@ -161,26 +157,36 @@
   </details>
 
   <div class="block">
-    <div class="sec-h"><span>开关</span></div>
-    <div class="grid2">
-      <button class="ph tog" id="mic">关我的麦</button>
-      <button class="ph tog" id="sub">字幕</button>
+    <div class="sec-h"><span>工作</span><span id="studioNow"></span></div>
+    <div class="grid" id="workRow">
+      <button class="ph" data-work="listen">聆听</button>
+      <button class="ph" data-work="talk">对话</button>
+      <button class="ph" data-work="pause">暂停</button>
     </div>
+    <div class="media-hint">聆听：她只记；对话：她参与；暂停：都离开。</div>
   </div>
 
-  <div class="block">
-    <div class="sec-h"><span>半拍窗口</span></div>
-    <div class="grid2" id="modeRow">
-      <button class="ph" data-mode="talk">讲话</button>
-      <button class="ph" data-mode="transcript">转录</button>
-      <button class="ph" data-mode="transcript_translate">转录+翻译</button>
-      <button class="ph" data-mode="silent">静默</button>
+  <div class="block" id="listenBlock">
+    <div class="sec-h"><span>聆听</span></div>
+    <div class="grid2">
+      <button id="translate" class="ph tog">翻译</button>
+      <button id="sub" class="ph tog">字幕</button>
     </div>
     <div class="grid2" id="dirRow">
       <button class="ph" data-dir="en2zh">英 → 中</button>
       <button class="ph" data-dir="zh2en">中 → 英</button>
     </div>
-    <div class="media-hint">翻译方向 · 默认英→中。静默：两边都不出声。</div>
+  </div>
+
+  <div class="block" id="talkBlock">
+    <div class="sec-h"><span>对话</span><span id="floorNow"></span></div>
+    <div class="grid2" id="floorRow">
+      <button class="ph" data-floor="auto">自动</button>
+      <button class="ph" data-floor="human">人</button>
+    </div>
+    <button id="yield" class="ph">说完了 <small>让 AI 接</small></button>
+    <button id="stop">打断 <small>停了让她听</small></button>
+    <button id="hold" class="ph">这一轮别接 <small>下次停顿不接话</small></button>
   </div>
 
   <div class="block">
@@ -235,6 +241,7 @@ let curScene = '';
 let curFocus = 'none';
 let curMedia = {};
 let liveSince = 0;
+let curPhase = 'prep', curStudio = 'talk', curFloor = 'auto', curTranslate = true;
 
 async function loadStage() {
   try {
@@ -245,10 +252,15 @@ async function loadStage() {
     curFocus = s.focus || 'none';
     curMedia = s.media || {};
 
+    curPhase = s.phase || 'prep';
+    curStudio = s.studio || 'talk';
+    curFloor = s.floor || 'auto';
+    curTranslate = s.translate !== false;
+
     const hold = $('#hold');
     if (hold) {
       hold.classList.toggle('on', !!s.hold);
-      hold.disabled = s.phase !== 'live';
+      hold.disabled = !(curPhase === 'live' && curStudio === 'talk' && curFloor === 'auto');
     }
 
     document.querySelectorAll('[data-layout]').forEach((b) => {
@@ -258,12 +270,30 @@ async function loadStage() {
       b.classList.toggle('on', b.dataset.focus === curFocus);
       b.disabled = curScene !== 'media';
     });
-    document.querySelectorAll('[data-mode]').forEach((b) => {
-      b.classList.toggle('on', b.dataset.mode === (s.aiMode || 'talk'));
+    document.querySelectorAll('[data-work]').forEach((b) => {
+      b.classList.toggle('on', b.dataset.work === (curPhase === 'pause' ? 'pause' : curStudio));
+      b.disabled = curPhase === 'prep' || curPhase === 'end';
     });
+    document.querySelectorAll('[data-floor]').forEach((b) => {
+      b.classList.toggle('on', b.dataset.floor === curFloor);
+      b.disabled = !(curPhase === 'live' && curStudio === 'talk');
+    });
+    const tr = $('#translate');
+    if (tr) {
+      tr.classList.toggle('on', curTranslate);
+      tr.disabled = !(curPhase === 'live' && curStudio === 'listen');
+    }
     document.querySelectorAll('[data-dir]').forEach((b) => {
       b.classList.toggle('on', b.dataset.dir === (s.translateDir || 'en2zh'));
+      b.disabled = curStudio !== 'listen';
     });
+    const yl = $('#yield');
+    if (yl) yl.disabled = !(curPhase === 'live' && curStudio === 'talk' && curFloor === 'human');
+    const stp = $('#stop');
+    if (stp) stp.disabled = !(curPhase === 'live' && curStudio === 'talk');
+    $('#phaseNow').textContent = { prep: '准备', live: '直播', pause: '暂停', end: '结束' }[curPhase] || curPhase;
+    $('#studioNow').textContent = { listen: '聆听', talk: '对话' }[curStudio] || '';
+    $('#floorNow').textContent = { auto: '自动', human: '人' }[curFloor] || '';
     const aw = $('#aiWatch');
     aw.classList.toggle('on', curMedia.mute_ai !== false);
     aw.disabled = !(curMedia.url && curMedia.kind !== 'none');
@@ -282,6 +312,8 @@ async function loadStage() {
       liveSince = 0;
     }
     const parts = phaseLabel ? [phaseLabel] : [];
+    const workLabel = { listen: '聆听', talk: '对话' }[curStudio] || '';
+    if (curPhase === 'live' && workLabel) parts.push(workLabel);
     if (liveSince) {
       const sec = Math.max(0, Math.floor((Date.now() - liveSince) / 1000));
       parts.push('已播 ' + String(Math.floor(sec / 60)).padStart(2, '0') + ':' +
@@ -411,7 +443,6 @@ async function doPhase(ph, btn) {
   }
 }
 $('#go').addEventListener('click', (e) => doPhase('live', e.currentTarget));
-$('#pz').addEventListener('click', (e) => doPhase('pause', e.currentTarget));
 $('#end').addEventListener('click', (e) => doPhase('end', e.currentTarget));
 
 /* 新的一场：标题 + 副标题 → 建场 → 直接开播 */
@@ -440,35 +471,43 @@ $('#newSub').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); $('#newGo').click(); }
 });
 
-/* 三个开关。状态在按下的瞬间翻，不等服务端回话（回话只用来校验）。 */
-function toggle(btn, on, path, body) {
-  btn.classList.toggle('on', on);
-  post(path, body).then((r) => {
-    if (!r || !r.ok) { btn.classList.toggle('on', !on); toast('没生效'); }
+document.querySelectorAll('[data-work]').forEach((b) => {
+  b.addEventListener('click', async () => {
+    const w = b.dataset.work;
+    if (w === 'pause') {
+      const r = await post('/__phase', { phase: 'pause' });
+      if (r && r.ok) { toast('暂停'); loadStage(); }
+      else toast('没暂停成：' + ((r && r.why) || '服务没应'));
+      return;
+    }
+    const r = await post('/__stage', { studio: w });
+    if (!r || !r.ok) { toast('没切成：' + ((r && r.why) || '服务没应')); return; }
+    if (curPhase !== 'live') await post('/__phase', { phase: 'live' });
+    toast(w === 'listen' ? '聆听' : '对话');
+    loadStage();
   });
-}
+});
 
-let micOn = true;
+document.querySelectorAll('[data-floor]').forEach((b) => {
+  b.addEventListener('click', () => setStage({ floor: b.dataset.floor }, '话语权：' + b.textContent));
+});
+
+$('#translate').addEventListener('click', () => {
+  const on = !$('#translate').classList.contains('on');
+  setStage({ translate: on }, on ? '翻译开' : '翻译关');
+});
+
+$('#yield').addEventListener('click', async () => {
+  const r = await post('/__yield', {});
+  toast(r && r.ok ? '说完了 · 让她接' : ('没接上：' + ((r && r.why) || '服务没应')));
+});
+
 document.querySelectorAll('[data-dir]').forEach((b) => {
   b.addEventListener('click', async () => {
     const r = await post('/__stage', { translateDir: b.dataset.dir });
     if (r && r.ok) { toast('翻译：' + b.textContent); loadStage(); }
     else toast('没切成：' + ((r && r.why) || '服务没应'));
   });
-});
-
-document.querySelectorAll('[data-mode]').forEach((b) => {
-  b.addEventListener('click', async () => {
-    const r = await post('/__stage', { aiMode: b.dataset.mode });
-    if (r && r.ok) { toast('半拍：' + b.textContent); loadStage(); }
-    else toast('没切成：' + ((r && r.why) || '服务没应'));
-  });
-});
-
-$('#mic').addEventListener('click', () => {
-  micOn = !micOn;
-  toggle($('#mic'), !micOn, '/__mic', { on: micOn });
-  toast(micOn ? '麦克风开' : '麦克风关：不再上行');
 });
 
 $('#sub').addEventListener('click', async () => {

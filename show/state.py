@@ -38,7 +38,8 @@ PHASES = ("prep", "live", "pause", "end")
 SCENES = ("intro", "solo", "dual", "ai", "card", "blank", "media")
 FOCUSES = ("none", "host", "ai")
 MEDIA_KINDS = ("none", "video", "image", "embed")
-AI_MODES = ("talk", "transcript", "transcript_translate", "silent")
+STUDIOS = ("talk", "listen")
+FLOORS = ("auto", "human")
 TRANSLATE_DIRS = ("en2zh", "zh2en")
 
 DEFAULT = {
@@ -58,10 +59,13 @@ DEFAULT = {
     # 素材带：开播前排好，直播中一键下一个。index=-1 表示还没开始放。
     "rundown": [],
     "rundownIndex": -1,
-    # 半拍窗口：讲话 / 转录 / 转录+翻译
-    "aiMode": "talk",
-    # 翻译方向：默认英→中；可切中→英
+    # 工作状态：对话 / 聆听（暂停走 phase）
+    "studio": "talk",
+    # 聆听时的翻译开关；方向默认英→中
+    "translate": True,
     "translateDir": "en2zh",
+    # 话语权：自动 / 人
+    "floor": "auto",
     "live_at": 0.0,
     "ts": 0.0,
 }
@@ -105,6 +109,7 @@ def read() -> dict:
         d = json.loads(raw)
         out = dict(DEFAULT)
         out.update(d or {})
+        out.pop("aiMode", None)   # v0.13 起用 studio / translate / floor
         if not isinstance(out.get("work"), dict):
             out["work"] = {"label": "", "started": 0.0, "steps": []}
         return out

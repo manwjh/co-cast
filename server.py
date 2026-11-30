@@ -24,7 +24,7 @@ import audio_server as A          # 复用它的 handler 和全局状态（ACT/S
 from show import recorder
 from show.config import cfg
 # 版面 / 侧重 / 素材的合法值和校验，只有一个出处（show.state），这里不另抄。
-from show.state import SCENES, FOCUSES, PHASES, AI_MODES, TRANSLATE_DIRS, clean_media
+from show.state import SCENES, FOCUSES, PHASES, STUDIOS, FLOORS, TRANSLATE_DIRS, clean_media
 
 HERE = A.HERE
 PORT = cfg.stage_port
@@ -95,7 +95,8 @@ def _snapshot() -> dict:
         # phase/muted/work/title 是"场次级"状态；scene/focus/media 是"版面级"，
         # 现在都只有 show.state 一个真源，这里统一覆盖，重启也不丢。
         for k in ("phase", "muted", "work", "title", "subtitle", "scene", "focus",
-                  "aiMode", "translateDir", "media", "rundown", "rundownIndex", "live_at"):
+                  "studio", "translate", "translateDir", "floor",
+                  "media", "rundown", "rundownIndex", "live_at"):
             if k in ss:
                 body[k] = ss[k]
         rev = max(int(STATE["rev"]), int(ss.get("rev") or 0))
@@ -193,8 +194,10 @@ async def get_state(request):
         body["state"]["rundownIndex"] = ss.get("rundownIndex", -1)
         body["state"]["live_at"] = ss.get("live_at") or 0
         body["state"]["hold"] = bool(A.ACT.get("hold_once"))
-        body["state"]["aiMode"] = ss.get("aiMode") or "talk"
+        body["state"]["studio"] = ss.get("studio") or "talk"
+        body["state"]["translate"] = bool(ss.get("translate", True))
         body["state"]["translateDir"] = ss.get("translateDir") or "en2zh"
+        body["state"]["floor"] = ss.get("floor") or "auto"
         body["state"]["muted"] = ss["muted"]
         body["state"]["work"] = ss["work"]
         body["state"]["title"] = ss["title"]
@@ -222,9 +225,12 @@ async def post_state(request):
     phase = body_state.get("phase")
     if phase is not None and phase not in PHASES:
         return web.json_response({"ok": False, "why": "未知阶段：%s" % phase}, status=400)
-    ai_mode = body_state.get("aiMode")
-    if ai_mode is not None and ai_mode not in AI_MODES:
-        return web.json_response({"ok": False, "why": "未知窗口模式：%s" % ai_mode}, status=400)
+    studio = body_state.get("studio")
+    if studio is not None and studio not in STUDIOS:
+        return web.json_response({"ok": False, "why": "未知工作状态：%s" % studio}, status=400)
+    fl = body_state.get("floor")
+    if fl is not None and fl not in FLOORS:
+        return web.json_response({"ok": False, "why": "未知话语权：%s" % fl}, status=400)
     tdir = body_state.get("translateDir")
     if tdir is not None and tdir not in TRANSLATE_DIRS:
         return web.json_response({"ok": False, "why": "未知翻译方向：%s" % tdir}, status=400)
@@ -244,8 +250,12 @@ async def post_state(request):
             persist["scene"] = scene
         if focus is not None:
             persist["focus"] = focus
-        if ai_mode is not None:
-            persist["aiMode"] = ai_mode
+        if studio is not None:
+            persist["studio"] = studio
+        if fl is not None:
+            persist["floor"] = fl
+        if "translate" in body_state:
+            persist["translate"] = bool(body_state["translate"])
         if tdir is not None:
             persist["translateDir"] = tdir
         if media is not None:
@@ -296,12 +306,21 @@ async def post_stage(request):
                 raise ValueError("未知侧重：%s" % focus)
             s["focus"] = focus
             persist["focus"] = focus
-        if "aiMode" in data:
-            mode = str(data.get("aiMode") or "talk")
-            if mode not in AI_MODES:
-                raise ValueError("未知窗口模式：%s" % mode)
-            s["aiMode"] = mode
-            persist["aiMode"] = mode
+        if "studio" in data:
+            studio = str(data.get("studio") or "talk")
+            if studio not in STUDIOS:
+                raise ValueError("未知工作状态：%s" % studio)
+            s["studio"] = studio
+            persist["studio"] = studio
+        if "floor" in data:
+            fl = str(data.get("floor") or "auto")
+            if fl not in FLOORS:
+                raise ValueError("未知话语权：%s" % fl)
+            s["floor"] = fl
+            persist["floor"] = fl
+        if "translate" in data:
+            s["translate"] = bool(data["translate"])
+            persist["translate"] = s["translate"]
         if "translateDir" in data:
             tdir = str(data.get("translateDir") or "en2zh")
             if tdir not in TRANSLATE_DIRS:
@@ -360,6 +379,7 @@ async def post_newshow(request):
     _st.update(phase="prep", scene="intro", muted=False,
                work={"label": "", "started": 0.0, "steps": []},
                rundown=[], rundownIndex=-1, live_at=0.0, focus="none",
+               studio="talk", translate=True, floor="auto",
                title=title, subtitle=subtitle, media=clean_media({}))
     STATE["state"] = {}
     STATE["rev"] += 1
@@ -646,6 +666,14 @@ async def post_upload(request):
         return web.json_response({"ok": False, "why": str(e)})
 
 
+async def post_yield(request):
+    """人拿话权时，按「说完了」才让 AI 接。"""
+    ok = await A.yield_floor()
+    if not ok:
+        return web.json_response({"ok": False, "why": "现在没有在跑的对话"}, status=409)
+    return web.json_response({"ok": True})
+
+
 async def post_media_file(request):
     """舞台拖进来的图片/视频：落盘，返回一个站内可播的 URL。"""
     import hashlib
@@ -789,6 +817,7 @@ def make_app():
     app.router.add_get("/__sessions", get_sessions)
     app.router.add_post("/__upload", post_upload)
     app.router.add_post("/__media", post_media_file)
+    app.router.add_post("/__yield", post_yield)
     app.router.add_get("/media/{name:.*}", media_file)
     app.router.add_post("/__link", post_link)
     app.router.add_post("/__touch", post_touch)
@@ -803,7 +832,7 @@ def _selfcheck():
     need = ("stage_index", "console_page", "get_state", "post_state", "get_work",
             "post_work", "get_prep", "post_prep", "post_reply", "get_cards",
             "get_meta", "get_sessions", "post_upload", "post_link", "post_touch",
-            "post_media_file", "media_file", "post_rundown", "post_newshow",
+            "post_media_file", "media_file", "post_rundown", "post_newshow", "post_yield",
             "events", "_publish", "_watch_loop", "_snapshot")
     missing = [n for n in need if n not in globals()]
     if missing:

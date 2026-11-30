@@ -174,26 +174,57 @@ def cmd_media(args):
     print("✓ 版面 → 观看 · %s · %s%s" % (kind, brief(url), "" if mute_ai else "（AI 可接话）"))
 
 
+def cmd_studio(args):
+    """工作状态：talk（对话）/ listen（聆听）。"""
+    if not args or args[0] not in ("talk", "listen"):
+        die("用法：live.py studio talk|listen")
+    s = get_state()
+    s["studio"] = args[0]
+    post_state(s)
+    print("✓ 工作状态 → %s" % {"talk": "对话", "listen": "聆听"}[args[0]])
+
+
 def cmd_translate(args):
+    """聆听时翻不翻：on|off。"""
+    if not args or args[0] not in ("on", "off"):
+        die("用法：live.py translate on|off")
+    s = get_state()
+    s["translate"] = (args[0] == "on")
+    post_state(s)
+    print("✓ 聆听翻译 → %s" % ("开" if s["translate"] else "关"))
+
+
+def cmd_direction(args):
     """翻译方向：en2zh（默认）/ zh2en。"""
     if not args or args[0] not in ("en2zh", "zh2en"):
-        die("用法：live.py translate en2zh|zh2en")
+        die("用法：live.py direction en2zh|zh2en")
     s = get_state()
     s["translateDir"] = args[0]
     post_state(s)
     print("✓ 翻译方向 → %s" % args[0])
 
 
-def cmd_mode(args):
-    """半拍窗口：talk | transcript | translate。"""
-    m = {"talk": "talk", "transcript": "transcript", "translate": "transcript_translate",
-         "silent": "silent"}
-    if not args or args[0] not in m:
-        die("用法：live.py mode talk|transcript|translate|silent")
+def cmd_floor(args):
+    """话语权：auto（自动）/ human（人）。"""
+    if not args or args[0] not in ("auto", "human"):
+        die("用法：live.py floor auto|human")
     s = get_state()
-    s["aiMode"] = m[args[0]]
+    s["floor"] = args[0]
     post_state(s)
-    print("✓ 半拍窗口 → %s（%s）" % (args[0], m[args[0]]))
+    print("✓ 话语权 → %s" % {"auto": "自动", "human": "人"}[args[0]])
+
+
+def cmd_yield():
+    """人拿话权时：说完了，让 AI 接。"""
+    import urllib.request as ur
+    try:
+        req = ur.Request(BASE + "/__yield", data=b"{}", method="POST",
+                         headers={"Content-Type": "application/json"})
+        with ur.urlopen(req, timeout=10) as r:
+            d = json.loads(r.read().decode())
+        print("✓ 说完了" if d.get("ok") else "– " + (d.get("why") or "没接上"))
+    except Exception as e:
+        die("没接上：%s" % e)
 
 
 def cmd_focus(args):
@@ -353,6 +384,7 @@ def cmd_start(args):
     _st.update(phase="prep", scene="intro", muted=False,
                work={"label": "", "started": 0.0, "steps": []},
                rundown=[], rundownIndex=-1, live_at=0.0,
+               studio="talk", translate=True, floor="auto",
                media={"kind": "none", "url": "", "title": "", "sound": False, "mute_ai": True})
 
     # 拿上一场的记录做跨场记忆
@@ -939,12 +971,24 @@ def main():
         cmd_media(args)
         return
 
-    if cmd == "mode":
-        cmd_mode(args)
+    if cmd == "studio":
+        cmd_studio(args)
         return
 
     if cmd == "translate":
         cmd_translate(args)
+        return
+
+    if cmd == "direction":
+        cmd_direction(args)
+        return
+
+    if cmd == "floor":
+        cmd_floor(args)
+        return
+
+    if cmd == "yield":
+        cmd_yield()
         return
 
     if cmd == "focus":

@@ -317,8 +317,8 @@ def is_muted(sess) -> bool:
     try:
         from show import state as _st
         s = _st.read()          # 热路径：只读一次，别 muted 读一次 watching 再读一次
-        if (s.get("aiMode") or "talk") != "talk":
-            return True         # 转录 / 转录+翻译：窗口在记，不出声
+        if (s.get("studio") or "talk") != "talk":
+            return True         # 聆听：窗口在记，不出声
         if s.get("muted") or _watching(s):
             return True
     except Exception:
@@ -342,22 +342,33 @@ def _hold() -> bool:
     return now < ACT.get("hold_guard", 0)
 
 
-def _ai_mode() -> str:
+def _studio() -> str:
     try:
         from show import state as _st
-        return (_st.read().get("aiMode") or "talk")
+        return (_st.read().get("studio") or "talk")
     except Exception:
         return "talk"
 
 
-def is_translate_mode() -> bool:
-    """转录 / 转录+翻译：麦克风只进专职翻译会话。"""
-    return _ai_mode() in ("transcript", "transcript_translate")
+def is_listen_mode() -> bool:
+    """聆听：麦克风只进专职翻译会话，主搭档会话不听。"""
+    return _studio() == "listen"
 
 
-def is_silent_mode() -> bool:
-    """静默：两边都不出声，麦克风哪条会话都不进。"""
-    return _ai_mode() == "silent"
+def _translate_on() -> bool:
+    try:
+        from show import state as _st
+        return bool(_st.read().get("translate", True))
+    except Exception:
+        return True
+
+
+def _floor() -> str:
+    try:
+        from show import state as _st
+        return (_st.read().get("floor") or "auto")
+    except Exception:
+        return "auto"
 
 
 _LANG_CN = {"en": "英文", "zh": "中文"}
@@ -378,10 +389,10 @@ def _translate_prompt(src: str, tgt: str) -> str:
 
 
 def is_notes_mode() -> bool:
-    """转录 / 转录+翻译 / 静默：记下的字进 notes（素材），不进对话。"""
+    """聆听：记下的字进 notes（素材），不进对话。"""
     try:
         from show import state as _st
-        return (_st.read().get("aiMode") or "talk") != "talk"
+        return (_st.read().get("studio") or "talk") == "listen"
     except Exception:
         return False
 
@@ -579,6 +590,23 @@ async def handle_delegate(task: str) -> str:
     return _dl.handle(task, vision=v, memory=mem)
 
 
+async def yield_floor() -> bool:
+    """人拿话权时，按「说完了」才扣扳机。"""
+    sess = ACT.get("sess")
+    if sess is None or getattr(sess, "speaking", False):
+        return False
+    eng = getattr(sess, "engine", None)
+    if eng is None:
+        return False
+    try:
+        await eng.trigger()
+        log("说完了：扣扳机")
+        return True
+    except Exception as e:
+        log("说完了失败：%s", e)
+        return False
+
+
 async def set_phase(ph: str) -> bool:
     """切阶段。直接写状态文件，不绕 HTTP。"""
     try:
@@ -656,6 +684,20 @@ async def phase_endpoint(request):
         await _broadcast({"type": "busy", "on": False})
         # 准备阶段没有常开流，开播时把它停掉（没东西可停也无妨）
 
+    if ph == "pause":
+        sess = ACT.get("sess")
+        try:
+            if sess is not None:
+                sess.play_end(force=True)
+                sess.speaking = False
+                sess.cut = True
+                eng = getattr(sess, "engine", None)
+                if eng is not None:
+                    await eng.cancel()
+            await _broadcast({"type": "stop_play"})
+        except Exception as e:
+            log("暂停取消失败：%s", e)
+
     if ph == "end":
         try:
             from show.distill import summarize_show
@@ -699,6 +741,11 @@ async def interrupt_endpoint(request):
             await eng.cancel()
     except Exception as e:
         log("打断引擎失败（继续）：%s", e)
+    try:
+        from show import state as _st
+        _st.update(floor="human")
+    except Exception:
+        pass
     ok = await _broadcast({"type": "stop_play"})   # 让页面把正在放的掐掉
     try:
         R = recorder.get("audio", "audio_server")
@@ -929,6 +976,8 @@ async def rtc_loop(ws, sess, emit, R):
             for ev_name in vad.feed(data) if vad is not None else ():
                 if (ev_name == "speech_stopped" and not answering
                         and not is_watching() and not is_muted(sess)):
+                    if _floor() == "human":
+                        continue          # 人拿话权：等「说完了」
                     if _hold():
                         log("这一轮别接：跳过（本地 VAD）")
                         continue
@@ -1031,6 +1080,8 @@ async def rtc_loop(ws, sess, emit, R):
                 if dup:
                     log("重复端点，忽略：%r", said[:16])
                 if not answering and not dup and not is_watching() and not is_muted(sess):
+                    if _floor() == "human":
+                        continue          # 人拿话权：等「说完了」
                     if _hold():
                         log("这一轮别接：跳过（finish_text）")
                         continue
@@ -1116,13 +1167,13 @@ async def translate_loop(ws, sess, emit, R):
     while True:
         if ACT.get("leader") is not ws:
             return
-        if not is_translate_mode():
+        if not (is_listen_mode() and current_phase() == "live"):
             sess.tr_q = None
             await asyncio.sleep(0.3)
             continue
-        mode = _ai_mode()
+        trans = _translate_on()
         src, tgt = _translate_langs()
-        key = (mode, src, tgt)
+        key = ("listen", trans, src, tgt)
         eng = None
         pump_task = None
         try:
@@ -1134,7 +1185,7 @@ async def translate_loop(ws, sess, emit, R):
                 uri, tok = _cfg.uri, _cfg.token
             if not uri or not tok:
                 raise RuntimeError("没有引擎凭据")
-            bypass = (mode == "transcript")
+            bypass = not trans
             prompt = None if bypass else _translate_prompt(src, tgt)
             eng = XknotRTC(uri, tok, language=src)
             await eng.open_stream(prompt=prompt, output="text", bypass_llm=bypass)
@@ -1171,11 +1222,12 @@ async def translate_loop(ws, sess, emit, R):
                                 pass
 
             pump_task = asyncio.create_task(pump())
-            log("翻译会话已开（%s %s→%s）", mode, src, tgt)
+            log("聆听会话已开（%s %s→%s）", "只记" if bypass else "翻译", src, tgt)
             while True:
                 ev = await eng.recv_event(1.0)
                 if ev is None:
-                    if (_ai_mode(), *_translate_langs()) != key:
+                    if current_phase() != "live" or \
+                            (_studio(), _translate_on(), *_translate_langs()) != key:
                         break
                     continue
                 if isinstance(ev, dict):
@@ -1195,7 +1247,8 @@ async def translate_loop(ws, sess, emit, R):
                     elif name in ("response.done", "response.canceled"):
                         answering = False
                         await emit({"type": "translation", "final": True})
-                if (_ai_mode(), *_translate_langs()) != key:
+                if current_phase() != "live" or \
+                        (_studio(), _translate_on(), *_translate_langs()) != key:
                     break
         except asyncio.CancelledError:
             raise
@@ -1467,7 +1520,7 @@ async def ws_handler(request):
     def _mode_now():
         now = time.monotonic()
         if now - _mode_cache["t"] > 0.5:
-            _mode_cache["mode"] = _ai_mode()
+            _mode_cache["mode"] = _studio()
             _mode_cache["t"] = now
         return _mode_cache["mode"]
 
@@ -1485,11 +1538,9 @@ async def ws_handler(request):
                 _mic_keep(msg.data)
                 if ACT.get("leader") is None:
                     await become_leader()      # 上一页刚断开：这一帧就把引擎接过来
-                # 转录/翻译：只进专职翻译会话；静默：谁都不进
+                # 聆听：只进专职会话；对话：进主会话
                 _m = _mode_now()
-                if _m == "silent":
-                    continue
-                if _m in ("transcript", "transcript_translate"):
+                if _m == "listen":
                     if getattr(sess, "tr_q", None) is not None:
                         try:
                             sess.tr_q.put_nowait(msg.data)
