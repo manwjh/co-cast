@@ -677,6 +677,7 @@ def _read_doc(name: str, raw: bytes) -> str:
 
 async def post_upload(request):
     from show.recorder import current_session
+    import hashlib
     import time as _t
     try:
         data = await request.json()
@@ -685,27 +686,32 @@ async def post_upload(request):
         d.mkdir(parents=True, exist_ok=True)
         name = (data.get("name") or "file").replace("/", "_")[:80]
         raw = base64.b64decode(data.get("data", "") or "")
+        sha = hashlib.sha1(raw).hexdigest()
+
+        # 去重：内容相同的文件只记一次，避免同一份传两次出现两条
+        from show import prep as _pp
+        for r in _pp.read():
+            if r.get("note", "").endswith("sha:" + sha[:12]):
+                return web.json_response({"ok": True, "name": name, "kind": data.get("kind", "file"),
+                                          "dup": True, "summary": "（这份文件已经收过，没重复记）"})
+
         (d / name).write_bytes(raw)
         kind = data.get("kind", "file")
-        summary = ""
         if kind == "image":
-            try:
-                import cv2
-                import numpy as np
-                from vision import observe
-                img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
-                if img is not None:
-                    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
-                    v = observe(buf.tobytes())
-                    summary = "图片：%s" % (v.get("desc") or "看不清")
-                else:
-                    summary = "图片打不开"
-            except Exception as e:
-                summary = "图片解析失败：%s" % e
+            # 准备阶段要的是“这是什么文件”，不是人脸检测
+            summary = "图片：%s（%d KB）" % (name, max(1, len(raw) // 1024))
         else:
             summary = _read_doc(name, raw)
         _prep_append({"who": "王哥", "kind": "file", "name": name,
-                      "text": summary, "note": "上传于 %s" % _t.strftime("%H:%M")})
+                      "text": summary, "note": "上传于 %s · sha:%s" % (_t.strftime("%H:%M"), sha[:12])})
+
+        # 上传也要真的交给导演，不能只提示
+        try:
+            import asyncio as _aio
+            _aio.create_task(A._director_reply())
+        except Exception as e:
+            A.log("上传后导演没起来：%s", e)
+
         return web.json_response({"ok": True, "name": name, "kind": kind, "summary": summary})
     except Exception as e:
         return web.json_response({"ok": False, "why": str(e)})
