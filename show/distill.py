@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import json
 
 
@@ -76,6 +78,18 @@ async def _run_plan(prompt: str, image_b64: str | None = None,
         except Exception:
             pass
     return "".join(out).strip()
+
+
+async def _brain(prompt: str) -> str:
+    """慢活统一入口：先让 DSH（headless, deepseek-flash）做，失败再回 RTC。"""
+    try:
+        from .dsh_director import run as _dsh_run
+        t = await asyncio.to_thread(_dsh_run, prompt)
+        if (t or "").strip():
+            return t.strip()
+    except Exception:
+        pass
+    return await _run_plan(prompt)
 
 
 def prep_rows(sid: str) -> list[dict]:
@@ -183,7 +197,7 @@ async def summarize_show(sid: str | None = None) -> dict:
     if len(content) < 40:
         return {"ok": False, "why": "这一场几乎没有对白，跳过总结"}
 
-    text = await _run_plan(SHOW_PROMPT.replace("{content}", content))
+    text = await _brain(SHOW_PROMPT.replace("{content}", content))
     if not text:
         return {"ok": False, "why": "模型没有返回内容"}
 
@@ -199,7 +213,7 @@ async def distill(sid: str | None = None) -> dict:
     if len(content) < 20:
         return {"ok": False, "why": "准备阶段没有内容，跳过提炼", "chars": len(content), "cards": 0}
 
-    text = await _run_plan(PROMPT.replace("{content}", content))
+    text = await _brain(PROMPT.replace("{content}", content))
     if not text:
         return {"ok": False, "why": "模型没有返回内容", "chars": 0, "cards": 0}
 
