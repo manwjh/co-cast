@@ -174,6 +174,16 @@ def cmd_media(args):
     print("✓ 版面 → 观看 · %s · %s%s" % (kind, brief(url), "" if mute_ai else "（AI 可接话）"))
 
 
+def cmd_translate(args):
+    """翻译方向：en2zh（默认）/ zh2en。"""
+    if not args or args[0] not in ("en2zh", "zh2en"):
+        die("用法：live.py translate en2zh|zh2en")
+    s = get_state()
+    s["translateDir"] = args[0]
+    post_state(s)
+    print("✓ 翻译方向 → %s" % args[0])
+
+
 def cmd_mode(args):
     """半拍窗口：talk | transcript | translate。"""
     m = {"talk": "talk", "transcript": "transcript", "translate": "transcript_translate",
@@ -931,6 +941,10 @@ def main():
 
     if cmd == "mode":
         cmd_mode(args)
+        return
+
+    if cmd == "translate":
+        cmd_translate(args)
         return
 
     if cmd == "focus":

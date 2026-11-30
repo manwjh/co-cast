@@ -176,7 +176,11 @@
       <button class="ph" data-mode="transcript_translate">转录+翻译</button>
       <button class="ph" data-mode="silent">静默</button>
     </div>
-    <div class="media-hint">转录：她不出声，只记。静默：两边都不出声。翻译走 RTC。</div>
+    <div class="grid2" id="dirRow">
+      <button class="ph" data-dir="en2zh">英 → 中</button>
+      <button class="ph" data-dir="zh2en">中 → 英</button>
+    </div>
+    <div class="media-hint">翻译方向 · 默认英→中。静默：两边都不出声。</div>
   </div>
 
   <div class="block">
@@ -256,6 +260,9 @@ async function loadStage() {
     });
     document.querySelectorAll('[data-mode]').forEach((b) => {
       b.classList.toggle('on', b.dataset.mode === (s.aiMode || 'talk'));
+    });
+    document.querySelectorAll('[data-dir]').forEach((b) => {
+      b.classList.toggle('on', b.dataset.dir === (s.translateDir || 'en2zh'));
     });
     const aw = $('#aiWatch');
     aw.classList.toggle('on', curMedia.mute_ai !== false);
@@ -442,6 +449,14 @@ function toggle(btn, on, path, body) {
 }
 
 let micOn = true;
+document.querySelectorAll('[data-dir]').forEach((b) => {
+  b.addEventListener('click', async () => {
+    const r = await post('/__stage', { translateDir: b.dataset.dir });
+    if (r && r.ok) { toast('翻译：' + b.textContent); loadStage(); }
+    else toast('没切成：' + ((r && r.why) || '服务没应'));
+  });
+});
+
 document.querySelectorAll('[data-mode]').forEach((b) => {
   b.addEventListener('click', async () => {
     const r = await post('/__stage', { aiMode: b.dataset.mode });

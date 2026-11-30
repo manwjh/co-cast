@@ -19,7 +19,7 @@ import os
 import urllib.request
 
 _CACHE: dict[tuple, str] = {}
-_SEM = asyncio.Semaphore(2)          # 同时最多两条翻译会话，别把引擎打满
+_SEM = None                          # 惰性建：模块导入时不碰事件循环（Py3.9）
 
 
 class TranslateError(RuntimeError):
@@ -34,6 +34,8 @@ def _lang(target: str) -> str:
         return "中文"
     if t.startswith("ja"):
         return "日文"
+    if t.startswith("auto"):
+        return "原文"
     return target
 
 
@@ -51,15 +53,18 @@ def _token() -> str:
         return ""
 
 
-async def _rtc(text: str, target: str) -> str:
+async def _rtc(text: str, source: str, target: str) -> str:
+    global _SEM
+    if _SEM is None:
+        _SEM = asyncio.Semaphore(2)      # 同时最多两条翻译会话，别把引擎打满
     from voice.adapters.xknot_rtc import XknotRTC
     from voice.ports import Mode, TextDelta, TurnRequest
 
     tok = _token()
     if not tok:
         raise TranslateError("没有引擎凭据，翻译不可用")
-    prompt = "把下面的中文翻译成%s，只输出译文，不要解释、不要加引号：\n%s" % (
-        _lang(target), text)
+    prompt = "把下面的%s翻译成%s，只输出译文，不要解释、不要加引号：\n%s" % (
+        _lang(source), _lang(target), text)
     eng = XknotRTC("wss://llmworld.net/v1/tools/rtc", tok)
     out: list[str] = []
     try:
@@ -95,9 +100,10 @@ def _url_sync(text: str, source: str, target: str) -> str:
     return out
 
 
-def _ollama_sync(text: str) -> str:
+def _ollama_sync(text: str, source: str, target: str) -> str:
     model = (os.environ.get("TRANSLATE_MODEL") or "qwen2.5:7b").strip()
-    prompt = "把下面这句中文翻译成英文，只输出译文，不要解释：\n%s" % text
+    prompt = "把下面的%s翻译成%s，只输出译文，不要解释：\n%s" % (
+        _lang(source), _lang(target), text)
     body = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode("utf-8")
     req = urllib.request.Request("http://127.0.0.1:11434/api/generate", data=body,
                                  headers={"Content-Type": "application/json"})
@@ -121,11 +127,12 @@ async def translate(text: str, source: str = "zh-CN", target: str = "en") -> str
         return _CACHE[key]
     provider = (os.environ.get("TRANSLATE_PROVIDER") or "rtc").strip().lower()
     if provider == "rtc":
-        out = await _rtc(text, target)
+        out = await _rtc(text, source, target)
     elif provider == "url":
         out = await asyncio.get_running_loop().run_in_executor(None, _url_sync, text, source, target)
     elif provider == "ollama":
-        out = await asyncio.get_running_loop().run_in_executor(None, _ollama_sync, text)
+        out = await asyncio.get_running_loop().run_in_executor(
+            None, _ollama_sync, text, source, target)
     else:
         raise TranslateError("未知翻译后端：%s" % provider)
     _CACHE[key] = out

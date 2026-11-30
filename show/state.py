@@ -39,6 +39,7 @@ SCENES = ("intro", "solo", "dual", "ai", "card", "blank", "media")
 FOCUSES = ("none", "host", "ai")
 MEDIA_KINDS = ("none", "video", "image", "embed")
 AI_MODES = ("talk", "transcript", "transcript_translate", "silent")
+TRANSLATE_DIRS = ("en2zh", "zh2en")
 
 DEFAULT = {
     "rev": 0,
@@ -59,6 +60,8 @@ DEFAULT = {
     "rundownIndex": -1,
     # 半拍窗口：讲话 / 转录 / 转录+翻译
     "aiMode": "talk",
+    # 翻译方向：默认英→中；可切中→英
+    "translateDir": "en2zh",
     "live_at": 0.0,
     "ts": 0.0,
 }

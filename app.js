@@ -29,7 +29,8 @@
     mirror: true,
     guides: false,
     cardIndex: 0,
-    aiMode: 'talk',                 // talk / transcript / transcript_translate
+    aiMode: 'talk',                 // talk / transcript / transcript_translate / silent
+    translateDir: 'en2zh',          // en2zh（默认）/ zh2en
     ai: { text: '', status: 'idle', since: 0 }
   };
 
@@ -231,7 +232,7 @@
       if (line.tr) {
         const tr = document.createElement('span');
         tr.className = 'ttr';
-        tr.textContent = line.tr;
+        tr.textContent = (line.dir === 'zh2en' ? '中→英  ' : '英→中  ') + line.tr;
         row.appendChild(tr);
       }
       aiBody.appendChild(row);
@@ -257,11 +258,15 @@
 
   function requestTranslate(line) {
     if (transcriptTrError || line.tr || line.trPending) return;
+    const dir = S.translateDir || 'en2zh';
+    const source = dir === 'zh2en' ? 'zh-CN' : 'en';
+    const target = dir === 'zh2en' ? 'en' : 'zh-CN';
     line.trPending = true;
+    line.dir = dir;
     fetch('/__translate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: line.text, target: 'en' }),
+      body: JSON.stringify({ text: line.text, source, target }),
     })
       .then((r) => r.json())
       .then((d) => {

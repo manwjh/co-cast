@@ -54,7 +54,7 @@ class Config:
 
     @property
     def language(self) -> str:
-        return os.environ.get("VOICE_LANGUAGE", "zh")
+        return os.environ.get("VOICE_LANGUAGE", "auto")
 
     @property
     def prompt(self) -> str | None:

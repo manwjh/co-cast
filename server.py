@@ -24,7 +24,7 @@ import audio_server as A          # 复用它的 handler 和全局状态（ACT/S
 from show import recorder
 from show.config import cfg
 # 版面 / 侧重 / 素材的合法值和校验，只有一个出处（show.state），这里不另抄。
-from show.state import SCENES, FOCUSES, PHASES, AI_MODES, clean_media
+from show.state import SCENES, FOCUSES, PHASES, AI_MODES, TRANSLATE_DIRS, clean_media
 
 HERE = A.HERE
 PORT = cfg.stage_port
@@ -95,7 +95,7 @@ def _snapshot() -> dict:
         # phase/muted/work/title 是"场次级"状态；scene/focus/media 是"版面级"，
         # 现在都只有 show.state 一个真源，这里统一覆盖，重启也不丢。
         for k in ("phase", "muted", "work", "title", "subtitle", "scene", "focus",
-                  "aiMode", "media", "rundown", "rundownIndex", "live_at"):
+                  "aiMode", "translateDir", "media", "rundown", "rundownIndex", "live_at"):
             if k in ss:
                 body[k] = ss[k]
         rev = max(int(STATE["rev"]), int(ss.get("rev") or 0))
@@ -194,6 +194,7 @@ async def get_state(request):
         body["state"]["live_at"] = ss.get("live_at") or 0
         body["state"]["hold"] = bool(A.ACT.get("hold_once"))
         body["state"]["aiMode"] = ss.get("aiMode") or "talk"
+        body["state"]["translateDir"] = ss.get("translateDir") or "en2zh"
         body["state"]["muted"] = ss["muted"]
         body["state"]["work"] = ss["work"]
         body["state"]["title"] = ss["title"]
@@ -224,6 +225,9 @@ async def post_state(request):
     ai_mode = body_state.get("aiMode")
     if ai_mode is not None and ai_mode not in AI_MODES:
         return web.json_response({"ok": False, "why": "未知窗口模式：%s" % ai_mode}, status=400)
+    tdir = body_state.get("translateDir")
+    if tdir is not None and tdir not in TRANSLATE_DIRS:
+        return web.json_response({"ok": False, "why": "未知翻译方向：%s" % tdir}, status=400)
     media = None
     if "media" in body_state:
         try:
@@ -242,6 +246,8 @@ async def post_state(request):
             persist["focus"] = focus
         if ai_mode is not None:
             persist["aiMode"] = ai_mode
+        if tdir is not None:
+            persist["translateDir"] = tdir
         if media is not None:
             persist["media"] = media
         if "rundown" in body_state:
@@ -296,6 +302,12 @@ async def post_stage(request):
                 raise ValueError("未知窗口模式：%s" % mode)
             s["aiMode"] = mode
             persist["aiMode"] = mode
+        if "translateDir" in data:
+            tdir = str(data.get("translateDir") or "en2zh")
+            if tdir not in TRANSLATE_DIRS:
+                raise ValueError("未知翻译方向：%s" % tdir)
+            s["translateDir"] = tdir
+            persist["translateDir"] = tdir
         if "media" in data:
             s["media"] = clean_media(data.get("media"))
             persist["media"] = s["media"]
