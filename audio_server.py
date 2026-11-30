@@ -460,10 +460,6 @@ def build_prompt(sess, base):
     if hots:
         parts.append(hots)
 
-    mem = _memory()
-    if mem:
-        parts.append(mem)
-
     notes = _notes_block()
     if notes:
         parts.append(notes)
@@ -625,6 +621,7 @@ async def set_phase(ph: str) -> bool:
         _st.update(**kw)
         if ph == "live":
             ACT["live_since"] = time.monotonic()
+            _SHOW["ts"] = 0.0        # 开播前刚提炼过，强制重读
         return True
     except Exception as e:
         log("切阶段失败：%s", e)
@@ -990,8 +987,16 @@ async def rtc_loop(ws, sess, emit, R):
     pump_task = asyncio.create_task(pump())
     try:
         while True:
-            ev = await eng.recv_event(30.0)
+            ev = await eng.recv_event(1.0)
             if ev is None:
+                try:
+                    from show.recorder import current_session
+                    if current_session()["id"] != sid or \
+                            current_phase() not in ("live", "pause"):
+                        log("换场次/收场：关掉旧会话")
+                        return
+                except Exception:
+                    pass
                 continue
             if isinstance(ev, AudioChunk) and getattr(sess, "cut", False):
                 # 主播按了打断。引擎那边取消要几百毫秒，
@@ -1270,6 +1275,35 @@ async def translate_loop(ws, sess, emit, R):
 _HANDOFF = {"task": None}
 
 
+async def reset_context() -> None:
+    """新的一场：清掉上一场留在缓存、挂起动作和对白痕迹里的东西。"""
+    _SHOW["ts"] = 0.0
+    _SHOW["text"] = ""
+    _MEM["ts"] = 0.0
+    _MEM["text"] = ""
+    t = _HANDOFF.get("task")
+    if t is not None:
+        t.cancel()
+        _HANDOFF["task"] = None
+    for k in ("last_ai_said", "last_trigger_text", "last_trigger_at",
+              "last_asr", "last_ai_done", "last_audio", "audio_bytes",
+              "unsolicited", "kicks", "rtc_ready_at"):
+        ACT.pop(k, None)
+    ACT["last"] = time.monotonic()
+    ACT["hold_once"] = False
+    ACT["hold_guard"] = 0.0
+    sess = ACT.get("sess")
+    if sess is not None:
+        try:
+            sess.play_end(force=True)
+            sess.speaking = False
+            sess.cut = True
+        except Exception:
+            pass
+    await _broadcast({"type": "stop_play"})
+    log("新的一场：上下文缓存/挂起动作已清")
+
+
 def _schedule_handoff(ws, sess, emit, delay: float = 6.0):
     """
     它刚说完，王哥 6 秒没接 —— 递一句话过去。
@@ -1456,29 +1490,56 @@ async def ws_handler(request):
     loop_task = None
 
     async def _rtc_supervisor(ws=ws, sess=sess, emit=emit, REC=REC):
-        """常开流断了就重连。断线期间语气词过滤、委托、字幕都会失效，
-        所以必须把流重新拉起来。"""
+        """常开流守护：断了重连；换场次/收场就掐掉旧流。"""
         n = 0
-        while True:
-            try:
-                await rtc_loop(ws, sess, emit, REC)
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                log("常开流异常退出：%s", e)
-            if ACT.get("leader") is not ws:
-                return
-            n += 1
-            ACT["rtc_reconnects"] = n
-            # 第一次重连要快（引擎约 2 分钟会自己关一次连接，那不是故障）。
-            # 但如果连续失败（比如代码里有名字没定义），必须退避 ——
-            # 否则会一秒重连几十次，把日志刷爆，还看不出真正的原因。
-            delay = 0.6 if n <= 2 else min(10.0, 0.6 * (2 ** min(n - 2, 5)))
-            if n <= 2 or n % 10 == 0:
-                log("常开流重连（第 %d 次，%.1fs 后，%s）", n, delay, time.strftime("%H:%M:%S"))
-            await asyncio.sleep(delay)
-            if ACT.get("leader") is not ws:
-                return
+        task = None
+        try:
+            while True:
+                # 准备/收场：不建流，等开播
+                while (current_phase() not in ("live", "pause")
+                       and ACT.get("leader") is ws):
+                    await asyncio.sleep(1.0)
+                if ACT.get("leader") is not ws:
+                    return
+                task = asyncio.create_task(rtc_loop(ws, sess, emit, REC))
+                while not task.done():
+                    try:
+                        await asyncio.wait_for(asyncio.shield(task), 1.0)
+                    except asyncio.TimeoutError:
+                        pass
+                    if ACT.get("leader") is not ws:
+                        task.cancel()
+                        break
+                    if current_phase() not in ("live", "pause"):
+                        task.cancel()
+                        break
+                    try:
+                        from show.recorder import current_session
+                        sid = current_session()["id"]
+                    except Exception:
+                        sid = None
+                    if sid and SHOW.get("sid") and sid != SHOW.get("sid"):
+                        task.cancel()
+                        break
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                except Exception as e:
+                    log("常开流异常退出：%s", e)
+                task = None
+                if ACT.get("leader") is not ws:
+                    return
+                n += 1
+                ACT["rtc_reconnects"] = n
+                delay = 0.6 if n <= 2 else min(10.0, 0.6 * (2 ** min(n - 2, 5)))
+                if n <= 2 or n % 10 == 0:
+                    log("常开流重连（第 %d 次，%.1fs 后，%s）", n, delay,
+                        time.strftime("%H:%M:%S"))
+                await asyncio.sleep(delay)
+        finally:
+            if task is not None and not task.done():
+                task.cancel()
 
     async def _tr_supervisor(ws=ws, sess=sess, emit=emit, REC=REC):
         """翻译会话的守护：它自己会等模式；这里只兜崩溃。"""

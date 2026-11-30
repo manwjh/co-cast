@@ -231,6 +231,42 @@ def test_translate_dirs():
     case("白名单", TRANSLATE_DIRS == ("en2zh", "zh2en"))
 
 
+def test_prompt():
+    """新场次：prompt 不再拼上一场的记忆。"""
+    print("prompt")
+    print("-" * 54)
+    old = A._memory
+    try:
+        A._memory = lambda: "上一场的记忆XYZ"
+        class S:
+            vision = None
+            vision_change = ""
+        out = A.build_prompt(S(), "BASE")
+        case("不拼上一场记忆", "上一场的记忆XYZ" not in out)
+    finally:
+        A._memory = old
+
+
+def test_reset_context():
+    """新场：简报/记忆缓存、挂起动作、对白痕迹都清。"""
+    print("新场清上下文")
+    print("-" * 54)
+    import asyncio
+
+    async def run():
+        A._SHOW.update(ts=1.0, text="旧简报")
+        A._MEM.update(ts=1.0, text="旧记忆")
+        A.ACT["last_ai_said"] = "上一句"
+        A.ACT["hold_once"] = True
+        await A.reset_context()
+        case("简报缓存清空", A._SHOW["text"] == "")
+        case("记忆缓存清空", A._MEM["text"] == "")
+        case("对白痕迹清空", "last_ai_said" not in A.ACT)
+        case("别接开关复位", A.ACT["hold_once"] is False)
+
+    asyncio.run(run())
+
+
 def test_http():
     print("舞台服务端点")
     print("-" * 54)
@@ -414,6 +450,8 @@ def main():
     test_hold_gate()
     test_studio()
     test_translate_dirs()
+    test_prompt()
+    test_reset_context()
     test_http()
     print("-" * 54)
     print(f"{sum(OK)}/{len(OK)} 通过")

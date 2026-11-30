@@ -381,6 +381,10 @@ async def post_newshow(request):
                rundown=[], rundownIndex=-1, live_at=0.0, focus="none",
                studio="talk", translate=True, floor="auto",
                title=title, subtitle=subtitle, media=clean_media({}))
+    try:
+        await A.reset_context()
+    except Exception as e:
+        A.log("新场清上下文失败：%s", e)
     STATE["state"] = {}
     STATE["rev"] += 1
     STATE["ts"] = time.time()
