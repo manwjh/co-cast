@@ -465,7 +465,7 @@ async def post_restart(request):
             A.log("重开时提炼简报失败（继续开播）：%s", e)
     except Exception as e:
         return web.json_response({"ok": False, "why": "重开失败：%s" % e}, status=500)
-    _st.update(phase="live", scene="intro", muted=False,
+    _st.update(phase="live", scene="dual", muted=False,
                work={"label": "", "started": 0.0, "steps": []},
                rundown=[], rundownIndex=-1, live_at=time.time(), focus="none",
                studio="talk", translate=True, floor="auto",
