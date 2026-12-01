@@ -117,7 +117,11 @@ class Config:
 
     @property
     def vad_backend(self) -> str:
-        return os.environ.get("VAD_BACKEND") or "off"
+        # 本地端点判定后端：silero / energy / off。
+        # 之前默认 off——静音时全交给云端自己断句，云端在底噪上会脑补出
+        # 乱码（"幽灵"）。默认改 energy（纯 numpy，零依赖），本地先把静音段
+        # 判掉；silero 更准但需要 onnxruntime + 模型。
+        return os.environ.get("VAD_BACKEND") or "energy"
 
     @property
     def audio_enhance(self) -> str:
@@ -144,6 +148,18 @@ class Config:
         # 说"完了"要连续静音多久。550 是稳的；往下压能更快开口，
         # 但太短会把主持人的自然停顿切成两段。
         return _int("VAD_MIN_SILENCE_MS", 550)
+
+    @property
+    def noise_gate_db(self) -> float:
+        # 上行静音门控：帧电平低于此 dBFS 就替换成全零帧再送引擎。
+        #
+        # 根因（王哥报的"幽灵"）：没人说话时麦克风收进来的是 -45~-54 dBFS
+        # 的底噪，服务端 VAD 把它判成"语音"→ 断句 → ASR 在没人声的输入上
+        # 脑补出无意义文本。把低于阈值的帧填零，服务端才判得出"没在说"。
+        #
+        # -42 与 mic.py 的 LOW_LEVEL_OK_DBFS 对齐：轻声说话（-40 上下）保留，
+        # 纯底噪（-45 以下）填零。设到 -120（或更负）等于关闭门控。
+        return _float("NOISE_GATE_DB", -42.0)
 
     @property
     def handoff(self) -> bool:

@@ -952,6 +952,7 @@ async def health_endpoint(request):
             "pushed": getattr(sess, "up_pushed", 0),
             "drops": getattr(sess, "up_drops", 0),
             "gated": getattr(sess, "up_gated", 0),
+            "gated_noise": getattr(sess, "up_gated_noise", 0),
             "last_push_age": (round(time.monotonic() - sess.up_last_push, 1)
                               if getattr(sess, "up_last_push", 0) else None),
             "engine_events": getattr(sess, "eng_events", 0),
@@ -2292,6 +2293,16 @@ async def ws_handler(request):
                     except Exception as e:
                         log("!! 上行前处理失败，改直通：%s", e)
                         sess.enhancer = None
+                # 静音门控：低于阈值的帧填零再送引擎。没人说话时麦克风收进来的
+                # 是 -45~-54 dBFS 底噪，服务端 VAD 会把它判成"语音"→断句→ASR 脑补
+                # 乱码（幽灵）。填零（而非丢帧）保住了本地 VAD 的静音检测和协议时序。
+                if cfg.noise_gate_db > -120.0 and pcm:
+                    a = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16)
+                    if a.size:
+                        dbfs = 20.0 * float(np.log10(max(rms(a), 1e-8)))
+                        if dbfs < cfg.noise_gate_db:
+                            pcm = bytes(len(pcm))
+                            sess.up_gated_noise += 1
                 # 聆听：只进专职会话；对话：进主会话
                 _m = _mode_now()
                 if _m == "listen":
