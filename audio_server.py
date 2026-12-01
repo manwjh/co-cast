@@ -689,7 +689,12 @@ def build_secondary(what: str = ""):
 
 
 async def handle_delegate(task: str) -> str:
-    """RTC 决策的暗线：先交给主 agent（导演），答不了再回本地兜底。"""
+    """RTC 决策的暗线：先交给主 agent（导演），答不了再回本地兜底。
+
+    联网查实时信息由导演（DSH）原生完成 —— 它自带 DeepSeek 网页搜索/抓取
+    工具，director_answer 的任务提示里已要求「实时类问题先用搜索工具查证」。
+    这里不再自己外挂 HTTP 检索，避免和 DSH 的能力重复。
+    """
     # ① 主 agent（导演）
     try:
         from show import director
