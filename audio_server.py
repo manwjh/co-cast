@@ -264,6 +264,9 @@ FILLER = {"嗯", "嗯嗯", "啊", "啊啊", "哦", "喔", "噢", "呃", "额", "
           "嗯哼", "哼哼", "啊嗯"}
 # 特意不收「好」「对」「是」「行」——它们可能是回答（"要喝水吗？""嗯"= 要）。
 
+# 英文叹词：只收纯语气/犹豫音。不收可能当回答的词（yeah/no/ok/sure/mhm 等）。
+FILLER_EN = {"oh", "uh", "um", "ah", "eh", "hmm", "hm", "mm", "mmm", "er", "erm"}
+
 
 def is_echo(said: str, last_ai: str) -> bool:
     """引擎把自己的回答当成用户发言发回来？"""
@@ -284,9 +287,20 @@ def is_filler(text: str) -> bool:
     if not t:
         return True
     t = t.strip("。，、！？…~～,.!? ")
+    if not t:
+        return True
     if t in FILLER:
         return True
+    # 单字连续重复（"哦哦哦"）
     if len(t) <= 5 and len(set(t)) == 1 and t[0] in "嗯啊哦喔噢呃额":
+        return True
+    # 英文叹词：单个（"oh"），或连续重复（"oh, oh, oh" → "oh oh oh"）
+    low = t.lower()
+    if low in FILLER_EN:
+        return True
+    toks = (low.replace(",", " ").replace("，", " ").replace("、", " ")
+            .replace(";", " ").replace("；", " ").split())
+    if toks and len(set(toks)) == 1 and toks[0] in FILLER | FILLER_EN:
         return True
     return False
 
