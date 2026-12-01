@@ -1171,6 +1171,8 @@ async def rtc_loop(ws, sess, emit, R):
                         pass
                     log("听到：%r（她当时%s说话）", said[:30],
                         "正在" if sess.speaking else "没在")
+                    # 话轮边界事件：王哥刚说完一句，导演立刻评估要不要带外递话。
+                    _director_kick("user_said", "王哥刚说完一句，半拍该接话")
 
                 # 回声防御：如果引擎把"她自己上一句回答"当成用户发言发回来，
                 # 就忽略 —— 这曾在模拟引擎上把编排层逼进无限自问自答。
@@ -1243,6 +1245,8 @@ async def rtc_loop(ws, sess, emit, R):
                 if _ans:
                     R.emit("ai.interrupted", text="".join(_ans))
                     _ans.clear()
+                    # 话轮边界事件：半拍被打断、话没收尾，导演判断要不要让它收个尾。
+                    _director_kick("ai_interrupted", "半拍被打断，话没收尾")
                 await emit({"type": "ai_done", "canceled": True})
             elif name in ("response.done", "done"):
                 # 服务端收尾可能是 response.done，也可能补一个 done；都算这轮结束。
@@ -1262,6 +1266,8 @@ async def rtc_loop(ws, sess, emit, R):
                     await emit({"type": "ai_done"})
                     ACT["last_ai_done"] = time.monotonic()
                     _schedule_handoff(ws, sess, emit)
+                    # 话轮边界事件：半拍刚说完一轮，导演判断要不要补充或纠偏。
+                    _director_kick("ai_said", "半拍刚说完一轮，王哥该接话")
                 else:
                     _ans.clear()
     except Exception as e:
@@ -1602,13 +1608,91 @@ async def _director_hush(text: str) -> bool:
     return ok_inj
 
 
-async def director_watch():
-    """导演自主化：冷场/跑题时让 DSH 决定是否带外递话或纠偏打断。
+def _director_enabled() -> bool:
+    """导演此刻是否允许出手：开关 + 直播 + 对话 + 非静默/观看。
 
-    两个场景，都是「把判断交给导演（DSH）」：
-      1. 冷场递话 —— 冷场超过 cooldown，导演决定要不要让搭档补一句（inject）。
-      2. 纠偏打断 —— 搭档开口后持续过久（可能跑题/卡壳），导演决定要不要
-         打断并纠偏（interrupt + inject）。风险高，由 director_hush 单独控制。
+    事件触发与心跳兜底共用这一道闸门，规则只有一处，不会漂。
+    """
+    try:
+        from show import state as _st
+        s = _st.read()
+        if not s.get("director"):
+            return False
+        if (s.get("phase") or "prep") != "live":
+            return False
+        if (s.get("studio") or "talk") != "talk":
+            return False
+        if s.get("muted") or _watching(s):
+            return False
+        return True
+    except Exception:
+        return False
+
+
+async def _director_evaluate(reason: str, note: str) -> bool:
+    """导演评估一次并出手（事件触发 / 心跳兜底共用）。
+
+    reason：触发来源（user_said / ai_said / ai_interrupted / heartbeat）。
+    只做「要不要带外递一句」，判断交给 DSH（decide），走 inject 通道。
+    返回是否真的递出去。
+    """
+    if ACT.get("director_busy"):
+        return False
+    if not _director_enabled():
+        return False
+    if ACT.get("sess") is None:
+        return False
+    ACT["director_busy"] = True
+    try:
+        from show import director as _dir
+        instr = await _dir.decide(_director_context(note))
+        if not instr or instr.strip(" 。.，,！!？?~～") == "无":
+            return False
+        ok = await _director_inject(instr)
+        if ok:
+            log("导演带外递话[%s]：%s", reason, instr[:40].replace("\n", " "))
+            # 重置冷场计时，避免导演连环递话
+            ACT["last_asr"] = time.monotonic()
+            ACT["last_ai_done"] = time.monotonic()
+        else:
+            log("导演递话失败（inject 未成功）[%s]", reason)
+        return ok
+    finally:
+        ACT["director_busy"] = False
+
+
+def _director_kick(reason: str, note: str) -> None:
+    """事件触发入口：话轮边界到了，非阻塞地触发一次评估。
+
+    和 heartbeat 的区别：heartbeat 等「时间到」，事件是「话轮刚结束」立刻醒。
+    防重入（busy）+ 节流（距上次评估不足 cooldown 就跳过），
+    别让高频话轮把 DSH 慢活打爆。
+    """
+    try:
+        if not _director_enabled():
+            return
+    except Exception:
+        return
+    if ACT.get("director_busy"):
+        return
+    if time.monotonic() - ACT.get("last_director_eval", 0.0) < cfg.director_cooldown:
+        return
+    ACT["last_director_eval"] = time.monotonic()
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    loop.create_task(_director_evaluate(reason, note))
+
+
+async def director_watch():
+    """导演自主化的**心跳兜底**：只处理「时间流逝型」信号。
+
+    话轮边界的「该不该递话」已由 _director_kick 事件触发，这里只兜两类
+    事件覆盖不到的情况：
+      1. 纠偏打断 —— 她开口后持续过久（可能跑题/卡壳）。风险高，
+         由 director_hush 单独控制。
+      2. 纯冷场 —— 双方都沉默超过 cooldown（没有话轮边界事件产生）。
 
     都不另开引擎连接 —— 直播中安全。
     """
@@ -1616,23 +1700,14 @@ async def director_watch():
     while True:
         await asyncio.sleep(cfg.director_tick)
         try:
-            # 导演开关是 state.json 里的运行时字段（控制台可切），
-            # 不是启动时的 env。
-            from show import state as _st
-            if not _st.read().get("director"):
-                gated_since = 0.0
-                continue
-            if current_phase() != "live":
+            if not _director_enabled():
                 gated_since = 0.0
                 continue
             sess = ACT.get("sess")
             if sess is None:
                 continue
-            if is_muted(sess) or is_watching():
-                gated_since = 0.0
-                continue
             if ACT.get("director_busy"):
-                continue                      # 上一轮导演还在决策，别叠
+                continue                      # 事件触发正在评估，别叠
             # 刚开播这一小段让给人，导演别抢开场
             if time.monotonic() - ACT.get("live_since", 0) < cfg.director_cooldown:
                 continue
@@ -1645,7 +1720,7 @@ async def director_watch():
             else:
                 gated_since = 0.0
 
-            # 场景 2：纠偏打断（她持续说太久，且开启了这个高风险开关）
+            # 场景 1：纠偏打断（她持续说太久，且开启了这个高风险开关）
             if (cfg.director_hush and gated_since
                     and now - gated_since >= cfg.director_hush_after):
                 ACT["director_busy"] = True
@@ -1666,26 +1741,12 @@ async def director_watch():
                     ACT["director_busy"] = False
                 continue
 
-            # 场景 1：冷场递话
+            # 场景 2：纯冷场兜底（事件触发没接住、双方沉默的情况）
             since = now - max(ACT.get("last_asr", 0.0), ACT.get("last_ai_done", 0.0))
             if since < cfg.director_cooldown:
                 continue                      # 还没冷到要介入
-            ACT["director_busy"] = True
-            try:
-                from show import director as _dir
-                instr = await _dir.decide(_director_context("冷场时长：%.0f 秒" % since))
-                if not instr or instr.strip(" 。.，,！!？?~～") == "无":
-                    continue
-                ok = await _director_inject(instr)
-                if ok:
-                    log("导演带外递话：%s", instr[:40].replace("\n", " "))
-                    # 重置冷场计时，避免导演连环递话
-                    ACT["last_asr"] = time.monotonic()
-                    ACT["last_ai_done"] = time.monotonic()
-                else:
-                    log("导演递话失败（inject 未成功）")
-            finally:
-                ACT["director_busy"] = False
+            if await _director_evaluate("heartbeat", "冷场时长：%.0f 秒" % since):
+                log("导演心跳兜底递话")
         except asyncio.CancelledError:
             raise
         except Exception as e:
