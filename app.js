@@ -207,9 +207,14 @@
     },
 
     onLog: (m) => {
-      if (/打不开|没连上|警告/.test(m)) {
-        const w = $('#aiWarn');
-        if (w) { w.hidden = false; w.title = m; }
+      const w = $('#aiWarn');
+      if (w) {
+        if (/打不开|没连上|警告|出错|断开/.test(m)) {
+          w.hidden = false; w.title = m;
+        } else if (/已连接|已开|已就绪/.test(m)) {
+          // 通道自己回来了：警告撤掉，别让它粘在台上
+          w.hidden = true; w.title = '';
+        }
       }
       console.info('[voice]', m);
     }
