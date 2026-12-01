@@ -317,10 +317,6 @@ body[data-scene="ai"] .ai-meta{
   justify-content:center;gap:.45em;
   opacity:.55;letter-spacing:.24em;
 }
-body[data-scene="ai"] .ai-meta .live-dot{
-  width:.34em;height:.34em;
-  background:var(--accent);box-shadow:0 0 .4em var(--accent);
-}
 body[data-scene="ai"][data-orient="landscape"] .ai-meta{
   top:calc(var(--say-top) + 10vh);
 }
@@ -398,14 +394,12 @@ body[data-scene="media"] .cam-input{display:none}
 
 .ai-meta{display:flex;align-items:center;gap:.7em;flex:0 0 auto;padding-top:1.3vh;
   border-top:1px solid var(--line);font-size:var(--fs-kicker);letter-spacing:.08em;color:var(--dim)}
-.ai-meta .ai-name{color:var(--ink)}
 .ai-warn{color:var(--live);font-size:.9em;margin-left:.5em}
 .ai-engine{margin-left:auto;font-family:ui-monospace,Menlo,monospace;font-size:.85em;opacity:.7}
 
 /* 声带：横条，左起。这是「声音」，放在文字上方 —— 先听到，再读到 */
 .wave{display:flex;align-items:center;flex:0 0 auto;overflow:hidden;max-height:100%}
 .bar{border-radius:2px;background:var(--accent);flex:0 0 auto;height:2px;opacity:.2}
-.live-dot{width:.42em;height:.42em;border-radius:50%;background:var(--live);box-shadow:0 0 .5em var(--live);flex:0 0 auto}
 
 .ai-panel.thinking .ai-body{opacity:.38;filter:saturate(.6)}
 .ai-body{
