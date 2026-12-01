@@ -153,7 +153,10 @@ class SileroVad(FrameVad):
             x = np.concatenate([self._ctx, chunk.reshape(1, -1)], axis=1)
             prob, self._state = self._session.run(
                 None,
-                {"input": x, "state": self._state, "sr": np.int64(SR)},
+                # onnxruntime 1.16+ 不再接受 numpy 标量（np.int64 会报
+                # "Unable to handle object of type numpy.int64"），sr 要传成数组。
+                {"input": x, "state": self._state,
+                 "sr": np.array(SR, dtype=np.int64)},
             )
             self._ctx = x[:, -64:]
             out.append(float(prob[0][0]) >= self._threshold)

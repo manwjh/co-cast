@@ -119,9 +119,9 @@ class Config:
     def vad_backend(self) -> str:
         # 本地端点判定后端：silero / energy / off。
         # 之前默认 off——静音时全交给云端自己断句，云端在底噪上会脑补出
-        # 乱码（"幽灵"）。默认改 energy（纯 numpy，零依赖），本地先把静音段
-        # 判掉；silero 更准但需要 onnxruntime + 模型。
-        return os.environ.get("VAD_BACKEND") or "energy"
+        # 乱码（"幽灵"）。默认改 silero（神经网络，最准）：本地先把静音段
+        # 判掉，挡住没人声的底噪段；onnxruntime/模型不可用时自动降级 energy。
+        return os.environ.get("VAD_BACKEND") or "silero"
 
     @property
     def audio_enhance(self) -> str:
