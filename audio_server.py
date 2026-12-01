@@ -166,6 +166,7 @@ def resample(x, num, den):
 
 _MEM = {"ts": 0.0, "text": ""}
 _SHOW = {"ts": 0.0, "text": ""}
+_BRIEF_MAIN = {"ts": 0.0, "text": ""}
 
 
 def _file_cached(rel, box, ttl=30):
@@ -1542,9 +1543,50 @@ async def idle_watch():
             log("idle_watch: %s", e)
 
 
+def _brief_mainline() -> str:
+    """导演的「题」：本场主线 + 不要碰。这是判断「跑题、卡壳、往哪拉」的基准。
+
+    brief.md 是开播前提炼出的四节（本场主线 / 要聊的点 / 观众可能问 / 不要碰），
+    对导演判断最有用的是「主线」和「不要碰」。30 秒缓存，提炼后一改就能带上。
+    """
+    now = time.time()
+    if now - _BRIEF_MAIN["ts"] < 30:
+        return _BRIEF_MAIN["text"]
+    _BRIEF_MAIN["ts"] = now
+    _BRIEF_MAIN["text"] = ""
+    try:
+        from show.recorder import current_session, SESSIONS
+        f = SESSIONS / current_session()["id"] / "brief.md"
+        if not f.exists():
+            return ""
+        raw = f.read_text("utf-8", errors="replace")
+        kept, cur = [], None
+        for line in raw.splitlines():
+            if line.startswith("## "):
+                cur = line[3:].strip()
+                if "主线" in cur or "不要碰" in cur:
+                    kept.append(line)
+                else:
+                    cur = None
+            elif cur is not None:
+                kept.append(line)
+        _BRIEF_MAIN["text"] = "\n".join(kept).strip()
+    except Exception:
+        _BRIEF_MAIN["text"] = ""
+    return _BRIEF_MAIN["text"]
+
+
 def _director_context(note: str) -> str:
-    """导演观察用的上下文：一句场景说明 + 最近对白。"""
-    parts = [note] if note else []
+    """导演观察用的上下文：本场主线 + 一句场景说明 + 最近对白。
+
+    主线放最前 —— 导演先有「题」，再对照最近对白判断跑题/冷场。
+    """
+    parts = []
+    main = _brief_mainline()
+    if main:
+        parts.append("本场主线：\n" + main)
+    if note:
+        parts.append(note)
     try:
         from show.recorder import current_session, SESSIONS
         p = SESSIONS / current_session()["id"] / "audio.jsonl"
