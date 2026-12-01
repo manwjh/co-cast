@@ -11,6 +11,10 @@
     --warm:#FF7A45; --cool:#3FE0FF; --stop:#FF4D3D;
   }
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  button{cursor:pointer}
+  button:focus-visible,summary:focus-visible,input:focus-visible{
+    outline:2px solid var(--cool);outline-offset:2px;border-radius:8px;
+  }
   html,body{margin:0;height:100%}
   body{
     background:var(--bg); color:var(--ink);
@@ -29,6 +33,7 @@
     display:flex;align-items:center;justify-content:center;gap:.25em;
   }
   #stop:active{transform:translateY(2px);filter:brightness(1.15)}
+  #stop[disabled]{opacity:.4;box-shadow:none}
   #stop small{font-size:.34em;font-weight:400;opacity:.75;letter-spacing:.08em}
 
   /* 按次闸门：不是开关，按一次只挡下一轮 */
@@ -122,8 +127,8 @@
   .h.now .no{color:var(--warm)}
   .h-re{
     align-self:center;background:transparent;border:1px solid var(--line);
-    border-radius:7px;color:var(--warm);font:inherit;font-size:12px;
-    padding:4px 10px;cursor:pointer;white-space:nowrap;
+    border-radius:8px;color:var(--warm);font:inherit;font-size:13px;
+    min-height:44px;min-width:44px;padding:0 12px;cursor:pointer;white-space:nowrap;
   }
   .h-re:active{opacity:.55}
   .h-re:disabled{opacity:.4;color:var(--dim)}
@@ -166,8 +171,8 @@
 
   <details class="newshow">
     <summary>新的一场</summary>
-    <input id="newTitle" placeholder="标题：这一场叫什么" enterkeyhint="next">
-    <input id="newSub" placeholder="副标题：一句话说明这期聊什么" enterkeyhint="go">
+    <input id="newTitle" placeholder="标题：这一场叫什么" aria-label="新场标题" enterkeyhint="next">
+    <input id="newSub" placeholder="副标题：一句话说明这期聊什么" aria-label="新场副标题" enterkeyhint="go">
     <button id="newGo" class="ph">开新场 · 进准备</button>
     <button id="restart" class="ph">重开直播 <small>保留准备</small></button>
   </details>
@@ -210,7 +215,7 @@
   <div class="block" id="voiceBlock">
     <div class="sec-h"><span>声音</span><span id="voiceNow"></span></div>
     <input id="voiceId" class="voice-id" list="voiceList" autocomplete="off"
-           placeholder="音色 ID（留空 = 服务默认）">
+           aria-label="音色 ID" placeholder="音色 ID（留空 = 服务默认）">
     <datalist id="voiceList">
       <option value="alloy"></option>
       <option value="echo"></option>
@@ -220,7 +225,7 @@
       <option value="shimmer"></option>
     </datalist>
     <div class="voice-row"><span>语速</span><span id="rateNow">1.0</span></div>
-    <input id="rate" type="range" min="0.75" max="1.4" step="0.05" value="1">
+    <input id="rate" type="range" min="0.75" max="1.4" step="0.05" value="1" aria-label="语速">
     <div class="grid2">
       <button id="voiceTry" class="ph">试听</button>
       <button id="voiceApply" class="ph">应用</button>
@@ -247,7 +252,7 @@
     <div class="sec-h"><span>准备 · 导演</span><span id="prepCnt"></span></div>
     <div id="prepLog" class="prep-log"></div>
     <form id="prepForm" class="prep-form" autocomplete="off">
-      <input id="prepText" placeholder="发想法、材料；导演会回">
+      <input id="prepText" placeholder="发想法、材料；导演会回" aria-label="给导演发想法或材料">
       <button type="submit">发</button>
     </form>
   </div>
@@ -301,7 +306,8 @@ async function loadPrep() {
     prepLine(x.who, x.text);
     if (x.t) prepLast = Math.max(prepLast, x.t);
   }
-  const c = $('#prepCnt'); if (c) c.textContent = String(rows.length);
+  const c = $('#prepCnt');
+  if (c) c.textContent = String(typeof d.total === 'number' ? d.total : rows.length);
 }
 $('#prepForm')?.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -328,8 +334,15 @@ $('#restart')?.addEventListener('click', async () => {
 
 if (window.EventSource) {
   const es = new EventSource('/__events');
+  es.addEventListener('state', (e) => {
+    try { loadStage(JSON.parse(e.data)); } catch (err) {}
+  });
   es.addEventListener('prep', () => loadPrep());
   es.addEventListener('open', () => loadPrep());
+  es.onerror = () => {
+    // EventSource 自己会重连；真断了（CLOSED）才退回轮询。
+    if (es.readyState === 2) setInterval(loadStage, 2000);
+  };
 }
 loadPrep();
 
@@ -356,13 +369,17 @@ let curScene = '';
 let curMedia = {};
 let liveSince = 0;
 let curPhase = 'prep', curStudio = 'talk', curFloor = 'auto', curTranslate = true;
+let curSubtitle = false;
 let curVoice = '', curRate = 1.0;
 
-async function loadStage() {
+async function loadStage(preset) {
   try {
-    const r = await fetch('/__state', { cache: 'no-store' });
-    const d = await r.json();
-    const s = (d && d.state) || {};
+    let s = preset;
+    if (!s) {
+      const r = await fetch('/__state', { cache: 'no-store' });
+      const d = await r.json();
+      s = (d && d.state) || {};
+    }
     curScene = s.scene || '';
     curMedia = s.media || {};
 
@@ -370,6 +387,7 @@ async function loadStage() {
     curStudio = s.studio || 'talk';
     curFloor = s.floor || 'auto';
     curTranslate = s.translate !== false;
+    curSubtitle = s.subtitle_ext === true;
     curVoice = s.voice || '';
     curRate = Number(s.rate || 1) || 1;
     const vi = $('#voiceId');
@@ -403,6 +421,8 @@ async function loadStage() {
       tr.classList.toggle('on', curTranslate);
       tr.disabled = !(curPhase === 'live' && curStudio === 'listen');
     }
+    const sb = $('#sub');
+    if (sb) sb.classList.toggle('on', curSubtitle);
     document.querySelectorAll('[data-dir]').forEach((b) => {
       b.classList.toggle('on', b.dataset.dir === (s.translateDir || 'en2zh'));
       b.disabled = curStudio !== 'listen';
@@ -418,6 +438,8 @@ async function loadStage() {
     if (stp) stp.disabled = !(curPhase === 'live' && curStudio === 'talk');
     const ng = $('#newGo');
     if (ng) ng.disabled = curPhase === 'live' || curPhase === 'pause';
+    const rs = $('#restart');
+    if (rs) rs.disabled = curPhase === 'live' || curPhase === 'pause';
     $('#phaseNow').textContent = { prep: '准备', live: '直播', pause: '暂停', end: '结束' }[curPhase] || curPhase;
     $('#studioNow').textContent = { listen: '聆听', talk: '对话' }[curStudio] || '';
     $('#floorNow').textContent = { auto: '自动', human: '人' }[curFloor] || '';
@@ -740,7 +762,6 @@ fetch('/__state').then(r=>r.json()).then(d=>{
   if (v) $('#ver').textContent = 'v' + v;
 }).catch(()=>{});
 loadStage();
-setInterval(loadStage, 2000);
 loadHist();
 setInterval(loadHist, 10000);
 </script>

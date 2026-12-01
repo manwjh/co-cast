@@ -63,6 +63,8 @@ DEFAULT = {
     # 聆听时的翻译开关；方向默认英→中
     "translate": True,
     "translateDir": "en2zh",
+    # 字幕口径：True = 含外部音源，False = 仅对话
+    "subtitle_ext": True,
     # 话语权：自动 / 人
     "floor": "auto",
     # 声音：音色 ID（空 = 服务默认）+ 语速

@@ -2597,6 +2597,11 @@ async def subtitle_endpoint(request):
     except Exception:
         data = {}
     on = bool(data.get("on"))
+    try:
+        from show import state as _st
+        _st.update(subtitle_ext=on)   # 写进 state.json：刷新控制台后开关状态不丢
+    except Exception:
+        pass
     sess = ACT.get("sess")
     if sess is not None:
         sess.subtitle_ext = on

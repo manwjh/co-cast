@@ -47,7 +47,7 @@
 ### 3.0 状态怎么到页面：推送，不是轮询
 
 ```
-serve 里的 watcher（唯一轮询者，0.25s）
+serve 里的 watcher（唯一轮询者，0.05s）
    ├ 读 state.json 的 rev
    └ 数 prep.jsonl 的条数
         │ 变了

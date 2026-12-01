@@ -93,7 +93,7 @@ def _snapshot() -> dict:
         # phase/muted/work/title 是"场次级"状态；scene/media 是"版面级"，
         # 现在都只有 show.state 一个真源，这里统一覆盖，重启也不丢。
         for k in ("phase", "muted", "work", "title", "subtitle", "scene",
-                  "studio", "translate", "translateDir", "floor",
+                  "studio", "translate", "translateDir", "subtitle_ext", "floor",
                   "voice", "rate", "director",
                   "media", "rundown", "rundownIndex", "live_at"):
             if k in ss:
@@ -195,6 +195,7 @@ async def get_state(request):
         body["state"]["studio"] = ss.get("studio") or "talk"
         body["state"]["translate"] = bool(ss.get("translate", True))
         body["state"]["translateDir"] = ss.get("translateDir") or "en2zh"
+        body["state"]["subtitle_ext"] = bool(ss.get("subtitle_ext", True))
         body["state"]["floor"] = ss.get("floor") or "auto"
         body["state"]["voice"] = ss.get("voice") or ""
         body["state"]["rate"] = float(ss.get("rate") or 1.0)
@@ -437,6 +438,8 @@ async def post_restart(request):
         data = await request.json()
     except Exception:
         data = {}
+    if A.current_phase() in ("live", "pause"):
+        return web.json_response({"ok": False, "why": "正在直播/暂停，先结束这一场再重开"}, status=409)
     from_sid = (data.get("from") or "").strip()
     if from_sid:
         try:
@@ -582,6 +585,7 @@ async def get_prep(request):
     except Exception:
         sid, title, sub, tps, cat = "", "", "", [], ""
     rows = _prep_rows()
+    total = len(rows)
     since = 0.0
     if "since" in request.query:
         try:
@@ -593,7 +597,7 @@ async def get_prep(request):
     last = max([float(r.get("t") or 0) for r in _prep_rows()] or [0])
     return web.json_response({"sid": sid, "title": title, "subtitle": sub,
                               "topics": tps, "category": cat,
-                              "rows": rows, "last": last})
+                              "rows": rows, "total": total, "last": last})
 
 
 async def post_prep(request):
@@ -928,6 +932,31 @@ async def events(request):
     return resp
 
 
+async def observe_page(request):
+    """观测台：只读，看数据流和控制信号，不碰任何写接口。"""
+    return _nocache(web.FileResponse(HERE / "observe.html"))
+
+
+async def tail_log(request):
+    """GET /__tail?n=200 —— audio.log 尾部 N 行（观测台专用，只读）。
+
+    日志行带毫秒时间戳 + 级别，前端按「内容」去重即可。
+    不读其它服务日志，也不做任何写操作 —— 纯观测，零副作用。
+    """
+    try:
+        n = int(request.query.get("n", "200"))
+    except ValueError:
+        n = 200
+    n = max(1, min(2000, n))
+    path = cfg.state_file.parent / "audio.log"
+    try:
+        data = path.read_text("utf-8", errors="replace")
+    except Exception:
+        return web.json_response({"lines": []})
+    lines = data.splitlines()[-n:]
+    return web.json_response({"lines": lines})
+
+
 def make_app():
     # aiohttp 默认只收 1MB 请求体；媒体上传是 base64，放宽到上限 + 余量。
     app = web.Application(client_max_size=MEDIA_MAX + 1024 * 1024)
@@ -936,6 +965,8 @@ def make_app():
     app.router.add_get("/", stage_index)
     app.router.add_get("/console", console_page)
     app.router.add_get("/console/", console_page)
+    app.router.add_get("/observe", observe_page)
+    app.router.add_get("/observe/", observe_page)
 
     # 语音通道（来自 audio_server）
     app.router.add_get("/__session", A.session_info)
@@ -975,6 +1006,7 @@ def make_app():
     app.router.add_post("/__link", post_link)
     app.router.add_post("/__touch", post_touch)
     app.router.add_get("/__events", events)
+    app.router.add_get("/__tail", tail_log)
 
     # 静态文件兜底
     app.router.add_get("/{name:.*}", A.static_file)
