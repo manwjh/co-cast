@@ -275,11 +275,10 @@ sessions/
   state.json               **唯一的状态真源**（阶段/静音/工作条/标题）
   rtc.json                 引擎凭据（0600）
   feed.wav                 待播放的外部音源
-  show.md                  本场简报（直播阶段读这个）
   memory.md                上一场的记忆（开新场时写入）
 ```
 
-**跨阶段只共用两样东西**：场次记录（磁盘）和简报（`show.md`）。
+**跨阶段只共用两样东西**：场次记录（磁盘）和简报（`sessions/<id>/brief.md`）。
 准备会话和直播会话的对话历史**互不可见**——台上不会冒出「你刚才让我找数据」。
 
 ---
@@ -298,6 +297,8 @@ vision.py          本地视觉（OpenCV 人脸，不出机器）
 show/
   state.py         唯一的直播状态（读写 .private/state.json，带文件锁）
   recorder.py      场次与事件流（append-only JSONL）
+  compose.py       提示词拼装器（角色 × 状态 × 本场上下文，唯一入口）
+  director.py      准备阶段的导演（分节问导演 + 直播带外递话）
   distill.py       准备→简报、直播→总结
   memory.py        跨场记忆
   hotwords.py      ASR 专名
@@ -307,13 +308,19 @@ show/
   topics.py        话题与分类
   transcript.py    记录渲染
 
+prompts/
+  roles/           常驻身份（persona.md 半拍 / host.md 王哥 / director.md 导演）
+  skills/          状态行为（listen / watching / translate / muted，按 state 挂载）
+  tasks/           一次性任务模板（提炼 / 总结 / 导演指令 / 翻译，占位符 {content} 等）
+
 voice/
   ports.py         VoiceEngine 协议、Mode、Capabilities
   registry.py      按 URI 选适配器
   adapters/        xknot_rtc（云端）、local_say（本地兜底）
 ```
 
-**解耦原则**：引擎只认 `VoiceEngine` 协议，换引擎不动上层。
+**解耦原则**：引擎只认 `VoiceEngine` 协议，换引擎不动上层。提示词同理——资产外置
+在 `prompts/`，措辞改文件不碰代码；`show/compose.py` 是唯一的拼装入口。
 
 ---
 
@@ -324,6 +331,7 @@ python3 test_flow.py      # 分诊/指令/热词/卡片/关键入口/HTTP 端点
 python3 test_gate.py      # 门控数学（回声）
 python3 test_vad.py       # VAD 环境适应 + 起音不丢
 python3 test_engine.py    # 引擎契约（RUN_ENGINE=1 才真连云端）
+python3 test_prompts.py   # 提示词回归（纯逻辑；RUN_DSH=1 加跑模型行为探针）
 python3 test_voice_e2e.py # 端到端语音：自己起模拟引擎+语音服务，跑一遍完整回合
 python3 test_console.py   # 控制台每个按钮 → 端点 → 状态真的变了
 

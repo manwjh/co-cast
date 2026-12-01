@@ -81,7 +81,7 @@ serve 里的 watcher（唯一轮询者，0.25s）
                                                │ 1 校验身份（show/schema.py）
                                                │   缺标题/副标题 → 409，不开播
                                                │ 2 提炼：prep.jsonl → LLM → 简报+卡片
-                                               │   写 .private/show.md、cards.json
+                                               │   写 sessions/<id>/brief.md、cards.json
                                                │ 3 state.phase = live
                                                ▼
 舞台页 ◄─ 400ms 轮询见到 phase=live ─► 开麦克风，建常开流
@@ -235,7 +235,7 @@ engine ◄──POST tool_result (call_id)── audio_server
 | `sessions/<id>/prep.jsonl` | audio / serve | 导演、提炼 | 王哥 / 导演 / 后台 三类行 |
 | `sessions/<id>/audio.jsonl` | audio | 总结、重连补上下文 | `user.said` `ai.said` `ai.interrupted` `user.filler` `interrupt` |
 | `sessions/<id>/summary.md` | `distill` | 结束页、控制台历史 | 四段式总结 |
-| `.private/show.md` | `distill` | `build_prompt` | 开播时压出来的简报 |
+| `sessions/<id>/brief.md` | `distill` | `build_prompt` | 开播时压出来的简报 |
 | `.private/memory.md` | `memory` | 新场次的开场 | 上一场摘要 |
 | `.private/rtc.json` | 启动 | 适配器 | 引擎凭据（0600，**不进 git**） |
 
@@ -264,6 +264,8 @@ show/
   recorder.py      场次、事件流、meta、prune
   prep.py          准备记录
   schema.py        场次必填约束
+  compose.py       提示词拼装器（角色 × 状态 × 本场上下文，唯一入口）
+  director.py      准备阶段的导演（分节问导演 + 直播带外递话）
   distill.py       准备→简报、直播→总结
   memory.py        跨场记忆
   hotwords.py      ASR 专名
@@ -271,6 +273,11 @@ show/
   topics.py        话题与分类
   brief.py         开播前素材
   transcript.py    记录渲染
+
+prompts/
+  roles/           常驻身份（persona.md 半拍 / host.md 王哥 / director.md 导演）
+  skills/          状态行为（listen / watching / translate / muted，按 state 挂载）
+  tasks/           一次性任务模板（提炼 / 总结 / 导演指令 / 翻译，占位符 {content} 等）
 
 voice/
   ports.py         VoiceEngine 协议、Mode、Capabilities
@@ -287,6 +294,7 @@ voice/
 
 ```bash
 python3 test_engine.py    # 契约：对着真云端引擎验协议（RUN_ENGINE=1）
+python3 test_prompts.py   # 提示词回归：纯逻辑 + 模型行为探针（RUN_DSH=1）
 python3 test_voice_e2e.py # 链路：模拟引擎 + 独立语音服务，跑完整回合
 python3 test_console.py   # 控制：每个按钮 → 端点 → 状态真的变了
 python3 test_ui.py        # 渲染：真开浏览器，看页面画出来没有

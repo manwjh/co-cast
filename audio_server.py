@@ -56,29 +56,16 @@ VOICE = cfg.say_voice
 
 # 人设即 prompt：它自己 + 它对面的那个人。缺一半，它就是个不认识你的空壳。
 def _load_prompt():
-    """
-    两份文件拼成一份 prompt，但必须划清边界 ——
-    不划线，模型会把自己和对面的人混成一个（实测：它自称"王哥"）。
-    """
-    me = HERE / "persona.md"
-    him = HERE / "host.md"
-    parts = []
-    if me.exists():
-        parts.append(me.read_text("utf-8").strip())
-    if him.exists():
-        parts.append(
-            "===== 以上是你自己。以下是你对面那个人，不是你自己。 =====\n\n"
-            + him.read_text("utf-8").strip()
-            + "\n\n===== 边界重申：你是半拍，他是王哥。别把两边的身份搞混。 ====="
-        )
-    return "\n\n".join(parts)
+    """两份文件拼成一份 prompt，但必须划清边界（已收敛到 show/compose.py）。"""
+    from show.compose import load_roles
+    return load_roles()
 
 
 if not os.environ.get("VOICE_PROMPT"):
     _p = _load_prompt()
     if _p:
         os.environ["VOICE_PROMPT"] = _p
-        print("[人设] 已载入 persona.md + host.md（%d 字）" % len(_p), flush=True)
+        print("[人设] 已载入 prompts/roles/persona.md + host.md（%d 字）" % len(_p), flush=True)
 
 # 引擎由配置决定，应用层不认识任何厂商。没配置就用本地 say 兜底。
 try:
@@ -400,8 +387,10 @@ def _translate_langs() -> tuple[str, str]:
 
 
 def _translate_prompt(src: str, tgt: str) -> str:
-    return ("你是翻译。把用户的%s翻译成%s，只输出译文，不要解释、不要加引号。"
-            % (_LANG_CN.get(src, src), _LANG_CN.get(tgt, tgt)))
+    from show.compose import load_task
+    return (load_task("translate")
+            .replace("{src}", _LANG_CN.get(src, src))
+            .replace("{tgt}", _LANG_CN.get(tgt, tgt)))
 
 
 def is_notes_mode() -> bool:
@@ -460,8 +449,18 @@ def build_prompt(sess, base):
     """本场 prompt 只放本场的东西：本场简报 / 本场素材 / 本场专名 / 镜头。
 
     上一场的记忆不在这里——它只走 delegate 的显式召回。
+    状态 skill 由 compose.skills_for 按 state 挂载（当前默认关闭，见 compose.SKILLS_ENABLED）。
     """
+    from show.compose import skills_for, assemble
+
     parts = [base] if base else []
+
+    # 状态 skill（按 state.json 挂载）
+    try:
+        from show import state as _st
+        parts.extend(skills_for(_st.read()))
+    except Exception:
+        pass
 
     brief = None
     try:
@@ -494,7 +493,7 @@ def build_prompt(sess, base):
             line += "。刚才：" + sess.vision_change
         parts.append(line)
 
-    return "\n\n".join(parts)
+    return assemble(*parts)
 
 
 # 活状态住在 show/runtime.py 里：有主人、能重置、带单会话守卫。

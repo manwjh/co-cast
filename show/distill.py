@@ -5,7 +5,7 @@
 准备阶段主播和 AI 会聊一堆：想法、顾虑、要举的例子、贴进来的链接和文件。
 开播时需要的是**一小份能塞进 prompt 的东西**，不是全部聊天记录。
 
-所以：调一次 LLM，把准备阶段压成四块，写进 brief.md / cards.json / show.md。
+所以：调一次 LLM，把准备阶段压成四块，写进 brief.md / cards.json。
 """
 
 from __future__ import annotations
@@ -16,33 +16,11 @@ import json
 
 
 from .recorder import SESSIONS, current_session
+from .compose import load_task, director_task
 
 MAX_INPUT = 6000        # 准备记录太长会挤爆上下文，截断
 
-PROMPT = """你是这场直播的策划。下面是开播前主播和搭档的对话、以及他提供的材料。
-
-请把它整理成一份开播用的简报，严格按下面四节输出，每节用 ## 开头：
-
-## 本场主线
-一两句话。这场到底想说什么，不要场面话。
-
-## 要聊的点
-3-5 条，每条一行，具体到能直接开口说，不要"探讨XX的意义"这种空话。
-
-## 观众可能问
-2-3 条，以及一句话的应对方向。
-
-## 不要碰
-主播明确不想聊的、或者容易出事的。没有就写"无"。
-
-要求：
-- 只用给出的材料，不要自己编事实、数字、人名。
-- 短句，不要排比，不要形容词堆砌。
-- 全部用中文。
-
---- 准备阶段记录 ---
-{content}
-"""
+# 开播前提炼简报的模板，外置到 prompts/tasks/distill_brief.md，占位符 {content}。
 
 
 async def _run_plan(prompt: str, image_b64: str | None = None,
@@ -158,25 +136,7 @@ def cards_from_brief(brief: str) -> list[dict]:
     return out
 
 
-SHOW_PROMPT = """下面是一场直播的完整对白。请写成一份**本场总结**，严格按四节输出，每节 ## 开头：
-
-## 这一场聊了什么
-两三句。说清主线，不要罗列。
-
-## 最有价值的几个点
-2-4 条，每条一行，要具体（有数字、有判断），不要"探讨了XX"这种。
-
-## 没聊完的
-1-3 条。哪些问题抛出来了但没答，或者答得含糊。
-
-## 一句话
-整场用一句话概括。不超过 20 字。
-
-要求：只根据对白，不要编。短句，不要形容词堆砌。全中文。
-
---- 对白 ---
-{content}
-"""
+# 下播后写本场总结的模板，外置到 prompts/tasks/distill_summary.md，占位符 {content}。
 
 
 async def summarize_show(sid: str | None = None) -> dict:
@@ -204,7 +164,7 @@ async def summarize_show(sid: str | None = None) -> dict:
     if len(content) < 40:
         return {"ok": False, "why": "这一场几乎没有对白，跳过总结"}
 
-    text = await _brain(SHOW_PROMPT.replace("{content}", content))
+    text = await _brain(director_task("distill_summary").replace("{content}", content))
     if not text:
         return {"ok": False, "why": "模型没有返回内容"}
 
@@ -220,7 +180,7 @@ async def distill(sid: str | None = None) -> dict:
     if len(content) < 20:
         return {"ok": False, "why": "准备阶段没有内容，跳过提炼", "chars": len(content), "cards": 0}
 
-    text = await _brain(PROMPT.replace("{content}", content))
+    text = await _brain(director_task("distill_brief").replace("{content}", content))
     if not text:
         return {"ok": False, "why": "模型没有返回内容", "chars": 0, "cards": 0}
 
