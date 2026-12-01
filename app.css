@@ -853,8 +853,9 @@ body[data-phase="prep"] .cam-prep{display:flex}
 }
 .tline{margin:0 0 .65em}
 .tline:last-child{margin-bottom:0}
-.tmeta{display:block;font-size:.66em;color:var(--dim);opacity:.75;letter-spacing:.06em;line-height:1.4}
 .ttext{display:block;color:#D8D1C4}
 .tline.live .ttext{opacity:.55}
+.live-caret{display:inline-block;width:.5em;height:.9em;margin-left:.15em;
+  background:var(--accent);vertical-align:-.1em;animation:blink 1.05s steps(1) infinite}
 .ttr{display:block;color:#8FD8E8;opacity:.92;font-size:.84em;line-height:1.5;margin-top:.12em}
 .tdir{opacity:.55;font-size:.86em;letter-spacing:.05em}

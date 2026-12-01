@@ -227,26 +227,18 @@
     return !!S.muted;
   }
 
-  function stamp() {
-    const d = new Date();
-    return String(d.getHours()).padStart(2, '0') + ':' +
-           String(d.getMinutes()).padStart(2, '0');
-  }
-
   function paintTranscript() {
     if (!aiBody) return;
     aiBody.className = 'ai-body transcript';
     aiBody.innerHTML = '';
+    // 固化（final）：已落定的句子，实色。非固化（live）：还在滚动的临时字，
+    // 压暗 + 光标闪烁，一眼看得出"这句还没定"。
     for (const line of transcript) {
       const row = document.createElement('div');
       row.className = 'tline';
-      const meta = document.createElement('span');
-      meta.className = 'tmeta';
-      meta.textContent = (line.t ? line.t + '  ' : '') + '王哥';
       const text = document.createElement('span');
       text.className = 'ttext';
       text.textContent = line.text;
-      row.appendChild(meta);
       row.appendChild(text);
       if (line.tr) {
         const tr = document.createElement('span');
@@ -267,6 +259,9 @@
       text.className = 'ttext';
       text.textContent = transcriptLive;
       row.appendChild(text);
+      const caret = document.createElement('span');
+      caret.className = 'live-caret';
+      row.appendChild(caret);
       aiBody.appendChild(row);
     }
     Wave.setMode('listen');
@@ -277,7 +272,7 @@
     if (!aiBody) return;
     if (final) {
       if (text && text.trim()) {
-        const line = { text: text.trim(), t: stamp(), tr: '', trPending: false,
+        const line = { text: text.trim(), tr: '', trPending: false,
                        dir: S.translateDir || 'en2zh' };
         transcript.push(line);
         if (transcript.length > 40) transcript.shift();

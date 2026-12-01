@@ -40,13 +40,37 @@ class Config:
         return _int("LIVE_STAGE_PORT", 8765)
 
     # ---- 引擎 ----
+    @staticmethod
+    def _rtc_file() -> tuple[str, str]:
+        """带外凭据兜底：音频服务跑过一次会在 .private/rtc.json 留一份。
+        这样裸 `python3 server.py` 也能直接起，不用手动 export。"""
+        try:
+            import json
+            d = json.loads((ROOT / ".private" / "rtc.json").read_text("utf-8"))
+            base = (d.get("base") or "").replace("https://", "wss://")
+            tok = d.get("token") or ""
+            if base and tok:
+                return base, tok
+        except Exception:
+            pass
+        return "", ""
+
     @property
     def engine(self) -> str:
-        return os.environ.get("VOICE_ENGINE") or "local"
+        v = os.environ.get("VOICE_ENGINE")
+        if v:
+            return v
+        base, tok = self._rtc_file()
+        if base and tok:
+            return "xknot://%s?token=%s" % (base, tok)
+        return "local"
 
     @property
     def token(self) -> str:
-        return os.environ.get("VOICE_TOKEN", "")
+        v = os.environ.get("VOICE_TOKEN")
+        if v:
+            return v
+        return self._rtc_file()[1]
 
     @property
     def uri(self) -> str:
