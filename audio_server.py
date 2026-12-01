@@ -366,9 +366,10 @@ def _hold() -> bool:
 
 
 def _studio() -> str:
+    """工作状态：talk / listen。判定收在 show/attribution，这里只是别名。"""
     try:
-        from show import state as _st
-        return (_st.read().get("studio") or "talk")
+        from show import attribution
+        return attribution.studio()
     except Exception:
         return "talk"
 
@@ -445,27 +446,62 @@ def _warn_dir_mismatch(sess, said: str, src: str, tgt: str) -> None:
 
 
 def is_notes_mode() -> bool:
-    """聆听：记下的字进 notes（素材），不进对话。"""
+    """聆听：记下的字进 notes（素材），不进对话。
+
+    和 is_listen_mode 是同一件事的两个历史名字，数据源都收在 attribution。
+    """
+    return _studio() == "listen"
+
+
+def _attribution_now():
+    """此刻的归属。调用点只许问这一个函数，不许自己写人名。"""
+    from show import attribution
     try:
-        from show import state as _st
-        return (_st.read().get("studio") or "talk") == "listen"
+        return attribution.current()
     except Exception:
-        return False
+        return attribution.SILENT
 
 
-def _record_said(said: str, rec=None) -> None:
-    """他说的话落记录：正常进对话；笔记模式只进本场笔记。"""
+def _typed_attr():
+    """打字进来的字：他自己敲的，归属确定，和 phase 无关。"""
+    from show import attribution
+    return attribution.TYPED
+
+
+async def _emit_asr(emit, text, final, attr, filler=None):
+    """`asr` 事件的唯一构造函数。
+
+    对话常开流和聆听专职会话本来是各写一遍 emit，字段不一致 ——
+    聆听那条漏了 filler，前端「语气词不进转录」在聆听路上从未生效。
+    两条路必须同一份字段，否则前端按一条路写的行为会在另一条路上静默失效。
+    """
+    if filler is None:
+        filler = is_filler(text) if final else False
+    msg = {"type": "asr", "text": text, "final": bool(final),
+           "filler": bool(filler)}
+    msg.update(attr.as_event())
+    await emit(msg)
+
+
+def _record_said(said: str, rec=None, attr=None) -> None:
+    """他说的话落记录：正常进对话；聆听只进本场笔记。
+
+    attr 是归属。不给就当场求一次 —— 但判定只在 attribution 里做。
+    """
     if not said:
         return
     try:
-        if is_notes_mode():
+        if attr is None:
+            attr = _attribution_now()
+        if attr.mode == "listen":
             from show.notes import append as _note
-            _note(said)
+            _note(said, who=attr.who, known=attr.known, basis=attr.basis)
         else:
             if rec is None:
                 from show.recorder import get as _rec
                 rec = _rec("audio", "audio_server")
-            rec.emit("user.said", text=said)
+            rec.emit("user.said", text=said, who=attr.who,
+                     known=attr.known, basis=attr.basis)
     except Exception:
         pass
 
@@ -486,11 +522,15 @@ def _notes_block(limit: int = 15) -> str:
         if not rs:
             return ""
         lines = ["【本场素材 · 聆听笔记（不是对话）】"
-                 "（转录/静默时记下的，参考用，不要逐条回应）"]
+                 "（转录时记下的。来源可能不确定：可能来自主播，也可能来自"
+                 "房间里的其他人或正在播放的音频。参考用，不要逐条回应，"
+                 "也不要把不知道来源的话当成他本人说的）"]
         for r in rs:
             t = (r.get("text") or "").strip()
             if t:
-                lines.append("- " + t[:200])
+                who = r.get("who")
+                tag = "〔%s〕" % who if who else "〔现场·来源未知〕"
+                lines.append("- " + tag + t[:200])
         return "\n".join(lines)
     except Exception:
         return ""
@@ -577,7 +617,7 @@ async def _pump(ws, req, emit, sess, R, tag, engine=None):
     sess.play_start(600)
     async for ev in ENGINE_.turn(req):
         if isinstance(ev, AsrPartial):
-            await emit({"type": "asr", "text": ev.text, "final": False})
+            await _emit_asr(emit, ev.text, False, _attribution_now())
         elif isinstance(ev, AsrFinal):
             said = ev.text
             if is_filler(said):
@@ -586,8 +626,9 @@ async def _pump(ws, req, emit, sess, R, tag, engine=None):
                 log("语气词，忽略（兜底）：%r", said)
                 skip = True
                 continue
-            _record_said(said, R)
-            await emit({"type": "asr", "text": ev.text, "final": True})
+            _attr = _attribution_now()
+            _record_said(said, R, _attr)
+            await _emit_asr(emit, ev.text, True, _attr)
         elif isinstance(ev, TextDelta):
             if skip:
                 continue
@@ -1298,7 +1339,7 @@ async def rtc_loop(ws, sess, emit, R):
             name = ev.get("event", "")
             if name == "text":
                 ACT["last_asr"] = time.monotonic()
-                await emit({"type": "asr", "text": ev.get("text", ""), "final": False})
+                await _emit_asr(emit, ev.get("text", ""), False, _attribution_now())
             elif name == "finish_text":
                 sess.cut = False          # 新的一轮，恢复播放
                 if _HANDOFF["task"] is not None:
@@ -1312,8 +1353,8 @@ async def rtc_loop(ws, sess, emit, R):
                 except Exception:
                     pass
                 filler = is_filler(said)
-                await emit({"type": "asr", "text": said, "final": True,
-                            "filler": filler})
+                _attr = _attribution_now()
+                await _emit_asr(emit, said, True, _attr, filler)
 
                 # 语气词：不算一轮有效发言。端点判定现在是云端 finish_text 主判——
                 # 纯语气词进来就静默，不扣扳机。
@@ -1325,7 +1366,7 @@ async def rtc_loop(ws, sess, emit, R):
                         await emit({"type": "ai_done", "empty": True})
                     continue
                 if said:
-                    _record_said(said, R)
+                    _record_said(said, R, _attr)
                     # 出怪话时，这一段就在 .private/last-mic.wav
                     try:
                         _mic_dump(sess)
@@ -1533,8 +1574,8 @@ async def translate_loop(ws, sess, emit, R):
                         # 没转写的时候，不认识的引擎事件是唯一的线索。
                         log("引擎事件（未识别）：%s", ev)
                     if name == "text":
-                        await emit({"type": "asr", "text": ev.get("text", ""),
-                                    "final": False})
+                        await _emit_asr(emit, ev.get("text", ""), False,
+                                        _attribution_now())
                     elif name == "finish_text":
                         said = (ev.get("text") or "").strip()
                         # 服务端要留一行：聆听模式以前只往页面发，
@@ -1543,9 +1584,10 @@ async def translate_loop(ws, sess, emit, R):
                             log("听到（%s→%s）：%r", src, tgt, said[:80])
                             if not bypass:
                                 _warn_dir_mismatch(sess, said, src, tgt)
-                        await emit({"type": "asr", "text": said, "final": True})
+                        _attr = _attribution_now()
+                        await _emit_asr(emit, said, True, _attr)
                         if said:
-                            _record_said(said, R)
+                            _record_said(said, R, _attr)
                     elif name == "llm.delta":
                         piece = ev.get("text") or ev.get("delta") or ""
                         if piece:
@@ -2357,7 +2399,7 @@ async def ws_handler(request):
                         _pp.append("王哥", text, "text")
                     except Exception as e:
                         log("准备记录写入失败：%s", e)
-                    await emit({"type": "asr", "text": text, "final": True})
+                    await _emit_asr(emit, text, True, _typed_attr())
                     if current_phase() == "prep":
                         log("准备阶段打字：交给导演")
                         t = ACT.get("director_task")

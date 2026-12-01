@@ -168,9 +168,17 @@ def update(**kw) -> dict:
         try:
             d = read()
             d.update({k: v for k, v in kw.items() if v is not None})
-            return _write_unlocked(d)
+            out = _write_unlocked(d)
         finally:
             fcntl.flock(lk, fcntl.LOCK_UN)
+    # 归属判定的缓存随状态失效：切模式的下一句话就按新归属走，
+    # 不用等 0.25 秒的 TTL 过期。
+    try:
+        from . import attribution as _at
+        _at.invalidate()
+    except Exception:
+        pass
+    return out
 
 
 # ---- 便捷读取 ----
