@@ -11,6 +11,10 @@
   3 拒绝路径（身份不全不许开播、没有直播不能只听不说）
 """
 import json, os, shutil, subprocess, sys, time, urllib.request, urllib.error
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
 AUDIO = os.environ.get("LIVE_STAGE", "http://127.0.0.1:8765")
 STAGE = AUDIO
@@ -205,7 +209,8 @@ def main():
 
     # 先开一场身份齐全的（测试会切阶段，得有自己的场次）
     subprocess.run([sys.executable, "live.py", "start",
-                    "控制台自测", "按顺序点一遍每个按钮"], capture_output=True)
+                    "控制台自测", "按顺序点一遍每个按钮"], capture_output=True,
+                   cwd=str(ROOT))
 
     # 3 拒绝路径：身份不全不许开播
     import show.recorder as R

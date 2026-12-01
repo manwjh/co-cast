@@ -383,18 +383,20 @@ audio_server.py    语音 WS + 引擎编排
 live.py            命令行（导演用）
 monitor.py         只读监控，写 monitor.md
 audit.py           静态 + 端点 + 日志自检
-test_flow.py       逻辑（38）
-test_ui.py         真浏览器渲染（16）：页面结构 + 波形数据源 + 包络时间常数
-test_console.py    每个按钮端到端（22）
-test_mic.py        上行入口：帧头/丢帧/零帧体检/连接隔离/告警去重与回滞
-test_agc.js        上行增益：轻语音抬起来、安静不抬噪声、限速、不削顶
-test_ambient.js    环境声口径：不受 AGC 影响、断线不归零、关麦清零
-test_enhance.py    上行前处理接线：1:1 不漂移/透传/人声保真/不越界
-probe_enhance.py   前处理评测：CPU、延迟、真实录音叠加噪声的 A/B
-probe_mic.py       上行探针：抓客户端真正发出的字节（虚拟/真实麦克风）
-probe_asr_lang.py  ASR 对照：同一段真实录音换语言设置跑，验证 auto 行为
-probe_wave_timing.js 波形时间常数：现状 vs 建议的回落速度、起伏、拍频
-probe_wave_dom.py    波形 DOM 成本：几根条、每帧写多少次、真渲染耗时
+tests/             全部测试脚本（test_*.py / test_*.js）
+  test_flow.py     逻辑（38）
+  test_ui.py       真浏览器渲染（16）：页面结构 + 波形数据源 + 包络时间常数
+  test_console.py  每个按钮端到端（22）
+  test_mic.py      上行入口：帧头/丢帧/零帧体检/连接隔离/告警去重与回滞
+  test_agc.js      上行增益：轻语音抬起来、安静不抬噪声、限速、不削顶
+  test_ambient.js  环境声口径：不受 AGC 影响、断线不归零、关麦清零
+  test_enhance.py  上行前处理接线：1:1 不漂移/透传/人声保真/不越界
+tools/             诊断探针与压测（probe_* / measure_latency / soak）
+  probe_enhance.py 前处理评测：CPU、延迟、真实录音叠加噪声的 A/B
+  probe_mic.py     上行探针：抓客户端真正发出的字节（虚拟/真实麦克风）
+  probe_asr_lang.py ASR 对照：同一段真实录音换语言设置跑，验证 auto 行为
+  probe_wave_timing.js 波形时间常数：现状 vs 建议的回落速度、起伏、拍频
+  probe_wave_dom.py    波形 DOM 成本：几根条、每帧写多少次、真渲染耗时
 
 show/
   runtime.py       进程内的活状态（ACT / SHOW / 引擎），带重置和单会话守卫
@@ -434,21 +436,21 @@ voice/
 测试分四层，**每层验的东西不一样**：
 
 ```bash
-python3 test_engine.py    # 契约：对着真云端引擎验协议（RUN_ENGINE=1）
-python3 test_prompts.py   # 提示词回归：纯逻辑 + 模型行为探针（RUN_DSH=1）
-python3 test_voice_e2e.py # 链路：模拟引擎 + 独立语音服务，跑完整回合
-python3 test_console.py   # 控制：每个按钮 → 端点 → 状态真的变了
-python3 test_ui.py        # 渲染：真开浏览器，看页面画出来没有
+python3 tests/test_engine.py    # 契约：对着真云端引擎验协议（RUN_ENGINE=1）
+python3 tests/test_prompts.py   # 提示词回归：纯逻辑 + 模型行为探针（RUN_DSH=1）
+python3 tests/test_voice_e2e.py # 链路：模拟引擎 + 独立语音服务，跑完整回合
+python3 tests/test_console.py   # 控制：每个按钮 → 端点 → 状态真的变了
+python3 tests/test_ui.py        # 渲染：真开浏览器，看页面画出来没有
 
 # push 时自动跑（.github/workflows/ci.yml）
 python3 audit.py          # 17 项：语法 / 未定义名字 / 死代码 / 关键入口 / 端点 / 日志
-python3 test_flow.py      # 38 项：语气词、门控、委托、场次结构
-python3 test_ui.py        # 8 项：真开浏览器，标题副标题话题有没有渲染出来
-python3 test_console.py   # 22 项：每个按钮 → 端点 → 状态真的变了
+python3 tests/test_flow.py      # 38 项：语气词、门控、委托、场次结构
+python3 tests/test_ui.py        # 8 项：真开浏览器，标题副标题话题有没有渲染出来
+python3 tests/test_console.py   # 22 项：每个按钮 → 端点 → 状态真的变了
 ```
 
 **测试跑在沙盒里**：`LIVE_STATE_FILE` / `LIVE_SESSIONS_DIR` 可以把状态和场次指到临时目录，
-所以 `test_voice_e2e.py` 不会碰到正在直播的那一场。
+所以 `tests/test_voice_e2e.py` 不会碰到正在直播的那一场。
 
 `audit.py` 的第 4 项「关键入口」专门堵"重构时误删函数"——
 这类错误的表现是**页面能开、接口 200、就是不理人**，最难查。
@@ -458,7 +460,7 @@ python3 test_console.py   # 22 项：每个按钮 → 端点 → 状态真的变
 
 ## 八、实测延迟
 
-**量法**：`measure_latency.py` —— 真实云端引擎，6 轮，每轮先用 `say` 合成一句问话，
+**量法**：`tools/measure_latency.py` —— 真实云端引擎，6 轮，每轮先用 `say` 合成一句问话，
 推流 → 等端点 → 扣扳机 → 记到第一个音频帧。**每轮前先排空管道**，否则会量到上一轮的尾巴
 （第一版就是这么量出 1ms 的假数）。
 
@@ -486,7 +488,7 @@ python3 test_console.py   # 22 项：每个按钮 → 端点 → 状态真的变
 
 ## 九、稳定性压测
 
-**量法**：`soak.py 200` —— 模拟引擎 + 独立沙盒（不碰正在直播的那场），
+**量法**：`tools/soak.py 200` —— 模拟引擎 + 独立沙盒（不碰正在直播的那场），
 200 轮完整回合：推音频 → 端点 → 扣扳机 → 收文字和音频。
 
 ```

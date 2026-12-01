@@ -14,7 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const src = fs.readFileSync(path.join(__dirname, 'voice-client.js'), 'utf8');
+const src = fs.readFileSync(path.join(__dirname, '..', 'voice-client.js'), 'utf8');
 const sandbox = { window: {}, console };
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);

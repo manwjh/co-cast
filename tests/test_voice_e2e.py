@@ -12,6 +12,9 @@
 """
 import asyncio, json, os, shutil, socket, subprocess, sys, tempfile, time
 import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
 
 MOCK_PORT = 8799
 SRV_PORT = 8798
@@ -37,7 +40,8 @@ async def main():
     import aiohttp
 
     mock = subprocess.Popen([sys.executable, "-m", "voice.mock_server", str(MOCK_PORT)],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            cwd=str(ROOT))
     if not wait_port(MOCK_PORT):
         bad("模拟引擎起来了")
         mock.terminate()
@@ -56,7 +60,7 @@ async def main():
                 "LIVE_HANDOFF": "0"})
     logf = open("/tmp/e2e_srv.log", "w")
     srv = subprocess.Popen([sys.executable, "server.py"], env=env,
-                           stdout=logf, stderr=subprocess.STDOUT)
+                           stdout=logf, stderr=subprocess.STDOUT, cwd=str(ROOT))
     if not wait_port(SRV_PORT):
         bad("语音服务起来了")
         for p in (mock, srv):
@@ -76,7 +80,7 @@ async def main():
             return 0, {"why": str(e)[:50]}
 
     subprocess.run([sys.executable, "live.py", "start", "端到端自测", "验证语音链路"],
-                   env=env, capture_output=True)
+                   env=env, capture_output=True, cwd=str(ROOT))
     st, d = post("/__phase", {"phase": "live"})
     (ok if st == 200 and d.get("ok") else bad)("切到 live", str(d)[:60])
 

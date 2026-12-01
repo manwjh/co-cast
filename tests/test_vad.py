@@ -13,6 +13,10 @@ VAD 端点检测自测（不依赖 onnxruntime，用 energy 兜底后端验证�
 """
 
 import numpy as np
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from voice.vad import (SR, EnergyVad, TurnDetector, VadConfig, build_detector,
                        rms)

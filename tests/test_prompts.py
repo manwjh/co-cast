@@ -20,8 +20,10 @@ from __future__ import annotations
 import os
 import re
 import sys
+from pathlib import Path
 
-sys.path.insert(0, ".")
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
 from show import compose  # noqa: E402
 

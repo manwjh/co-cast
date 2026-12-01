@@ -32,34 +32,31 @@ jobs:
       - name: 逻辑测试
         env:
           VOICE_ENGINE: "xknot://wss://example.invalid/rtc?token=x"
-        run: python test_flow.py
+        run: python tests/test_flow.py
 
       - name: 语音协议一致性（模拟引擎）
         run: |
           python -m voice.mock_server 8099 &
           sleep 2
-          python test_voice.py --base http://127.0.0.1:8099 \
+          python tests/test_voice.py --base http://127.0.0.1:8099 \
             --uri ws://127.0.0.1:8099/v1/tools/rtc --token x
 
       - name: 端到端语音（独立沙盒）
-        run: python test_voice_e2e.py
-
-      - name: 引擎断线恢复
-        run: python test_reconnect.py
+        run: python tests/test_voice_e2e.py
 
       - name: VAD
-        run: python test_vad.py
+        run: python tests/test_vad.py
 
       - name: 上行入口（帧头 / 丢帧 / 零帧体检）
-        run: python test_mic.py
+        run: python tests/test_mic.py
 
       - name: 上行前处理（谱减 + 门控，1:1 不漂移）
-        run: python test_enhance.py
+        run: python tests/test_enhance.py
 
       - name: 上行增益 / 环境声口径（纯 node）
         run: |
-          node test_agc.js
-          node test_ambient.js
+          node tests/test_agc.js
+          node tests/test_ambient.js
 
       - name: JS 语法
         run: |

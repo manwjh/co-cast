@@ -18,6 +18,10 @@
 """
 
 import numpy as np
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from voice.mic import (FLAG_CLIENT_ZERO, FRAME_BYTES, HEADER, MAGIC, MicIngest,
                        analyze_pcm)

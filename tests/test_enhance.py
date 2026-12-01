@@ -10,6 +10,10 @@
   · 长跑不漂移（几千帧之后仍然 1:1）
 """
 import numpy as np
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from voice.enhance import EnhanceConfig, VoiceChain
 

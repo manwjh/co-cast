@@ -11,6 +11,9 @@
 """
 import asyncio, json, os, socket, subprocess, sys, tempfile, time
 import numpy as np
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
 
 MOCK, SRV = 8793, 8792
 
@@ -30,7 +33,8 @@ async def main(n):
     import aiohttp
     sandbox = tempfile.mkdtemp(prefix="soak-")
     mock = subprocess.Popen([sys.executable, "-m", "voice.mock_server", str(MOCK)],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            cwd=str(ROOT))
     wait_port(MOCK)
     env = dict(os.environ)
     env.update({"LIVE_STATE_FILE": os.path.join(sandbox, "state.json"),
@@ -39,10 +43,10 @@ async def main(n):
                 "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc" % MOCK,
                 "LIVE_ECHO": "0", "LIVE_HANDOFF": "0"})
     subprocess.run([sys.executable, "live.py", "start", "压测", "稳定性"], env=env,
-                   capture_output=True)
+                   capture_output=True, cwd=str(ROOT))
     log = open("/tmp/soak_srv.log", "w")
     srv = subprocess.Popen([sys.executable, "server.py"], env=env,
-                           stdout=log, stderr=subprocess.STDOUT)
+                           stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT))
     wait_port(SRV)
 
     import urllib.request

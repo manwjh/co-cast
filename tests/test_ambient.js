@@ -14,7 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const src = fs.readFileSync(path.join(__dirname, 'voice-client.js'), 'utf8');
+const src = fs.readFileSync(path.join(__dirname, '..', 'voice-client.js'), 'utf8');
 
 /** 起一个够用的浏览器替身：只要能跑起 create()、能推帧进来。 */
 function boot() {

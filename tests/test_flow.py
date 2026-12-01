@@ -13,9 +13,11 @@
 import json
 import os
 import sys
+from pathlib import Path
 
 
-sys.path.insert(0, ".")
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
 import audio_server as A  # noqa: E402
 from show import distill, hotwords  # noqa: E402
@@ -523,8 +525,7 @@ def test_leader_gate():
     """
     print("leader 闸门")
     print("-" * 54)
-    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "audio_server.py"), encoding="utf-8").read()
+    src = open(ROOT / "audio_server.py", encoding="utf-8").read()
     i_take = src.find("# 上一页刚断开：这一帧就把引擎接过来。")
     i_drop = src.find("# 非 leader 页面的音频直接丢")
     case("接管判断在丢弃之前", 0 <= i_take < i_drop,

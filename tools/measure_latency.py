@@ -10,6 +10,9 @@
 """
 import asyncio, os, subprocess, sys, tempfile, time
 import numpy as np
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from voice import registry
 from voice.ports import AudioChunk

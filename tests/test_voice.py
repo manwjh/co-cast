@@ -21,9 +21,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import sys
 import time
+from pathlib import Path
 
 import aiohttp
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from voice.adapters.local_say import LocalSay
 from voice.adapters.xknot_rtc import XknotRTC

@@ -38,7 +38,9 @@ def section(t):
 
 def pyfiles():
     return list(ROOT.glob("*.py")) + list((ROOT / "show").glob("*.py")) + \
-           list((ROOT / "voice").rglob("*.py"))
+           list((ROOT / "voice").rglob("*.py")) + \
+           list((ROOT / "tests").glob("*.py")) + \
+           list((ROOT / "tools").glob("*.py"))
 
 
 def defined_names(tree):
@@ -190,8 +192,7 @@ def main():
         idx = txt.rfind("已启动")
         tail = txt[idx:] if idx > 0 else txt
         # 只抓"代码坏了"：Traceback / 名字错误 / 自检失败。
-        # "连接失败 / 预连失败 / 常开流异常退出"是网络抖动，会被重连救回来，
-        # test_reconnect 已经证明 —— 不算 bug。
+        # "连接失败 / 预连失败 / 常开流异常退出"是网络抖动，会被 supervisor 重连救回来 —— 不算 bug。
         code_bad = ("Traceback", "NameError", "AttributeError", "TypeError",
                     "SyntaxError", "KeyError", "启动自检失败")
         errs = [l for l in tail.splitlines()

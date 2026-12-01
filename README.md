@@ -329,39 +329,37 @@ voice/
 ## 六、测试
 
 ```bash
-python3 test_flow.py      # 分诊/指令/热词/卡片/关键入口/HTTP 端点
-python3 test_gate.py      # 门控数学（回声）
-python3 test_vad.py       # VAD 环境适应 + 起音不丢
-python3 test_mic.py       # 上行入口：帧头/丢帧/零帧体检/连接隔离
-python3 test_enhance.py   # 上行前处理：谱减+门控 1:1 不漂移/透传/人声保真
-node test_agc.js          # 上行增益：轻语音抬起来、安静不抬噪声、不削顶
-node test_ambient.js      # 环境声口径：不受 AGC 影响、断线不归零、关麦清零
-python3 test_engine.py    # 引擎契约（RUN_ENGINE=1 才真连云端）
-python3 test_prompts.py   # 提示词回归（纯逻辑；RUN_DSH=1 加跑模型行为探针）
-python3 test_voice_e2e.py # 端到端语音：自己起模拟引擎+语音服务，跑一遍完整回合
-python3 test_console.py   # 控制台每个按钮 → 端点 → 状态真的变了
+python3 tests/test_flow.py      # 分诊/指令/热词/卡片/关键入口/HTTP 端点
+python3 tests/test_vad.py       # VAD 环境适应 + 起音不丢
+python3 tests/test_mic.py       # 上行入口：帧头/丢帧/零帧体检/连接隔离
+python3 tests/test_enhance.py   # 上行前处理：谱减+门控 1:1 不漂移/透传/人声保真
+node tests/test_agc.js          # 上行增益：轻语音抬起来、安静不抬噪声、不削顶
+node tests/test_ambient.js      # 环境声口径：不受 AGC 影响、断线不归零、关麦清零
+python3 tests/test_engine.py    # 引擎契约（RUN_ENGINE=1 才真连云端）
+python3 tests/test_prompts.py   # 提示词回归（纯逻辑；RUN_DSH=1 加跑模型行为探针）
+python3 tests/test_voice_e2e.py # 端到端语音：自己起模拟引擎+语音服务，跑一遍完整回合
+python3 tests/test_console.py   # 控制台每个按钮 → 端点 → 状态真的变了
 
-python3 measure_latency.py 6   # 真实引擎延迟（要停服务释放会话）
-python3 soak.py 200            # 200 轮稳定性压测（模拟引擎，独立沙盒）
-python3 test_reconnect.py      # 引擎断线恢复（模拟引擎挂掉→重连→下一轮）
-python3 live.py doctor         # 体检：依赖/端口/凭据/状态/磁盘
+python3 tools/measure_latency.py 6   # 真实引擎延迟（要停服务释放会话）
+python3 tools/soak.py 200            # 200 轮稳定性压测（模拟引擎，独立沙盒）
+python3 live.py doctor               # 体检：依赖/端口/凭据/状态/磁盘
 ```
 
 ### 麦克风上行到底发出了什么
 
-ASR 听不清时，先分清是**发送侧**还是**服务端**的问题。`probe_mic.py` 把客户端
+ASR 听不清时，先分清是**发送侧**还是**服务端**的问题。`tools/probe_mic.py` 把客户端
 实际发出的字节抓下来（含逐帧零散度和电平），别靠猜：
 
 ```bash
 # 基准：虚拟麦克风喂已知音频，不碰真麦克风
-python3 probe_mic.py --wav /tmp/sine48k.wav --seconds 8
+python3 tools/probe_mic.py --wav /tmp/sine48k.wav --seconds 8
 
 # 真实麦克风（会录到房间里的声音，产物只留在本机）
-python3 probe_mic.py --real --seconds 10
+python3 tools/probe_mic.py --real --seconds 10
 
 # A/B 浏览器音频处理：Apple 神经语音隔离 / 关降噪 / 关自动增益
-python3 probe_mic.py --real --voice-isolation
-python3 probe_mic.py --real --no-ns --no-agc
+python3 tools/probe_mic.py --real --voice-isolation
+python3 tools/probe_mic.py --real --no-ns --no-agc
 ```
 
 产物在 `<out>/sent.wav` 和 `report.json`。判定口径：
@@ -383,7 +381,7 @@ BlackHole/...`），优先内置麦克风；换不到就日志告警。用 `--de
 
 `voice/mic.py` 也能直接体检一段录音：`python3 -m voice.mic --in x.wav`。
 
-`test_voice.py` 是换引擎时的回归基准。
+`tests/test_voice.py` 是换引擎时的回归基准。
 
 ---
 

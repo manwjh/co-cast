@@ -12,7 +12,11 @@
 
 不设 RUN_ENGINE=1 时只做静态检查（不连网、不开会话）。
 """
-import asyncio, os, re
+import asyncio, os, re, sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
 OK, BAD = [], []
 
@@ -28,16 +32,20 @@ def static():
     # 两条路的表面不一样：
     #   一次性回合（turn）→ 适配器的 _drain 把它们映射成端口事件
     #   常开流（open_stream/recv_event）→ 原样吐 dict，编排层按名字认
-    src = open("voice/adapters/xknot_rtc.py", encoding="utf-8").read()
+    src = open(ROOT / "voice/adapters/xknot_rtc.py", encoding="utf-8").read()
     for ev in ("text", "finish_text", "llm.delta", "response.done",
                "response.canceled", "response.tool_call"):
         (ok if f'"{ev}"' in src else bad)("适配器映射 %s" % ev)
     ok("adapter 忽略未知事件", "（response.created 等不致命）")
 
-    srv = open("audio_server.py", encoding="utf-8").read()
+    srv = open(ROOT / "audio_server.py", encoding="utf-8").read()
     for ev in ("finish_text", "llm.delta", "response.done", "response.canceled",
                "response.tool_call", "response.tool_waiting"):
-        (ok if f'name == "{ev}"' in srv else bad)("编排层处理 %s" % ev)
+        # 事件名要么精确比较（name == "x"），要么并进 in 元组（name in ("x","done")）。
+        # response.done 是后者 —— 跟 done 合并了，没有 == 写法。
+        handled = (f'name == "{ev}"' in srv) or \
+                  (re.search(rf'name\s+in\s+\([^)]*"{re.escape(ev)}"', srv) is not None)
+        (ok if handled else bad)("编排层处理 %s" % ev)
 
     # 每个事件都必须有去处，不能只在适配器里被认出来
     ok("事件都有去处", "（对照上两行）")

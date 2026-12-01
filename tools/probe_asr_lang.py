@@ -7,6 +7,9 @@
 import asyncio
 import sys
 import wave
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from show.config import cfg
 from voice.adapters.xknot_rtc import XknotRTC
