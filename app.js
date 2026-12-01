@@ -1042,8 +1042,6 @@
       }
     }
 
-    const shape = (i, n) => 0.45 + 0.55 * Math.sin(Math.PI * i / Math.max(1, n - 1));
-
     function setMode(m) { if (m !== mode) { mode = m; t0 = performance.now(); } }
 
     /* 光晕：它在这儿的"存在感"。攻击快、回落慢，说话立刻亮、停下缓缓暗。 */
@@ -1100,8 +1098,10 @@
       }
     }
 
-    /* 波形不再"演"：每个状态读它**自己的真实信号**。
-       听 = 上行（麦克风进），说 = 下行（TTS 出），想 = 没有真实信号 → 只有"我还在"的呼吸。 */
+    /* 波形条 = 麦克风进去的声音（AI 听见的环境音频），跟半拍回不回答无关。
+       有声音就有形状，没声音就平 —— 不再按状态切信号源、不演人造呼吸。
+       「她」的形象（圆 + 光晕 + 谁在说）照旧按状态走，那是另一回事。 */
+    const ZEROS = new Array(64).fill(0);
     function frame(now) {
       if (!bars.length) build();
 
@@ -1109,8 +1109,11 @@
       const ups = vc && vc.upLevels ? vc.upLevels() : null;
       const downs = vc && vc.downLevels ? vc.downLevels() : null;
 
+      // —— 波形条：只读麦克风上行 ——
+      renderFrom(ups || ZEROS);
+
+      // —— 下面属于「她」的形象，与波形条无关 ——
       if (mode === 'speak' && downs) {
-        renderFrom(downs);
         updateHalo(levelOf(downs) * 1.05);
         who('ai');
         face && face.setState('speak');
@@ -1118,33 +1121,19 @@
         return;
       }
       if (mode === 'listen' && ups) {
-        renderFrom(ups);
         updateHalo(0.10 + levelOf(ups) * 0.45);
         who(hostSpeaking(now, levelOf(ups)) ? 'host' : '');
-        // 她听的时候圆是静的：这圈声纹是「她的声音」，不是麦克风的
         face && face.setState('listen');
         return;
       }
       if (mode === 'think') {
-        // 没有真实的"思考进度"，只有"我还在"：极慢、恒定、低幅的呼吸
         const b = 0.5 + 0.5 * Math.sin((now - t0) / 1100);
-        for (let i = 0; i < bars.length; i++) {
-          const sh = shape(i, bars.length);
-          bars[i].style.height = (2 + (0.22 + 0.26 * b) * maxH * sh).toFixed(1) + 'px';
-          bars[i].style.opacity = (0.12 + (0.12 + 0.22 * b) * sh).toFixed(2);
-        }
         updateHalo(0.30 + 0.20 * b);
         who('');
         face && face.setState('think');
         return;
       }
-      // idle：接近平，光晕只留一点点"还在"
-      const beat = Math.max(0, Math.sin((now - t0) / 900)) * 0.03;
-      for (let i = 0; i < bars.length; i++) {
-        const sh = shape(i, bars.length);
-        bars[i].style.height = (2 + beat * maxH * 0.7 * sh).toFixed(1) + 'px';
-        bars[i].style.opacity = (0.12 + beat * 1.1).toFixed(2);
-      }
+      // idle：光晕只留一点点"还在"
       updateHalo(0.10);
       who('');
       face && face.setState('idle');
