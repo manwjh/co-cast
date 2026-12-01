@@ -1616,7 +1616,11 @@ async def director_watch():
     while True:
         await asyncio.sleep(cfg.director_tick)
         try:
-            if not cfg.director:
+            # 导演开关是 state.json 里的运行时字段（控制台可切），
+            # 不是启动时的 env。
+            from show import state as _st
+            if not _st.read().get("director"):
+                gated_since = 0.0
                 continue
             if current_phase() != "live":
                 gated_since = 0.0

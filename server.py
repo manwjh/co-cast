@@ -94,7 +94,7 @@ def _snapshot() -> dict:
         # 现在都只有 show.state 一个真源，这里统一覆盖，重启也不丢。
         for k in ("phase", "muted", "work", "title", "subtitle", "scene",
                   "studio", "translate", "translateDir", "floor",
-                  "voice", "rate",
+                  "voice", "rate", "director",
                   "media", "rundown", "rundownIndex", "live_at"):
             if k in ss:
                 body[k] = ss[k]
@@ -198,6 +198,7 @@ async def get_state(request):
         body["state"]["floor"] = ss.get("floor") or "auto"
         body["state"]["voice"] = ss.get("voice") or ""
         body["state"]["rate"] = float(ss.get("rate") or 1.0)
+        body["state"]["director"] = bool(ss.get("director", False))
         body["state"]["muted"] = ss["muted"]
         body["state"]["work"] = ss["work"]
         body["state"]["title"] = ss["title"]
@@ -339,6 +340,9 @@ async def post_stage(request):
             rate = max(0.75, min(1.4, rate))
             s["rate"] = rate
             persist["rate"] = rate
+        if "director" in data:
+            s["director"] = bool(data["director"])
+            persist["director"] = s["director"]
         if "translateDir" in data:
             tdir = str(data.get("translateDir") or "en2zh")
             if tdir not in TRANSLATE_DIRS:

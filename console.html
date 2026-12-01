@@ -201,8 +201,10 @@
       <button class="ph" data-floor="human">人</button>
     </div>
     <button id="yield" class="ph">说完了 <small>让 AI 接</small></button>
+    <button id="director" class="ph tog">导演 <small>冷场/跑题时带外递话</small></button>
     <button id="stop">打断 <small>停了让她听</small></button>
     <button id="hold" class="ph">这一轮别接 <small>下次停顿不接话</small></button>
+    <div class="media-hint">导演：开 = 冷场/跑题时她（DSH）自动带外递话或纠偏。直播中才动。</div>
   </div>
 
   <div class="block" id="voiceBlock">
@@ -407,6 +409,11 @@ async function loadStage() {
     });
     const yl = $('#yield');
     if (yl) yl.disabled = !(curPhase === 'live' && curStudio === 'talk' && curFloor === 'human');
+    const dr = $('#director');
+    if (dr) {
+      dr.classList.toggle('on', !!s.director);
+      dr.disabled = curPhase !== 'live';
+    }
     const stp = $('#stop');
     if (stp) stp.disabled = !(curPhase === 'live' && curStudio === 'talk');
     const ng = $('#newGo');
@@ -637,6 +644,11 @@ $('#translate').addEventListener('click', () => {
 $('#yield').addEventListener('click', async () => {
   const r = await post('/__yield', {});
   toast(r && r.ok ? '说完了 · 让她接' : ('没接上：' + ((r && r.why) || '服务没应')));
+});
+
+$('#director').addEventListener('click', () => {
+  const on = !$('#director').classList.contains('on');
+  setStage({ director: on }, on ? '导演自主开' : '导演自主关');
 });
 
 $('#rate').addEventListener('input', () => {

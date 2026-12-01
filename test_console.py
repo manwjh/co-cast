@@ -56,7 +56,7 @@ def main():
     ok("控制台页面可访问", "") if st == 200 else bad("控制台页面可访问", str(st))
     for btn in ("打断", "开始直播", "暂停", "结束", "聆听", "对话", "说完了",
                 "声音", "试听", "应用", "字幕", "版面", "同台", "看人", "看她",
-                "AI 只看不说"):
+                "AI 只看不说", "导演"):
         (ok if btn in str(body) else bad)("按钮存在：%s" % btn)
 
     # 2 版面：观看 + 主画面，全部只改传入字段
@@ -99,6 +99,10 @@ def main():
             "翻译方向 %s" % tdir, str(st))
     st, d = req(STAGE + "/__stage", "POST", {"translateDir": "nope"})
     (ok if st == 400 else bad)("未知翻译方向被拒", str(st))
+    for on in (True, False):
+        st, d = req(STAGE + "/__stage", "POST", {"director": on})
+        (ok if st == 200 and state().get("director") is on else bad)(
+            "导演 %s" % ("开" if on else "关"), str(st))
     st, d = req(STAGE + "/__yield", "POST", {})
     (ok if st in (200, 409) else bad)("说完了", str(st))
 

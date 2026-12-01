@@ -68,6 +68,9 @@ DEFAULT = {
     # 声音：音色 ID（空 = 服务默认）+ 语速
     "voice": "",
     "rate": 1.0,
+    # 导演自主化：冷场/跑题时让 DSH 决定是否带外递话。
+    # env LIVE_DIRECTOR 只作初始默认值，控制台开关切的是这个字段（唯一真源）。
+    "director": cfg.director,
     "live_at": 0.0,
     "ts": 0.0,
 }

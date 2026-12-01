@@ -105,8 +105,8 @@ class Config:
 
     @property
     def director(self) -> bool:
-        # 导演自主化：冷场/跑题时让 DSH 决定是否带外 inject 递话。
-        # 默认关 —— 新功能，需要显式开启验证。
+        # 导演自主化的初始默认值（env LIVE_DIRECTOR）。控制台开关切的是
+        # state.json 里的 director 字段，这里只决定第一次启动时的默认。
         return _bool("LIVE_DIRECTOR", False)
 
     @property
