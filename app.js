@@ -1078,16 +1078,25 @@
       return m;
     }
 
+    // 上下对称镜像：不再把电平按「旧→新」横向铺开（那会造成左右滑动）。
+    // 只取一个当前电平，让整条波形随音量一起涨落；竖条以中线为轴上下对称。
+    // 轮廓 = 两端渐隐 × 每根条自己的相位起伏，模拟真实声波的峰谷。
+    function profile(i, n) {
+      const t = n === 1 ? 0 : i / (n - 1);
+      const edge = Math.min(1, t / 0.12, (1 - t) / 0.12);      // 两端淡出
+      const s = (bars[i] && bars[i]._seed) || 0.5;
+      const w = 0.5 + 0.5 * Math.sin(t * Math.PI * 2.4 + s * 8.0);  // 自然起伏
+      return edge * (0.22 + 0.78 * w);
+    }
+
     function renderFrom(arr) {
+      const lvl = Math.min(1, Math.max(0, levelOf(arr) || 0));
+      // 平方根让小声也看得见，但**上限就是 maxH**，绝不溢出。
+      const shaped = Math.min(1, Math.pow(lvl, 0.7) * 1.25);
       for (let i = 0; i < bars.length; i++) {
-        const t = bars.length === 1 ? 0 : i / (bars.length - 1);
-        const idx = Math.min(arr.length - 1, Math.round(t * (arr.length - 1)));
-        const v = Math.min(1, Math.max(0, arr[idx] || 0));
-        // 平方根让小声也看得见，但**上限就是 maxH**，绝不溢出。
-        const shaped = Math.min(1, Math.pow(v, 0.7) * 1.25);
         const b = bars[i];
-        b.style.height = Math.max(2, Math.round(shaped * maxH)) + 'px';
-        b.style.opacity = v > 0.004 ? (0.35 + Math.min(0.65, v * 3)) : 0.12;
+        b.style.height = Math.max(2, Math.round(shaped * profile(i, bars.length) * maxH)) + 'px';
+        b.style.opacity = lvl > 0.004 ? (0.35 + Math.min(0.65, lvl * 3)) : 0.12;
       }
     }
 

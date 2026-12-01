@@ -397,9 +397,11 @@ body[data-scene="media"] .cam-input{display:none}
 .ai-warn{color:var(--live);font-size:.9em;margin-left:.5em}
 .ai-engine{margin-left:auto;font-family:ui-monospace,Menlo,monospace;font-size:.85em;opacity:.7}
 
-/* 声带：横条，左起。这是「声音」，放在文字上方 —— 先听到，再读到 */
-.wave{display:flex;align-items:center;flex:0 0 auto;overflow:hidden;max-height:100%}
-.bar{border-radius:2px;background:var(--accent);flex:0 0 auto;height:2px;opacity:.2}
+/* 声带：横条，居中对称镜像 —— 中间一条中线，竖条从中线向上、向下对称伸出 */
+.wave{display:flex;align-items:center;flex:0 0 auto;overflow:hidden;max-height:100%;position:relative}
+.wave::before{content:"";position:absolute;left:0;right:0;top:50%;height:1px;
+  background:var(--accent);opacity:.26;transform:translateY(-50%);pointer-events:none}
+.bar{border-radius:2px;background:var(--accent);flex:0 0 auto;height:2px;opacity:.2;position:relative}
 
 .ai-panel.thinking .ai-body{opacity:.38;filter:saturate(.6)}
 .ai-body{
