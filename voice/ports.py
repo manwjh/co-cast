@@ -28,9 +28,8 @@ class Capabilities:
     还要抽象"谁拥有哪个环节"，否则换引擎就会双保险变双阻塞。
     """
 
-    owns_vad: bool = False        # 引擎内部自己断句（服务端 VAD 兜底）
-    # 端点判定分层：编排层（audio_server）用本地 VAD 主判（快），引擎 owns_vad
-    # 是兜底（本地关闭/漏判时）。两者幂等叠加，不双阻塞。
+    owns_vad: bool = False        # 引擎内部自己断句
+    # 端点判定分层：引擎 finish_text 主判答不答；本地 VAD（若开）只提前 flush。
     owns_barge_in: bool = False   # 引擎自己处理打断
     owns_memory: bool = False     # 引擎自己保存多轮
     streaming_asr: bool = False   # ASR 出 partial

@@ -50,7 +50,7 @@ class XknotRTC(VoiceEngine):
     name = "xknot-rtc"
 
     caps = Capabilities(
-        owns_vad=True,                 # 服务端 VAD 兜底断句（编排层本地 VAD 主判）
+        owns_vad=True,                 # 服务端 VAD 兜底断句
         owns_barge_in=True,            # 半双工 + cancel
         owns_memory=True,              # history / memory 在服务端
         streaming_asr=True,
@@ -144,8 +144,7 @@ class XknotRTC(VoiceEngine):
         await self._ws.send(json.dumps(obj, ensure_ascii=False))
 
     # ---------------- 流式（常开） ----------------
-    # 端点判定分层：编排层（audio_server）用本地 VAD 主判扣 trigger()，
-    # 服务端 finish_text 兜底（本地 VAD 关闭/漏判时）。适配器只持续推流。
+    # 端点判定分层：本地 VAD（若开）提前 flush 扣 trigger()，服务端 finish_text 决定答不答。
 
     def stream_ready(self) -> bool:
         """流还活着吗。活着就别再发 session.config —— 那会把上下文清掉。"""

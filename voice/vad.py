@@ -276,11 +276,7 @@ def ensure_silero_model() -> Optional[str]:
 
 def build_detector(config: Optional[VadConfig] = None,
                    backend: Optional[str] = None) -> TurnDetector:
-    """按配置建一个端点检测器。silero 不可用自动降级 energy。
-
-    ``backend`` 显式指定 ``silero`` / ``energy``；不传读 ``VAD_BACKEND``，
-    默认 silero。
-    """
+    """按配置建一个端点检测器；backend 不是 silero（或模型不可用）就落到 energy。"""
     cfg = config or VadConfig()
     from show.config import cfg as _app_cfg
     backend = backend or _app_cfg.vad_backend

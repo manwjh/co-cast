@@ -3,7 +3,7 @@
 """
 同台 · 实时语音逻辑（库）
 
-  浏览器采集 ──WS──▶ 常开流（本地 VAD 判端点）──▶ ASR
+  浏览器采集 ──WS──▶ 常开流 ──▶ ASR
                                      │
   浏览器播放 ◀──WS── 48k PCM ◀── TTS / 回显 / say
 
@@ -123,6 +123,7 @@ class Session:
         self.up_pushed = 0            # 真正 push 给引擎的帧数
         self.up_drops = 0             # 队列满被丢的帧数（静默丢帧最难查）
         self.up_gated = 0             # 她说话时按设计丢掉的帧（不是故障）
+        self.up_gated_noise = 0       # 静音门控填零的帧数（底噪被压掉，防"幽灵"）
         self.up_last_push = 0.0       # 最后一次 push 的时刻（monotonic）
         self.eng_events = 0           # 引擎回的事件总数（含超时以外的任何事件）
         self.eng_last_name = ""       # 最近一个事件名
@@ -1150,13 +1151,9 @@ async def rtc_loop(ws, sess, emit, R):
     """
     常开流。
 
-      我：持续推流，同时本地 VAD 判「说完」→ 扣扳机（finish_audio）
-      它：收 finish_audio 做最终转写，发 finish_text（我们只落记录）
-      它：回答
-
-    端点判定从「等云端 finish_text（实测 2.68s 偏保守）」改成「本地 Silero VAD
-    主判 + 云端 VAD 兜底」。本地 VAD 离麦克风最近，静音 550ms 即判说完，比云端
-    的 ASR 后端语义断句快一个量级；云端兜底防的是本地 VAD 关闭或漏判。
+      我：持续推流，本地 VAD（若开）判「说完」提前 flush 扣 finish_audio
+      它：收 finish_audio 做最终转写，发 finish_text
+      它：由 finish_text 决定答不答，回答
     """
     if ENGINE is None or not ENGINE.caps.supports("full"):
         return
@@ -1214,8 +1211,7 @@ async def rtc_loop(ws, sess, emit, R):
         log("补推了建流前的 %d 帧", len(pre))
     sess.engine = eng
 
-    # 端点判定：本地 VAD 主判（离麦克风最近，比云端的 finish_text 快得多），
-    # 云端 VAD 兜底（本地漏判/关闭时）。音频仍是实时透传，VAD 只判「说完」。
+    # 音频实时透传；VAD 只判「说完」做提前 flush，答不答由云端 finish_text 定。
     # VAD_BACKEND=off 时不 build（也不尝试 silero 下载），vad=None 即关断。
     vad_backend = cfg.vad_backend
     _vc = VadConfig()
@@ -1390,8 +1386,7 @@ async def rtc_loop(ws, sess, emit, R):
                     log("忽略回声：%r 是她自己的回答，不是用户说话", said[:20])
                     continue
 
-                # 扣扳机：本地 VAD 已经扣过就不重复扣。
-                # 另外，同一句话被云端延迟重复上报时也别再扣 —— 否则她会答两遍。
+                # 同一句话被云端延迟重复上报时别再扣 —— 否则她会答两遍。
                 dup = (said and said == ACT.get("last_trigger_text")
                        and time.monotonic() - ACT.get("last_trigger_at", 0) < 4.0)
                 if dup:
