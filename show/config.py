@@ -40,13 +40,15 @@ class Config:
         return _int("LIVE_STAGE_PORT", 8765)
 
     # ---- 引擎 ----
-    @staticmethod
-    def _rtc_file() -> tuple[str, str]:
-        """带外凭据兜底：音频服务跑过一次会在 .private/rtc.json 留一份。
-        这样裸 `python3 server.py` 也能直接起，不用手动 export。"""
+    def _rtc_file(self) -> tuple[str, str]:
+        """带外凭据兜底：音频服务跑过一次会在 state 目录留一份 rtc.json。
+        这样裸 `python3 server.py` 也能直接起，不用手动 export。
+
+        路径跟 state_file 走（默认 .private/rtc.json）—— 测试沙盒把
+        LIVE_STATE_FILE 指到临时目录时，凭据也一并隔离，不会再污染真实文件。"""
         try:
             import json
-            d = json.loads((ROOT / ".private" / "rtc.json").read_text("utf-8"))
+            d = json.loads((self.state_file.parent / "rtc.json").read_text("utf-8"))
             base = (d.get("base") or "").replace("https://", "wss://")
             tok = d.get("token") or ""
             if base and tok:

@@ -1036,13 +1036,15 @@ async def main():
     asyncio.create_task(_watch_loop())
 
     # 带外凭据（live.py tell/hush 用）
+    # 路径跟 state_file 走：沙盒测试指到临时目录时，凭据也一并隔离，
+    # 不会再把真实 .private/rtc.json 的 base 覆盖成 mock 引擎地址。
     try:
         tok = cfg.token_or()
         base = ""
         if A.ENGINE and getattr(A.ENGINE, "uri", ""):
             base = A.ENGINE.uri.replace("wss://", "https://").replace("ws://", "http://")
         if tok and base:
-            priv = HERE / ".private"
+            priv = cfg.state_file.parent
             priv.mkdir(exist_ok=True)
             f = priv / "rtc.json"
             f.write_text(json.dumps({"base": base, "token": tok}), "utf-8")

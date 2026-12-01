@@ -420,7 +420,7 @@ def cmd_start(args):
 
 def _creds():
     """带外凭据：优先读音频服务写下的本机私有文件。"""
-    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".private", "rtc.json")
+    p = cfg.state_file.parent / "rtc.json"
     try:
         with open(p, "r", encoding="utf-8") as f:
             d = json.load(f)
