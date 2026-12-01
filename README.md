@@ -333,6 +333,9 @@ python3 test_flow.py      # 分诊/指令/热词/卡片/关键入口/HTTP 端点
 python3 test_gate.py      # 门控数学（回声）
 python3 test_vad.py       # VAD 环境适应 + 起音不丢
 python3 test_mic.py       # 上行入口：帧头/丢帧/零帧体检/连接隔离
+python3 test_enhance.py   # 上行前处理：谱减+门控 1:1 不漂移/透传/人声保真
+node test_agc.js          # 上行增益：轻语音抬起来、安静不抬噪声、不削顶
+node test_ambient.js      # 环境声口径：不受 AGC 影响、断线不归零、关麦清零
 python3 test_engine.py    # 引擎契约（RUN_ENGINE=1 才真连云端）
 python3 test_prompts.py   # 提示词回归（纯逻辑；RUN_DSH=1 加跑模型行为探针）
 python3 test_voice_e2e.py # 端到端语音：自己起模拟引擎+语音服务，跑一遍完整回合

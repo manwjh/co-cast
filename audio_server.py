@@ -2283,7 +2283,7 @@ async def ws_handler(request):
                     _mic_event(sess, ev)
                 if pcm is None:
                     continue
-                # 上行前处理（默认关）。只在「正好一帧 640 字节」时过链：
+                # 上行前处理（默认开，AUDIO_ENHANCE=off 才关）。只在「正好一帧 640 字节」时过链：
                 # 链固定延迟一帧、按整帧吐字节，长度对不上就是对不齐，
                 # 那种情况宁可不处理也不能让下游收到错位的音频。
                 if sess.enhancer is not None and len(pcm) == FRAME_BYTES:

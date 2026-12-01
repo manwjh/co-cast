@@ -224,6 +224,26 @@ def test_studio():
         _st.read = old
 
 
+def test_attribution():
+    """归属唯一判定点：三态 × 声源，谁都不能在旁边自己默认一个人名。"""
+    print("归属判定")
+    print("-" * 54)
+    from show import attribution as _at
+
+    a = _at.for_state({"phase": "prep"})
+    case("准备阶段没有声源", a.who is None and a.known is False and a.label == "")
+    a = _at.for_state({"phase": "pause"})
+    case("暂停阶段没有声源", a.who is None and a.known is False)
+    a = _at.for_state({"phase": "live", "studio": "talk"})
+    case("对话 = 麦克风单声源（王哥）", a.who == "王哥" and a.known is True)
+    a = _at.for_state({"phase": "live", "studio": "listen"})
+    case("聆听 = 现场（谁在说不知道）",
+         a.who is None and a.known is False and a.label == "现场")
+    case("打字进来的字归属确定", _at.TYPED.who == "王哥" and _at.TYPED.channel == "type")
+    case("as_event 只下发 who/label/known/basis",
+         set(_at.HOST.as_event().keys()) == {"who", "label", "known", "basis"})
+
+
 def test_translate_dirs():
     """翻译方向白名单。"""
     print("翻译方向")
@@ -530,6 +550,7 @@ def main():
     test_phase_scene()
     test_hold_gate()
     test_studio()
+    test_attribution()
     test_translate_dirs()
     test_translate_lang()
     test_prompt()

@@ -23,7 +23,7 @@
   3 起音不能等 VAD。VAD 判到「说了 100ms」才敢开门，头一个字就被削了；
     所以在链里加一道「能量陡升」的即时预判，起音当帧就开门。
 
-前端（默认关）：`AUDIO_ENHANCE=spectral` 打开；`off` 是纯透传。
+默认开（王哥确认）：`AUDIO_ENHANCE=spectral`；设成 `off` 才退成纯透传。
 
 离线跑一遍同一套算法（拿 .private/last-mic.wav 做 A/B）：
 

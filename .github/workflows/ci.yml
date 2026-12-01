@@ -53,6 +53,14 @@ jobs:
       - name: 上行入口（帧头 / 丢帧 / 零帧体检）
         run: python test_mic.py
 
+      - name: 上行前处理（谱减 + 门控，1:1 不漂移）
+        run: python test_enhance.py
+
+      - name: 上行增益 / 环境声口径（纯 node）
+        run: |
+          node test_agc.js
+          node test_ambient.js
+
       - name: JS 语法
         run: |
           node --check app.js
