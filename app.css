@@ -186,11 +186,11 @@ body[data-who="host"]{--is-host:1}
 .face[data-state="think"] .face-sweep{opacity:1;animation:face-sweep 2.2s linear infinite}
 @keyframes face-sweep{to{transform:rotate(360deg)}}
 
-/* 名字刻在圆心上 */
+/* 名字刻在圆心上：再小一点、再淡一点，别抢那个空心圆的气 */
 .face-name{
   position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
-  letter-spacing:.3em;text-indent:.3em;font-size:calc(var(--fs-kicker)*1.12);
-  color:#D3CBBA;white-space:nowrap;pointer-events:none;
+  letter-spacing:.26em;text-indent:.26em;font-size:calc(var(--fs-kicker)*.92);
+  color:#C2BAAB;opacity:.9;white-space:nowrap;pointer-events:none;font-weight:400;
 }
 
 /* ---------- 看人：他满屏，她一条子 ---------- */
@@ -246,7 +246,9 @@ body[data-scene="solo"] .cam-input:focus-within{opacity:1}
 /* ---------- 看她：她一个圆，他在角上 ---------- */
 body[data-scene="ai"] .stage{display:block;padding:0}
 body[data-scene="ai"] .cam-slot{
-  position:absolute;right:4vw;top:7vh;z-index:8;
+  /* 右上角往内收一点，避开直播平台的关注/礼物/清晰度按钮 + 刘海安全区 */
+  position:absolute;right:calc(4vw + env(safe-area-inset-right));
+  top:calc(7vh + env(safe-area-inset-top));z-index:8;
   width:27vw;height:calc(27vw * .75);
   border:1px solid rgba(227,218,203,.18);border-radius:8px;background:#0E0E0F;
   transition:border-color .25s ease, box-shadow .25s ease;
@@ -264,8 +266,15 @@ body[data-scene="ai"] .cam-slot .cam-input,
 body[data-scene="ai"] .cam-slot .cam-ph em{display:none}
 body[data-scene="ai"] .cam-ph{font-size:calc(var(--fs-kicker)*.66);gap:.3em}
 body[data-scene="ai"] .topbar{display:flex;top:5vh;height:auto;padding:0 5vw}
-body[data-scene="ai"] .topbar h1{font-size:calc(var(--fs-kicker)*1.05);color:#CFC6B5;opacity:.85;font-weight:500}
-body[data-scene="ai"] .topbar p{display:none}
+/* 标题要能一眼看清「这期在聊啥」，但仍是配角：比开场小，比原先醒目 */
+body[data-scene="ai"] .topbar h1{
+  font-size:clamp(18px, 4.4vw, 44px);line-height:1.25;font-weight:600;
+  letter-spacing:.01em;color:#E9E3D7;opacity:.96;
+}
+body[data-scene="ai"] .topbar p{
+  display:block;margin:0;font-size:calc(var(--fs-kicker)*.82);
+  line-height:1.4;letter-spacing:.04em;color:var(--dim);
+}
 body[data-scene="ai"] .ai-panel{
   position:absolute;inset:0;z-index:6;height:100%;
   display:block;padding:0;border:0;background:transparent;
@@ -276,25 +285,45 @@ body[data-scene="ai"] .halo{display:none}
 body[data-scene="ai"] .wave{display:none}
 body[data-scene="ai"] .ai-panel > .nameplate{display:none}
 /* 三个东西各钉一个位置：脸不会被字推走，字不会被字推走。
-   想换构图只改这两个数。 */
-body[data-scene="ai"]{--face-top:24vh; --say-top:60vh}
-body[data-scene="ai"][data-orient="landscape"]{--face-top:14vh; --say-top:57vh}
+   想换构图只改 say-top 这一个数（face-bottom 由它导出，别再两处改）。
+   圆下沿和字幕之间只留约 3vh —— 圆 + 字幕是一个紧凑的视觉单元，不脱节。 */
+body[data-scene="ai"]{--say-top:53vh}
+body[data-scene="ai"][data-orient="landscape"]{--say-top:55vh}
 /* 脸贴着字的上沿长：放大是往上长，不会压到字 */
 body[data-scene="ai"] .face{
   position:absolute;left:50%;top:auto;
-  bottom:calc(100vh - var(--say-top) + 4.5vh);
+  bottom:calc(100vh - var(--say-top) + 3vh);
   margin-left:calc(var(--face-size) * var(--face-scale) * -0.5);
 }
+/* 字幕：干净排版，不给底。舞台本身就是深色，米字已有对比；
+   唯一要防的是「复杂素材透出来」时看不清 —— 用一层极淡的描影，不做块。
+   长句给到 4 行，不再硬截 3 行。 */
 body[data-scene="ai"] .ai-body{
-  position:absolute;left:7vw;right:7vw;top:var(--say-top);margin:0;
-  text-align:center;font-size:var(--fs-live);line-height:1.52;
-  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
+  position:absolute;left:6vw;right:6vw;top:var(--say-top);margin:0;
+  text-align:center;font-size:calc(var(--fs-live) * .86);line-height:1.62;
+  display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;
+  padding:0 .4em;border-radius:0;
+  color:#E8E2D6;
+  text-shadow:0 1px 18px rgba(0,0,0,.62), 0 1px 3px rgba(0,0,0,.5);
 }
+/* 状态行：降级成暗色点缀。绿点换成主题色、收小；字更小更淡、拉开字距，
+   一眼像「caption」而不是「调试信息」。 */
 body[data-scene="ai"] .ai-meta{
   position:absolute;left:0;right:0;
-  top:calc(var(--say-top) + var(--fs-live) * 4.56 + 1.4vh);
+  /* 4 行满的字幕高度约 16vh（字幕已收小），留到 19vh 让状态行不压字 */
+  top:calc(var(--say-top) + 19vh);
   border-top:0;padding:0;margin:0;
-  font-size:calc(var(--fs-kicker)*.82);justify-content:center;gap:.5em}
+  font-size:calc(var(--fs-kicker)*.66);
+  justify-content:center;gap:.45em;
+  opacity:.55;letter-spacing:.24em;
+}
+body[data-scene="ai"] .ai-meta .live-dot{
+  width:.34em;height:.34em;
+  background:var(--accent);box-shadow:0 0 .4em var(--accent);
+}
+body[data-scene="ai"][data-orient="landscape"] .ai-meta{
+  top:calc(var(--say-top) + 10vh);
+}
 body[data-scene="ai"][data-orient="landscape"] .face{--face-size:40vh}
 body[data-scene="ai"][data-orient="landscape"] .cam-slot{width:22vw;height:calc(22vw * .75)}
 body[data-scene="ai"][data-orient="landscape"] .ai-panel{padding:13vh 22vw calc(var(--bottom-pad) + 3vh)}
@@ -370,7 +399,6 @@ body[data-scene="media"] .cam-input{display:none}
 .ai-meta{display:flex;align-items:center;gap:.7em;flex:0 0 auto;padding-top:1.3vh;
   border-top:1px solid var(--line);font-size:var(--fs-kicker);letter-spacing:.08em;color:var(--dim)}
 .ai-meta .ai-name{color:var(--ink)}
-.ai-status{font-variant-numeric:tabular-nums}
 .ai-warn{color:var(--live);font-size:.9em;margin-left:.5em}
 .ai-engine{margin-left:auto;font-family:ui-monospace,Menlo,monospace;font-size:.85em;opacity:.7}
 

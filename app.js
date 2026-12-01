@@ -37,7 +37,7 @@
 
   /* ---------------- 元素 ---------------- */
   const cam = $('#cam'), camSlot = $('#camSlot'), camPh = $('#camPh');
-  const aiPanel = $('#aiPanel'), aiBody = $('#aiBody'), aiStatus = $('#aiStatus');
+  const aiPanel = $('#aiPanel'), aiBody = $('#aiBody');
   const mediaMain = $('#mediaMain');
   const mediaScene = $('#mediaScene');
   const cardKicker = $('#cardKicker'), cardTitle = $('#cardTitle'), cardBody = $('#cardBody'),
@@ -97,7 +97,6 @@
       // 但界面先保留上一句并压暗，观众知道它还在。
       liveText = '';
       aiPanel.classList.add('thinking');
-      aiStatus.textContent = '思考中';
       Wave.setMode('think');
     },
 
@@ -129,7 +128,6 @@
       aiBody.classList.remove('empty', 'idle-ph');
       aiBody.scrollTop = aiBody.scrollHeight;
       aiPanel.classList.remove('thinking');
-      aiStatus.textContent = '输出中';
       Wave.setMode('speak');
       Wave.pulse();
     },
@@ -195,12 +193,9 @@
         aiBody.textContent = '';
         aiBody.classList.add('empty');
         aiPanel.classList.remove('thinking');
-        aiStatus.textContent = '在听';
         Wave.setMode('listen');
         return;
       }
-      flashStatus(m && m.canceled ? '被打断' : '已就位',
-                  m && m.canceled ? 2000 : 2500);
       if ((S.phase || 'prep') !== 'prep') postAiLine(liveText);
       Wave.setMode('listen');
       // 我答完了，他的话框再留 2.5 秒就收掉
@@ -221,7 +216,7 @@
   });
 
   /* ---------------- 渲染 ---------------- */
-  let lastText = null, lastStatus = null, typeTimer = null, tickTimer = null;
+  let lastText = null, lastStatus = null, typeTimer = null;
 
   /* 半拍窗口的转录：transcript / transcript_translate 共用。
      行 = {text, t, tr}；保留最近 40 行，可滚动。 */
@@ -274,10 +269,6 @@
       row.appendChild(text);
       aiBody.appendChild(row);
     }
-    if (aiStatus) {
-      aiStatus.textContent = S.translate !== false
-        ? '转录中 · 翻译' : '转录中 · 不说话';
-    }
     Wave.setMode('listen');
     aiBody.scrollTop = aiBody.scrollHeight;
   }
@@ -301,32 +292,6 @@
   function fmt(ms) {
     const s = Math.max(0, Math.round(ms / 1000));
     return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
-  }
-
-  function statusLabel() {
-    const a = S.ai;
-    if (a.status === 'thinking') {
-      const ms = Date.now() - a.since;
-      // 超过 6 秒必须换口径，否则观众会以为断了。真正"说句人话"由我在这边补。
-      return (ms > 6000 ? '还在想 · ' : '思考中 · ') + fmt(ms);
-    }
-    if (a.status === 'typing') return '输出中';
-    if (a.status === 'done') return '已就位';
-    return S.scene === 'media' ? '在听' : '待命';
-  }
-
-  /* 事件性状态（被打断 / 已就位）只闪一下，别常驻——
-     默认态永远回到「在听 / 待命」，否则面板静止时像挂了。 */
-  let statusFlashT = null, statusFlashUntil = 0;
-  function flashStatus(text, ms) {
-    aiStatus.textContent = text;
-    clearTimeout(statusFlashT);
-    if (ms) {
-      statusFlashUntil = Date.now() + ms;
-      statusFlashT = setTimeout(() => { aiStatus.textContent = statusLabel(); }, ms);
-    } else {
-      statusFlashUntil = 0;
-    }
   }
 
   /* ---------------- 四个阶段 ----------------
@@ -970,8 +935,6 @@
   function renderAI() {
     if (S.studio === 'listen') return;   // 聆听窗不走常规渲染
     const a = S.ai;
-    if (Date.now() >= statusFlashUntil) aiStatus.textContent = statusLabel();
-
 
     const idle = !a.text && a.status === 'idle';
     aiBody.classList.toggle('idle-ph', idle);
@@ -1006,11 +969,6 @@
       a.status === 'typing' ? 'speak' :
       (S.scene === 'dual' || S.scene === 'ai' || S.scene === 'media') ? 'listen' : 'idle';
     Wave.setMode(waveMode);
-
-    clearInterval(tickTimer);
-    if (a.status === 'thinking') {
-      tickTimer = setInterval(() => { aiStatus.textContent = statusLabel(); }, 500);
-    }
   }
 
   function typeOut(text, instant) {
