@@ -73,7 +73,7 @@ async def main():
          "--hide-scrollbars", "--use-fake-ui-for-media-stream",
          "--use-fake-device-for-media-stream",
          "--user-data-dir=" + tmp, "--window-size=1080,1920",
-         "--remote-debugging-port=%d" % PORT, "http://localhost:8765/"],
+         "--remote-debugging-port=%d" % PORT, "http://localhost:8765/?debug"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         # 页面可能还在导航，CDP 目标会换。重试几次直到连上并活下来。
@@ -113,6 +113,30 @@ async def main():
         case("分类/话题和接口一致", (tax or "").replace(" ", "") == want.replace(" ", ""),
              repr(tax))
         case("主播行在", await ev("!!document.querySelector('.ph-hosts')") is True)
+
+        # 波形条读的是环境声，不是上行 —— 这两个信号口径不同，接错会让
+        # 安静房间的波形跟着 AGC 一起动、断线时反而全平。
+        # 函数名消失时代码不报错、波形只是"不动了"，只有真渲染能查出来。
+        case("环境声快照可用", await ev("!!(window.__voice && window.__voice.ambientLevels)") is True)
+        case("波形确有数据源", await ev(
+            "(()=>{const a=window.__voice.ambientLevels();return Array.isArray(a)&&a.length===64})()"
+        ) is True)
+        case("上行状态可单独查", await ev("typeof window.__voice.uplink === 'boolean'") is True)
+
+        # 波形的时间常数：这三条钉住"窗宽用 RMS 而不是 max"和攻击/释放的快慢。
+        # 用纯函数测，因为 headless 没有真实麦克风音频（micRms 恒为 0），
+        # 只有把口径本身钉住，才不会又退回峰值保持表。
+        rms4 = await ev("window.__wave.rmsOf([0.9,0,0,0])")
+        case("窗宽用 RMS 不是 max（[0.9,0,0,0] → 0.45）",
+             rms4 is not None and abs(rms4 - 0.45) < 0.01, str(rms4))
+        tau = await ev("window.__wave.tau()") or {}
+        case("显示窗 80ms", tau.get("winMs") == 80, str(tau.get("winMs")))
+        rise = await ev("window.__wave.step(0, 0.5, 1/60)")
+        case("攻击 20ms：一帧到六成", rise is not None and 0.25 < rise < 0.31, str(rise))
+        fall = await ev("window.__wave.step(0.5, 0, 0.5)")
+        case("释放 180ms：半秒后只剩零头", fall is not None and fall < 0.05, str(fall))
+        envv = await ev("window.__wave.env()")
+        case("包络状态是有限数", envv is not None and 0 <= envv <= 1, str(envv))
 
         # 控制台有没有报错
         r = await call("Runtime.evaluate", {"expression": "window.__err||''", "returnByValue": True})

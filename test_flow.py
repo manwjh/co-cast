@@ -11,6 +11,7 @@
 """
 
 import json
+import os
 import sys
 
 
@@ -447,9 +448,76 @@ def test_runtime():
     case("重置后归零", ctx.engine_count() == 0)
 
 
+def test_translate_lang():
+    """翻译方向与实际语言不符时，必须在日志里说出来。
+
+    这是「配置 en→zh 但一直说中文」那个故障的防线：
+    不报错、不出声、字幕照旧，最容易被当成"翻译坏了"查半天。
+    """
+    print("翻译语言")
+    print("-" * 54)
+    case("中文判定", A._spoken_lang("今天天气不错，我们去走走吧") == "zh")
+    case("英文判定", A._spoken_lang("hello this is a test") == "en")
+    case("空串不判", A._spoken_lang("") == "")
+
+    # 提示词必须自己处理"本来就是目标语言"的情况，不能把中文翻成中文
+    p = A._translate_prompt("en", "zh")
+    case("提示词含目标语言", "中文" in p)
+    case("提示词允许源语言不符", "也可能说别种语言" in p)
+    case("提示词要求原样返回", "原样输出" in p)
+
+    # ASR 语言不能钉成翻译源语言（auto 才听得出中文）
+    import inspect
+    src = inspect.getsource(A.translate_loop)
+    code = "\n".join(ln for ln in src.splitlines()
+                     if ln.strip() and not ln.strip().startswith("#"))
+    case("ASR 语言用 auto 配置", "language=cfg.language" in code)
+    case("ASR 语言不钉源语言", "language=src" not in code)
+
+    # 不符时要告警一次，而且只一次
+    class S:
+        _dir_warned = False
+    s = S()
+    n = []
+    old = A.log
+    try:
+        A.log = lambda fmt, *a, **k: n.append(fmt % a if a else fmt)
+        A._warn_dir_mismatch(s, "今天天气不错", "en", "zh")
+        A._warn_dir_mismatch(s, "今天天气不错", "en", "zh")   # 第二次不该再报
+        A._warn_dir_mismatch(S(), "hello there", "en", "zh")  # 方向对，不报
+    finally:
+        A.log = old
+    case("不符时告警一次", len(n) == 1, "报了 %d 次" % len(n))
+    case("告警给出该切的方向", n and "zh2en" in n[0], (n[0][:60] if n else ""))
+
+
+def test_leader_gate():
+    """非 leader 页面不能上传音频 —— 但要先给新页面接管的机会。
+
+    两个标签页同时开麦时，macOS 上后拿到输入的那一路常常只收到静音。
+    一路安静一路有声，/__health 会显示 0 帧、quality 日志却在报 50% 零帧，
+    两边对不上，排查只能靠猜。所以非 leader 的上行要在服务端丢掉。
+
+    顺序是命门：`become_leader()` 是惰性触发的（等下一帧才接班），
+    如果先丢帧再判断 leader，新页面永远等不到那一帧 —— 直接死锁。
+    """
+    print("leader 闸门")
+    print("-" * 54)
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "audio_server.py"), encoding="utf-8").read()
+    i_take = src.find("# 上一页刚断开：这一帧就把引擎接过来。")
+    i_drop = src.find("# 非 leader 页面的音频直接丢")
+    case("接管判断在丢弃之前", 0 <= i_take < i_drop,
+         "take=%d drop=%d" % (i_take, i_drop))
+    case("会告诉页面它不是 leader", "\"type\": \"role\", \"leader\": False" in src)
+    case("也会告诉页面它是 leader", "\"type\": \"role\", \"leader\": True" in src)
+    case("健康接口按连接列出", "\"conns\":" in src)
+
+
 def main():
     test_surface()
     test_schema()
+    test_leader_gate()
     test_runtime()
     test_echo()
     test_guard()
@@ -463,6 +531,7 @@ def main():
     test_hold_gate()
     test_studio()
     test_translate_dirs()
+    test_translate_lang()
     test_prompt()
     test_reset_context()
     test_memory_paths()

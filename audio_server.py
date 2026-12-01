@@ -18,6 +18,7 @@
 import asyncio
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -37,6 +38,7 @@ from show import recorder
 from voice import registry
 from voice.ports import (AsrFinal, AsrPartial, AudioChunk, Mode, ResponseCanceled,
                          ResponseDone, TextDelta, TurnRequest)
+from voice.mic import MicIngest, FRAME_BYTES
 from voice.vad import VadConfig, build_detector
 
 HERE = Path(__file__).resolve().parent
@@ -98,6 +100,7 @@ class Session:
     """
 
     def __init__(self):
+        self.cid = 0                 # 连接号：日志和 /__health 用它区分是哪一页
         self.speaking = False        # 她正在说话 → 麦克风不听
         self.cut = False             # 刚被打断：这一轮剩下的音频全部丢弃
         self.rtc_q = None            # 常开流的送音队列
@@ -110,6 +113,23 @@ class Session:
         self.subtitle_ext = True     # 外部音源的字幕
         self.vision = None           # 最近一次观察
         self.vision_change = None    # 相比上一次的变化
+        # 上行的唯一入口：拆帧头、体检、留证。按连接隔离，不跨页共享 ——
+        # 之前那个全局环会被第二个标签页/重连重叠污染，证据天生不可信。
+        self.mic = MicIngest()
+        self.mic_device = ""          # 浏览器报上来的麦克风设备名（查虚拟声卡用）
+        self.mic_gain_db = None       # 客户端增益级当前倍率（dB），诊断电平问题用
+        # 上行送引擎的账本。之前只统计"收到多少帧"，但"送没送出去、
+        # 引擎回没回话"没有数 —— 没转写的时候这两件事分不开。
+        self.up_pushed = 0            # 真正 push 给引擎的帧数
+        self.up_drops = 0             # 队列满被丢的帧数（静默丢帧最难查）
+        self.up_gated = 0             # 她说话时按设计丢掉的帧（不是故障）
+        self.up_last_push = 0.0       # 最后一次 push 的时刻（monotonic）
+        self.eng_events = 0           # 引擎回的事件总数（含超时以外的任何事件）
+        self.eng_last_name = ""       # 最近一个事件名
+        self.eng_last_at = 0.0        # 最近一个事件的时刻
+        # 上行前处理（默认关）。**必须每条连接一个实例**：它自带噪声底和
+        # 增益历史，跨连接共用等于把别人的房间噪声当自己的。
+        self.enhancer = None
 
     # --- 门控 ---
     #
@@ -391,6 +411,37 @@ def _translate_prompt(src: str, tgt: str) -> str:
     return (load_task("translate")
             .replace("{src}", _LANG_CN.get(src, src))
             .replace("{tgt}", _LANG_CN.get(tgt, tgt)))
+
+
+def _spoken_lang(text: str) -> str:
+    """粗判这句话是什么语言：中日韩字符占比高就是 zh，否则算 en。
+
+    只用来发现「配置方向和实际说话不符」这件事，不参与任何判定，
+    所以不需要模型，字面统计就够。
+    """
+    if not text:
+        return ""
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    return "zh" if cjk / max(len(text), 1) > 0.3 else "en"
+
+
+def _warn_dir_mismatch(sess, said: str, src: str, tgt: str) -> None:
+    """方向和实际语言不符时提醒一次。
+
+    不符的时候（配 en→zh，说的是中文）提示词会把中文"翻"成中文：
+    不报错、不出声、字幕照旧 —— 最容易被当成"翻译坏了"查半天。
+    所以让它在日志里说清楚，并给出该改的那条命令。
+    """
+    if getattr(sess, "_dir_warned", False):
+        return
+    got = _spoken_lang(said)
+    if not got or got == src:
+        return
+    sess._dir_warned = True
+    want = "zh2en" if got == "zh" else "en2zh"
+    log("!! 翻译方向是 %s→%s，但听到的是%s；这条会原样输出不翻译。"
+        "想真正翻译请切方向：python3 live.py direction %s",
+        _LANG_CN.get(src, src), _LANG_CN.get(tgt, tgt), _LANG_CN.get(got, got), want)
 
 
 def is_notes_mode() -> bool:
@@ -848,8 +899,70 @@ async def health_endpoint(request):
                                 if ACT.get("last_audio") else None),
         "audio_bytes_sent": ACT.get("audio_bytes", 0),
         "player": ACT.get("player"),
+        # 上行有没有真的送到引擎。只有客户端帧数、没有这一组数的时候，
+        # "说了话但没转写"就分不清是没送出去还是引擎没回话。
+        "uplink": ({
+            "pushed": getattr(sess, "up_pushed", 0),
+            "drops": getattr(sess, "up_drops", 0),
+            "gated": getattr(sess, "up_gated", 0),
+            "last_push_age": (round(time.monotonic() - sess.up_last_push, 1)
+                              if getattr(sess, "up_last_push", 0) else None),
+            "engine_events": getattr(sess, "eng_events", 0),
+            "last_event": getattr(sess, "eng_last_name", "") or None,
+            "last_event_age": (round(time.monotonic() - sess.eng_last_at, 1)
+                               if getattr(sess, "eng_last_at", 0) else None),
+        } if sess is not None else None),
+        # 按连接列出：两个标签页同时开着时，只有 leader 的音频有意义。
+        # 之前只报 leader 一条，另一条在刷 zero_ratio 告警，而上面 mic 全是 0 ——
+        # 两边对不上，排查就是猜。
+        "conns": [{
+            "cid": getattr(s, "cid", 0),
+            "leader": (w is leader),
+            "device": getattr(s, "mic_device", "") or None,
+            "frames": getattr(s, "mic", None).frames if getattr(s, "mic", None) else 0,
+            "zero_ratio": round(getattr(s, "mic", None).zeros /
+                                max(1, getattr(s, "mic", None).frames), 3)
+                          if getattr(s, "mic", None) else 0,
+            "dbfs": getattr(s, "mic", None).report().get("dbfs_median")
+                    if getattr(s, "mic", None) else None,
+            "pushed": getattr(s, "up_pushed", 0),
+        } for w, (s, _e) in (ACT.get("clients") or {}).items()],
+        # 上行体检：这些数为 0 才正常
+        "mic": (dict(sess.mic.report(),
+                     device=getattr(sess, "mic_device", "") or None,                     gain_db=getattr(sess, "mic_gain_db", None),
+                     virtual=bool(VR_MIC_RE.search(getattr(sess, "mic_device", "") or "")))
+                if sess is not None and getattr(sess, "mic", None) is not None else None),
+        # 前处理压掉了多少帧。默认 None = 没接（AUDIO_ENHANCE=off）。
+        "enhance": (getattr(sess.enhancer, "stats", None)
+                    if sess is not None and getattr(sess, "enhancer", None) is not None
+                    else None),
     }
     return web.json_response(st)
+
+
+async def mic_wav_endpoint(request):
+    """GET /__mic.wav —— 当前这条连接最近 10 秒的上行音频。
+
+    没有这个入口的时候，要看"ASR 到底听到了什么"只能等它出怪话落盘，
+    或者翻 13 点那份过期录音 —— 全是猜。现在直接拉，就能听、能算频谱。
+    """
+    sess = ACT.get("sess")
+    mic = getattr(sess, "mic", None) if sess is not None else None
+    if mic is None:
+        return web.Response(status=404, text="还没有连接")
+    pcm = mic.ring_pcm()
+    if not pcm:
+        return web.Response(status=404, text="环里还没有音频")
+    import io
+    import wave as _w
+    buf = io.BytesIO()
+    with _w.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR_IN)
+        w.writeframes(pcm)
+    return web.Response(body=buf.getvalue(), content_type="audio/wav",
+                        headers={"Cache-Control": "no-store"})
 
 
 async def busy_endpoint(request):
@@ -899,29 +1012,56 @@ async def get_show_engine():
     return eng
 
 # 最近的麦克风原始音频（10 秒）。出怪话时存成 wav，一听就知道是哪儿来的。
-MIC_KEEP = int(16000 * 10)
-_mic_ring = []
-
-
-def _mic_keep(frame: bytes):
-    _mic_ring.append(frame)
-    total = sum(len(b) for b in _mic_ring)
-    while total > MIC_KEEP * 2 and _mic_ring:
-        total -= len(_mic_ring.pop(0))
-
-
-def _mic_dump() -> str:
-    """把这一段存成 wav，返回路径。"""
-    import wave
+# 环现在挂在 Session 上（按连接隔离）；这里只保留落盘的路径与写法。
+def _mic_dump(sess=None, out=None) -> str:
+    """把这条连接最近 10 秒的上行音频存成 wav，返回路径。"""
     from show.recorder import ROOT as _R
-    out = _R / ".private" / "last-mic.wav"
+    out = out or (_R / ".private" / "last-mic.wav")
     try:
-        with wave.open(str(out), "wb") as w:
-            w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
-            w.writeframes(b"".join(_mic_ring))
-        return str(out)
+        if sess is not None and getattr(sess, "mic", None) is not None:
+            return sess.mic.dump_wav(out)
     except Exception:
-        return ""
+        pass
+    return ""
+
+
+_QUALITY_LOG = HERE / ".private" / "audio-quality.jsonl"
+
+# 常见虚拟声卡的识别：本机默认输入曾经被设成 TFFAudio，整段变成静音。
+# 放在服务端也留一份 —— 客户端报上来的设备名要能被认出来并告警。
+VR_MIC_RE = re.compile(
+    r"virtual|虚拟|TFFAudio|tranScreen|BlackHole|Soundflower|Loopback|"
+    r"Parrot|MAXHUB|VB-?Cable|Aggregate|聚合", re.I)
+
+
+def _mic_event(sess, ev: dict) -> None:
+    """上行体检告警：打一条日志 + 落一行 JSONL。
+
+    这是这次重构最要紧的一件：以前只有"她说了怪话"才会留证，
+    50% 静音这种问题根本等不到那个触发点。
+    """
+    kind = ev.get("kind", "?")
+    detail = " ".join("%s=%s" % (k, v) for k, v in ev.items()
+                      if k not in ("kind", "at"))
+    if kind == "low_level_ok":
+        log("上行电平恢复（%s）", detail)
+    elif kind == "low_level":
+        log("!! 上行电平过低（%s）—— ASR 可能判不出人声："
+            "拉高输入音量、关掉系统降噪、靠近麦克风", detail)
+    else:
+        log("!! 上行音频异常（%s）：%s", kind, detail)
+    try:
+        _QUALITY_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with open(_QUALITY_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    if cfg.audio_debug:
+        try:
+            p = HERE / ".private" / "debug" / ("mic-%d.wav" % int(ev["at"]))
+            _mic_dump(sess, p)
+        except Exception:
+            pass
 
 
 def _recent_block(limit: int = 10) -> str:
@@ -1088,6 +1228,8 @@ async def rtc_loop(ws, sess, emit, R):
             data = await q.get()
             try:
                 await eng.push_audio(data)
+                sess.up_pushed += 1
+                sess.up_last_push = time.monotonic()
             except Exception:
                 return
             # 本地 VAD 只做「提前 flush」：让云端早点出 finish_text。
@@ -1113,6 +1255,12 @@ async def rtc_loop(ws, sess, emit, R):
                 except Exception:
                     pass
                 continue
+            # 事件计数：不认识的、报错的、正常的一律算进来。
+            # 「没转写」的时候，光看这个数就能分出是没送到还是引擎没回话。
+            _en = getattr(ev, "event", None) or (ev.get("event") if isinstance(ev, dict) else None)
+            sess.eng_events += 1
+            sess.eng_last_name = _en or type(ev).__name__
+            sess.eng_last_at = time.monotonic()
             if isinstance(ev, AudioChunk) and getattr(sess, "cut", False):
                 # 主播按了打断。引擎那边取消要几百毫秒，
                 # 这段时间飞过来的音频块一律丢——不然"按了还在响"。
@@ -1180,7 +1328,7 @@ async def rtc_loop(ws, sess, emit, R):
                     _record_said(said, R)
                     # 出怪话时，这一段就在 .private/last-mic.wav
                     try:
-                        _mic_dump()
+                        _mic_dump(sess)
                     except Exception:
                         pass
                     log("听到：%r（她当时%s说话）", said[:30],
@@ -1324,7 +1472,11 @@ async def translate_loop(ws, sess, emit, R):
                 raise RuntimeError("没有引擎凭据")
             bypass = not trans
             prompt = None if bypass else _translate_prompt(src, tgt)
-            eng = XknotRTC(uri, tok, language=src)
+            # ASR 语言必须给 auto，不能钉成翻译的源语言。
+            # 之前写成 language=src（en2zh → "en"），代码和 README 说的"先听对再翻译"
+            # 正好相反；说中文时会被当成英文去识别。实测平台自带自动语言模式，
+            # 同一段录音在 en/zh/auto 三种设置下转写结果一字不差。
+            eng = XknotRTC(uri, tok, language=cfg.language)
             await eng.open_stream(prompt=prompt, output="text", bypass_llm=bypass)
             q = asyncio.Queue(maxsize=200)
             sess.tr_q = q
@@ -1348,6 +1500,8 @@ async def translate_loop(ws, sess, emit, R):
                     data = await q.get()
                     try:
                         await eng.push_audio(data)
+                        sess.up_pushed += 1
+                        sess.up_last_push = time.monotonic()
                     except Exception:
                         return
                     for ev_name in vad.feed(data) if vad is not None else ():
@@ -1369,11 +1523,26 @@ async def translate_loop(ws, sess, emit, R):
                     continue
                 if isinstance(ev, dict):
                     name = ev.get("event", "")
+                    sess.eng_events += 1
+                    sess.eng_last_name = name or "?"
+                    sess.eng_last_at = time.monotonic()
+                    if name in ("error", "failed", "exception") or ev.get("error"):
+                        log("!! 引擎报错：%s", ev)
+                    elif name not in ("text", "finish_text", "llm.delta",
+                                      "response.done", "response.canceled", "done"):
+                        # 没转写的时候，不认识的引擎事件是唯一的线索。
+                        log("引擎事件（未识别）：%s", ev)
                     if name == "text":
                         await emit({"type": "asr", "text": ev.get("text", ""),
                                     "final": False})
                     elif name == "finish_text":
                         said = (ev.get("text") or "").strip()
+                        # 服务端要留一行：聆听模式以前只往页面发，
+                        # 出了问题时日志里查不到"她到底听成了什么"。
+                        if said:
+                            log("听到（%s→%s）：%r", src, tgt, said[:80])
+                            if not bypass:
+                                _warn_dir_mismatch(sess, said, src, tgt)
                         await emit({"type": "asr", "text": said, "final": True})
                         if said:
                             _record_said(said, R)
@@ -1897,6 +2066,19 @@ async def ws_handler(request):
     await ws.prepare(request)
     REC = recorder.get("audio", "audio_server")
     sess = Session()
+    ACT["cid"] = ACT.get("cid", 0) + 1
+    sess.cid = ACT["cid"]
+    if cfg.audio_enhance != "off":
+        try:
+            from voice.enhance import EnhanceConfig, VoiceChain
+            # 后端钉 energy：实测和 silero 效果完全一致，但不用下载/加载模型，
+            # 也不会因为模型缺失在启动时失败。
+            sess.enhancer = VoiceChain(EnhanceConfig(), backend="energy")
+            log("上行前处理：谱减 + 门控（AUDIO_ENHANCE=%s，延迟 +20ms）",
+                cfg.audio_enhance)
+        except Exception as e:
+            sess.enhancer = None
+            log("!! 上行前处理建不起来，改直通：%s", e)
     last_vad = 0.0
     log("client connected from %s", request.remote)
 
@@ -2002,12 +2184,22 @@ async def ws_handler(request):
             old_dw.cancel()
         ACT["dwatch_task"] = asyncio.create_task(director_watch())
         log("这一页接管引擎（leader）")
+        try:
+            await emit({"type": "role", "leader": True})
+        except Exception:
+            pass
         return True
 
     if ACT.get("leader") is None:
         await become_leader()
     else:
         log("已有一页在跑，这一页只同步画面")
+        # 告诉它别开麦：这不只是省带宽，macOS 上两个标签页同抢输入时，
+        # 后拿到的那一路常常只收到静音，会把诊断搅乱。
+        try:
+            await emit({"type": "role", "leader": False})
+        except Exception:
+            pass
 
     # 模式缓存：每帧都读 state 会打满磁盘，0.5 秒一次足够
     _mode_cache = {"t": 0.0, "mode": "talk"}
@@ -2029,30 +2221,60 @@ async def ws_handler(request):
                 # 暂停阶段同理：遮罩只是给人看的，麦克风还开着就白暂停了。
                 if current_phase() == "pause":
                     continue
-                # 常开流模式：不再本地断句，原样推进引擎，端点由它判
-                _mic_keep(msg.data)
+                # 上一页刚断开：这一帧就把引擎接过来。
+                # **必须在「非 leader 丢弃」之前**，否则新页面永远接不了班。
                 if ACT.get("leader") is None:
-                    await become_leader()      # 上一页刚断开：这一帧就把引擎接过来
+                    await become_leader()
+                # 非 leader 页面的音频直接丢：两个标签页同时开麦时，macOS 上
+                # 后拿到设备的那一路常常只收到静音，一路安静一路有声会互相
+                # 淹没诊断（/__health 全 0，quality 日志却在报 50% 零帧）。
+                if ACT.get("leader") is not ws:
+                    if not getattr(sess, "_extra_warned", False):
+                        sess._extra_warned = True
+                        log("连接 %d 不是 leader，忽略它的上行音频（这一页只同步画面）",
+                            getattr(sess, "cid", 0))
+                    continue
+                # 上行的唯一入口：拆帧头、体检、留证。返回的 PCM 和以前一字不差，
+                # 所以下游（引擎/队列）完全不用改。拆不开的帧记账后原样透传。
+                pcm = sess.mic.push(msg.data)
+                for ev in sess.mic.take_events():
+                    _mic_event(sess, ev)
+                if pcm is None:
+                    continue
+                # 上行前处理（默认关）。只在「正好一帧 640 字节」时过链：
+                # 链固定延迟一帧、按整帧吐字节，长度对不上就是对不齐，
+                # 那种情况宁可不处理也不能让下游收到错位的音频。
+                if sess.enhancer is not None and len(pcm) == FRAME_BYTES:
+                    try:
+                        pcm = sess.enhancer.process(pcm)
+                    except Exception as e:
+                        log("!! 上行前处理失败，改直通：%s", e)
+                        sess.enhancer = None
                 # 聆听：只进专职会话；对话：进主会话
                 _m = _mode_now()
                 if _m == "listen":
                     if getattr(sess, "tr_q", None) is not None:
                         try:
-                            sess.tr_q.put_nowait(msg.data)
+                            sess.tr_q.put_nowait(pcm)
                         except asyncio.QueueFull:
-                            pass
+                            sess.up_drops += 1     # 静默丢帧：一定要记账
                         continue
                     if not hasattr(sess, "tr_pre"):
                         sess.tr_pre = []
-                    sess.tr_pre.append(msg.data)
+                    sess.tr_pre.append(pcm)
                     if len(sess.tr_pre) > 90:
                         sess.tr_pre.pop(0)
                     continue
                 if getattr(sess, "rtc_q", None) is not None and not sess.gated():
                     try:
-                        sess.rtc_q.put_nowait(msg.data)
+                        sess.rtc_q.put_nowait(pcm)
                     except asyncio.QueueFull:
-                        pass
+                        sess.up_drops += 1     # 静默丢帧：一定要记账
+                    continue
+                if getattr(sess, "speaking", False):
+                    # 闭麦：她正在说，这一帧按设计丢掉。单独记一笔，
+                    # 免得看 uplink.pushed 不动时误以为链路断了。
+                    sess.up_gated = getattr(sess, "up_gated", 0) + 1
                     continue
                 if ENGINE is not None and ENGINE.caps.supports("full"):
                     # 常开流还没建好（刚连上 / 正在重连，约 0.6 秒）。
@@ -2060,7 +2282,7 @@ async def ws_handler(request):
                     # 不退回旧断句路径：那条路没有热词、没有委托、语气词也不滤。
                     if not hasattr(sess, "rtc_pre"):
                         sess.rtc_pre = []
-                    sess.rtc_pre.append(msg.data)
+                    sess.rtc_pre.append(pcm)
                     if len(sess.rtc_pre) > 90:        # 90 * 20ms ≈ 1.8 秒
                         sess.rtc_pre.pop(0)
                     continue
@@ -2071,6 +2293,58 @@ async def ws_handler(request):
                 except Exception:
                     continue
                 t = cmd.get("type")
+
+                if t == "config":
+                    # 客户端握手：说清它会不会带帧头。老客户端不说，就一直按裸 PCM。
+                    # 顺带告诉它要不要发帧级探针（AUDIO_DEBUG 才要）。
+                    try:
+                        ver = int(cmd.get("mic") or 0)
+                    except (TypeError, ValueError):
+                        ver = 0
+                    if ver >= 1:
+                        sess.mic.enable_framed()
+                    dev = str(cmd.get("device") or "").strip()
+                    if dev:
+                        sess.mic_device = dev
+                        if VR_MIC_RE.search(dev):
+                            log("!! 麦克风是虚拟设备（%s）—— 没被喂数据时整段静音，"
+                                "请换成内置或外接麦克风", dev)
+                        else:
+                            log("麦克风设备：%s", dev)
+                    await emit({"type": "config_ack", "mic": ver,
+                                "micProbe": cfg.audio_debug})
+                    log("客户端握手：帧头 v%s，探针 %s", ver,
+                        "开" if cfg.audio_debug else "关")
+                    continue
+
+                if t == "mic_gain":
+                    # 一直上报（不跟探针走）：电平低的时候，这一项是唯一能分清
+                    # "没放大"和"放大了但信号本身不行"的证据。
+                    try:
+                        sess.mic_gain_db = round(float(cmd.get("db")), 1)
+                    except (TypeError, ValueError):
+                        pass
+                    continue
+
+                if t == "mic_stat":
+                    # 客户端自报的发送侧统计。和 sess.mic.stats 一比，
+                    # 就能分清"零"是发送端产生的还是链路产生的。
+                    # gainDb 是客户端增益级的实际倍率 —— 电平还低的时候，
+                    # 这一项能立刻分出"没放大"还是"放大了但信号本身不行"。
+                    got = {"posts": cmd.get("posts"), "zero": cmd.get("zero"),
+                           "rawZero": cmd.get("rawZero"), "rawRms": cmd.get("rawRms"),
+                           "preRms": cmd.get("preRms"), "upRms": cmd.get("upRms"),
+                           "gainDb": cmd.get("gainDb"), "seq": cmd.get("seq")}
+                    if cfg.audio_debug:
+                        log("mic_stat %s | 服务端 %s", got, sess.mic.stats)
+                        try:
+                            with open(_QUALITY_LOG, "a", encoding="utf-8") as f:
+                                f.write(json.dumps({"kind": "client_stat", **got,
+                                                    "srv": sess.mic.stats},
+                                                   ensure_ascii=False) + "\n")
+                        except Exception:
+                            pass
+                    continue
 
                 if t == "user_text":
                     text = (cmd.get("text") or "").strip()
@@ -2386,7 +2660,7 @@ def _selfcheck():
             # 服务会直接起不来（控制台的「关我的麦」就这么哑过一次）
             "health_endpoint", "interrupt_endpoint", "phase_endpoint",
             "mute_endpoint", "hold_endpoint", "mic_endpoint", "subtitle_endpoint",
-            "busy_endpoint", "nudge_endpoint")
+            "busy_endpoint", "nudge_endpoint", "mic_wav_endpoint")
     import sys as _sys
     missing = [n for n in need if n not in globals()]
     if missing:

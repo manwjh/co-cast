@@ -50,6 +50,9 @@ jobs:
       - name: VAD
         run: python test_vad.py
 
+      - name: 上行入口（帧头 / 丢帧 / 零帧体检）
+        run: python test_mic.py
+
       - name: JS 语法
         run: |
           node --check app.js

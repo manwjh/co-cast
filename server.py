@@ -941,6 +941,7 @@ def make_app():
     app.router.add_get("/__session", A.session_info)
     app.router.add_post("/__busy", A.busy_endpoint)
     app.router.add_get("/__health", A.health_endpoint)
+    app.router.add_get("/__mic.wav", A.mic_wav_endpoint)
     app.router.add_post("/__interrupt", A.interrupt_endpoint)
     app.router.add_post("/__phase", A.phase_endpoint)
     app.router.add_post("/__nudge", A.nudge_endpoint)

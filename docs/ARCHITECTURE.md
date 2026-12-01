@@ -90,8 +90,10 @@ serve 里的 watcher（唯一轮询者，0.25s）
 ### 3.3 一轮对话
 
 ```
-麦克风 ──20ms 帧──► WS ──► sess.rtc_q ──► engine.push_audio
-                                            │
+麦克风 ──20ms 帧──► WS ──► MicIngest（拆帧头 / 体检 / 留证）──► sess.rtc_q ──► engine.push_audio
+      ▲ 4 字节帧头：magic + seq + flags          │
+      └ 客户端握手 config{mic:1} 后才生效          ├ 零帧率 / 丢帧 / 电平 → audio-quality.jsonl
+                                                  │   连续异常自动存 .private/last-mic.wav
                           端点（谁先判到算谁的）
                            ├ 本地 VAD：speech_stopped
                            └ 云端：finish_text
@@ -103,7 +105,57 @@ serve 里的 watcher（唯一轮询者，0.25s）
                      └─ response.done → ai_done，记 ai.said
 ```
 
+**帧头是观测，不是协议**：老客户端不发 `config{mic:1}`，服务端就按裸 PCM 透传；
+拆不开的帧记账后**原样送下去**。宁可少一次观测，不能少一帧声音（`voice/mic.py`）。
+
+**麦克风设备要钉住，不能用"系统默认"**：macOS 上录屏/翻译工具会装虚拟声卡
+（`TFFAudio`、`tranScreen` 等），并可能被设为默认输入。虚拟设备没被喂数据时输出
+纯静音，被喂时输出 20ms 脉冲 —— 两者都会毁掉 ASR。客户端按标签排掉这些设备、
+优先内置麦克风（`voice-client.js` 的 `VIRTUAL_RE`），服务端再兜一道告警。
+
 **闭麦是这套设计里唯一的 AEC**：她出声 → 麦克风帧直接丢 → 引擎听不见自己。
+
+**上行增益在客户端补，因为浏览器 AGC 靠不住**：本机实测请求
+`autoGainControl:true`、送进 ASR 的电平仍只有 -47 dBFS（正常说话应在 -20 上下），
+差 25 dB 时云端判不出人声 —— 现象和"音频坏了、降噪过度"完全一样。
+`voice-client.js` 在降采样之后、组帧之前做增益（`makeAgc`）：
+
+| 项 | 值 | 为什么 |
+|---|---|---|
+| 目标 | -20 dBFS | 正常说话区间 |
+| 噪声门限 | -55 dBFS | 低于此不放大，否则把嘶声顶给 ASR |
+| 包络 | 起音快、释放约 4s | 跟句子走，不跟单帧走 |
+| 限速 | 约 3.5 dB/s | 突变会有抽动感，ASR 也会断断续续 |
+| 上限 | 30 dB | 宁可不够，不能把噪声拉满 |
+
+增益**只解决"绝对电平太低导致判不出人声"，不改善信噪比** —— 底噪跟着一起抬。
+
+**波形条和环境声读数读的是 `ambientLevels`，不是 `upLevels`**。这两条必须分开：
+
+| 信号 | 口径 | 用途 |
+|---|---|---|
+| `ambientLevels` | 16k 语音带、**增益前**、不看连接状态 | 波形条 / 光晕 / 「房间有多吵」 |
+| `upLevels` | 16k、**增益后**、断线清零 | 「传出去没有」 |
+| `vc.uplink` / `vc.ambient` | 即时值 | 状态判断 |
+
+混用会出两个可见的错：AGC 能把 -70 dBFS 拉到 -44，安静房间没人说话波形照样在动；
+WS 重连那 0.6 秒里你在说话，波形反而全平 —— 看着像麦克风坏了。
+实测两者能差 5.8 倍（安静房间 0.033 vs 上行 0.190），所以这不是口径洁癖，是数值真的不同。
+
+**降噪（前处理）默认开**（`AUDIO_ENHANCE=spectral`；`off` 纯透传）。实测边界很清楚：
+
+| 噪声 | SNR 增益 | 人声保真 |
+|---|---|---|
+| 50Hz 工频 @10dB | **+12.3 dB** | 0.997 |
+| 粉红噪声（风扇）@10dB | +0.3 dB | 0.956 |
+| 白噪声 @10dB | +0.4 dB | **0.883** |
+
+谱减擅长抠掉**稳态窄带**（工频、啸叫），对**宽带噪声几乎无效，还会啃人声** ——
+如果你所在环境是空调/风扇那种宽带噪声为主，用 `AUDIO_ENHANCE=off` 更好。
+
+开关都满足同样的接线约束（`test_enhance.py`）：逐帧 1:1 不漂移、关掉逐样本透传、
+人声保真 > 0.99、满幅不越界。代价是**固定 +20ms 延迟**（一帧 OLA）。
+CPU 实测 0.04ms/帧（约 400× 实时），可以忽略。当前命中情况看 `/__health` 的 `enhance`。
 
 ### 3.4 打断
 
@@ -205,11 +257,41 @@ engine ◄──POST tool_result (call_id)── audio_server
 **没声音时按顺序看**：`stream` → `last_audio_sent_age` → `player.ctx`。
 哪一步是 `null` / `suspended`，问题就在哪。
 
+**说了话但没转写**，看 `uplink`（这组数就是为了把"没送出去"和"引擎没回话"分开）：
+
+| 字段 | 含义 | 正常 |
+|---|---|---|
+| `pushed` | 真正 push 给引擎的帧数 | 一直涨 |
+| `drops` | 队列满被静默丢掉的帧 | **0**，涨了就是跟不上 |
+| `gated` | 她说话时按设计丢掉的帧 | 可以涨，**不是故障** |
+
+**`conns` 按连接列出**（`cid` / `leader` / `device` / `frames` / `zero_ratio` / `dbfs` / `pushed`）。
+两个标签页同时开着时，只有 leader 的上行有意义；非 leader 的帧服务端直接丢，
+并下发 `role:{leader:false}` 让那一页**自己关麦**。不这么做的话，macOS 上后拿到
+输入的那一路常常只收到静音 —— `/__health` 显示 0 帧、quality 日志却在报 50% 零帧，
+两边对不上，排查只能靠猜。
+
+顺序是命门：`become_leader()` 是惰性触发的（等下一帧才接班），
+所以**必须先判断接管、再丢弃**。反过来写，新页面永远等不到那一帧。
+| `last_push_age` | 距最后一次 push 的秒数 | < 0.1 |
+| `engine_events` | 引擎回的事件数 | 一直涨 |
+| `last_event` / `last_event_age` | 最近事件名与年纪 | `text`、< 1s |
+
+`pushed` 涨而 `engine_events` 不动 → 音频送到了但 ASR 不认（看电平）；
+两个都不动 → 上行没进引擎（看 `mic` 和队列）。
+
+**"她到底听成了什么"**：`GET /__mic.wav` 取这条连接最近 10 秒上行音频，
+连同 `audio.log` 里的 `听到（en→zh）：'…'` 一起看 —— 一个听、一个读，对得上才叫正常。
+
 ### 4.4 页面 ↔ 语音的 WS 事件
 
 | 方向 | type | 含义 |
 |---|---|---|
-| 上行 | 二进制 | 16k int16 麦克风帧（20ms） |
+| 上行 | 二进制 | 16k int16 麦克风帧（20ms，4 字节帧头：magic+seq+flags） |
+| 上行 | `config` | `{mic:1,device}` 握手：声明会用帧头 |
+| 下行 | `role` | `{leader:true/false}` 这一页是不是 leader；**false 时页面立即关麦** |
+| 上行 | `mic_gain` | `{db}` 客户端上行增益当前倍率（变了才发，2s 节流） |
+| 上行 | `mic_stat` | 探针统计（`AUDIO_DEBUG=1` 才有） |
 | 上行 | `user_text` | 打字（只给导演，**不进引擎**） |
 | 上行 | `play` | `{state:"start"/"end"}` 播放状态 |
 | 上行 | `interrupt` | 页面侧打断 |
@@ -238,6 +320,11 @@ engine ◄──POST tool_result (call_id)── audio_server
 | `sessions/<id>/brief.md` | `distill` | `build_prompt` | 开播时压出来的简报 |
 | `.private/memory.md` | `memory` | 新场次的开场 | 上一场摘要 |
 | `.private/rtc.json` | 启动 | 适配器 | 引擎凭据（0600，**不进 git**） |
+| `.private/audio-quality.jsonl` | `MicIngest` | 排查 / 复盘 | 上行体检告警：零帧率、丢帧、电平过低、客户端自报统计 |
+| `.private/last-mic.wav` | `MicIngest` | 人工听 | 最近 10 秒上行音频（按连接隔离），出怪话或告警时落盘 |
+
+**随时取的实时证据**：`GET /__mic.wav` 直接返回当前连接最近 10 秒的上行音频。
+不用等它出怪话落盘，也不用翻过期录音。
 
 **进程内状态 vs 磁盘状态**：`show/runtime.py` 里的 `CTX` 只活着一次运行（谁在台上、哪条会话），
 磁盘上的 `state.json` 才是跨重启的真源。测试用 `CTX.reset()` 清干净，不用重启进程。
@@ -255,8 +342,15 @@ live.py            命令行（导演用）
 monitor.py         只读监控，写 monitor.md
 audit.py           静态 + 端点 + 日志自检
 test_flow.py       逻辑（38）
-test_ui.py         真浏览器渲染（8）
+test_ui.py         真浏览器渲染（11）：页面结构 + 波形数据源真的接上了
 test_console.py    每个按钮端到端（22）
+test_mic.py        上行入口：帧头/丢帧/零帧体检/连接隔离/告警去重与回滞
+test_agc.js        上行增益：轻语音抬起来、安静不抬噪声、限速、不削顶
+test_ambient.js    环境声口径：不受 AGC 影响、断线不归零、关麦清零
+test_enhance.py    上行前处理接线：1:1 不漂移/透传/人声保真/不越界
+probe_enhance.py   前处理评测：CPU、延迟、真实录音叠加噪声的 A/B
+probe_mic.py       上行探针：抓客户端真正发出的字节（虚拟/真实麦克风）
+probe_asr_lang.py  ASR 对照：同一段真实录音换语言设置跑，验证 auto 行为
 
 show/
   runtime.py       进程内的活状态（ACT / SHOW / 引擎），带重置和单会话守卫
@@ -282,6 +376,9 @@ prompts/
 voice/
   ports.py         VoiceEngine 协议、Mode、Capabilities
   registry.py      按 URI 选适配器
+  mic.py           上行唯一入口：拆帧头 / 体检 / 按连接留证
+  vad.py           端点检测（silero 主，energy 兜底）
+  enhance.py       上行前处理（谱减 + 门控）；`AUDIO_ENHANCE=spectral` 才接主链路
   adapters/        xknot_rtc（云端）、local_say（本地兜底）
   mock_server.py   模拟引擎，测协议用
 ```

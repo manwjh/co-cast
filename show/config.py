@@ -118,6 +118,26 @@ class Config:
         return os.environ.get("VAD_BACKEND") or "off"
 
     @property
+    def audio_enhance(self) -> str:
+        """上行前处理：spectral（默认）/ off（纯透传）。
+
+        **默认开**（王哥确认）：宁可多 20ms 延迟，也要把工频/啸叫这类
+        稳态噪声先抠掉 —— 实测 50Hz 工频 SNR +12.3 dB、人声保真 0.997。
+
+        但必须知道它的边界：对宽带噪声（白噪、风扇粉红噪）只有 +0.3~0.4 dB，
+        人声保真掉到 0.88 —— 那种环境开了反而更差。要关就用环境变量：
+        `AUDIO_ENHANCE=off`。
+        """
+        v = (os.environ.get("AUDIO_ENHANCE") or "spectral").strip().lower()
+        return v if v in ("off", "spectral") else "spectral"
+
+    @property
+    def audio_debug(self) -> bool:
+        # 观测开关：开上行体检日志 + 异常自动留证 + 客户端帧级探针。
+        # 不影响任何音频内容，只多写日志和 wav。
+        return _bool("AUDIO_DEBUG", False)
+
+    @property
     def vad_silence_ms(self) -> int:
         # 说"完了"要连续静音多久。550 是稳的；往下压能更快开口，
         # 但太短会把主持人的自然停顿切成两段。
@@ -190,6 +210,8 @@ class Config:
             "has_token": bool(self.token_or()),
             "language": self.language,
             "vad_backend": self.vad_backend,
+            "audio_enhance": self.audio_enhance,
+            "audio_debug": self.audio_debug,
             "echo": self.echo,
             "handoff": self.handoff,
         }

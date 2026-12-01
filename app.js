@@ -1046,8 +1046,12 @@
 
     /* 光晕：它在这儿的"存在感"。攻击快、回落慢，说话立刻亮、停下缓缓暗。 */
     let haloLevel = 0.12;
+    let dt = 1 / 60;                 // 上一帧到这一帧的秒数，由 frame() 设
     function updateHalo(v) {
-      haloLevel = Math.max(haloLevel * 0.93, Math.min(1, v || 0));
+      // 衰减按**时间**算，不按帧数。以前是每调用一次乘 0.93；
+      // 换成 rAF 之后 120Hz 屏每帧两次，光晕会比 60Hz 屏暗快一倍。
+      const decay = Math.pow(0.93, dt / 0.033);
+      haloLevel = Math.max(haloLevel * decay, Math.min(1, v || 0));
       const p = haloLevel;
       if (halo) {
         halo.style.opacity = (0.16 + p * 0.84).toFixed(3);
@@ -1061,7 +1065,7 @@
        人的电平一走一停，按帧开关会让小窗一闪一闪，所以「他刚说过」留 0.7 秒。 */
     let hostSpeakUntil = 0;
     function hostSpeaking(now, lv) {
-      if (lv > 0.03) hostSpeakUntil = now + 700;
+      if (lv > 0.035) hostSpeakUntil = now + 700;
       return now < hostSpeakUntil;
     }
     function who(w) {
@@ -1087,30 +1091,73 @@
       return edge * (0.22 + 0.78 * w);
     }
 
-    function renderFrom(arr) {
-      const lvl = Math.min(1, Math.max(0, levelOf(arr) || 0));
+    /* 一帧要显示多"高"。
+       —— 为什么不是 levelOf(arr)（取 64 格的 max）：
+       那是峰值保持表，不是电平表。64 × 20ms = 1.28 秒，于是：
+         · 说话时条高恒等于"这 1.28 秒里最响的一下" → 音节起伏全被吃掉，
+           实测整段说话的起伏 σ = 0.000（完全冻住）
+         · 停嘴后要等最响那块滑出窗口才落，挂 1305ms
+       改成：只用最后 4 格（80ms）算 RMS，再过一个攻击快/释放慢的包络。
+       实测说完 650ms 落到 10%，说话期间仍有 σ ≈ 0.013 的起伏。 */
+    const WIN_MS = 80;               // 显示窗：4 × 20ms
+    const TAU_ATTACK = 0.020;        // 20ms：一帧到六成，喷音不迟滞
+    const TAU_RELEASE = 0.180;       // 180ms：约 650ms 落到 10%
+    let env = 0;
+
+    function windowRms(arr) {
+      // 只取尾部（最新）的几格。前面的是历史，遥测用，显示不需要。
+      const n = Math.max(1, Math.round(WIN_MS / 20));
+      let s = 0, c = 0;
+      for (let i = Math.max(0, arr.length - n); i < arr.length; i++) {
+        s += arr[i] * arr[i];
+        c++;
+      }
+      return c ? Math.sqrt(s / c) : 0;
+    }
+
+    /** 包络一步：dt 秒内从 env0 走向 raw。攻击、释放各一个时间常数。 */
+    function step(env0, raw, dtSec) {
+      const a = 1 - Math.exp(-dtSec / (raw > env0 ? TAU_ATTACK : TAU_RELEASE));
+      return env0 + (raw - env0) * a;
+    }
+
+    function renderLevel(lvl) {
+      const v = Math.min(1, Math.max(0, lvl || 0));
       // 平方根让小声也看得见，但**上限就是 maxH**，绝不溢出。
-      const shaped = Math.min(1, Math.pow(lvl, 0.7) * 1.25);
+      const shaped = Math.min(1, Math.pow(v, 0.7) * 1.25);
       for (let i = 0; i < bars.length; i++) {
         const b = bars[i];
-        b.style.height = Math.max(2, Math.round(shaped * profile(i, bars.length) * maxH)) + 'px';
-        b.style.opacity = lvl > 0.004 ? (0.35 + Math.min(0.65, lvl * 3)) : 0.12;
+        // 按 0.5px 量化：整数会让低电平的小起伏全压在 2px 地坪上，看着像台阶
+        const h = Math.max(2, Math.round(shaped * profile(i, bars.length) * maxH * 2) / 2);
+        b.style.height = h + 'px';
+        b.style.opacity = v > 0.004 ? (0.35 + Math.min(0.65, v * 3)) : 0.12;
       }
     }
 
-    /* 波形条 = 麦克风进去的声音（AI 听见的环境音频），跟半拍回不回答无关。
-       有声音就有形状，没声音就平 —— 不再按状态切信号源、不演人造呼吸。
-       「她」的形象（圆 + 光晕 + 谁在说）照旧按状态走，那是另一回事。 */
-    const ZEROS = new Array(64).fill(0);
+    /* 波形条 = 房间里实际有多少声音（环境声），跟半拍回不回答无关。
+       信号源是 `ambientLevels`：**增益之前**的语音带电平。
+       以前读的是 `upLevels`，那是过完 AGC、且断线会清零的值 ——
+       AGC 能把 -70 dBFS 拉到 -44，房间很吵表上反而正常；
+       WS 重连那 0.6 秒里你在说话，波形却全平，看着像麦克风坏了。
+       两件事分开：「房间有多吵」看波形，「有没有在传」看 uplink(),
+       后者由下面的状态行/光环承担，不占用波形。 */
+    let lastT = 0;
     function frame(now) {
       if (!bars.length) build();
 
+      // 帧间隔：包络和光晕都按时间算，所以必须知道真实 dt。
+      // 后台标签页回来时 dt 会很大，钳住 —— 否则那一帧会跳变。
+      dt = lastT ? Math.min(0.25, (now - lastT) / 1000) : 1 / 60;
+      lastT = now;
+
       const vc = (typeof voice !== 'undefined' && voice) ? voice : null;
-      const ups = vc && vc.upLevels ? vc.upLevels() : null;
+      const amb = vc && vc.ambientLevels ? vc.ambientLevels() : null;
       const downs = vc && vc.downLevels ? vc.downLevels() : null;
 
-      // —— 波形条：只读麦克风上行 ——
-      renderFrom(ups || ZEROS);
+      // —— 波形条：只读环境声（增益前），短窗 RMS + 包络 ——
+      const raw = amb ? windowRms(amb) : 0;
+      env = step(env, raw, dt);
+      renderLevel(env);
 
       // —— 下面属于「她」的形象，与波形条无关 ——
       if (mode === 'speak' && downs) {
@@ -1120,9 +1167,13 @@
         face && face.setLevel(levelOf(downs));
         return;
       }
-      if (mode === 'listen' && ups) {
-        updateHalo(0.10 + levelOf(ups) * 0.45);
-        who(hostSpeaking(now, levelOf(ups)) ? 'host' : '');
+      if (mode === 'listen' && amb) {
+        // 光晕和「谁在说」也读环境声：ups 过完 AGC 后，安静房间会被抬高，
+        // 没人说话光晕也亮 —— 同一个错，只是不那么显眼。
+        // 阈值比原来低一点：短窗 RMS 比"1.28 秒取 max"更小更稳，
+        // 沿用 0.03 会漏掉轻声（-45 dBFS 时 RMS 约 0.045，max 约 0.045）。
+        updateHalo(0.10 + env * 0.45);
+        who(hostSpeaking(now, env) ? 'host' : '');
         face && face.setState('listen');
         return;
       }
@@ -1139,8 +1190,25 @@
       face && face.setState('idle');
     }
 
-    setInterval(() => frame(performance.now()), 33);
+    /* 刷新用 rAF，不用 setInterval(33)：
+       · 33ms 采样 20ms 的数据源，33/20 不是整数比，每帧拿到的新信息量在
+         1 块和 2 块之间交替（实测 21 : 39）→ 条形一顿一顿
+       · 120Hz 屏上 30fps 明显发涩；rAF 跟显示器走
+       · 后台标签页自动停，不会在看不见的时候还跑
+       所有衰减都改成按 dt 算，所以刷新率变了对观感没有影响。 */
+    function loop(now) {
+      frame(now);
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
     window.addEventListener('resize', build);
+    /* ?debug 时把内部状态挂出去：时间常数这类东西没有真渲染是查不出来的 */
+    if (new URLSearchParams(location.search).has('debug')) {
+      window.__wave = { env: () => env, rms: () => windowRms(voice ? voice.ambientLevels() : []),
+                        halo: () => haloLevel,
+                        rmsOf: windowRms, step,               // 纯函数：单测用
+                        tau: () => ({ attack: TAU_ATTACK, release: TAU_RELEASE, winMs: WIN_MS }) };
+    }
     return { setMode, pulse, resize: build };
   })();
 

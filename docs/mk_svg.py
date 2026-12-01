@@ -108,7 +108,8 @@ box(560, 372, 560, 250, "audio_server.py（库，被 server.py 复用）", [
     "llm.delta→文字 · AudioChunk→音频（闭麦）",
     "tool_call → delegate 委托",
     "/__phase /__interrupt /__mute /__mic",
-    "GET /__health  leader/stream/player",
+    "GET /__health  leader/stream/uplink",
+    "GET /__mic.wav  最近 10 秒上行",
 ], COOL, sub="声音的唯一入口与出口")
 
 box(560, 652, 560, 220, "show/  逻辑库", [

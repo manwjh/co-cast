@@ -110,6 +110,8 @@ open http://localhost:8765/console
 
 **翻译方向**：默认**英→中**，控制台可切**中→英**（或 `live.py direction en2zh|zh2en`）；译文行用单字前缀 `中` / `英`（目标语言）。ASR 语言默认 `auto`（`VOICE_LANGUAGE`），先听对再翻译。
 
+**方向配置和实际说话不符时要能看见**：配 en→zh 却一直说中文时，提示词会把中文"翻"成中文 —— 不报错、不出声、字幕照旧，最像"翻译坏了"。所以：提示词明确要求「本来就是目标语言就原样输出」，同时 `_warn_dir_mismatch` 在日志里报一次并给出该切的方向（`python3 live.py direction zh2en`）。
+
 **端点**：默认 `VAD_BACKEND=off`——端点只认云端 `finish_text`，本地 VAD **不再决定**这一轮该不该答（打开也只提前 flush，不做主判）。云端收尾 `response.done` 和 `done` 都算一轮结束；20s 没出声 / 出声后音频停 12s 会触发回答看门狗，强制 `cancel` + 复位 + `ai_done(timeout)`，不让 `answering` 吞掉后续轮次。实测：云端点约 2.1–3.0s，但 0.7s 停顿不会切句，两句话完整进 ASR；本地 VAD 会在停顿处抢先答并吞掉后半句。
 
 **声音**：RTC 的 `session.config` 实测支持 `voice_id`（音色），**不支持 `speed`**——发 `speed` 会让服务端直接关会话。所以「语速」做成本地播放速度（舞台和试听同一条路径，0.75–1.4），不改 TTS 合成，音高会跟着略变。音色在下一场开播时生效（本场换声会清上下文）；试听立即。
@@ -330,6 +332,7 @@ voice/
 python3 test_flow.py      # 分诊/指令/热词/卡片/关键入口/HTTP 端点
 python3 test_gate.py      # 门控数学（回声）
 python3 test_vad.py       # VAD 环境适应 + 起音不丢
+python3 test_mic.py       # 上行入口：帧头/丢帧/零帧体检/连接隔离
 python3 test_engine.py    # 引擎契约（RUN_ENGINE=1 才真连云端）
 python3 test_prompts.py   # 提示词回归（纯逻辑；RUN_DSH=1 加跑模型行为探针）
 python3 test_voice_e2e.py # 端到端语音：自己起模拟引擎+语音服务，跑一遍完整回合
@@ -340,6 +343,42 @@ python3 soak.py 200            # 200 轮稳定性压测（模拟引擎，独立�
 python3 test_reconnect.py      # 引擎断线恢复（模拟引擎挂掉→重连→下一轮）
 python3 live.py doctor         # 体检：依赖/端口/凭据/状态/磁盘
 ```
+
+### 麦克风上行到底发出了什么
+
+ASR 听不清时，先分清是**发送侧**还是**服务端**的问题。`probe_mic.py` 把客户端
+实际发出的字节抓下来（含逐帧零散度和电平），别靠猜：
+
+```bash
+# 基准：虚拟麦克风喂已知音频，不碰真麦克风
+python3 probe_mic.py --wav /tmp/sine48k.wav --seconds 8
+
+# 真实麦克风（会录到房间里的声音，产物只留在本机）
+python3 probe_mic.py --real --seconds 10
+
+# A/B 浏览器音频处理：Apple 神经语音隔离 / 关降噪 / 关自动增益
+python3 probe_mic.py --real --voice-isolation
+python3 probe_mic.py --real --no-ns --no-agc
+```
+
+产物在 `<out>/sent.wav` 和 `report.json`。判定口径：
+
+| 形态 | 含义 |
+|---|---|
+| 零帧**长段连续**（`longest_zero_run` 大） | 真的没说话 / 软件门控，正常 |
+| 零帧**逐帧交替**（`longest_zero_run` ≈ 1–2） | 设备按 20ms 脉冲送音，或 APM 在插零 |
+| `zero_ratio` ≈ 1.0 | 输入设备没在送音频 |
+| 中位电平 < -45 dBFS | 增益不足，任何降噪都救不回来 |
+
+**先查虚拟声卡。** macOS 上装录屏/翻译工具的会装虚拟驱动（本机就是
+`TFFAudio`、`tranScreen`），并且可能被设成**系统默认输入**。虚拟设备没人喂数据时
+是纯静音，被喂时是 20ms 一段的脉冲 —— 两种都会毁掉 ASR，现象却像"降噪过度"。
+查一眼：`system_profiler SPAudioDataType | grep -A2 "Default Input"`。
+
+`voice-client.js` 会自动避开这些设备（按标签匹配 `virtual/虚拟/TFFAudio/tranScreen/
+BlackHole/...`），优先内置麦克风；换不到就日志告警。用 `--device` 可以手动指定。
+
+`voice/mic.py` 也能直接体检一段录音：`python3 -m voice.mic --in x.wav`。
 
 `test_voice.py` 是换引擎时的回归基准。
 
