@@ -16,7 +16,7 @@ import json
 
 
 from .recorder import SESSIONS, current_session
-from .compose import load_task, director_task
+from .compose import director_task
 
 MAX_INPUT = 6000        # 准备记录太长会挤爆上下文，截断
 
