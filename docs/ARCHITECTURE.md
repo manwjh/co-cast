@@ -140,6 +140,22 @@ serve 里的 watcher（唯一轮询者，0.25s）
 
 混用会出两个可见的错：AGC 能把 -70 dBFS 拉到 -44，安静房间没人说话波形照样在动；
 WS 重连那 0.6 秒里你在说话，波形反而全平 —— 看着像麦克风坏了。
+
+**拿到了数组也别取 max。** `renderFrom` 以前是 `levelOf(arr)`（64 格取最大值），
+而 64 × 20ms = 1.28 秒 —— 那是峰值保持表，不是电平表：
+
+| | 说完落到 10% | 说话时的起伏 σ |
+|---|---|---|
+| 64 格取 max + 30fps | 1305 ms | **0.000（完全冻住）** |
+| 80ms 窗 RMS + 20/180ms 包络 + rAF | 650 ms | 0.013 |
+
+现在只取尾部 4 格（80ms）算 RMS，再过 `step()` 包络（τa=20ms、τr=180ms）。
+刷新用 `requestAnimationFrame` + 真实 `dt`：33ms 采样 20ms 数据源，33/20 不是整数比，
+每帧拿到的新信息量在 1 块和 2 块之间交替（实测 21 : 39），条会一顿一顿。
+
+**时间常数必须按 dt 算，不能按帧数。** 光晕原来是每调用一次乘 0.93；
+换 rAF 后 120Hz 屏每帧两次，按帧算会比 60Hz 屏暗快一倍。
+`updateHalo` 现在是 `pow(0.93, dt/0.033)`。
 实测两者能差 5.8 倍（安静房间 0.033 vs 上行 0.190），所以这不是口径洁癖，是数值真的不同。
 
 **降噪（前处理）默认开**（`AUDIO_ENHANCE=spectral`；`off` 纯透传）。实测边界很清楚：
@@ -177,7 +193,32 @@ CPU 实测 0.04ms/帧（约 400× 实时），可以忽略。当前命中情况�
    ASR 结果照发 ────────────────────► 页面：她的窗口变成**转录窗**
 ```
 
-**不是静音，是"她在记"。** 转录归她，字就该出现在她那儿。
+**不是静音，是"她在记"。** 转录归她，字出现在她那儿 —— 但**归属不是她的**。
+
+这一条以前写反了：字落在她的框里，不等于话是她说的。聆听的音频来自同一支麦克风，
+帧头只有 magic/seq/flags，没有声源位，也没有声纹或分路。同一个房间的外放、客人、
+隔壁，都会被收进来 —— 系统**分辨不出来**。
+
+所以判定只在一处做（`show/attribution.py`）：
+
+| phase | studio | 有声源 | who | known |
+|---|---|---|---|---|
+| prep / pause / end | — | 否 | — | — |
+| live | talk | 是（1 个） | 王哥 | true |
+| live | listen | 是（1..N） | **None** | **false** |
+
+`who=None` 是**明确的"不知道"**，不是没填。它随 `asr` 事件一路下到页面和 `notes.jsonl`：
+
+- 页面：行首标「王哥」或「现场」，铭牌在聆听时写「半拍 · 聆听」；
+- 笔记：`{"who": null, "known": false, "basis": "聆听：声源不设限"}`；
+- 喂模型：`_notes_block` 写成「〔现场·来源未知〕」，让她拿到笔记时也知道来源不确定。
+
+`live + talk` 的 `who=王哥` 是**单声源假设**，不是识别结果。这个假设在有人外放音频或
+房间里有第三个人时会失效 —— 那时帧照样进 `rtc_q`，被当成一轮发言，她会去回答那个人。
+日志里 `basis` 会写明这是假设，方便排查。
+
+想真正分辨，只能物理分路（耳机监听 / 主画面独立声道 / 同屋第二支麦单独成流）。
+在那之前，这套设计的价值不是"分辨得准"，而是**不假称分辨得准**。
 
 ### 3.6 下播
 
@@ -297,7 +338,7 @@ engine ◄──POST tool_result (call_id)── audio_server
 | 上行 | `interrupt` | 页面侧打断 |
 | 上行 | `player` | `{ctx,bytes,played,playing}` 每 3s |
 | 上行 | `frame` | 摄像头 JPEG（本地视觉） |
-| 下行 | `asr` | `{text,final}` |
+| 下行 | `asr` | `{text,final,filler,who,label,known,basis}` —— `who=null` 表示来源未知 |
 | 下行 | `ai_text` | 她的文字（流式） |
 | 下行 | `ai_done` | `{canceled?,empty?}` |
 | 下行 | `turn` | `{state:"start"}` |
@@ -315,7 +356,8 @@ engine ◄──POST tool_result (call_id)── audio_server
 | `.private/state.json` | `show/state.py` | serve / audio / 页面 | **唯一状态真源**：阶段、场景、静音、工作条、标题；带 `rev` |
 | `sessions/<id>/meta.json` | `recorder` | 全部 | 本场身份（标题、副标题、话题、分类、开始时间） |
 | `sessions/<id>/prep.jsonl` | audio / serve | 导演、提炼 | 王哥 / 导演 / 后台 三类行 |
-| `sessions/<id>/audio.jsonl` | audio | 总结、重连补上下文 | `user.said` `ai.said` `ai.interrupted` `user.filler` `interrupt` |
+| `sessions/<id>/audio.jsonl` | audio | 总结、重连补上下文 | `user.said` `ai.said` `ai.interrupted` `user.filler` `interrupt`；`user.said` 带 `who/known/basis` |
+| `sessions/<id>/notes.jsonl` | audio | `_notes_block` | 聆听素材（不是对话）；`who=null` 表示来源未知 |
 | `sessions/<id>/summary.md` | `distill` | 结束页、控制台历史 | 四段式总结 |
 | `sessions/<id>/brief.md` | `distill` | `build_prompt` | 开播时压出来的简报 |
 | `.private/memory.md` | `memory` | 新场次的开场 | 上一场摘要 |
@@ -342,7 +384,7 @@ live.py            命令行（导演用）
 monitor.py         只读监控，写 monitor.md
 audit.py           静态 + 端点 + 日志自检
 test_flow.py       逻辑（38）
-test_ui.py         真浏览器渲染（11）：页面结构 + 波形数据源真的接上了
+test_ui.py         真浏览器渲染（16）：页面结构 + 波形数据源 + 包络时间常数
 test_console.py    每个按钮端到端（22）
 test_mic.py        上行入口：帧头/丢帧/零帧体检/连接隔离/告警去重与回滞
 test_agc.js        上行增益：轻语音抬起来、安静不抬噪声、限速、不削顶
@@ -351,6 +393,8 @@ test_enhance.py    上行前处理接线：1:1 不漂移/透传/人声保真/不
 probe_enhance.py   前处理评测：CPU、延迟、真实录音叠加噪声的 A/B
 probe_mic.py       上行探针：抓客户端真正发出的字节（虚拟/真实麦克风）
 probe_asr_lang.py  ASR 对照：同一段真实录音换语言设置跑，验证 auto 行为
+probe_wave_timing.js 波形时间常数：现状 vs 建议的回落速度、起伏、拍频
+probe_wave_dom.py    波形 DOM 成本：几根条、每帧写多少次、真渲染耗时
 
 show/
   runtime.py       进程内的活状态（ACT / SHOW / 引擎），带重置和单会话守卫

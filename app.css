@@ -395,6 +395,7 @@ body[data-scene="media"] .cam-input{display:none}
 .ai-meta{display:flex;align-items:center;gap:.7em;flex:0 0 auto;padding-top:1.3vh;
   border-top:1px solid var(--line);font-size:var(--fs-kicker);letter-spacing:.08em;color:var(--dim)}
 .ai-warn{color:var(--live);font-size:.9em;margin-left:.5em}
+.ai-state{letter-spacing:.16em;opacity:.8}
 .ai-engine{margin-left:auto;font-family:ui-monospace,Menlo,monospace;font-size:.85em;opacity:.7}
 
 /* 声带：横条，居中对称镜像 —— 中间一条中线，竖条从中线向上、向下对称伸出 */
@@ -849,7 +850,15 @@ body[data-phase="prep"] .cam-prep{display:flex}
 }
 .tline{margin:0 0 .65em}
 .tline:last-child{margin-bottom:0}
-.ttext{display:block;color:#D8D1C4}
+/* 行首来源：有名字写名字，没有写「现场」。不确定的那一行整体压暗一点，
+   让"这可能是别人说的"在视觉上就有分量，而不是靠观众读字判断。
+   用行内前缀而不是独立一行 —— 竖屏聆听窗只有半屏的四分之一宽，
+   每句多一行会把最近三句挤掉。 */
+.tsrc{display:inline;margin-right:.5em;
+  font-size:.76em;letter-spacing:.06em;opacity:.6}
+.tline[data-known="0"] .tsrc{opacity:.4}
+.tline[data-known="0"] .ttext{opacity:.82}
+.ttext{display:inline;color:#D8D1C4}
 .tline.live .ttext{opacity:.55}
 .live-caret{display:inline-block;width:.5em;height:.9em;margin-left:.15em;
   background:var(--accent);vertical-align:-.1em;animation:blink 1.05s steps(1) infinite}

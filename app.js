@@ -65,10 +65,11 @@
     bargeEnabled: false,
 
     onAsr: (m) => {
-      // 聆听：她的窗口变成转录窗。职责是她在听、她在记，字就该出现在她那儿。
+      // 聆听：她的窗口变成转录窗。字是谁说的由服务端给（who/known），
+      // 前端只许照抄，不许按"字在谁框里"补人名。
       if (S.studio === 'listen') {
         if (m.filler) return;     // 语气词（嗯/啊/呃）不进转录
-        renderTranscript(m.text, m.final);
+        renderTranscript(m.text, m.final, m);
         return;
       }
       // 语气词（嗯/啊/呃）不上主播字幕：服务端已标 filler
@@ -227,6 +228,7 @@
      行 = {text, t, tr}；保留最近 40 行，可滚动。 */
   const transcript = [];
   let transcriptLive = '';
+  let transcriptLiveLabel = '';   // 未定行也要标来源，否则这句就成了无主的字
 
   function mutedNow() {
     return !!S.muted;
@@ -241,6 +243,13 @@
     for (const line of transcript) {
       const row = document.createElement('div');
       row.className = 'tline';
+      row.dataset.known = line.known ? '1' : '0';
+      // 行首来源：有名字就写名字，没有就写「现场」。
+      // 这一格存在的意义，就是让观众不必猜"这是谁在说"。
+      const src = document.createElement('span');
+      src.className = 'tsrc';
+      src.textContent = line.label || '现场';
+      row.appendChild(src);
       const text = document.createElement('span');
       text.className = 'ttext';
       text.textContent = line.text;
@@ -260,6 +269,10 @@
     if (transcriptLive) {
       const row = document.createElement('div');
       row.className = 'tline live';
+      const src = document.createElement('span');
+      src.className = 'tsrc';
+      src.textContent = transcriptLiveLabel || '现场';
+      row.appendChild(src);
       const text = document.createElement('span');
       text.className = 'ttext';
       text.textContent = transcriptLive;
@@ -273,18 +286,25 @@
     aiBody.scrollTop = aiBody.scrollHeight;
   }
 
-  function renderTranscript(text, final) {
+  function renderTranscript(text, final, m) {
     if (!aiBody) return;
+    // 归属只从服务端来：who 有值才写名字，否则明确标「现场」。
+    const who = m && m.who ? m.who : null;
+    const known = !!(m && m.known);
+    const label = (m && m.label) || (known ? (who || '') : '现场');
     if (final) {
       if (text && text.trim()) {
         const line = { text: text.trim(), tr: '', trPending: false,
-                       dir: S.translateDir || 'en2zh' };
+                       dir: S.translateDir || 'en2zh',
+                       who: who, label: label, known: known };
         transcript.push(line);
         if (transcript.length > 40) transcript.shift();
       }
       transcriptLive = '';
+      transcriptLiveLabel = '';
     } else {
       transcriptLive = text || '';
+      transcriptLiveLabel = label;
     }
     paintTranscript();
   }
@@ -665,6 +685,11 @@
   function renderInner() {
     // 聆听：AI 窗口是转录窗，人的窗口不留字；对话：正常。
     const listening = S.studio === 'listen';
+    // 铭牌与状态行必须跟着说：聆听时这块是「她的记录窗」，不是她在开口。
+    const plate = $('#nameplate');
+    if (plate) plate.textContent = listening ? '半拍 · 聆听' : '半拍';
+    const stateLine = $('#aiState');
+    if (stateLine) stateLine.textContent = listening ? '只记不说 · 来源未知' : '';
     if (listening) {
       const cap = $('#camCaption');
       if (cap) {

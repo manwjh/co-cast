@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>同台 · 直播前台</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="app.css?v=0.29.0">
+<link rel="stylesheet" href="app.css?v=0.29.1">
 </head>
 <body data-orient="landscape" data-scene="blank">
 
@@ -94,10 +94,11 @@
     <!-- 「看她」版面的那个圆：她没有摄像头，圆就是她的形状。
          里面的细条是她的声纹，由真实下行电平驱动，不是装饰。 -->
     <div class="face" id="face" aria-hidden="true"></div>
-    <span class="nameplate">半拍</span>
+    <span class="nameplate" id="nameplate">半拍</span>
     <div class="wave" id="wave"></div>
     <div class="ai-body" id="aiBody"></div>
     <div class="ai-meta">
+      <span class="ai-state" id="aiState"></span>
       <span class="ai-warn" id="aiWarn" hidden>语音异常</span>
     </div>
   </section>
@@ -167,7 +168,7 @@
   </div>
 </aside>
 
-<script src="voice-client.js?v=0.29.0"></script>
+<script src="voice-client.js?v=0.29.1"></script>
 <script src="face.js?v=0.22.2"></script>
 <script>
 window.addEventListener('error', function (e) {
@@ -177,6 +178,6 @@ window.addEventListener('error', function (e) {
   document.body.appendChild(d);
 });
 </script>
-<script src="app.js?v=0.29.0"></script>
+<script src="app.js?v=0.29.1"></script>
 </body>
 </html>
