@@ -89,6 +89,7 @@ const camEl = ref<HTMLVideoElement | null>(null)
 const faceEl = ref<HTMLElement | null>(null)
 const waveEl = ref<HTMLElement | null>(null)
 const haloEl = ref<HTMLElement | null>(null)
+const aiBodyEl = ref<HTMLElement | null>(null)
 const camInputEl = ref<HTMLInputElement | null>(null)
 const typingOpen = ref(false)
 const prepFileEl = ref<HTMLInputElement | null>(null)
@@ -129,6 +130,16 @@ watch([scene, phase], applyBodyAttrs)
 
 // 高频视觉：wave 的 mode 由 voice 事件驱动，同步到 Wave（命令式）。
 watch(voice.waveMode, (m) => wave?.setMode(m))
+
+// 竖屏同台：文字区按浏览器高度撑满，内容多了自动滚到最新一句。
+async function scrollAiBody() {
+  await nextTick()
+  const el = aiBodyEl.value
+  if (el) el.scrollTop = el.scrollHeight
+}
+watch(() => voice.aiText.value, scrollAiBody)
+watch(() => voice.transcriptLive.value, scrollAiBody)
+watch(() => voice.transcript.value, scrollAiBody, { deep: true })
 
 // face 在「看她」「看人」「同台」三个版面可见；它是点开打字框的入口。
 watch(scene, (s) => {
@@ -831,7 +842,7 @@ const orientText = computed(() => document.body.dataset.orient || '')
       <div ref="faceEl" class="face" title="点我打字" @click="onFaceClick"></div>
       <span class="nameplate">{{ listening ? '半拍 · 聆听' : '半拍' }}</span>
       <div ref="waveEl" class="wave"></div>
-      <div class="ai-body" :class="{ transcript: listening, empty: !listening && !voice.aiText.value, 'idle-ph': !listening && !voice.aiText.value && !voice.thinking.value }">
+      <div ref="aiBodyEl" class="ai-body" :class="{ transcript: listening, empty: !listening && !voice.aiText.value, 'idle-ph': !listening && !voice.aiText.value && !voice.thinking.value }">
         <template v-if="!listening">{{ voice.aiText.value }}</template>
         <template v-else>
           <div v-for="(line, i) in voice.transcript.value" :key="i" class="tline" :data-known="line.known ? '1' : '0'">

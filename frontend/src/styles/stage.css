@@ -62,6 +62,17 @@ body[data-scene="dual"] .ai-panel{
   width:var(--fw);height:var(--fh);flex:0 0 auto;
   border-radius:10px;overflow:hidden;min-width:0;min-height:0;
 }
+/* 竖屏同台：上半（人）保持 4:3 定高；下半（她）撑满剩余高度、贴到底。
+   文字区按浏览器高度铺满，内容多了滚动到最新一句。 */
+body[data-scene="dual"][data-orient="portrait"] .ai-panel{
+  height:auto;
+  flex:1 1 auto;
+}
+body[data-scene="dual"][data-orient="portrait"] .ai-body{
+  overflow-y:auto;
+  margin-top:0;
+  margin-bottom:0;
+}
 
 /* ---------- 顶部标题条 ---------- */
 .topbar{
