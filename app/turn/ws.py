@@ -580,18 +580,26 @@ async def ws_handler(request):
                         log("页面播放器被浏览器挂起（没有手势）→ 没有声音", kind=KIND_ALERT, warn=True)
 
                 elif t == "interrupt":
+                    # 先算 played_ms 再 play_end：play_end 会把播放时钟清零。
+                    # 浏览器上报的优先；没有就用服务端按 play 心跳估的。
+                    played = cmd.get("played_ms")
+                    if played is None:
+                        played = sess.played_ms()
+                    why = str(cmd.get("why") or "console")
+                    reason = "barge_in" if why == "barge" else "client_cancel"
                     # 打断：扬声器已经停了，只留 100ms 防尾音
                     sess.play_end(force=True)
                     # 还要让引擎停 —— 否则它继续生成、继续推音频，
                     # 你插的话会被它的下一段盖住。
                     try:
                         if sess.engine is not None:
-                            await sess.engine.cancel()
-                            log("已取消引擎当前回答", kind=KIND_SESSION)
+                            await sess.engine.cancel(played_ms=played, reason=reason)
+                            log("已取消引擎当前回答（played_ms=%s）", played,
+                                kind=KIND_SESSION)
                     except Exception as e:
                         log("取消失败：%s", e, kind=KIND_ALERT, warn=True)
-                    log("interrupt (%s)", cmd.get("why", "manual"), kind=KIND_SESSION)
-                    REC.emit("barge", ratio=cmd.get("ratio"), why=cmd.get("why"))
+                    log("interrupt (%s)", why, kind=KIND_SESSION)
+                    REC.emit("barge", ratio=cmd.get("ratio"), why=why)
 
                 elif t == "speak":
                     text = (cmd.get("text") or "").strip()

@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-xknot_rtc 协议的**替身服务**（mock）。
+xknot_rtc 协议的**替身服务**（mock，protocol v2）。
 
 为什么要有它：
   1. 真机连不上时也能把适配器写完、测完
   2. 以后换模型，拿它做回归基准
   3. 协议变了，改这里比改真服务便宜
 
-它严格按 doc/TESTING.md 的事件名和字段走，不实现任何智能：
-  ASR   → 返回一段固定文本
-  TTS   → 返回 0.3 秒 440Hz 正弦
-  FULL  → 先吐两个 llm.delta，再吐音频，最后 response.done
+它按 doc/rtc-client-api.md（protocol v2）的事件名和字段走，不实现智能：
+  ASR   → 返回一段固定转写
+  TTS   → 返回一段 24k 正弦
+  FULL  → finish_text → response.created → audio_started → 音频 → done
+  cancel → 有活动响应回 response.canceled（带 played_ms/truncated_text），
+           空闲/重复只回 cancel.ack
 
   python3 -m voice.mock_server 8099
 """
@@ -28,8 +30,19 @@ import numpy as np
 from aiohttp import WSMsgType, web
 
 from app.config import cfg as _cfg
+
 TOKEN = _cfg.mock_api_key   # 只从环境变量来
 SR_OUT = 24000
+
+# session.config 支持字段（见 rtc-client-api.md §3.2）
+_CFG_FIELDS = {
+    "input", "output", "voice_id", "speed", "language", "prompt",
+    "send_reasoning", "enable_thinking", "history", "memory", "agent",
+    "auto_deep", "fast_max_tokens", "deep_max_tokens",
+    "fast_temperature", "top_p", "bypass_llm",
+}
+_FEATURES = ["turn_id", "seq", "cancel_ack", "played_ms_truncate",
+             "config_applied", "input_ignored", "audio_started"]
 
 
 def pcm_tone(seconds=0.3, freq=440, sr=SR_OUT) -> bytes:
@@ -64,16 +77,34 @@ async def rtc(request):
     cfg = {"input": "audio", "output": "audio", "bypass_llm": False}
     audio_bytes = 0
     text_in = []
-
-    await ws.send_str(json.dumps({"event": "session.created", "session_id": sid}))
-    print(f"[mock] + {sid}", flush=True)
-
+    seq = 0
     current = None
     turn_no = 0
+    dropped_ms = 0
+    last_canceled = ""
+    cur = {"turn_id": "", "answer": "", "sent_ms": 0}
+
+    async def send(event: str, *, no_seq: bool = False, **fields):
+        nonlocal seq
+        obj = {"event": event}
+        obj.update(fields)
+        if not no_seq:
+            seq += 1
+            obj["seq"] = seq
+        await ws.send_str(json.dumps(obj, ensure_ascii=False))
+        return obj
+
+    await send("session.created", session_id=sid, session_request_id=sid,
+               request_id=sid, protocol_version=2, features=_FEATURES)
+    print(f"[mock] + {sid}", flush=True)
 
     async def reply():
         """按当前配置产出一轮回答。"""
-        nonlocal turn_no
+        nonlocal turn_no, dropped_ms
+        turn_no += 1
+        tid = "turn-%d" % turn_no
+        cur.update(turn_id=tid, answer="", sent_ms=0)
+        dropped_ms = 0
         mode_text_out = "text" in str(cfg.get("output", ""))
         mode_audio_out = "audio" in str(cfg.get("output", ""))
 
@@ -83,44 +114,54 @@ async def rtc(request):
             answer = "这是一段替身转写，用来验证 ASR 通道。"
         else:
             answer = "这是替身回答，服务端此刻不在线。"
+        cur["answer"] = answer
 
-        # 真实引擎在音频送完后会先回一个 ASR 定稿，编排层靠它把
-        # answering 置真；少了这一步，先到的回答音频会被当成
-        # 「未经请求」掐掉。这里补一个合成定稿，模拟真实时序。
+        # 真实引擎在音频送完后会先回 ASR 定稿；编排层靠它把 answering 置真。
         if cfg.get("input") == "audio" and not cfg.get("bypass_llm"):
-            turn_no += 1
-            await ws.send_str(json.dumps({
-                "event": "finish_text", "text": "（替身转写 %d）" % turn_no}))
+            await send("finish_text", text="（替身转写 %d）" % turn_no,
+                       turn_id=tid, request_id=tid)
 
-        await ws.send_str(json.dumps({"event": "response.created"}))
+        await send("response.created", status="in_progress",
+                   turn_id=tid, item_id=tid, request_id=tid)
 
         if not cfg.get("bypass_llm"):
-            await ws.send_str(json.dumps({"event": "agent.thinking", "stage": "fast"}))
+            await send("agent.thinking", phase="fast",
+                       turn_id=tid, item_id=tid, request_id=tid)
             for piece in [answer[:6], answer[6:12], answer[12:]]:
-                await ws.send_str(json.dumps({"event": "llm.delta", "text": piece}))
+                await send("llm.delta", text=piece,
+                           turn_id=tid, item_id=tid, request_id=tid)
                 await asyncio.sleep(0.02)
 
-        # text / finish_text 是 **ASR 事件**（用户说完话），不是回答。
-        # 回答不能走 text/finish_text 发 —— 那是 ASR 事件，
-        # 编排层会当成"用户又说话了"，触发下一轮，自己跟自己无限对话。
+        # ASR-only：text/finish_text 才是本轮产出（回答不走这两个事件）。
         if mode_text_out and cfg.get("bypass_llm"):
-            await ws.send_str(json.dumps({"event": "text", "text": answer[:8]}))
-            await ws.send_str(json.dumps({"event": "finish_text", "text": answer}))
+            await send("text", text=answer[:8], turn_id=tid, request_id=tid)
+            await send("finish_text", text=answer, turn_id=tid, request_id=tid)
 
         if mode_audio_out:
-            # 音频长度跟文本长度成正比，否则 cancel 根本来不及
+            await send("response.audio_started", content_index=0,
+                       turn_id=tid, item_id=tid, request_id=tid)
             dur = max(0.3, min(6.0, len(answer) * 0.06))
             tone = pcm_tone(dur)
-            step = 960 * 2
+            step = 960 * 2                 # 40ms/片，24k
             for i in range(0, len(tone), step):
-                await ws.send_bytes(tone[i:i + step])
+                chunk = tone[i:i + step]
+                if current is not None and current.cancelled():
+                    return
+                await ws.send_bytes(chunk)
+                cur["sent_ms"] += (len(chunk) / 2) / SR_OUT * 1000.0
                 await asyncio.sleep(0.02)
 
-        await ws.send_str(json.dumps({"event": "response.done"}))
+        await send("response.done", status="completed", canceled=False,
+                   content_index=0, audio_end_ms=int(cur["sent_ms"]),
+                   dropped_input_ms=int(dropped_ms),
+                   turn_id=tid, item_id=tid, request_id=tid)
 
     async for msg in ws:
         if msg.type == WSMsgType.BINARY:
             audio_bytes += len(msg.data)
+            if current is not None and not current.done():
+                # 半双工：回答期间的音频被丢弃，显式计数
+                dropped_ms += (len(msg.data) / 2) / 16000 * 1000.0
             continue
         if msg.type != WSMsgType.TEXT:
             break
@@ -130,37 +171,77 @@ async def rtc(request):
             continue
 
         ev = m.get("event", "")
-        if ev == "session.config":
-            for k in ("input", "output", "bypass_llm", "prompt", "voice_id", "language"):
+        if ev in ("session.config", "session.config.patch"):
+            for k in _CFG_FIELDS:
                 if k in m:
                     cfg[k] = m[k]
+            applied = {k: cfg[k] for k in _CFG_FIELDS if k in m}
+            unsupported = [k for k in m if k not in _CFG_FIELDS and k != "event"]
+            await send("session.config.applied", applied=applied,
+                       unsupported=unsupported, effective_at="next_turn",
+                       request_id="cfg-%d" % (seq + 1))
         elif ev == "text":
             text_in.append(m.get("text", ""))
         elif ev in ("finish_text", "finish_audio"):
-            if current and not current.done():
-                # 已经在回答：这多半是服务端收到我们补发的 finish_text 后
-                # 又扣了一次扳机。重开会把本轮的音频掐断，直接忽略。
+            if current is not None and not current.done():
+                # 回答期间：按 §4.6 回 input.ignored，不排队到下一轮。
+                if ev == "finish_audio":
+                    await send("input.ignored", reason="response_in_progress",
+                               dropped_ms=int(dropped_ms),
+                               turn_id=cur["turn_id"], request_id=cur["turn_id"])
+                else:
+                    await send("input.ignored", reason="response_in_progress",
+                               dropped_text_chars=len(m.get("text") or ""),
+                               turn_id=cur["turn_id"], request_id=cur["turn_id"])
                 continue
             current = asyncio.create_task(reply())
         elif ev == "cancel":
-            if current and not current.done():
+            played = m.get("played_ms")
+            try:
+                played = None if played is None else float(played)
+            except (TypeError, ValueError):
+                played = None
+            if current is not None and not current.done():
+                tid = cur["turn_id"]
+                sent = cur["sent_ms"]
                 current.cancel()
                 try:
                     await current
                 except asyncio.CancelledError:
                     pass
-            await ws.send_str(json.dumps({"event": "response.canceled"}))
+                end = sent if played is None else min(max(0.0, played), sent)
+                source = "server_sent" if played is None else "client_played"
+                cut = ""
+                if played is not None and end > 0 and sent > 0 and cur["answer"]:
+                    ratio = max(0.0, min(1.0, end / sent))
+                    cut = cur["answer"][:max(1, int(len(cur["answer"]) * ratio))]
+                await send("response.canceled", turn_id=tid, item_id=tid,
+                           content_index=0, status="cancelled", canceled=True,
+                           reason=str(m.get("reason") or "client_cancel"),
+                           audio_end_ms=int(end), audio_end_ms_source=source,
+                           truncated_text=cut, truncated_chars=len(cut),
+                           truncated_approximate=True, cancel_ms=1,
+                           dropped_input_ms=int(dropped_ms), request_id=tid)
+                last_canceled = tid
+                dropped_ms = 0
+            else:
+                await send("cancel.ack", active=False, turn_id=None,
+                           already_canceled=bool(last_canceled),
+                           cancel_ms=1, request_id="ack-%d" % (seq + 1))
         elif ev == "finish":
+            await send("finish", no_seq=True, code="success", message="bye",
+                       request_id="finish-%d" % sid)
             break
 
-    if current and not current.done():
+    if current is not None and not current.done():
         current.cancel()
     print(f"[mock] - {sid}  audio_in={audio_bytes}B  text_in={''.join(text_in)[:20]!r}", flush=True)
     return ws
 
 
 async def healthz(request):
-    return web.json_response({"status": "ok", "service": "xknot-rtc-mock"})
+    return web.json_response({"status": "ok", "service": "xknot-rtc-mock",
+                              "protocol_version": 2})
 
 
 def make_app():

@@ -157,6 +157,14 @@ export function useVoice(isControl: boolean): VoiceState {
       thinking.value = false
       waveMode.value = 'speak'
     },
+    onAiCut: (m) => {
+      // 只保留服务端确认“已播”的前缀，避免页面上出现她没说完的字。
+      if (muted.value || studio() === 'listen') return
+      const text = m.text || ''
+      if (phase() === 'prep') prepStream.value = text
+      else aiText.value = text
+      thinking.value = false
+    },
     onAiDone: (m) => {
       if (studio() === 'listen') return
       if (phase() === 'prep') {

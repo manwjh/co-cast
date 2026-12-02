@@ -101,6 +101,13 @@ export interface AiTextEvent {
   text: string
 }
 
+// protocol v2 response.canceled.truncated_text：只保留已播前缀，替换
+// 页面上“生成了但没播出去”的 AI 文本。
+export interface AiCutEvent {
+  type: 'ai_cut'
+  text: string
+}
+
 export interface AiDoneEvent {
   type: 'ai_done'
   canceled?: boolean
@@ -161,6 +168,7 @@ export interface LogEvent {
 export type StageEvent =
   | AsrEvent
   | AiTextEvent
+  | AiCutEvent
   | AiDoneEvent
   | TurnEvent
   | TranslationEvent

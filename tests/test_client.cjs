@@ -196,6 +196,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   c.interrupt()
   const afterCut = c.bytes().played
   check('打断也计已消费', afterCut > beforeCut, beforeCut + ' → ' + afterCut)
+  const cutMsg = JSON.parse(
+    wsInstances[0].sent.filter((x) => x.includes('"interrupt"')).pop() || '{}')
+  check('interrupt 带 played_ms', typeof cutMsg.played_ms === 'number',
+    String(cutMsg.played_ms))
 
   c.stop()
   check('stop 关闭 WS', wsInstances[0].readyState === 3, String(wsInstances[0].readyState))

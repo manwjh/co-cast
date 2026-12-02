@@ -116,6 +116,12 @@ async def main() -> int:
     try:
         await eng.open()
         r.add("握手 session.created", bool(eng.session_id), eng.session_id)
+        if eng.protocol_version >= 2:
+            r.add("protocol v2 features",
+                  {"audio_started", "cancel_ack", "seq"} <= eng.features,
+                  ",".join(sorted(eng.features))[:70])
+        else:
+            r.skip("protocol v2 features", f"server v{eng.protocol_version}")
 
         t0 = time.perf_counter()
         evs, audio, first = await usage(eng, TurnRequest(mode=Mode.FULL, pcm=pcm, sr=16000))
@@ -123,6 +129,16 @@ async def main() -> int:
         r.add("FULL 有回答文本", "TextDelta" in kinds, ",".join(sorted(kinds))[:60])
         r.add("FULL 有音频", len(audio) > 1000, f"{len(audio)}B  首包 {first*1000:.0f}ms" if first else "无")
         r.add("FULL 正常收尾", "ResponseDone" in kinds, f"总 {time.perf_counter()-t0:.2f}s")
+        if eng.protocol_version >= 2:
+            r.add("FULL 有 audio_started", "AudioStarted" in kinds,
+                  ",".join(sorted(kinds))[:60])
+            r.add("config.applied 回执", bool(eng.config_applied),
+                  ",".join(sorted(eng.config_applied))[:60])
+            await eng.cancel()
+            ack = await eng.recv_event(2.0)
+            r.add("空闲 cancel → cancel.ack",
+                  isinstance(ack, dict) and ack.get("event") == "cancel.ack",
+                  str(ack)[:60])
 
         # 3 ASR：语音进、文本出
         evs, _, _ = await usage(eng, TurnRequest(mode=Mode.ASR, pcm=pcm, sr=16000))
@@ -136,11 +152,20 @@ async def main() -> int:
 
         # 5 打断
         task = asyncio.create_task(usage(eng, TurnRequest(mode=Mode.TTS, text="这段话比较长，用来测试打断是否有效。" * 4)))
-        await asyncio.sleep(0.15)
-        await eng.cancel()
+        await asyncio.sleep(0.3)
+        await eng.cancel(played_ms=200, reason="barge_in")
         try:
             evs, _, _ = await asyncio.wait_for(task, 5)
-            r.add("cancel 有回执", any(isinstance(e, ResponseCanceled) for e in evs))
+            canceled = [e for e in evs if isinstance(e, ResponseCanceled)]
+            r.add("cancel 有回执", bool(canceled))
+            if canceled and eng.protocol_version >= 2:
+                c = canceled[0]
+                r.add("cancel 带 played_ms",
+                      c.audio_end_ms_source in ("client_played", "server_sent"),
+                      f"{c.audio_end_ms_source} end={c.audio_end_ms} cut={len(c.truncated_text)}")
+                r.add("cancel 有已播前缀",
+                      c.audio_end_ms_source != "client_played" or bool(c.truncated_text),
+                      c.truncated_text[:24])
         except asyncio.TimeoutError:
             r.add("cancel 有回执", False, "超时")
 

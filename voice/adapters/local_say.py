@@ -41,7 +41,8 @@ class LocalSay(VoiceEngine):
     async def close(self) -> None:
         pass
 
-    async def cancel(self) -> None:
+    async def cancel(self, played_ms: float | None = None,
+                     reason: str = "client_cancel") -> None:
         pass
 
     async def turn(self, req: TurnRequest) -> AsyncIterator[Event]:

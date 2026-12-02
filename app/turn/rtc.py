@@ -18,7 +18,7 @@ from app.audio.dsp import resample
 from app.config import cfg
 from app.turn.core import (
     ACT, ENGINE, IDLE_KICK, KIND_ALERT, KIND_CUE, KIND_DIRECTOR, KIND_HEARD,
-    KIND_SESSION, KIND_TOOL, MAX_KICKS, SR_OUT,
+    KIND_SESSION, KIND_STREAM, KIND_TOOL, MAX_KICKS, SR_OUT,
     _HANDOFF, _MEM, _SHOW, _SafeLock,
     _attribution_now, _broadcast, _emit_asr, _floor, _hold, _memory, _mic_dump,
     _record_said, _studio, _translate_langs, _translate_on, _translate_prompt,
@@ -26,8 +26,8 @@ from app.turn.core import (
     is_listen_mode, is_muted, is_watching, log, tts_lock,
 )
 from app.turn.engine import get_show_engine
-from voice.ports import (AsrFinal, AsrPartial, AudioChunk, Mode, ResponseCanceled,
-                         ResponseDone, TextDelta, TurnRequest)
+from voice.ports import (AsrFinal, AsrPartial, AudioChunk, AudioStarted, Mode,
+                         ResponseCanceled, ResponseDone, TextDelta, TurnRequest)
 from voice.vad import VadConfig, build_detector
 
 # 引擎 WS 下发事件分三类，聆听/翻译循环（bypass_llm）只处理第一类：
@@ -39,6 +39,8 @@ from voice.vad import VadConfig, build_detector
 _KNOWN_IGNORED_EVENTS = frozenset({
     "response.created", "session.created",
     "agent.thinking", "response.tool_call",
+    # protocol v2 控制帧：已在 rtc_loop 显式处理，这里只为聆听循环免报警
+    "response.audio_started", "cancel.ack", "input.ignored",
 })
 
 
@@ -78,6 +80,8 @@ async def _pump(ws, req, emit, sess, R, tag, engine=None):
                 continue
             answer.append(ev.text)
             await emit({"type": "ai_text", "text": ev.text})
+        elif isinstance(ev, AudioStarted):
+            continue
         elif isinstance(ev, AudioChunk):
             if skip:
                 continue
@@ -336,8 +340,9 @@ async def rtc_loop(ws, sess, emit, R):
             _turn_t0 = _turn_first_audio = 0.0
             _ans.clear()
             sess.cut = True
+            played = sess.played_ms()
             try:
-                await eng.cancel()
+                await eng.cancel(played_ms=played, reason="client_cancel")
             except Exception:
                 pass
             try:
@@ -401,7 +406,7 @@ async def rtc_loop(ws, sess, emit, R):
                 if not _mute_cut:
                     _mute_cut = True
                     try:
-                        await eng.cancel()
+                        await eng.cancel(played_ms=0, reason="client_cancel")
                     except Exception:
                         pass
                     log("只听不说：掐掉这一轮", kind=KIND_SESSION)
@@ -417,7 +422,7 @@ async def rtc_loop(ws, sess, emit, R):
                         log("未经请求的音频（第 %d 次）—— 引擎自己开口了，已掐断", ACT["unsolicited"],
                             kind=KIND_ALERT, warn=True)
                     try:
-                        await eng.cancel()
+                        await eng.cancel(played_ms=0, reason="client_cancel")
                     except Exception:
                         pass
                     sess.cut = True
@@ -442,6 +447,20 @@ async def rtc_loop(ws, sess, emit, R):
                 continue
 
             name = ev.get("event", "")
+            if name == "response.audio_started":
+                # protocol v2：第一片 PCM 前的标记。真正的 played_ms 以
+                # 浏览器上报为准；这里只记服务端时间，供日志/健康归因。
+                sess.audio_started_at = time.monotonic()
+                continue
+            if name == "input.ignored":
+                log("引擎忽略了输入：reason=%s dropped=%sms/%s字",
+                    ev.get("reason"), ev.get("dropped_ms"),
+                    ev.get("dropped_text_chars"), kind=KIND_STREAM, warn=True)
+                continue
+            if name == "cancel.ack":
+                log("cancel.ack active=%s already=%s",
+                    ev.get("active"), ev.get("already_canceled"), kind=KIND_STREAM)
+                continue
             if name == "text":
                 ACT["last_asr"] = time.monotonic()
                 await _emit_asr(emit, ev.get("text", ""), False, _attribution_now())
@@ -546,22 +565,45 @@ async def rtc_loop(ws, sess, emit, R):
                     kind=KIND_TOOL)
 
             elif name == "response.canceled":
-                # 被打断：记下"没说完的那半句"，并告诉页面收尾
+                # 被打断：protocol v2 的 truncated_text 是「已播前缀」，
+                # 比我们自己攒的 _ans（可能包含没播出的文字）更准。
                 _interrupted = True
                 answering = False
                 _turn_first_audio = 0.0
                 sess.cut = True
-                if _ans:
-                    R.emit("ai.interrupted", text="".join(_ans))
+                sess.play_end(force=True)   # canceled 是终止事件：立刻重开麦克风
+                sess.audio_started_at = 0.0
+                sess.audio_end_ms = int(ev.get("audio_end_ms") or 0)
+                sess.dropped_input_ms = int(ev.get("dropped_input_ms") or 0)
+                cut = (ev.get("truncated_text") or "").strip()
+                spoken = cut or "".join(_ans)
+                if spoken:
+                    ACT["last_ai_said"] = spoken[:200]
+                    R.emit("ai.interrupted", text=spoken)
                     _ans.clear()
+                    if cut:
+                        # 用已播前缀替换页面上「生成了但没播出去」的部分。
+                        await emit({"type": "ai_cut", "text": cut})
                     # 话轮边界事件：半拍被打断、话没收尾，导演判断要不要让它收个尾。
                     from app.director.orchestrate import _director_kick
                     _director_kick("ai_interrupted", "半拍被打断，话没收尾")
+                log("被打断：played=%sms source=%s 保留 %d 字 dropped=%sms",
+                    ev.get("audio_end_ms"), ev.get("audio_end_ms_source"),
+                    len(spoken), ev.get("dropped_input_ms"), kind=KIND_SESSION)
                 await emit({"type": "ai_done", "canceled": True})
             elif name in ("response.done", "done"):
                 # 服务端收尾可能是 response.done，也可能补一个 done；都算这轮结束。
                 was = answering
                 answering = False
+                sess.audio_started_at = 0.0
+                sess.audio_end_ms = int(ev.get("audio_end_ms") or 0)
+                sess.dropped_input_ms = int(ev.get("dropped_input_ms") or 0)
+                if sess.dropped_input_ms:
+                    log("回答期间丢弃了 %dms 上行（服务端未收，需要时重发）",
+                        sess.dropped_input_ms, kind=KIND_SESSION, warn=True)
+                if ev.get("status") and ev.get("status") != "completed":
+                    log("response.done status=%s canceled=%s",
+                        ev.get("status"), ev.get("canceled"), kind=KIND_STREAM)
                 sess.play_end(force=True)       # 音频/播放收尾，麦克风立刻开
                 if _ans:
                     ACT["last_ai_said"] = "".join(_ans)[:200]

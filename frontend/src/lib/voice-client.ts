@@ -11,6 +11,7 @@
 // 一旦 TTS 从别的进程出声，参考信号就断了，回声必炸。
 
 import type {
+  AiCutEvent,
   AiDoneEvent,
   AiTextEvent,
   AsrEvent,
@@ -91,6 +92,7 @@ export interface VoiceClientOptions {
   onVad?: (m: unknown) => void
   onLog?: (m: string) => void
   onAiText?: (m: AiTextEvent) => void
+  onAiCut?: (m: AiCutEvent) => void
   onAiDone?: (m: AiDoneEvent) => void
   onAsr?: (m: AsrEvent) => void
   onTurn?: (m: TurnEvent) => void
@@ -151,6 +153,8 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   let rate = 1
   let nextPlay = 0
   let playUntil = 0
+  // 本轮第一次出声的 performance.now()，给 protocol v2 cancel.played_ms 用。
+  let playStartedAt = 0
   let spkLevel = 0
   let spkRms = 0 // 最近一帧下行播放的 RMS（观测台看喇叭响没响）
   let sources: AudioBufferSourceNode[] = []
@@ -458,6 +462,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         } else if (t === 'heard' && o.onHeard) o.onHeard(m)
         else if (t === 'say' && o.onSay) o.onSay(m as { text: string; [k: string]: unknown })
         else if (t === 'ai_text' && o.onAiText) o.onAiText(m as unknown as AiTextEvent)
+        else if (t === 'ai_cut' && o.onAiCut) o.onAiCut(m as unknown as AiCutEvent)
         else if (t === 'ai_done' && o.onAiDone) o.onAiDone(m as unknown as AiDoneEvent)
         else if (t === 'asr' && o.onAsr) o.onAsr(m as unknown as AsrEvent)
         else if (t === 'translation' && o.onTranslation)
@@ -505,6 +510,11 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     }
 
     const t = Math.max(ctx.currentTime + 0.06, nextPlay)
+    // 第一片（或静默后的新一片）才算新一轮的起点；连续下发不能重置。
+    const nowMs = performance.now()
+    if (!playStartedAt || nowMs >= playUntil) {
+      playStartedAt = nowMs + (t - ctx.currentTime) * 1000
+    }
     src.start(t)
     nextPlay = t + buf.duration / rate
     playUntil = Math.max(
@@ -516,6 +526,14 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     spkRms = rms
     downLevels[downIndex] = Math.min(1, rms)
     downIndex = (downIndex + 1) % downLevels.length
+  }
+
+  /** 本轮已实际播放的毫秒数；没有可靠起点时返回 null（宁可不传）。 */
+  function playedMs(): number | null {
+    if (!playStartedAt) return null
+    const now = performance.now()
+    const remaining = Math.max(0, playUntil - now)
+    return Math.max(0, Math.round(now - playStartedAt - remaining))
   }
 
   // 停播/打断也要把已排程的字节记成"已消费"，否则 got-played 会一直留着
@@ -534,9 +552,11 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       }
     }
     sources = []
+    playStartedAt = 0
   }
 
   function stopPlayback(notify?: boolean) {
+    const played = playedMs()
     stopSources()
     nextPlay = 0
     playUntil = 0
@@ -545,12 +565,16 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     downLevels.fill(0)
     if (notify !== false && ws && ws.readyState === 1) {
       ws.send(JSON.stringify({ type: 'play', state: 'end' }))
-      ws.send(JSON.stringify({ type: 'interrupt', why: 'console' }))
+      ws.send(JSON.stringify({
+        type: 'interrupt', why: 'console',
+        ...(played != null ? { played_ms: played } : {}),
+      }))
     }
     log('已停止播放')
   }
 
   function interrupt() {
+    const played = playedMs()
     stopSources()
     nextPlay = 0
     playUntil = 0
@@ -559,7 +583,10 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     downLevels.fill(0)
     if (ws && ws.readyState === 1) {
       ws.send(JSON.stringify({ type: 'play', state: 'end' }))
-      ws.send(JSON.stringify({ type: 'interrupt', why: 'barge' }))
+      ws.send(JSON.stringify({
+        type: 'interrupt', why: 'barge',
+        ...(played != null ? { played_ms: played } : {}),
+      }))
     }
     log('被打断')
   }

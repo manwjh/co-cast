@@ -24,7 +24,7 @@ import logging
 from typing import AsyncIterator
 
 from ..ports import (
-    AsrFinal, AsrPartial, AudioChunk, Capabilities, EngineError,
+    AsrFinal, AsrPartial, AudioChunk, AudioStarted, Capabilities, EngineError,
     Event, Mode, ResponseCanceled, ResponseDone, SessionOpened,
     TextDelta, Thinking, ToolCall, TurnRequest, VoiceEngine,
 )
@@ -86,6 +86,17 @@ class XknotRTC(VoiceEngine):
         self._streamed = False
         self.session_id = ""
         self._buf: list[str] = []      # 上一轮没消费完的文本帧
+        # protocol v2 握手/回执
+        self.protocol_version = 1
+        self.features: set[str] = set()
+        self.session_request_id = ""
+        self.config_applied: dict = {}
+        self.unsupported: list = []
+        self._unsupported_logged: set = set()
+        self.last_seq = 0
+        self.current_turn_id = ""
+        self.audio_active = False
+        self.finish_code = ""
 
     # ---------------- 连接 ----------------
 
@@ -121,6 +132,19 @@ class XknotRTC(VoiceEngine):
         if m.get("event") != "session.created":
             raise EngineError(f"期望 session.created，收到 {m.get('event')}")
         self.session_id = m.get("session_id") or m.get("id") or ""
+        self.session_request_id = m.get("session_request_id") or ""
+        try:
+            self.protocol_version = int(m.get("protocol_version") or 1)
+        except (TypeError, ValueError):
+            self.protocol_version = 1
+        self.features = set(m.get("features") or [])
+        self.last_seq = int(m.get("seq") or 0)
+        if self.protocol_version >= 2:
+            _adapter_log().info("RTC protocol v%d features=%s",
+                                self.protocol_version, sorted(self.features))
+        else:
+            _adapter_log().warning(
+                "RTC 服务端是 protocol v%d（没有 played_ms/truncated_text）", self.protocol_version)
         await self._send({"event": "session.config", "language": self.language, **self._cfg_base()})
 
     def _cfg_base(self) -> dict:
@@ -145,12 +169,81 @@ class XknotRTC(VoiceEngine):
             await self._ws.close()
             self._ws = None
 
-    async def cancel(self) -> None:
-        await self._send({"event": "cancel"})
+    async def cancel(self, played_ms: float | None = None,
+                     reason: str = "client_cancel") -> None:
+        """protocol v2：cancel 带 reason + played_ms。
 
-    async def interrupt(self) -> None:
+        played_ms 是客户端实际播放位置；不带的话服务端只能按已发送量估算，
+        且不会返回 truncated_text（见 rtc-client-api.md §4.4/§7）。
+        """
+        obj = {"event": "cancel", "reason": reason or "client_cancel"}
+        if played_ms is not None:
+            try:
+                obj["played_ms"] = max(0, int(round(float(played_ms))))
+            except (TypeError, ValueError):
+                pass
+        await self._send(obj)
+
+    async def interrupt(self, played_ms: float | None = None) -> None:
         """别名。上层一直按这个名字叫它，协议里叫 cancel。"""
-        await self.cancel()
+        await self.cancel(played_ms=played_ms, reason="barge_in")
+
+    def has_feature(self, name: str) -> bool:
+        return name in self.features
+
+    def _track_seq(self, m: dict) -> None:
+        seq = m.get("seq")
+        if not isinstance(seq, int):
+            return
+        if self.last_seq and seq != self.last_seq + 1:
+            _adapter_log().warning("RTC seq 跳号：%d → %d（event=%s）",
+                                   self.last_seq, seq, m.get("event"))
+        self.last_seq = seq
+
+    def _on_config_applied(self, m: dict) -> None:
+        self.config_applied = m.get("applied") or {}
+        uns = m.get("unsupported") or []
+        self.unsupported = list(uns)
+        new = {str(x) for x in uns} - self._unsupported_logged
+        if new:
+            self._unsupported_logged |= new
+            _adapter_log().warning("RTC session.config 不支持字段：%s", sorted(new))
+
+    async def _on_finish(self, m: dict) -> None:
+        code = str(m.get("code") or "")
+        msg = str(m.get("message") or "")
+        self.finish_code = code
+        ws, self._ws = self._ws, None
+        try:
+            if ws is not None:
+                await ws.close()
+        except Exception:
+            pass
+        # success / input_timeout 是平台例行收尾，按 1000 降级；其余算故障。
+        normal = code in ("success", "input_timeout")
+        raise EngineError(f"会话结束 code={code or '?'}: {msg}",
+                          code=1000 if normal else None)
+
+    def _note_turn(self, m: dict) -> None:
+        tid = m.get("turn_id") or m.get("request_id") or ""
+        if tid:
+            self.current_turn_id = str(tid)
+
+    def _stale(self, m: dict) -> bool:
+        """旧轮 assistant 事件：有 turn_id 且和当前轮不一致。
+
+        只过滤回答产物（llm.delta/thinking/tool），ASR text/finish_text 和
+        终止/控制事件一律放行 —— 否则新轮的 ASR 草稿可能被旧 turn_id 卡掉。
+        """
+        if m.get("event") not in ("llm.delta", "agent.thinking",
+                                  "response.tool_call", "response.tool_waiting"):
+            return False
+        tid = m.get("turn_id")
+        return bool(tid and self.current_turn_id and str(tid) != self.current_turn_id)
+
+    def _audio_gate_required(self) -> bool:
+        # v1 没有 response.audio_started；只有 v2 明确声明了才按它丢迟到音频。
+        return self.protocol_version >= 2 and "audio_started" in self.features
 
     async def _send(self, obj: dict) -> None:
         if self._ws is None:
@@ -269,20 +362,48 @@ class XknotRTC(VoiceEngine):
             return False
 
     async def recv_event(self, timeout: float = 30.0):
-        """读一个事件（原始 JSON 或 None）。超时返回 None。"""
-        try:
-            raw = await asyncio.wait_for(self._ws.recv(), timeout)
-        except asyncio.TimeoutError:
-            return None
-        except Exception as e:
-            self._ws = None
-            raise EngineError(f"连接中断: {e}", code=getattr(e, "code", None)) from e
-        if isinstance(raw, bytes):
-            return AudioChunk(pcm=raw, sr=self.caps.sr_out)
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
-            return None
+        """读一个事件（原始 JSON / AudioChunk / None）。
+
+        这里消化 protocol v2 的握手/回执：`session.config.applied` 只更新
+        能力状态，不进业务循环；`finish` 直接终止；`response.audio_started`
+        与终止事件维护音频归属，丢掉终止后的迟到音频和旧轮 assistant 事件。
+        """
+        while True:
+            try:
+                raw = await asyncio.wait_for(self._ws.recv(), timeout)
+            except asyncio.TimeoutError:
+                return None
+            except Exception as e:
+                self._ws = None
+                raise EngineError(f"连接中断: {e}", code=getattr(e, "code", None)) from e
+            if isinstance(raw, bytes):
+                if self._audio_gate_required() and not self.audio_active:
+                    continue          # 终止后的迟到音频：按 §5/§6 丢弃
+                return AudioChunk(pcm=raw, sr=self.caps.sr_out)
+            try:
+                m = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            ev = m.get("event", "")
+            if ev == "session.config.applied":
+                self._on_config_applied(m)
+                self._track_seq(m)
+                continue
+            if ev == "finish":
+                await self._on_finish(m)
+            if ev == "session.created":
+                self._track_seq(m)
+                continue
+            self._track_seq(m)
+            if ev in ("response.created", "response.audio_started", "finish_text"):
+                self._note_turn(m)
+            if ev in ("response.created", "response.done", "response.canceled"):
+                self.audio_active = False
+            elif ev == "response.audio_started":
+                self.audio_active = True
+            if self._stale(m):
+                continue
+            return m
 
     # ---------------- 一轮 ----------------
 
@@ -361,6 +482,8 @@ class XknotRTC(VoiceEngine):
 
             first = False
             if isinstance(raw, bytes):
+                if self._audio_gate_required() and not self.audio_active:
+                    continue
                 yield AudioChunk(pcm=raw, sr=self.caps.sr_out)
                 continue
 
@@ -370,6 +493,16 @@ class XknotRTC(VoiceEngine):
                 continue
 
             ev = m.get("event", "")
+            if ev == "session.config.applied":
+                self._on_config_applied(m)
+                self._track_seq(m)
+                continue
+            if ev == "finish":
+                await self._on_finish(m)
+            self._track_seq(m)
+            if ev in ("response.created", "response.audio_started", "finish_text"):
+                self._note_turn(m)
+
             if ev == "text":
                 yield AsrPartial(text=m.get("text", ""))
             elif ev == "finish_text":
@@ -384,25 +517,59 @@ class XknotRTC(VoiceEngine):
                             raw2 = await asyncio.wait_for(self._ws.recv(), 1.5)
                             if isinstance(raw2, bytes):
                                 continue
-                            if json.loads(raw2).get("event") in ("response.done",
-                                                                 "response.canceled",
-                                                                 "done"):
+                            m2 = json.loads(raw2)
+                            e2 = m2.get("event")
+                            if e2 == "finish":
+                                await self._on_finish(m2)
+                            if e2 == "session.config.applied":
+                                self._on_config_applied(m2)
+                                continue
+                            self._track_seq(m2)
+                            if e2 in ("response.done", "response.canceled", "done"):
                                 break
                     except Exception:
                         pass
                     return
+            elif ev == "response.audio_started":
+                self.audio_active = True
+                yield AudioStarted(turn_id=str(m.get("turn_id") or ""),
+                                   content_index=int(m.get("content_index") or 0))
+            elif ev == "response.created":
+                self.audio_active = False
             elif ev == "agent.thinking":
-                yield Thinking(stage=m.get("stage") or m.get("phase") or "")
+                if not self._stale(m):
+                    yield Thinking(stage=m.get("stage") or m.get("phase") or "")
             elif ev == "llm.delta":
-                yield TextDelta(text=m.get("text") or m.get("delta") or "")
+                if not self._stale(m):
+                    yield TextDelta(text=m.get("text") or m.get("delta") or "")
             elif ev == "response.tool_call":
-                yield ToolCall(name=m.get("name", ""), arguments=m.get("arguments") or {})
+                if not self._stale(m):
+                    yield ToolCall(name=m.get("name", ""), arguments=m.get("arguments") or {})
             elif ev in ("response.done", "done"):
-                yield ResponseDone()
+                self.audio_active = False
+                yield ResponseDone(status=str(m.get("status") or "completed"),
+                                   audio_end_ms=int(m.get("audio_end_ms") or 0),
+                                   dropped_input_ms=int(m.get("dropped_input_ms") or 0),
+                                   canceled=bool(m.get("canceled")))
                 return
             elif ev == "response.canceled":
-                yield ResponseCanceled()
+                self.audio_active = False
+                yield ResponseCanceled(
+                    reason=str(m.get("reason") or ""),
+                    audio_end_ms=int(m.get("audio_end_ms") or 0),
+                    audio_end_ms_source=str(m.get("audio_end_ms_source") or ""),
+                    truncated_text=str(m.get("truncated_text") or ""),
+                    cancel_ms=int(m.get("cancel_ms") or 0),
+                    dropped_input_ms=int(m.get("dropped_input_ms") or 0),
+                )
                 return
+            elif ev == "cancel.ack":
+                # 空闲/重复 cancel：不是终止事件，不能当 ResponseCanceled。
+                _adapter_log().info("cancel.ack active=%s already=%s",
+                                    m.get("active"), m.get("already_canceled"))
+            elif ev == "input.ignored":
+                _adapter_log().warning("input.ignored reason=%s dropped_ms=%s",
+                                       m.get("reason"), m.get("dropped_ms"))
             elif ev == "session.created":
                 yield SessionOpened(session_id=m.get("session_id", ""))
-            # 其它事件（response.created 等）先忽略：未知事件不该让整轮失败
+            # response.created / tool_waiting / 未知事件不产生业务事件

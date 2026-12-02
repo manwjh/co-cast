@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 from voice.mic import MicIngest
 from voice.peaks import PeakRing
@@ -27,6 +28,14 @@ class Session:
         self.cid = 0                 # 连接号：日志和 /__health 用它区分是哪一页
         self.speaking = False        # 她正在说话 → 麦克风不听
         self.cut = False             # 刚被打断：这一轮剩下的音频全部丢弃
+        # 播放时钟：给 protocol v2 的 cancel.played_ms 用。
+        # play_started_at = 本轮第一次出声；play_deadline = 客户端报的队尾。
+        self.play_started_at = 0.0
+        self.play_deadline = 0.0
+        # protocol v2 答案生命周期（/__health 和日志用）
+        self.audio_started_at = 0.0
+        self.audio_end_ms = 0
+        self.dropped_input_ms = 0
         self.rtc_q = None            # 常开流的送音队列
         self.tr_q = None             # 翻译会话的送音队列（转录/翻译模式）
         self.tr_engine = None        # 翻译会话
@@ -84,10 +93,36 @@ class Session:
     #   不在说 → 麦克风直接进引擎
     # 主播想插话就按「打断」，这一下立刻把 speaking 置 false。
     def play_start(self, ms=None):
+        now = time.monotonic()
+        if not self.speaking:
+            # 第一次出声才记起点；后续每 300ms 的心跳只刷新队尾。
+            self.play_started_at = now
         self.speaking = True
+        try:
+            ms = int(ms or 0)
+        except (TypeError, ValueError):
+            ms = 0
+        if ms > 0:
+            self.play_deadline = now + ms / 1000.0
 
     def play_end(self, force=False):
         self.speaking = False
+        self.play_started_at = 0.0
+        self.play_deadline = 0.0
+
+    def played_ms(self):
+        """本轮已实际播放的毫秒数（估算）；没有可靠起点时返回 None。
+
+        played = 从第一次出声到现在 - 客户端报的队尾剩余。
+        服务端只在拿不到浏览器上报值时用这个兜底；protocol v2 的
+        `cancel.played_ms` 优先用浏览器自己的播放时钟。
+        """
+        if not self.play_started_at:
+            return None
+        now = time.monotonic()
+        remaining = max(0.0, self.play_deadline - now)
+        played = max(0.0, (now - self.play_started_at) - remaining)
+        return int(round(played * 1000.0))
 
     def gated(self):
         return getattr(self, "speaking", False)

@@ -68,12 +68,13 @@ async def phase_endpoint(request):
         sess = ACT.get("sess")
         try:
             if sess is not None:
+                played = sess.played_ms()      # 先算再清零
                 sess.play_end(force=True)
                 sess.speaking = False
                 sess.cut = True
                 eng = getattr(sess, "engine", None)
                 if eng is not None:
-                    await eng.cancel()
+                    await eng.cancel(played_ms=played, reason="client_cancel")
             await _broadcast({"type": "stop_play"})
         except Exception as e:
             log("暂停取消失败：%s", e, kind=KIND_ALERT, warn=True)
@@ -108,6 +109,8 @@ async def interrupt_endpoint(request):
     sess = ACT.get("sess")
     if sess is None:
         return web.json_response({"ok": False, "why": "台上没人"}, status=409)
+    # played_ms 必须在 play_end 清零前算：这是 protocol v2 cancel 的核心字段。
+    played = sess.played_ms()
     try:
         sess.play_end(force=True)          # 开门
         sess.speaking = False
@@ -121,7 +124,7 @@ async def interrupt_endpoint(request):
     eng = getattr(sess, "engine", None)
     try:
         if eng is not None:
-            await eng.cancel()
+            await eng.cancel(played_ms=played, reason="barge_in")
     except Exception as e:
         log("打断引擎失败（继续）：%s", e, kind=KIND_ALERT, warn=True)
     try:
@@ -155,6 +158,13 @@ async def health_endpoint(request):
         "stream_age": (round(time.monotonic() - ACT.get("rtc_ready_at", 0), 1)
                        if ACT.get("rtc_ready_at") else None),
         "engine": (ENGINE.name if ENGINE is not None else None),
+        # protocol v2 握手/能力对账：客户端看到的 features 必须和服务端一致。
+        "engine_protocol": ({
+            "version": getattr(ENGINE, "protocol_version", None),
+            "features": sorted(getattr(ENGINE, "features", set()) or []),
+            "session_request_id": getattr(ENGINE, "session_request_id", "") or None,
+            "unsupported": list(getattr(ENGINE, "unsupported", []) or []),
+        } if ENGINE is not None else None),
         "phase": current_phase(),
         "version": _VERSION,
         "config": cfg.dump(),
@@ -240,6 +250,12 @@ async def health_endpoint(request):
         # 下行播放电平（dBFS）：客户端报「喇叭当前播的这帧 RMS」，观测台看响没响。
         "downlink": ({
             "spk_dbfs": getattr(sess, "spk_dbfs", None),
+            # protocol v2：cancel 的 played_ms 与服务端 audio_end_ms
+            "played_ms": sess.played_ms(),
+            "audio_started_age": (round(time.monotonic() - sess.audio_started_at, 1)
+                                  if getattr(sess, "audio_started_at", 0) else None),
+            "audio_end_ms": getattr(sess, "audio_end_ms", 0),
+            "dropped_input_ms": getattr(sess, "dropped_input_ms", 0),
         } if sess is not None else None),
     }
     return web.json_response(st)

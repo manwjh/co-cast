@@ -7,7 +7,8 @@
 
 事件流是一轮对话的全部产物，按到达顺序 yield：
 
-    AsrFinal / TextDelta / Thinking / ToolCall / AudioChunk / Done / Canceled
+    AsrFinal / TextDelta / Thinking / ToolCall / AudioStarted / AudioChunk /
+    Done / Canceled
 """
 
 from __future__ import annotations
@@ -111,6 +112,12 @@ class TextDelta(Event):         # 回答正文增量
 
 
 @dataclass
+class AudioStarted(Event):      # 本轮第一片 PCM 前的标记（protocol v2）
+    turn_id: str = ""
+    content_index: int = 0
+
+
+@dataclass
 class AudioChunk(Event):        # TTS 音频
     pcm: bytes = b""
     sr: int = 24000
@@ -118,12 +125,20 @@ class AudioChunk(Event):        # TTS 音频
 
 @dataclass
 class ResponseDone(Event):      # 本轮说完
-    pass
+    status: str = "completed"
+    audio_end_ms: int = 0      # 服务端已发送音频时长（不是客户端播放位置）
+    dropped_input_ms: int = 0  # 回答期间被丢弃的上行音频
+    canceled: bool = False
 
 
 @dataclass
 class ResponseCanceled(Event):  # 被打断
-    pass
+    reason: str = ""
+    audio_end_ms: int = 0
+    audio_end_ms_source: str = ""   # client_played / server_sent
+    truncated_text: str = ""        # 已播前缀；server_sent 时为空
+    cancel_ms: int = 0
+    dropped_input_ms: int = 0
 
 
 # ---------------------------------------------------------------- 端口
@@ -143,8 +158,13 @@ class VoiceEngine(Protocol):
     async def open(self) -> None: ...
     async def close(self) -> None: ...
     def turn(self, req: TurnRequest) -> AsyncIterator[Event]: ...
-    async def cancel(self) -> None:
-        """打断当前轮（barge-in）。引擎不支持时应当是 no-op。"""
+    async def cancel(self, played_ms: float | None = None,
+                     reason: str = "client_cancel") -> None:
+        """打断当前轮（barge-in）。引擎不支持时应当是 no-op。
+
+        played_ms：从 response.audio_started 起**实际播放**的毫秒数；
+        protocol v2 用它换 truncated_text / 上下文对齐。没有可靠时钟就不传。
+        """
         ...
 
 
