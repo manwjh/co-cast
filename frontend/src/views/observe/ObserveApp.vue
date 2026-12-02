@@ -78,6 +78,11 @@ interface Series {
   data: { t: number; v: number | null }[] // 每个点带真实时间戳（epoch ms）
   right?: boolean
   range?: [number, number] // 显式 [min, max]；省略则按数据自动（支持负值）
+  // 面积型：从基线长出来的实心块，不描边。用于「占空比」类信号（门控）——
+  // 值为 0 时什么都不画，不会在轴底留一条看着像"没信号"的假线。
+  area?: boolean
+  // 右轴按百分比标刻度（0% / 50% / 100%），别让 0~1 的占空比读成 dBFS
+  pct?: boolean
 }
 
 function fmtAxis(v: number): string {
@@ -236,13 +241,18 @@ class LineChart {
     g.textAlign = 'left'
     g.textBaseline = 'middle'
     let lx = padL
+    g.font = '10px ui-monospace,Menlo,monospace'
     for (const s of this.series) {
-      g.fillStyle = s.color
+      // 「有没有数据」看窗口内有没有非 null 点：没有就变灰标「—」。
+      // 否则图例里挂着一条根本不存在的线（播放没播时就是这样），
+      // 人会去图上找它，然后把别的线当成它。
+      const has = s.data.some((p) => p.v != null)
+      const label = has ? s.label : s.label + ' —'
+      g.fillStyle = has ? s.color : 'rgba(227,218,203,.20)'
       g.fillRect(lx, 8, 8, 8)
-      g.fillStyle = COLORS.dim
-      g.font = '10px ui-monospace,Menlo,monospace'
-      g.fillText(s.label, lx + 12, 12)
-      lx += 12 + g.measureText(s.label).width + 18
+      g.fillStyle = has ? COLORS.dim : 'rgba(138,133,122,.5)'
+      g.fillText(label, lx + 12, 12)
+      lx += 12 + g.measureText(label).width + 18
     }
 
     // 时间窗口：右边缘 = 现在，左边缘 = 现在 - windowMs
@@ -276,10 +286,12 @@ class LineChart {
     // 右轴刻度（仅当存在 right 轴系列，如丢帧/秒、门控比例）
     if (this.series.some((s) => s.right)) {
       g.textAlign = 'left'
+      // 右轴只有门控一条占空比信号时按百分比标：0.0/0.5/1.0 读不出含义
+      const pct = this.series.some((s) => s.right && s.pct)
       for (let k = 0; k <= 4; k++) {
         const yy = padT + (plotH * k) / 4
         const rv = hiR - ((hiR - loR) * k) / 4
-        g.fillText(fmtAxis(rv), padL + plotW + 4, yy)
+        g.fillText(pct ? Math.round(rv * 100) + '%' : fmtAxis(rv), padL + plotW + 4, yy)
       }
     }
 
@@ -326,6 +338,9 @@ class LineChart {
         g.fillStyle = s.fill
         g.fill()
       }
+      // 面积型到此为止：不描边。占空比 0 时描出一条贴底的线，
+      // 看上去就像「信号没了」，正是要避免的误读。
+      if (s.area) continue
       g.beginPath()
       g.moveTo(pts[0][0], pts[0][1])
       for (const [px, py] of pts) g.lineTo(px, py)
@@ -632,7 +647,10 @@ onMounted(() => {
       { label: '收包', color: COLORS.accent, fill: 'rgba(217,255,67,.10)', data: [] },
       { label: '前处理后', color: COLORS.ok, data: [] },
       { label: '播放', color: COLORS.live, data: [] },
-      { label: '前处理门控(右)', color: COLORS.warm, data: [], right: true, range: [0, 1] },
+      // 门控是「这一帧被门控压掉的占空比」：0 才是健康值。画成面积，
+      // 0 时什么都不出现；一旦压帧就从底部升起一块橙色，和播放彻底分开。
+      { label: '前处理门控%(右)', color: COLORS.warm, data: [], right: true,
+        range: [0, 1], area: true, fill: 'rgba(255,122,69,.28)', pct: true },
     ], 5000) // 电平 5s 窗口：快信号，看起伏；左轴自适应撑满，波动可见
 
   window.addEventListener('resize', () => {
