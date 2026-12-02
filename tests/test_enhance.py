@@ -77,10 +77,10 @@ def main():
         got_total += len(chain.process(bytes(n * 2)))
     ok &= check("累计输出不多于输入", got_total <= fed, "%d ≤ %d" % (got_total, fed))
 
-    # 3 透传：关掉谱减和门控，对齐一帧延迟后必须逐样本还原
+    # 3 透传：关掉谱减、门控、AGC，对齐一帧延迟后必须逐样本还原
     rng = np.random.default_rng(3)
     x = (rng.standard_normal(HOP * 300) * 2000).astype(np.int16)
-    chain = VoiceChain(EnhanceConfig(spectral=False, gate=False), backend="energy")
+    chain = VoiceChain(EnhanceConfig(spectral=False, gate=False, agc=False), backend="energy")
     out = np.frombuffer(chain.process(x.tobytes()), dtype=np.int16)
     a, b = out[HOP:], x[:len(out) - HOP]
     err = int(np.abs(a.astype(np.int32) - b.astype(np.int32)).max())
@@ -89,7 +89,8 @@ def main():
     # 4 人声段不许被啃掉 —— 谱减最怕这个
     # 注意这条链**固定延迟一帧**：输出第 n 帧 = 输入第 n-1 帧。比较前必须对齐，
     # 否则相关性会掉到地板上，看起来像"人声被毁了"，其实只是错开 20ms。
-    chain = VoiceChain(EnhanceConfig(), backend="energy")
+    # 关 AGC：这条只测谱减门控的保真，AGC 的增益另测（下面第 8 项）。
+    chain = VoiceChain(EnhanceConfig(agc=False), backend="energy")
     speech = speech_like(80)
     outs = [np.frombuffer(chain.process(speech[i * HOP:(i + 1) * HOP].tobytes()),
                           dtype=np.int16) for i in range(80)]
@@ -101,7 +102,7 @@ def main():
     ok &= check("人声波形保持", corr > 0.98, "相关性 %.4f" % corr)
 
     # 4b 一开麦就说话（最容易被固化成噪声底的场景）
-    chain = VoiceChain(EnhanceConfig(), backend="energy")
+    chain = VoiceChain(EnhanceConfig(agc=False), backend="energy")
     outs = [np.frombuffer(chain.process(speech[i * HOP:(i + 1) * HOP].tobytes()),
                           dtype=np.int16) for i in range(80)]
     y = np.concatenate(outs)[HOP:]
@@ -112,7 +113,7 @@ def main():
                 "开头 0.8s 变化 %+.2f dB，相关性 %.3f" % (dlev, corr))
 
     # 5 门控只动非人声段
-    chain = VoiceChain(EnhanceConfig(gate=True, silence_gain=0.15), backend="energy")
+    chain = VoiceChain(EnhanceConfig(gate=True, silence_gain=0.15, agc=False), backend="energy")
     quiet_in = np.full(HOP, 3, dtype=np.int16)   # 别用绝对零，会被当"没数据"
     for _ in range(40):                          # 让释放包络走完
         out = np.frombuffer(chain.process(quiet_in.tobytes()), dtype=np.int16)
@@ -131,6 +132,22 @@ def main():
         peak = max(peak, int(np.abs(np.frombuffer(chain.process(hot.tobytes()),
                                                   dtype=np.int16)).max()))
     ok &= check("满幅输入不越界", peak <= 32767, "峰值 %d" % peak)
+
+    # 8 AGC：只在人声段抬增益，静音段回落（VAD 放 AGC 前的核心语义）
+    from voice.enhance import Agc
+    agc = Agc()
+    # 静音帧（底噪量级）不给增益：gain 应保持 1，且回落不放大
+    quiet = (np.random.default_rng(1).standard_normal(HOP) * 20).astype(np.float32)
+    g0 = agc.gain
+    for _ in range(100):
+        agc.apply(quiet, speech=False)
+    ok &= check("AGC 静音不放大", agc.gain <= 1.001, "gain=%.4f" % agc.gain)
+    # 人声帧（-40 dBFS 量级，远低于 -20 目标）应逐步抬增益
+    soft = (np.random.default_rng(2).standard_normal(HOP) * 0.02).astype(np.float32)
+    for _ in range(200):
+        agc.apply(soft, speech=True)
+    ok &= check("AGC 人声抬增益", agc.gain > 1.0, "gain=%.2f (%.1f dB)" % (agc.gain, agc.db))
+    ok &= check("AGC 增益有上限", agc.gain <= 31.6 + 1e-6, "gain=%.2f" % agc.gain)
 
     print("----------------------------------------------")
     print("通过" if ok else "不通过")
