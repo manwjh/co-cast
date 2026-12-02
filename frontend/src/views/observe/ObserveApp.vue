@@ -781,10 +781,18 @@ onUnmounted(() => {
     </div>
     <div class="card">
       <h2>语音链路 · 事件流</h2>
+      <!-- 固定一行：听到 / 回答 / 翻译三路实时信号同排常驻，标签永远在、只有活跃的那路撑开。
+           以前每路各自 v-if，高度在 0/1/2/3 行之间切，下面的列表会整体上下跳。 -->
       <div class="live">
-        <div v-if="liveAsr" class="live-asr">▸ 听到：{{ liveAsr }}</div>
-        <div v-if="liveAnswer" class="live-answer">◂ 回答：{{ liveAnswer }}</div>
-        <div v-if="liveTranslation" class="live-tr">⇄ 翻译：{{ liveTranslation }}</div>
+        <span class="live-seg asr" :class="{ on: !!liveAsr }">
+          <em>▸ 听到</em><b>{{ liveAsr }}</b>
+        </span>
+        <span class="live-seg answer" :class="{ on: !!liveAnswer }">
+          <em>◂ 回答</em><b>{{ liveAnswer }}</b>
+        </span>
+        <span class="live-seg tr" :class="{ on: !!liveTranslation }">
+          <em>⇄ 翻译</em><b>{{ liveTranslation }}</b>
+        </span>
       </div>
       <div class="body"><div ref="sigEl" class="stream">
         <div v-for="(s, i) in signals" :key="i" class="row">
@@ -984,27 +992,61 @@ main {
 .live {
   flex: 0 0 auto;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 12px;
+  align-items: center;
+  gap: 12px;
+  /* 固定一行：三路信号有无内容都只占这一条，绝不撑高/换行，事件流列表不上下跳 */
+  height: 30px;
+  min-height: 30px;
+  padding: 0 12px;
   border-bottom: 1px dashed var(--line);
   font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   font-size: 12px;
-  min-height: 0;
+  line-height: 1;
+  overflow: hidden;
 }
-.live > div {
+.live-seg {
+  /* 通道色挂在 --c 上：活跃时是该通道的颜色，空闲时退成 dim */
+  --c: var(--dim);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  /* 空闲：只占标签的宽；活跃：撑开剩余宽度显示文字 */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.live-seg.on {
+  flex: 1 1 0;
+}
+/* 三路同时活跃时按重要性分宽度：听到最宽（要看清转写），回答次之，翻译最窄 */
+.live-seg.asr.on {
+  --c: var(--accent);
+  flex: 2 1 0;
+}
+.live-seg.answer.on {
+  --c: var(--cool);
+  flex: 1.5 1 0;
+}
+.live-seg.tr.on {
+  --c: var(--warm);
+}
+.live-seg em {
+  flex: 0 0 auto;
+  font-style: normal;
+  color: var(--c);
+  opacity: 0.7;
+}
+.live-seg.on em {
+  opacity: 1;
+}
+.live-seg b {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.live-asr {
-  color: var(--accent);
-}
-.live-answer {
-  color: var(--cool);
-}
-.live-tr {
-  color: var(--warm);
+  font-weight: 400;
+  color: var(--c);
 }
 .chart-wrap {
   position: absolute;
