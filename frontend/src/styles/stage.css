@@ -245,6 +245,17 @@ body[data-scene="dual"] .face{
   position:absolute;left:4.5%;top:4%;z-index:6;
 }
 body[data-scene="dual"] .ai-panel .nameplate{display:none}
+/* 声带（波形）向右让开，并与 face 圆心水平对齐：
+   face 钉在面板左上角，波形是满宽横条会压住左半张脸。
+   left/right 约束出确定宽度（供 JS 按 clientWidth 排条），
+   top 取 face 圆心（4% + 直径一半），translateY(-50%) 让波形中线对齐圆心。 */
+body[data-scene="dual"] .wave{
+  position:absolute;
+  left:calc(4.5% + var(--dual-face) + 1.2vh);
+  right:5%;
+  top:calc(4% + var(--dual-face) / 2);
+  transform:translateY(-50%);
+}
 
 /* 他的话放上面，她的话放下面：一条画面里两个说话人，各有各的位置 */
 body[data-scene="solo"] .cam-caption{
