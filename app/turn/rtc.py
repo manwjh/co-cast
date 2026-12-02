@@ -30,6 +30,17 @@ from voice.ports import (AsrFinal, AsrPartial, AudioChunk, Mode, ResponseCancele
                          ResponseDone, TextDelta, TurnRequest)
 from voice.vad import VadConfig, build_detector
 
+# 引擎 WS 下发事件分三类，聆听/翻译循环（bypass_llm）只处理第一类：
+#   1. 处理：text / finish_text / llm.delta / response.done / response.canceled / done
+#   2. 已知但忽略——不是「不支持」，是协议帧或 FULL 专属帧，此循环收不到也用不上：
+#      response.created / session.created = Realtime 回合/会话开场帧，无业务内容
+#      agent.thinking / response.tool_call = 仅 FULL（带 LLM）模式出现
+#   3. 其它 = 没见过的新事件，走兜底日志报警，当协议升级的唯一线索。
+_KNOWN_IGNORED_EVENTS = frozenset({
+    "response.created", "session.created",
+    "agent.thinking", "response.tool_call",
+})
+
 
 async def _pump(ws, req, emit, sess, R, tag, engine=None):
     """跑一轮，把文字和音频推给客户端，并把双方原话落到记录里。
@@ -667,7 +678,8 @@ async def translate_loop(ws, sess, emit, R):
                     if name in ("error", "failed", "exception") or ev.get("error"):
                         log("引擎报错：%s", ev, kind=KIND_ALERT, warn=True)
                     elif name not in ("text", "finish_text", "llm.delta",
-                                      "response.done", "response.canceled", "done"):
+                                      "response.done", "response.canceled", "done") \
+                            and name not in _KNOWN_IGNORED_EVENTS:
                         # 没转写的时候，不认识的引擎事件是唯一的线索。
                         log("引擎事件（未识别）：%s", ev, kind=KIND_SESSION, warn=True)
                     if name == "text":
