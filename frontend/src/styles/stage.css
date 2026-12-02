@@ -228,7 +228,6 @@ body[data-scene="solo"] .ai-body{
 }
 body[data-scene="solo"][data-who="ai"] .ai-body{color:#F2EDE3}
 body[data-scene="solo"] .ai-body::after{margin-left:.1em}
-body[data-scene="solo"] .ai-meta{display:none}
 /* 他的话放上面，她的话放下面：一条画面里两个说话人，各有各的位置 */
 body[data-scene="solo"] .cam-caption{
   top:0;bottom:auto;
@@ -306,20 +305,6 @@ body[data-scene="ai"] .ai-body{
   color:#E8E2D6;
   text-shadow:0 1px 18px rgba(0,0,0,.62), 0 1px 3px rgba(0,0,0,.5);
 }
-/* 状态行：降级成暗色点缀。绿点换成主题色、收小；字更小更淡、拉开字距，
-   一眼像「caption」而不是「调试信息」。 */
-body[data-scene="ai"] .ai-meta{
-  position:absolute;left:0;right:0;
-  /* 4 行满的字幕高度约 16vh（字幕已收小），留到 19vh 让状态行不压字 */
-  top:calc(var(--say-top) + 19vh);
-  border-top:0;padding:0;margin:0;
-  font-size:calc(var(--fs-kicker)*.66);
-  justify-content:center;gap:.45em;
-  opacity:.55;letter-spacing:.24em;
-}
-body[data-scene="ai"][data-orient="landscape"] .ai-meta{
-  top:calc(var(--say-top) + 10vh);
-}
 body[data-scene="ai"][data-orient="landscape"] .face{--face-size:40vh}
 body[data-scene="ai"][data-orient="landscape"] .cam-slot{width:22vw;height:calc(22vw * .75)}
 body[data-scene="ai"][data-orient="landscape"] .ai-panel{padding:13vh 22vw calc(var(--bottom-pad) + 3vh)}
@@ -387,15 +372,10 @@ body[data-scene="media"] .ai-body{
   flex:0 1 auto;
 }
 body[data-scene="media"] .ai-body::after{display:none}
-body[data-scene="media"] .ai-meta{font-size:calc(var(--fs-kicker) * .8);padding-top:.6vh}
 body[data-scene="media"] .nameplate{font-size:calc(var(--fs-kicker) * .72);padding:3px 8px}
 body[data-scene="media"] .cam-caption{font-size:calc(var(--fs-live) * .72);padding:16px 5% 14px}
 body[data-scene="media"] .cam-input{display:none}
 
-.ai-meta{display:flex;align-items:center;gap:.7em;flex:0 0 auto;padding-top:1.3vh;
-  border-top:1px solid var(--line);font-size:var(--fs-kicker);letter-spacing:.08em;color:var(--dim)}
-.ai-warn{color:var(--live);font-size:.9em;margin-left:.5em}
-.ai-state{letter-spacing:.16em;opacity:.8}
 .ai-engine{margin-left:auto;font-family:ui-monospace,Menlo,monospace;font-size:.85em;opacity:.7}
 
 /* 声带：横条，居中对称镜像 —— 中间一条中线，竖条从中线向上、向下对称伸出 */

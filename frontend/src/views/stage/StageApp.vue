@@ -817,10 +817,6 @@ const orientText = computed(() => document.body.dataset.orient || '')
           </div>
         </template>
       </div>
-      <div class="ai-meta">
-        <span class="ai-state">{{ listening ? '只记不说 · 来源未知' : '' }}</span>
-        <span class="ai-warn" hidden>语音异常</span>
-      </div>
     </section>
 
     <section class="card-scene" :hidden="scene !== 'card'">
