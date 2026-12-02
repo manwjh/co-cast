@@ -662,7 +662,10 @@ async def translate_loop(ws, sess, emit, R):
                                 pass
 
             pump_task = asyncio.create_task(pump())
-            log("聆听会话已开（%s %s→%s）", "只记" if bypass else "翻译", src, tgt, kind=KIND_SESSION)
+            if bypass:
+                log("聆听会话已开（只记，不翻译）", kind=KIND_SESSION)
+            else:
+                log("聆听会话已开（翻译 %s→%s）", src, tgt, kind=KIND_SESSION)
             while True:
                 ev = await eng.recv_event(1.0)
                 if ev is None:
