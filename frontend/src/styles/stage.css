@@ -70,7 +70,10 @@ body[data-scene="dual"][data-orient="portrait"] .ai-panel{
 }
 body[data-scene="dual"][data-orient="portrait"] .ai-body{
   overflow-y:auto;
-  margin-top:0;
+  /* 头像（top 4%）+ 波形（对齐头像圆心）都钉在面板左上角、绝对定位。
+     文字从它们下方开始：头像直径 --dual-face 再留一点间距，
+     用 margin（非 padding）让滚动区整体落在头像下方，滚到底也不回穿头像。 */
+  margin-top:calc(var(--dual-face) + 2.2vh);
   margin-bottom:0;
 }
 
