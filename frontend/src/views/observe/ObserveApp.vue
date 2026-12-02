@@ -1100,16 +1100,39 @@ canvas {
 @media (orientation: portrait) {
   main {
     grid-template-columns: 1fr;
-    grid-template-rows: repeat(4, minmax(0, 1fr));
+    /* 上面两张图（数据流 / 电平链路）比下面两条文字流更吃高度，多分一点 */
+    grid-template-rows: 1.25fr 1.25fr 1fr 1fr;
   }
-  /* 指标条：竖屏窄，一行 9 个会挤成缝，改成 3 列网格 */
+  /* 指标条：竖屏窄，原来 3 列 × 4 行，白白占掉一大块屏高。
+     改成 5 列 × 2 行、格子收紧 —— 数字照样一眼能读，高度砍掉一半多，
+     省下的全给上面的图表。 */
   .metrics {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(5, 1fr);
+    gap: 6px;
+    padding: 0 8px 8px;
+  }
+  .metric {
+    padding: 4px 6px;
+  }
+  .metric .v {
+    font-size: clamp(13px, 4.2vw, 17px);
+  }
+  .metric .l {
+    font-size: 10px;
+    margin-top: 0;
   }
   /* header 精简：说明文字在竖屏太占地方，只留时钟 */
   .hint .hint-txt {
     display: none;
+  }
+}
+
+/* 手机宽度（<520px）改成 4 列 × 3 行：5 列时 "-53.4dB" 这种值会顶出格子。
+   3 行仍比原来的 4 行矮一档，省下的高度还是给上面的图。 */
+@media (orientation: portrait) and (max-width: 520px) {
+  .metrics {
+    grid-template-columns: repeat(4, 1fr);
   }
 }
 </style>
