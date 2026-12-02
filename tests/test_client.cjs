@@ -93,7 +93,12 @@ const actx = {
     playbackRate: { value: 1 },
     onended: null,
     connect() {},
-    start() {},
+    start() {
+      // 模拟真实播放结束：onended 异步触发，played 才累加
+      setTimeout(() => {
+        if (this.onended) this.onended()
+      }, 0)
+    },
     stop() {},
   }),
 }
@@ -179,9 +184,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   const before = c.bytes()
   const pcm = new Int16Array(320).fill(1000).buffer
   wsInstances[0].onmessage({ data: pcm })
+  await sleep(10)
   const after = c.bytes()
   check('收到音频 got 增长', after.got > before.got, before.got + ' → ' + after.got)
-  check('播放字节 played 增长', after.played > before.played, before.played + ' → ' + after.played)
+  check('播完后 played 增长', after.played > before.played,
+    before.played + ' → ' + after.played)
+
+  // 打断：已排程但没播完的字节也要记成已消费，不能永久留在积压里
+  const beforeCut = c.bytes().played
+  wsInstances[0].onmessage({ data: new Int16Array(320).fill(1000).buffer })
+  c.interrupt()
+  const afterCut = c.bytes().played
+  check('打断也计已消费', afterCut > beforeCut, beforeCut + ' → ' + afterCut)
 
   c.stop()
   check('stop 关闭 WS', wsInstances[0].readyState === 3, String(wsInstances[0].readyState))

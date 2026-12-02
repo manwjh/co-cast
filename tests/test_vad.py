@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-VAD 端点检测自测（不依赖 onnxruntime，用 energy 兜底后端验证状态机）。
+VAD 端点检测自测（主路径用 energy，装了就额外验 silero 的 32ms cadence）。
 
 验证：
   1. 静音不触发，语音触发 speech_started
   2. 说完后静音满 min_silence 才 speech_stopped
   3. 一句话中间的小停顿（呼吸）不切碎
   4. 没有 onnxruntime 时 build_detector 自动降级 energy
+  5. VadConfig 的毫秒数按实际 hop（energy 20 / silero 32）换算
+  6. EnergyVad 的 release_ratio 回滞真的生效
 
   python3 test_vad.py
 """
@@ -85,6 +87,63 @@ def main():
     from voice.vad import resolve_backend
     check("resolve energy", resolve_backend("energy") == "energy")
     check("resolve off → energy", resolve_backend("off") == "energy")
+
+    # 8 电平回滞：打开态用 release_ratio，不在 2.5→1.5 倍之间逐帧翻
+    def const(lvl):
+        return np.full(320, int(lvl * 32767), dtype=np.int16).tobytes()
+
+    v = EnergyVad()
+    v._floor = 0.01
+    check("能量 VAD 打开", v.feed(const(0.03)) == [True], "0.03 > 2.5×0.01")
+    check("回滞内保持语音", v.feed(const(0.02)) == [True], "0.02 > 1.5×0.01")
+    check("跌破 release 才关", v.feed(const(0.01)) == [False], "0.01 < 1.5×0.01")
+
+    # 9 32ms hop：状态机必须按 32ms 算，而不是 20ms
+    class Fake32:
+        hop_ms = 32
+
+        def __init__(self):
+            self.value = False
+
+        def feed(self, pcm, sr=SR):
+            return [self.value]
+
+        def reset(self):
+            pass
+
+    f = Fake32()
+    d32 = TurnDetector(f, VadConfig(min_speech_ms=100, min_silence_ms=550))
+    check("32ms hop 生效", d32.hop_ms == 32, f"hop={d32.hop_ms}")
+    check("32ms: min_speech=4", d32.min_speech_frames == 4,
+          str(d32.min_speech_frames))
+    check("32ms: min_silence=18", d32.min_silence_frames == 18,
+          str(d32.min_silence_frames))
+    check("32ms: max_speech=625", d32.max_speech_frames == 625,
+          str(d32.max_speech_frames))
+    f.value = True
+    ev = []
+    for _ in range(4):
+        ev += d32.feed(b"")
+    check("32ms: 4 个判决触发 started", ev == ["speech_started"], f"events={ev!r}")
+    f.value = False
+    ev = []
+    for _ in range(18):
+        ev += d32.feed(b"")
+    check("32ms: 18 个判决触发 stopped", ev == ["speech_stopped"], f"events={ev!r}")
+
+    # 10 装了 onnxruntime 才验 silero 的真实 cadence：512 样本 = 32ms
+    try:
+        import onnxruntime  # noqa: F401
+        from voice.vad import SileroVad, ensure_silero_model
+        model = ensure_silero_model()
+        if model and resolve_backend("silero") == "silero":
+            sv = SileroVad(model)
+            n = sum(len(sv.feed(bytes(640))) for _ in range(16))
+            check("silero 16×20ms → 10 个 32ms 判决", n == 10, f"booleans={n}")
+        else:
+            print("  - silero 不可用，跳过真实 cadence")
+    except ImportError:
+        print("  - 无 onnxruntime，跳过真实 cadence")
 
     print("-" * 46)
     print("通过" if ok else "不通过")

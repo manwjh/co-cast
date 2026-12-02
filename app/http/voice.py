@@ -219,6 +219,12 @@ async def health_endpoint(request):
         "vad": ({
             "requested": getattr(sess, "vad_requested", None) or cfg.vad_backend,
             "actual": getattr(sess, "vad_actual", None) or "energy",
+            # 每个布尔判决覆盖的毫秒数：silero 32 / energy 20。
+            # 端点 VAD 还没建（准备阶段）时，先借前处理链的 hop —— 两者
+            # 用同一个实际后端，hop 必然一致。
+            "hop_ms": (getattr(sess, "vad_hop_ms", None)
+                       or (getattr(sess.enhancer, "hop_ms", None)
+                           if getattr(sess, "enhancer", None) is not None else None)),
             # off 只关端点判定；前处理里的门控 VAD 仍会跑。
             "endpoint": cfg.vad_backend != "off",
         } if sess is not None else None),

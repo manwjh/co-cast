@@ -73,6 +73,7 @@ class Session:
         self.client_caps = {}         # 浏览器实际授予的 AEC/NS/AGC
         self.vad_requested = ""       # 配置里写的 VAD 后端
         self.vad_actual = "energy"    # 本进程实际跑的后端（/__health 归因）
+        self.vad_hop_ms = None        # 实际 VAD 每个判决的毫秒数（32/20）
         # 帧级静音门：和谱域门控分开记账，按连接隔离。
         self.noise_gate = None
 

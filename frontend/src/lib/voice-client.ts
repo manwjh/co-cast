@@ -154,6 +154,9 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   let spkLevel = 0
   let spkRms = 0 // 最近一帧下行播放的 RMS（观测台看喇叭响没响）
   let sources: AudioBufferSourceNode[] = []
+  // 已排程但还没播完的字节数。played 只有在 onended / stop 时才累加，
+  // 这样 /__health 的 got-played 才是真的下行积压，而不是 0。
+  const pending = new Map<AudioBufferSourceNode, number>()
   let lastReport = false
   let bargeHits = 0
   let bytes = 0
@@ -481,9 +484,6 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     const i16 = new Int16Array(ab)
     if (!i16.length) return
     bytes += ab.byteLength
-    // 实际排进播放队列的字节数。缺了这一行，/__health 的 player.played 恒为 0，
-    // 观测台的「下行缓冲」就会把已播完的音频一直算成积压。
-    playedBytes += ab.byteLength
 
     const buf = ctx.createBuffer(1, i16.length, SR)
     const ch = buf.getChannelData(0)
@@ -494,7 +494,13 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     src.playbackRate.value = rate
     src.connect(ctx.destination)
     sources.push(src)
+    pending.set(src, ab.byteLength)
     src.onended = () => {
+      const n = pending.get(src)
+      if (n != null) {
+        playedBytes += n
+        pending.delete(src)
+      }
       sources = sources.filter((x) => x !== src)
     }
 
@@ -512,15 +518,26 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     downIndex = (downIndex + 1) % downLevels.length
   }
 
-  function stopPlayback(notify?: boolean) {
-    sources.forEach((s) => {
+  // 停播/打断也要把已排程的字节记成"已消费"，否则 got-played 会一直留着
+  // 一段永远播不出来的积压。先删 pending 再 stop，onended 不会重复计数。
+  function stopSources() {
+    for (const s of sources) {
+      const n = pending.get(s)
+      if (n != null) {
+        playedBytes += n
+        pending.delete(s)
+      }
       try {
         s.stop()
       } catch {
         /* ignore */
       }
-    })
+    }
     sources = []
+  }
+
+  function stopPlayback(notify?: boolean) {
+    stopSources()
     nextPlay = 0
     playUntil = 0
     spkLevel = 0
@@ -534,14 +551,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   }
 
   function interrupt() {
-    sources.forEach((s) => {
-      try {
-        s.stop()
-      } catch {
-        /* ignore */
-      }
-    })
-    sources = []
+    stopSources()
     nextPlay = 0
     playUntil = 0
     spkLevel = 0

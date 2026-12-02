@@ -124,6 +124,7 @@ def main():
     st = chain.stats
     ok &= check("stats 可读", set(("frames", "gated", "gated_ratio")) <= set(st), str(st))
     ok &= check("stats 带实际 VAD 后端", st.get("vad") == "energy", str(st.get("vad")))
+    ok &= check("stats 带 VAD hop", st.get("hop_ms") == 20, str(st.get("hop_ms")))
     ok &= check("stats 带瞬时门控占空比", 0.0 <= st.get("gate_now", -1) <= 1.0,
                 str(st.get("gate_now")))
 

@@ -19,13 +19,13 @@ from __future__ import annotations
 import math
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional, Protocol, runtime_checkable
 
 import numpy as np
 
-# 帧长固定 20ms：16kHz 下 320 样本。迟滞按帧数计，所以 min_speech / min_silence
-# 都换算成「多少个 20ms 帧」，一套时间语义两端一致。
+# 处理帧长 20ms：16kHz 下 320 样本（energy 用的就是它）。但 silero 原生
+# 512 样本 = 32ms，所以迟滞必须按各后端的 hop_ms 换算，不能一律按 20ms。
 FRAME_MS = 20
 SR = 16000
 FRAME_SAMPLES = SR * FRAME_MS // 1000  # 320
@@ -40,25 +40,32 @@ _MODEL_URL = (
 
 @dataclass
 class VadConfig:
-    """端点判定参数。两端共用同一套语义。"""
+    """端点判定参数。
+
+    `hop_ms` 是**当前 FrameVad 每个布尔判决覆盖的毫秒数**：energy 20ms、
+    silero 32ms（512 样本）。`min_*_frames` 必须按这个 hop 换算，不能
+    一律按 20ms 算 —— 否则 silero 路径的 550ms 实际会变成 896ms。
+    `TurnDetector` 会按 frame_vad.hop_ms 自动覆盖这个字段。
+    """
 
     threshold: float = 0.5           # 语音概率阈值（Silero 用；Energy 忽略）
     min_speech_ms: int = 100         # 连续多少毫秒判语音才 speech_started
     min_silence_ms: int = 550        # 连续多少毫秒静音才 speech_stopped
     prefix_padding_ms: int = 300     # 前置缓冲（音频透传架构下仅作语义保留）
     max_speech_s: float = 20.0       # 单段语音上限，超过强制断句
+    hop_ms: int = FRAME_MS           # 每个布尔判决的时长；由实际后端决定
 
     @property
     def min_speech_frames(self) -> int:
-        return max(1, math.ceil(self.min_speech_ms / FRAME_MS))
+        return max(1, math.ceil(self.min_speech_ms / self.hop_ms))
 
     @property
     def min_silence_frames(self) -> int:
-        return max(1, math.ceil(self.min_silence_ms / FRAME_MS))
+        return max(1, math.ceil(self.min_silence_ms / self.hop_ms))
 
     @property
     def max_speech_frames(self) -> int:
-        return max(1, int(round(self.max_speech_s * 1000 / FRAME_MS)))
+        return max(1, int(round(self.max_speech_s * 1000 / self.hop_ms)))
 
 
 def rms(x: np.ndarray) -> float:
@@ -73,30 +80,37 @@ def rms(x: np.ndarray) -> float:
 
 @runtime_checkable
 class FrameVad(Protocol):
-    """逐帧判定。feed 一段 PCM，返回这一段里每个 20ms 帧是否为语音。"""
+    """逐帧判定。feed 一段 PCM，返回这一段里每个 hop_ms 帧是否为语音。"""
+
+    hop_ms: int
 
     def feed(self, pcm: bytes, sr: int = SR) -> List[bool]: ...
     def reset(self) -> None: ...
 
 
 class EnergyVad(FrameVad):
-    """RMS 能量 VAD，带慢速噪声底追踪。
+    """RMS 能量 VAD，带电平回滞和慢速噪声底。
 
-    Silero（onnxruntime）不可用时的降级方案。判定：帧 RMS 超过噪声底的
-    ``attack_ratio`` 倍算语音；低于 ``release_ratio`` 倍算静音。噪声底只在
-    静音帧缓慢跟随，所以一段长句不会把噪声底抬高到自己的音量。
+    Silero（onnxruntime）不可用时的降级方案。判定：
+      · 关闭态：帧 RMS 超过噪声底的 ``attack_ratio`` 倍才开；
+      · 打开态：要跌破 ``release_ratio`` 倍才关（避免阈值附近逐帧翻转）。
+    噪声底只在**非语音帧**向下跟随，避免长句把自己的音量固化成底噪。
+    已知边界：房间突然变吵时，如果噪声已经被判成语音，底噪不会上抬；
+    这时它更适合当兜底，而不是主 VAD。
 
-    ``name`` 是给 /__health 和日志用的**实际后端**：配置写 silero 不等于真的
-    跑上了 silero（onnxruntime/模型缺失会降级），归因时必须看这个值。
+    ``name``/``hop_ms`` 是给 /__health 和日志用的**实际后端**：配置写
+    silero 不等于真的跑上了 silero（onnxruntime/模型缺失会降级）。
     """
 
     name = "energy"
+    hop_ms = FRAME_MS
 
     def __init__(self, attack_ratio: float = 2.5, release_ratio: float = 1.5,
                  noise_floor: float = 0.0008) -> None:
         self._attack = attack_ratio
         self._release = release_ratio
         self._floor = noise_floor
+        self._speech = False
         self._buf = bytearray()
         self._frame_bytes = FRAME_SAMPLES * 2
 
@@ -110,27 +124,33 @@ class EnergyVad(FrameVad):
             del self._buf[: self._frame_bytes]
             a = np.frombuffer(raw, dtype=np.int16)
             level = rms(a)
-            speech = level > self._floor * self._attack
-            if not speech:
-                # 只在静音帧追噪声底，且只降不升，避免长句把底抬高。
-                if level < self._floor:
-                    self._floor = 0.95 * self._floor + 0.05 * level
+            # 打开态用更低的 release 阈值，关闭态用 attack：
+            # 这就是 release_ratio 真正生效的地方。
+            th = self._release if self._speech else self._attack
+            speech = level > self._floor * th
+            self._speech = speech
+            if not speech and level < self._floor:
+                # 只在非语音帧向下跟随；不向上，避免长句把底抬高。
+                self._floor = 0.95 * self._floor + 0.05 * level
             out.append(speech)
         return out
 
     def reset(self) -> None:
         self._buf.clear()
         self._floor = 0.0008
+        self._speech = False
 
 
 class SileroVad(FrameVad):
     """Silero VAD v5（ONNX，16kHz，512 样本/帧）的流式封装。
 
+    512 样本 = **32ms**，所以每个布尔判决覆盖 32ms；`TurnDetector` 必须
+    按 `hop_ms=32` 换算 `min_speech/min_silence`，不能按 20ms 算。
     依赖 onnxruntime + 模型文件，由 ``ensure_silero_model()`` 提供路径。
-    推理在 CPU 上每 32ms 音频约 <1ms，完全实时。
     """
 
     name = "silero"
+    hop_ms = 32
 
     def __init__(self, model_path: str, threshold: float = 0.5) -> None:
         import onnxruntime as ort  # 延迟 import：没有它就该降级 energy
@@ -199,11 +219,33 @@ class TurnDetector:
 
     def __init__(self, frame_vad: FrameVad, config: Optional[VadConfig] = None) -> None:
         self._vad = frame_vad
-        self._cfg = config or VadConfig()
+        cfg = config or VadConfig()
+        # 以实际 FrameVad 的 hop 为准：silero 32ms / energy 20ms。
+        # 不覆盖的话，550ms 在 silero 路径会变成 28×32=896ms。
+        hop = int(getattr(frame_vad, "hop_ms", cfg.hop_ms) or cfg.hop_ms)
+        if hop != cfg.hop_ms:
+            cfg = replace(cfg, hop_ms=hop)
+        self._cfg = cfg
         self._speech = False
         self._speech_run = 0
         self._silence_run = 0
         self._total_speech = 0
+
+    @property
+    def hop_ms(self) -> int:
+        return self._cfg.hop_ms
+
+    @property
+    def min_speech_frames(self) -> int:
+        return self._cfg.min_speech_frames
+
+    @property
+    def min_silence_frames(self) -> int:
+        return self._cfg.min_silence_frames
+
+    @property
+    def max_speech_frames(self) -> int:
+        return self._cfg.max_speech_frames
 
     def feed(self, pcm: bytes, sr: int = SR) -> List[str]:
         events: List[str] = []

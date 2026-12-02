@@ -149,6 +149,8 @@ class Config:
     def vad_silence_ms(self) -> int:
         # 说"完了"要连续静音多久。550 是稳的；往下压能更快开口，
         # 但太短会把主持人的自然停顿切成两段。
+        # 实际会按 VAD 后端的 hop 量化：silero 32ms、energy 20ms
+        # （550ms → 18 个 silero 判决 = 576ms）。
         return _int("VAD_MIN_SILENCE_MS", 550)
 
     @property
@@ -162,6 +164,8 @@ class Config:
         # 门控是「帧级」判定：轻声说话（-40 上下）保留、纯底噪（-45 以下）
         # 填零。和 mic.py 的「电平过低告警」是两套独立机制，阈值不必对齐。
         # 实现带 3 dB 回滞 + 5 帧（100ms）拖尾，避免门槛附近一帧一帧地翻。
+        # **量的是前处理后的电平**（enhancer 之后、送引擎之前）；开了谱减/AGC
+        # 时，它不等于麦克风原始电平 —— 关掉 AUDIO_ENHANCE 时才是同一个域。
         # 设到 -120（或更负）等于关闭门控 —— 这是「彻底透传」的最后一层。
         return _float("NOISE_GATE_DB", -42.0)
 

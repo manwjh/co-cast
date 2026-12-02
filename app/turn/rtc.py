@@ -293,6 +293,8 @@ async def rtc_loop(ws, sess, emit, R):
     # 试一次 silero，否则会出现「门控 silero、端点 energy」的错位。
     _vb = getattr(sess, "vad_actual", None) or vad_backend
     vad = build_detector(_vc, backend=_vb) if vad_backend != "off" else None
+    if vad is not None:
+        sess.vad_hop_ms = vad.hop_ms
 
     answering = False
     _ans = []                 # 这一轮她说的话，落记录用
@@ -645,6 +647,8 @@ async def translate_loop(ws, sess, emit, R):
             _vb = getattr(sess, "vad_actual", None) or cfg.vad_backend
             vad = (build_detector(_vc, backend=_vb)
                    if cfg.vad_backend != "off" else None)
+            if vad is not None:
+                sess.vad_hop_ms = vad.hop_ms
             answering = False
 
             async def pump():

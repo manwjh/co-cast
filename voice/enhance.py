@@ -2,7 +2,8 @@
 """
 麦克风前处理：人声检测 + 人声剥离，把干净的声音交给 ASR。
 
-一条链、两件事，逐 20ms 帧流式跑，**输出与输入严格等长**：
+一条链、两件事，逐 20ms 帧流式跑，**完整帧进出严格等长**（不足一帧的
+尾巴留在内部 buffer，下一次调用补齐；不是任意字节数立刻等长）：
 
     人声检测（voice.vad 的 TurnDetector）  决定「这会儿该不该让人声过去」
     人声剥离（谱域 Wiener 抑制）            把稳态噪声/持续背景音压下去
@@ -19,7 +20,8 @@
 三条硬约束：
   1 检测看**原始信号**。如果看处理后的，门一关静音更静，VAD 更确认静音，
     自我强化就再也开不回来。
-  2 帧长/字节数必须一进一出相等，否则引擎的实时节奏被打乱，端点判定跟着漂。
+  2 完整 20ms 帧必须一进一出相等，否则引擎的实时节奏被打乱；不足一帧的
+    尾巴由内部 buffer 补齐，不能假设任意输入都立刻等长。
   3 起音不能等 VAD。VAD 判到「说了 100ms」才敢开门，头一个字就被削了；
     所以在链里加一道「能量陡升」的即时预判，起音当帧就开门。
 
@@ -82,7 +84,9 @@ class Agc:
     TARGET = 0.1     # -20 dBFS
     MAX_GAIN = 31.6  # 30 dB
     FLOOR = 0.0018   # 约 -55 dBFS
-    STEP = 0.008     # 每帧最多 0.07 dB
+    # 线性增益步进/帧。unity 处约 0.07 dB/帧；增益越高，同样的线性步进
+    # 对应的 dB 越小（1→10 在 -40dBFS 下约 1126 帧 = 22.5s）。
+    STEP = 0.008
 
     def __init__(self) -> None:
         self.env = 0.0
@@ -200,8 +204,9 @@ class SpectralGate:
 class VoiceChain:
     """人声检测 + 人声剥离的流式前处理链。
 
-    `process()` 收任意长度的 int16 PCM，吐**同样字节数**的 PCM。首帧就有输出
-    （左半窗补零），所以不会因为"等一帧"让引擎少收一帧。
+    `process()` 收 16k 单声道 int16 PCM。**完整 20ms 帧**按帧 1:1 输出；
+    不足一帧的尾巴留在内部 buffer，下一次调用补齐。首帧就有输出（左半窗
+    补零），所以不会因为"等一帧"让引擎少收一帧。
 
     检测器是独立实例，不和端点判定那个共用状态：端点要快（谁是主判），
     这里要稳（宁漏不误杀），两套迟滞参数本来就该分开。
@@ -235,6 +240,11 @@ class VoiceChain:
     def backend(self) -> str:
         """实际在跑的 VAD 后端（silero / energy），给 /__health 归因用。"""
         return self._det.backend
+
+    @property
+    def hop_ms(self) -> int:
+        """实际 VAD 每个判决覆盖的毫秒数（silero 32 / energy 20）。"""
+        return self._det.hop_ms
 
     def set_agc(self, on: bool) -> None:
         """运行时切 AGC（控制台开关）。关掉时把增益归 1，下次开重新爬。"""
@@ -313,7 +323,8 @@ class VoiceChain:
         out = {"frames": self._frames, "gated": self._gated,
                "gated_ratio": round(self._gated / n, 3),
                "floor": round(self._floor, 4),
-               "vad": self._det.backend}
+               "vad": self._det.backend,
+               "hop_ms": self._det.hop_ms}
         if self._pass_ring:
             out["gate_now"] = round(1.0 - sum(self._pass_ring) / len(self._pass_ring), 3)
         if self._agc is not None:
