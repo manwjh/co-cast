@@ -303,6 +303,7 @@
     </datalist>
     <div class="voice-row"><span>语速</span><span id="rateNow">1.0</span></div>
     <input id="rate" type="range" min="0.75" max="1.4" step="0.05" value="1" aria-label="语速">
+    <button id="agc" class="ph tog">自动增益 <small>AGC · 放大说话音量</small></button>
     <div class="grid2">
       <button id="voiceTry" class="ph">试听</button>
       <button id="voiceApply" class="ph">应用</button>
@@ -454,7 +455,7 @@ let curMedia = {};
 let liveSince = 0;
 let curPhase = 'prep', curStudio = 'talk', curFloor = 'auto', curTranslate = true;
 let curSubtitle = false;
-let curVoice = '', curRate = 1.0;
+let curVoice = '', curRate = 1.0, curAgc = true;
 
 async function loadStage(preset) {
   try {
@@ -474,6 +475,7 @@ async function loadStage(preset) {
     curSubtitle = s.subtitle_ext === true;
     curVoice = s.voice || '';
     curRate = Number(s.rate || 1) || 1;
+    curAgc = s.agc !== false;
     const vi = $('#voiceId');
     if (vi && document.activeElement !== vi) vi.value = curVoice;
     const rt = $('#rate');
@@ -518,6 +520,8 @@ async function loadStage(preset) {
       dr.classList.toggle('on', !!s.director);
       dr.disabled = curPhase !== 'live';
     }
+    const ag = $('#agc');
+    if (ag) ag.classList.toggle('on', curAgc);
     const stp = $('#stop');
     if (stp) stp.disabled = !(curPhase === 'live' && curStudio === 'talk');
     const ng = $('#newGo');
@@ -755,6 +759,11 @@ $('#yield').addEventListener('click', async () => {
 $('#director').addEventListener('click', () => {
   const on = !$('#director').classList.contains('on');
   setStage({ director: on }, on ? '导演自主开' : '导演自主关');
+});
+
+$('#agc').addEventListener('click', () => {
+  const on = !$('#agc').classList.contains('on');
+  setStage({ agc: on }, on ? '自动增益开' : '自动增益关');
 });
 
 $('#rate').addEventListener('input', () => {

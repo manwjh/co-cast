@@ -73,6 +73,9 @@ DEFAULT = {
     # 导演自主化：冷场/跑题时让 DSH 决定是否带外递话。
     # env LIVE_DIRECTOR 只作初始默认值，控制台开关切的是这个字段（唯一真源）。
     "director": cfg.director,
+    # 上行自动增益（AGC）：把说话音量拉到 -20 dBFS。关掉 = 原样送，
+    # 避免安静房间被 AGC 把底噪放大成「有人在说话」（幽灵乱码）。
+    "agc": True,
     "live_at": 0.0,
     "ts": 0.0,
 }

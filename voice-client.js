@@ -77,6 +77,7 @@ window.VoiceClient = (function () {
       get gain() { return gain; },
       get db() { return 20 * Math.log10(gain); },
       get env() { return env; },
+      reset() { env = 0; gain = 1; },
     };
   }
 
@@ -119,6 +120,7 @@ window.VoiceClient = (function () {
     let micProbe = false, micUpRms = 0, micRawRms = 0, micPreRms = 0;
     let isLeader = true;           // 服务端告知：非 leader 只同步画面，不开麦
     const agc = makeAgc();
+    let agcOn = true;      // 自动增益开关：控制台可切，关掉 = 上行原样送
 
     const log = (m) => { if (o.onLog) o.onLog(m); };
 
@@ -224,7 +226,7 @@ window.VoiceClient = (function () {
         // 增益之前的电平留一份：万一 ASR 还是不行，能立刻分清是"没放大"
         // 还是"放大了但信号本身有问题"。
         micPreRms = upRms;
-        agc.apply(up, upRms);
+        if (agcOn) agc.apply(up, upRms);
         let sum2 = 0;
         for (let i = 0; i < up.length; i++) { const v = up[i] / 32768; sum2 += v * v; }
         upRms = Math.sqrt(sum2 / up.length);
@@ -322,6 +324,7 @@ window.VoiceClient = (function () {
           else if (m.type === 'busy' && o.onBusy) o.onBusy(m);
           else if (m.type === 'stop_play') { stopPlayback(false); }
           else if (m.type === 'mic') { setMic(m.on); }
+          else if (m.type === 'agc') { setAgc(!!m.on); }
           else if (m.type === 'muted' && o.onMuted) o.onMuted(m);
           else if (m.type === 'turn' && o.onTurn) o.onTurn(m);
           else if (m.type === 'log') log(m.msg);
@@ -405,6 +408,14 @@ window.VoiceClient = (function () {
         await start();
         log('麦克风已开');
       }
+    }
+
+    /* 自动增益（AGC）开关：关掉后上行原样送，不再把底噪放大成「有人说话」。
+       控制台切换 → 服务端 state.agc → app.js 调进来（SSE 路径）。 */
+    function setAgc(on) {
+      agcOn = !!on;
+      if (!agcOn) agc.reset();   // 关的时候把增益归 1，下次开重新爬
+      log('自动增益：' + (agcOn ? '开' : '关'));
     }
 
     function speak(text) {
@@ -522,6 +533,7 @@ window.VoiceClient = (function () {
       },
       connected: () => !!(ws && ws.readyState === 1),
       setMic: (on) => setMic(on),
+      setAgc: (on) => setAgc(on),
 
       /** 播放速度（0.75–1.4）。只影响舞台本地播放，不改服务端合成。 */
       setRate: (r) => {

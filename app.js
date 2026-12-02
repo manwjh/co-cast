@@ -710,6 +710,9 @@
 
     if (voice && voice.setRate) voice.setRate(Number(S.rate || 1));
 
+    // 自动增益：跟 state.agc 走（导演台切，SSE 推过来）。关掉 = 底噪不再被放大。
+    if (voice && voice.setAgc) voice.setAgc(S.agc !== false);
+
     // 准备阶段不采集麦克风：那时候是导演和主播在打字。
     if (voice && voice.setMic && !isControl) {
       const want = (S.phase || 'prep') === 'live';
