@@ -58,6 +58,17 @@ watch(
   { immediate: true, deep: true },
 )
 
+// 闭环：控制台「自动增益」「语速」写进 state.json 并经 SSE 推到这边，
+// 但必须显式落到语音链路（setAgc/setRate）才算生效。之前是死开关。
+watch(
+  () => S.agc,
+  (v) => voice.client.setAgc(v !== false),
+)
+watch(
+  () => S.rate,
+  (v) => voice.client.setRate(Number(v) || 1),
+)
+
 const cards = ref<Card[]>([])
 const work = reactive<WorkState>({ label: '', started: 0, steps: [] })
 const summary = ref<{ title: string; minutes: number; lines: { who: string; text: string; head?: boolean }[]; cards: Card[] } | null>(null)

@@ -5,7 +5,7 @@
 // 与 app.js 的语音路由一一对应：聆听转录、主播字幕（talk）、
 // 准备阶段导演流式回复、思考/说话波形模式切换。
 
-import { ref, type Ref } from 'vue'
+import { ref, watch, type Ref } from 'vue'
 import { createVoiceClient, type VoiceClient } from '@/lib/voice-client'
 import type { WaveMode } from '@/lib/wave'
 import { useStageStore } from '@/stores/stage'
@@ -66,6 +66,15 @@ export function useVoice(isControl: boolean): VoiceState {
   const studio = () => store.state?.studio ?? 'talk'
   const phase = () => store.state?.phase ?? 'prep'
   const translateDir = () => store.state?.translateDir ?? 'en2zh'
+
+  // 闭环：muted 唯一真源是 state.json（服务端只在 /__mute 里写它，从不推
+  // WS `muted` 消息）。这里直接订阅 state，别指望 onMuted 回调 —— 那是死路径。
+  watch(
+    () => store.state?.muted,
+    (v) => {
+      muted.value = !!v
+    },
+  )
 
   let hostCaptionTimer: ReturnType<typeof setTimeout> | null = null
   let chipTimer: ReturnType<typeof setTimeout> | null = null

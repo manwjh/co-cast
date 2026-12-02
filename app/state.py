@@ -50,9 +50,6 @@ DEFAULT = {
     "work": {"label": "", "started": 0.0, "steps": []},
     "title": "",
     "subtitle": "",
-    "cam": True,
-    "panel": True,
-    "card": 1,
     # 版面：scene 之外，media 也在这里，服务重启后不丢。
     "media": {"kind": "none", "url": "", "title": "", "sound": False, "mute_ai": True},
     # 素材带：开播前排好，直播中一键下一个。index=-1 表示还没开始放。
@@ -76,6 +73,11 @@ DEFAULT = {
     # 上行自动增益（AGC）：把说话音量拉到 -20 dBFS。关掉 = 原样送，
     # 避免安静房间被 AGC 把底噪放大成「有人在说话」（幽灵乱码）。
     "agc": True,
+    # 三个硬件硬开关（不联动）：关一个只关它自己，绝不影响另外两个。
+    # 用于观察「关掉某个硬件后系统怎么反应」—— 所以必须各自独立。
+    "mic": True,      # 上行：麦克风采集（False = 浏览器停发音频）
+    "speaker": True,  # 下行：喇叭输出（False = 静音，但引擎仍在推音频）
+    "cam": True,      # 摄像头采集（False = 停视频流，不再送 vision 帧）
     "live_at": 0.0,
     "ts": 0.0,
 }
