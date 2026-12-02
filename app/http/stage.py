@@ -23,7 +23,7 @@ from app.bus import SUBSCRIBERS, publish
 from app.config import cfg
 from app.director.orchestrate import _director_reply
 from app.state import FLOORS, PHASES, SCENES, STUDIOS, TRANSLATE_DIRS, clean_media
-from app.turn.core import ACT, HERE, current_phase, log
+from app.turn.core import ACT, HERE, KIND_ALERT, current_phase, log
 from app.turn.rtc import reset_context, yield_floor
 from app.turn.ws import preview_voice
 from show import recorder
@@ -412,7 +412,7 @@ async def post_newshow(request):
             from show.memory import write_memory_file
             write_memory_file(prev_id=old_id)
         except Exception as e:
-            log("上一场记忆归档失败：%s", e)
+            log("上一场记忆归档失败：%s", e, kind=KIND_ALERT, warn=True)
     _st.update(phase="prep", scene="intro", muted=False,
                work={"label": "", "started": 0.0, "steps": []},
                rundown=[], rundownIndex=-1, live_at=0.0,
@@ -421,7 +421,7 @@ async def post_newshow(request):
     try:
         await reset_context()
     except Exception as e:
-        log("新场清上下文失败：%s", e)
+        log("新场清上下文失败：%s", e, kind=KIND_ALERT, warn=True)
     STATE["state"] = {}
     STATE["rev"] += 1
     STATE["ts"] = time.time()
@@ -471,7 +471,7 @@ async def post_restart(request):
             from show.distill import distill
             await distill(nid)
         except Exception as e:
-            log("重开时提炼简报失败（继续开播）：%s", e)
+            log("重开时提炼简报失败（继续开播）：%s", e, kind=KIND_ALERT, warn=True)
     except Exception as e:
         return web.json_response({"ok": False, "why": "重开失败：%s" % e}, status=500)
     _st.update(phase="live", scene="dual", muted=False,
@@ -483,7 +483,7 @@ async def post_restart(request):
     try:
         await reset_context()
     except Exception as e:
-        log("重开清上下文失败：%s", e)
+        log("重开清上下文失败：%s", e, kind=KIND_ALERT, warn=True)
     STATE["state"] = {}
     STATE["rev"] += 1
     STATE["ts"] = time.time()
@@ -609,7 +609,7 @@ async def post_prep(request):
         try:
             asyncio.create_task(_director_reply())
         except Exception as e:
-            log("prep 后导演没起来：%s", e)
+            log("prep 后导演没起来：%s", e, kind=KIND_ALERT, warn=True)
     return web.json_response(n)
 
 
@@ -790,7 +790,7 @@ async def post_upload(request):
         try:
             asyncio.create_task(_director_reply())
         except Exception as e:
-            log("上传后导演没起来：%s", e)
+            log("上传后导演没起来：%s", e, kind=KIND_ALERT, warn=True)
 
         return web.json_response({"ok": True, "name": name, "kind": kind, "summary": summary})
     except Exception as e:
@@ -936,7 +936,7 @@ async def events(request):
         pass
     except Exception as e:
         if "Cannot write to closing transport" not in str(e):
-            log("SSE 写失败：%s", e)
+            log("SSE 写失败：%s", e, kind=KIND_ALERT, warn=True)
     finally:
         try:
             SUBSCRIBERS.remove(q)

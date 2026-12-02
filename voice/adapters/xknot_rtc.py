@@ -20,6 +20,7 @@ import os
 
 import asyncio
 import json
+import logging
 from typing import AsyncIterator
 
 from ..ports import (
@@ -34,6 +35,19 @@ except ImportError:                    # 旧版兜底
     from websockets.client import connect as ws_connect
 
 FRAME = 0.02                           # 上行按 20ms 切片推，别一把全灌
+
+
+_adapter_logger = None
+def _adapter_log():
+    """适配器日志：复用 app 的 audio 输出（进 audio.log，观测台可见）。"""
+    global _adapter_logger
+    if _adapter_logger is None:
+        try:
+            from show.logging_setup import get as _get_logger
+            _adapter_logger = _get_logger("audio")
+        except Exception:
+            _adapter_logger = logging.getLogger("co-cast.audio")
+    return _adapter_logger
 
 # agent.delegate：RTC 侧只做了"发起"，没有"带 id 回传结果"的通道，
 # 调用后立刻 response.done，模型只能判定失败并说"主 agent 没接上"。
@@ -196,10 +210,10 @@ class XknotRTC(VoiceEngine):
                     ok = r.status == 200
                     if not ok:
                         log_hint = await r.text()
-                        print("[adapter] tool_result 失败 %s %s" % (r.status, log_hint[:120]), flush=True)
+                        _adapter_log().warning("tool_result 失败 %s %s", r.status, log_hint[:120])
                     return ok
         except Exception as e:
-            print("[adapter] tool_result 异常 %s" % e, flush=True)
+            _adapter_log().warning("tool_result 异常 %s", e)
             return False
 
     async def inject(self, text: str) -> bool:
@@ -223,10 +237,10 @@ class XknotRTC(VoiceEngine):
                     ok = r.status == 200
                     if not ok:
                         hint = await r.text()
-                        print("[adapter] inject 失败 %s %s" % (r.status, hint[:120]), flush=True)
+                        _adapter_log().warning("inject 失败 %s %s", r.status, hint[:120])
                     return ok
         except Exception as e:
-            print("[adapter] inject 异常 %s" % e, flush=True)
+            _adapter_log().warning("inject 异常 %s", e)
             return False
 
     async def interrupt_http(self) -> bool:
@@ -248,10 +262,10 @@ class XknotRTC(VoiceEngine):
                     ok = r.status == 200
                     if not ok:
                         hint = await r.text()
-                        print("[adapter] interrupt 失败 %s %s" % (r.status, hint[:120]), flush=True)
+                        _adapter_log().warning("interrupt 失败 %s %s", r.status, hint[:120])
                     return ok
         except Exception as e:
-            print("[adapter] interrupt 异常 %s" % e, flush=True)
+            _adapter_log().warning("interrupt 异常 %s", e)
             return False
 
     async def recv_event(self, timeout: float = 30.0):

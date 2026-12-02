@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import time
@@ -43,10 +44,31 @@ except Exception:
 VOICE = cfg.say_voice
 
 
-def log(fmt, *a):
-    """结构化日志。落可解析的行（墙钟时间戳 + 级别），同时进 stdout 和文件。"""
+# 日志类别（kind）：观测台据此渲染标签。语义收敛在这里，不散落各文件。
+KIND_HEARD = "听"      # ASR 转写 / 听到
+KIND_VISION = "视"     # 视觉
+KIND_ALERT = "警"      # 告警（配 warn/error 级别）
+KIND_DIRECTOR = "导"   # 导演
+KIND_CUE = "话"        # 递话 / 自述
+KIND_SESSION = "会"    # 会话 / 引擎生命周期
+KIND_TOOL = "委"       # 委托 / 工具调用
+KIND_STREAM = "流"     # 连接 / 上行 / 握手
+
+
+def log(fmt, *a, kind="", warn=False, error=False):
+    """结构化日志。落可解析的 5 列（时间/级别/服务/类别/消息）。
+
+    kind：语义类别，见 KIND_* 常量；空 = 普通日志（观测台占位 "-"）。
+    warn/error：真实日志级别，告警必须走这里，不再用 "!!" 文本前缀。
+    """
+    if error:
+        lvl = logging.ERROR
+    elif warn:
+        lvl = logging.WARNING
+    else:
+        lvl = logging.INFO
     try:
-        _lg.info(fmt, *a)
+        _lg.log(lvl, fmt, *a, extra={"kind": kind})
     except Exception:
         print("[audio] " + (fmt % a if a else fmt), flush=True)
 
@@ -364,9 +386,10 @@ def _warn_dir_mismatch(sess, said: str, src: str, tgt: str) -> None:
         return
     sess._dir_warned = True
     want = "zh2en" if got == "zh" else "en2zh"
-    log("!! 翻译方向是 %s→%s，但听到的是%s；这条会原样输出不翻译。"
+    log("翻译方向是 %s→%s，但听到的是%s；这条会原样输出不翻译。"
         "想真正翻译请切方向：python3 live.py direction %s",
-        _LANG_CN.get(src, src), _LANG_CN.get(tgt, tgt), _LANG_CN.get(got, got), want)
+        _LANG_CN.get(src, src), _LANG_CN.get(tgt, tgt), _LANG_CN.get(got, got), want,
+        kind=KIND_ALERT, warn=True)
 
 
 def is_notes_mode() -> bool:
@@ -535,7 +558,7 @@ async def _broadcast(obj):
         from app.bus import publish
         await publish(str(obj.get("type") or "prep"), obj)
     except Exception as e:
-        log("SSE 广播失败：%s", e)
+        log("SSE 广播失败：%s", e, kind=KIND_ALERT, warn=True)
     return ok
 
 
@@ -559,16 +582,17 @@ def _mic_event(sess, ev: dict) -> None:
     这是这次重构最要紧的一件：以前只有"她说了怪话"才会留证，
     50% 静音这种问题根本等不到那个触发点。
     """
-    kind = ev.get("kind", "?")
+    ev_kind = ev.get("kind", "?")
     detail = " ".join("%s=%s" % (k, v) for k, v in ev.items()
                       if k not in ("kind", "at"))
-    if kind == "low_level_ok":
-        log("上行电平恢复（%s）", detail)
-    elif kind == "low_level":
-        log("!! 上行电平过低（%s）—— ASR 可能判不出人声："
-            "拉高输入音量、关掉系统降噪、靠近麦克风", detail)
+    if ev_kind == "low_level_ok":
+        log("上行电平恢复（%s）", detail, kind=KIND_STREAM)
+    elif ev_kind == "low_level":
+        log("上行电平过低（%s）—— ASR 可能判不出人声："
+            "拉高输入音量、关掉系统降噪、靠近麦克风", detail,
+            kind=KIND_ALERT, warn=True)
     else:
-        log("!! 上行音频异常（%s）：%s", kind, detail)
+        log("上行音频异常（%s）：%s", ev_kind, detail, kind=KIND_ALERT, warn=True)
     try:
         _QUALITY_LOG.parent.mkdir(parents=True, exist_ok=True)
         with open(_QUALITY_LOG, "a", encoding="utf-8") as f:
@@ -603,7 +627,7 @@ class _SafeLock:
             await asyncio.wait_for(self.lock.acquire(), 8.0)
             self.held = True
         except asyncio.TimeoutError:
-            log("! %s 等 8 秒没拿到，跳过本次占用", self.name)
+            log("%s 等 8 秒没拿到，跳过本次占用", self.name, kind=KIND_ALERT, warn=True)
             self.held = False
         return self
 

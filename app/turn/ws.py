@@ -27,7 +27,8 @@ except Exception:                     # 没装 opencv：视觉降级，服务照
 from app.audio.dsp import noise_gate, resample
 from app.config import cfg
 from app.turn.core import (
-    ACT, ENGINE, SHOW, SR_OUT, VOICE, VR_MIC_RE,
+    ACT, ENGINE, KIND_ALERT, KIND_SESSION, KIND_STREAM, KIND_VISION, SHOW, SR_OUT,
+    VOICE, VR_MIC_RE,
     _SafeLock, _mic_event, current_phase, log, tts_lock,
 )
 from app.turn.rtc import rtc_loop, translate_loop
@@ -133,12 +134,12 @@ async def ws_handler(request):
             # 也不会因为模型缺失在启动时失败。
             sess.enhancer = VoiceChain(EnhanceConfig(), backend="energy")
             log("上行前处理：谱减 + 门控（AUDIO_ENHANCE=%s，延迟 +20ms）",
-                cfg.audio_enhance)
+                cfg.audio_enhance, kind=KIND_STREAM)
         except Exception as e:
             sess.enhancer = None
-            log("!! 上行前处理建不起来，改直通：%s", e)
+            log("上行前处理建不起来，改直通：%s", e, kind=KIND_ALERT, warn=True)
     last_vad = 0.0
-    log("client connected from %s", request.remote)
+    log("client connected from %s", request.remote, kind=KIND_STREAM)
 
     async def emit(obj):
         await ws.send_str(json.dumps(obj, ensure_ascii=False))
@@ -196,7 +197,7 @@ async def ws_handler(request):
                 except asyncio.CancelledError:
                     pass
                 except Exception as e:
-                    log("常开流异常退出：%s", e)
+                    log("常开流异常退出：%s", e, kind=KIND_ALERT, warn=True)
                 task = None
                 if ACT.get("leader") is not ws:
                     return
@@ -205,7 +206,7 @@ async def ws_handler(request):
                 delay = 0.6 if n <= 2 else min(10.0, 0.6 * (2 ** min(n - 2, 5)))
                 if n <= 2 or n % 10 == 0:
                     log("常开流重连（第 %d 次，%.1fs 后，%s）", n, delay,
-                        time.strftime("%H:%M:%S"))
+                        time.strftime("%H:%M:%S"), kind=KIND_STREAM, warn=True)
                 await asyncio.sleep(delay)
         finally:
             if task is not None and not task.done():
@@ -219,7 +220,7 @@ async def ws_handler(request):
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                log("翻译会话异常：%s", e)
+                log("翻译会话异常：%s", e, kind=KIND_ALERT, warn=True)
             if ACT.get("leader") is not ws:
                 return
             await asyncio.sleep(0.5)
@@ -232,14 +233,14 @@ async def ws_handler(request):
         否则它们一断，直播页的常开流就被带停。
         """
         if request.query.get("role") != "stage":
-            log("非舞台连接，不接管 leader")
+            log("非舞台连接，不接管 leader", kind=KIND_STREAM)
             return False
         if ACT.get("leader") is not None:
             return False
         old = ACT.get("loop_task")
         if old is not None and not old.done():
             old.cancel()
-            log("旧的常开流已停（换页）")
+            log("旧的常开流已停（换页）", kind=KIND_STREAM)
         ACT["leader"] = ws
         ACT.update({"ws": ws, "sess": sess, "emit": emit})
         ACT["loop_task"] = asyncio.create_task(_rtc_supervisor())
@@ -249,7 +250,7 @@ async def ws_handler(request):
             old_dw.cancel()
         from app.director.orchestrate import director_watch
         ACT["dwatch_task"] = asyncio.create_task(director_watch())
-        log("这一页接管引擎（leader）")
+        log("这一页接管引擎（leader）", kind=KIND_STREAM)
         try:
             await emit({"type": "role", "leader": True})
         except Exception:
@@ -259,7 +260,7 @@ async def ws_handler(request):
     if ACT.get("leader") is None:
         await become_leader()
     else:
-        log("已有一页在跑，这一页只同步画面")
+        log("已有一页在跑，这一页只同步画面", kind=KIND_STREAM)
         # 告诉它别开麦：这不只是省带宽，macOS 上两个标签页同抢输入时，
         # 后拿到的那一路常常只收到静音，会把诊断搅乱。
         try:
@@ -299,7 +300,7 @@ async def ws_handler(request):
                     if not getattr(sess, "_extra_warned", False):
                         sess._extra_warned = True
                         log("连接 %d 不是 leader，忽略它的上行音频（这一页只同步画面）",
-                            getattr(sess, "cid", 0))
+                            getattr(sess, "cid", 0), kind=KIND_STREAM)
                     continue
                 # 上行的唯一入口：拆帧头、体检、留证。返回的 PCM 和以前一字不差，
                 # 所以下游（引擎/队列）完全不用改。拆不开的帧记账后原样透传。
@@ -315,7 +316,7 @@ async def ws_handler(request):
                     try:
                         pcm = sess.enhancer.process(pcm)
                     except Exception as e:
-                        log("!! 上行前处理失败，改直通：%s", e)
+                        log("上行前处理失败，改直通：%s", e, kind=KIND_ALERT, warn=True)
                         sess.enhancer = None
                 # 静音门控：低于阈值的帧填零再送引擎。没人说话时麦克风收进来的
                 # 是 -45~-54 dBFS 底噪，服务端 VAD 会把它判成"语音"→断句→ASR 脑补
@@ -381,14 +382,14 @@ async def ws_handler(request):
                     if dev:
                         sess.mic_device = dev
                         if VR_MIC_RE.search(dev):
-                            log("!! 麦克风是虚拟设备（%s）—— 没被喂数据时整段静音，"
-                                "请换成内置或外接麦克风", dev)
+                            log("麦克风是虚拟设备（%s）—— 没被喂数据时整段静音，"
+                                "请换成内置或外接麦克风", dev, kind=KIND_ALERT, warn=True)
                         else:
-                            log("麦克风设备：%s", dev)
+                            log("麦克风设备：%s", dev, kind=KIND_STREAM)
                     await emit({"type": "config_ack", "mic": ver,
                                 "micProbe": cfg.audio_debug})
                     log("客户端握手：帧头 v%s，探针 %s", ver,
-                        "开" if cfg.audio_debug else "关")
+                        "开" if cfg.audio_debug else "关", kind=KIND_STREAM)
                     continue
 
                 if t == "mic_gain":
@@ -426,7 +427,7 @@ async def ws_handler(request):
                            "preRms": cmd.get("preRms"), "upRms": cmd.get("upRms"),
                            "gainDb": cmd.get("gainDb"), "seq": cmd.get("seq")}
                     if cfg.audio_debug:
-                        log("mic_stat %s | 服务端 %s", got, sess.mic.stats)
+                        log("mic_stat %s | 服务端 %s", got, sess.mic.stats, kind=KIND_STREAM)
                         try:
                             from app.turn.core import _QUALITY_LOG
                             with open(_QUALITY_LOG, "a", encoding="utf-8") as f:
@@ -447,11 +448,11 @@ async def ws_handler(request):
                         from show import prep as _pp
                         _pp.append("王哥", text, "text")
                     except Exception as e:
-                        log("准备记录写入失败：%s", e)
+                        log("准备记录写入失败：%s", e, kind=KIND_ALERT, warn=True)
                     from app.turn.core import _emit_asr, _typed_attr
                     await _emit_asr(emit, text, True, _typed_attr())
                     if current_phase() == "prep":
-                        log("准备阶段打字：交给导演")
+                        log("准备阶段打字：交给导演", kind=KIND_STREAM)
                         t = ACT.get("director_task")
                         if t is not None and not t.done():
                             t.cancel()
@@ -461,7 +462,7 @@ async def ws_handler(request):
                         # 直播里打字不送引擎 —— 那会另开一条会话，把语音踢断。
                         await emit({"type": "directive", "name": "note",
                                     "state": "on", "label": "已交给导演"})
-                        log("直播阶段打字：只给导演，不送引擎")
+                        log("直播阶段打字：只给导演，不送引擎", kind=KIND_STREAM)
 
                 elif t == "frame":
                     try:
@@ -479,19 +480,19 @@ async def ws_handler(request):
                         await emit({"type": "vision", "desc": obs.get("desc", ""),
                                     "change": ch_txt})
                         if ch:
-                            log("vision: %s  （%s）", obs.get("desc", ""), ch_txt)
+                            log("vision: %s  （%s）", obs.get("desc", ""), ch_txt, kind=KIND_VISION)
                     except Exception as e:
-                        log("vision 失败：%s", e)
+                        log("vision 失败：%s", e, kind=KIND_VISION, warn=True)
 
                 elif t == "play":
                     # 客户端上报真实播放状态，比服务端估的准；只在状态翻转时打日志
                     if cmd.get("state") == "start":
                         if not sess.speaking:
-                            log("play start（她正在说话）")
+                            log("play start（她正在说话）", kind=KIND_STREAM)
                         sess.play_start(max(0, int(cmd.get("ms") or 0)))
                     else:
                         if sess.speaking:
-                            log("play end（她没说话）")
+                            log("play end（她没说话）", kind=KIND_STREAM)
                         sess.play_end()
 
                 elif t == "player":
@@ -502,7 +503,7 @@ async def ws_handler(request):
                         "played": cmd.get("played") or 0,
                     }
                     if cmd.get("ctx") == "suspended":
-                        log("!! 页面播放器被浏览器挂起（没有手势）→ 没有声音")
+                        log("页面播放器被浏览器挂起（没有手势）→ 没有声音", kind=KIND_ALERT, warn=True)
 
                 elif t == "interrupt":
                     # 打断：扬声器已经停了，只留 100ms 防尾音
@@ -512,15 +513,15 @@ async def ws_handler(request):
                     try:
                         if sess.engine is not None:
                             await sess.engine.cancel()
-                            log("已取消引擎当前回答")
+                            log("已取消引擎当前回答", kind=KIND_SESSION)
                     except Exception as e:
-                        log("取消失败：%s", e)
-                    log("interrupt (%s)", cmd.get("why", "manual"))
+                        log("取消失败：%s", e, kind=KIND_ALERT, warn=True)
+                    log("interrupt (%s)", cmd.get("why", "manual"), kind=KIND_SESSION)
                     REC.emit("barge", ratio=cmd.get("ratio"), why=cmd.get("why"))
 
                 elif t == "erle":
                     log("ERLE  α(far→mic)=%.1f dB  β(after AEC)=%.1f dB  Δ=%.1f dB",
-                        cmd.get("off", 0), cmd.get("on", 0), cmd.get("erle", 0))
+                        cmd.get("off", 0), cmd.get("on", 0), cmd.get("erle", 0), kind=KIND_STREAM)
                     REC.emit("erle", off=cmd.get("off"), on=cmd.get("on"),
                              erle=cmd.get("erle"))
 
@@ -549,12 +550,12 @@ async def ws_handler(request):
                             continue
                         sess.play_start(int(len(pcm) * 1000 / SR_OUT))
                         await stream_pcm(ws, pcm)
-                    log("say %r via %s", text[:16], "engine" if streamed else "say")
+                    log("say %r via %s", text[:16], "engine" if streamed else "say", kind=KIND_SESSION)
 
     except Exception as e:
-        log("ws error: %s", e)
+        log("ws error: %s", e, kind=KIND_ALERT, warn=True)
     finally:
-        log("client disconnected")
+        log("client disconnected", kind=KIND_STREAM)
         try:
             if loop_task is not None:
                 loop_task.cancel()
@@ -575,7 +576,7 @@ async def ws_handler(request):
             if dw is not None and not dw.done():
                 dw.cancel()         # 导演观察跟着 leader 一起停
             ACT["dwatch_task"] = None
-            log("leader 页已断开（常开流已停）")
+            log("leader 页已断开（常开流已停）", kind=KIND_STREAM)
         if ACT.get("ws") is ws:
             ACT.update({"ws": None, "sess": None, "emit": None})
     return ws

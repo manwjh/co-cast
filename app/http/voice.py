@@ -15,7 +15,7 @@ from aiohttp import web
 
 from app.config import cfg
 from app.turn.core import (
-    ACT, ENGINE, SR_IN, VR_MIC_RE, _VERSION,
+    ACT, ENGINE, KIND_ALERT, KIND_SESSION, SR_IN, VR_MIC_RE, _VERSION,
     _SafeLock, _broadcast, current_phase, log, tts_lock,
 )
 from app.turn.rtc import nudge, set_phase
@@ -45,21 +45,21 @@ async def phase_endpoint(request):
             _m = _cur()
             bad = _sc.problems(_m)
             log("开播校验：%s（title=%r subtitle=%r）", bad or "合规",
-                _m.get("title"), _m.get("subtitle"))
+                _m.get("title"), _m.get("subtitle"), kind=KIND_SESSION)
             if bad:
                 return web.json_response(
                     {"ok": False, "why": "；".join(bad),
                      "fix": "python3 live.py start \"标题\" \"副标题\""}, status=409)
         except Exception as e:
-            log("身份校验跳过：%s", e)
+            log("身份校验跳过：%s", e, kind=KIND_ALERT, warn=True)
 
         await _broadcast({"type": "busy", "on": True, "text": "正在提炼本场简报"})
         try:
             from show.distill import distill
             r = await distill()
-            log("开播前提炼：%s", ("成功 %d 字" % r.get("chars", 0)) if r.get("ok") else r.get("why"))
+            log("开播前提炼：%s", ("成功 %d 字" % r.get("chars", 0)) if r.get("ok") else r.get("why"), kind=KIND_SESSION)
         except Exception as e:
-            log("提炼失败（继续开播）：%s", e)
+            log("提炼失败（继续开播）：%s", e, kind=KIND_ALERT, warn=True)
         await _broadcast({"type": "busy", "on": False})
         # 准备阶段没有常开流，开播时把它停掉（没东西可停也无妨）
 
@@ -75,18 +75,18 @@ async def phase_endpoint(request):
                     await eng.cancel()
             await _broadcast({"type": "stop_play"})
         except Exception as e:
-            log("暂停取消失败：%s", e)
+            log("暂停取消失败：%s", e, kind=KIND_ALERT, warn=True)
 
     if ph == "end":
         try:
             from show.distill import summarize_show
             r = await summarize_show()
-            log("下播总结：%s", ("%d 字" % r["chars"]) if r.get("ok") else r.get("why"))
+            log("下播总结：%s", ("%d 字" % r["chars"]) if r.get("ok") else r.get("why"), kind=KIND_SESSION)
             from show.memory import write_memory_file
             m = write_memory_file()
-            log("本场记忆：%d 字（归档到 sessions/<id>/memory.md）", len(m or ""))
+            log("本场记忆：%d 字（归档到 sessions/<id>/memory.md）", len(m or ""), kind=KIND_SESSION)
         except Exception as e:
-            log("总结/记忆失败（不影响下播）：%s", e)
+            log("总结/记忆失败（不影响下播）：%s", e, kind=KIND_ALERT, warn=True)
 
     ok = await set_phase(ph)
     if ph == "live":
@@ -94,7 +94,7 @@ async def phase_endpoint(request):
     await _broadcast({"type": "directive", "name": "phase",
                       "state": "on" if ok else "bad",
                       "label": labels[ph] if ok else "切换失败"})
-    log("按钮切阶段：%s", ph)
+    log("按钮切阶段：%s", ph, kind=KIND_SESSION)
     return web.json_response({"ok": bool(ok), "phase": ph})
 
 
@@ -122,10 +122,15 @@ async def interrupt_endpoint(request):
         if eng is not None:
             await eng.cancel()
     except Exception as e:
-        log("打断引擎失败（继续）：%s", e)
+        log("打断引擎失败（继续）：%s", e, kind=KIND_ALERT, warn=True)
     try:
         from app import state as _st
         _st.update(floor="human")
+        # 闭环：打断把话语权切到人，这个副作用必须立刻可见，
+        # 否则台上一脸懵（AI 突然不接话了）。观测台/控制台都吃 directive。
+        await _broadcast({"type": "directive", "name": "floor",
+                          "state": "human",
+                          "label": "话语权：已交给王哥（点「自动」让她接）"})
     except Exception:
         pass
     ok = await _broadcast({"type": "stop_play"})   # 让页面把正在放的掐掉
@@ -134,7 +139,7 @@ async def interrupt_endpoint(request):
         R.emit("interrupt", by="王哥")
     except Exception:
         pass
-    log("主播按下打断")
+    log("主播按下打断", kind=KIND_SESSION)
     return web.json_response({"ok": True, "page": bool(ok)})
 
 
@@ -294,7 +299,7 @@ async def mic_endpoint(request):
     await _broadcast({"type": "directive", "name": "mic",
                       "state": "on" if on else "off",
                       "label": "麦克风开" if on else "麦克风关"})
-    log("主播麦克风：%s", "开" if on else "关")
+    log("主播麦克风：%s", "开" if on else "关", kind=KIND_SESSION)
     return web.json_response({"ok": bool(ok), "mic": on})
 
 
@@ -330,7 +335,7 @@ async def hold_endpoint(request):
     ACT["hold_until"] = (time.monotonic() + 120) if on else 0.0
     if not on:
         ACT["hold_guard"] = 0.0
-    log("这一轮别接：%s", "armed" if on else "取消")
+    log("这一轮别接：%s", "armed" if on else "取消", kind=KIND_SESSION)
     return web.json_response({"ok": True, "hold": on})
 
 
@@ -356,7 +361,7 @@ async def mute_endpoint(request):
                                "label": "后方准备中 · 已静音" if on else ""})
         except Exception:
             pass
-    log("静默 → %s", "开" if on else "关")
+    log("静默 → %s", "开" if on else "关", kind=KIND_SESSION)
     return web.json_response({"ok": True, "muted": on})
 
 

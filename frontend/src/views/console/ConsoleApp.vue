@@ -412,8 +412,8 @@ onUnmounted(() => {
       <button id="sub" class="ph tog" :class="{ on: S.subtitle_ext }" @click="toggleSubtitle">字幕</button>
     </div>
     <div class="grid2" id="dirRow">
-      <button class="ph" :class="{ on: S.translateDir === 'en2zh' }" :disabled="S.studio !== 'listen'" @click="setStage({ translateDir: 'en2zh' }, '翻译：英 → 中')">英 → 中</button>
-      <button class="ph" :class="{ on: S.translateDir === 'zh2en' }" :disabled="S.studio !== 'listen'" @click="setStage({ translateDir: 'zh2en' }, '翻译：中 → 英')">中 → 英</button>
+      <button class="ph" :class="{ on: S.translateDir === 'en2zh' }" :disabled="S.studio !== 'listen' || !S.translate" @click="setStage({ translateDir: 'en2zh' }, '翻译：英 → 中')">英 → 中</button>
+      <button class="ph" :class="{ on: S.translateDir === 'zh2en' }" :disabled="S.studio !== 'listen' || !S.translate" @click="setStage({ translateDir: 'zh2en' }, '翻译：中 → 英')">中 → 英</button>
     </div>
   </div>
 

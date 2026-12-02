@@ -323,7 +323,7 @@ function appendLog(line: string) {
     if (lvl === 'ERROR') {
       tag = '错误'
       cls = 'err'
-    } else if (lvl === 'WARN') {
+    } else if (lvl === 'WARNING') {
       tag = (meta && meta.label) || '告警'
       cls = 'warn'
     } else if (meta) {

@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from app.runtime import CTX as _CTX
-from app.turn.core import ACT, SHOW, log
+from app.turn.core import ACT, KIND_ALERT, KIND_SESSION, SHOW, log
 from voice import registry
 
 
@@ -30,12 +30,12 @@ async def get_show_engine():
                 await SHOW["eng"].close()
             except Exception:
                 pass
-            log("直播会话已关闭（换场次）")
+            log("直播会话已关闭（换场次）", kind=KIND_SESSION)
         SHOW["eng"] = None
         SHOW["sid"] = sid
     if SHOW["eng"] is None:
         _CTX.install_engine(sid, registry.build())
-        log("直播会话已建立（场次 %s）", sid)
+        log("直播会话已建立（场次 %s）", sid, kind=KIND_SESSION)
     eng = SHOW["eng"]
     try:
         from app import state as _st
@@ -59,6 +59,6 @@ def build_secondary(what: str = ""):
     """
     sess = ACT.get("sess")
     if sess is not None and getattr(sess, "rtc_q", None) is not None:
-        log("拒绝开第二条会话（%s）：直播进行中", what or "未命名")
+        log("拒绝开第二条会话（%s）：直播进行中", what or "未命名", kind=KIND_ALERT, warn=True)
         raise RuntimeError("直播中不允许开第二条引擎会话：%s" % (what or "未命名"))
     return registry.build()

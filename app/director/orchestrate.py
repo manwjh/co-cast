@@ -16,7 +16,7 @@ import json
 import time
 
 from app.config import cfg
-from app.turn.core import ACT, _BRIEF_MAIN, _broadcast, _watching, log
+from app.turn.core import ACT, KIND_DIRECTOR, _BRIEF_MAIN, _broadcast, _watching, log
 from app.turn.engine import get_show_engine
 
 
@@ -95,7 +95,7 @@ async def _director_engine():
     try:
         eng = await get_show_engine()
     except Exception as e:
-        log("导演拿引擎失败 %s", e)
+        log("导演拿引擎失败 %s", e, kind=KIND_DIRECTOR, warn=True)
         return None
     return eng
 
@@ -106,7 +106,7 @@ async def _director_inject(text: str) -> bool:
         return False
     eng = await _director_engine()
     if eng is None or not hasattr(eng, "inject"):
-        log("导演注入跳过：引擎不支持 inject（%s）", getattr(eng, "name", "?"))
+        log("导演注入跳过：引擎不支持 inject（%s）", getattr(eng, "name", "?"), kind=KIND_DIRECTOR, warn=True)
         return False
     return await eng.inject(text.strip())
 
@@ -117,11 +117,11 @@ async def _director_hush(text: str) -> bool:
         return False
     eng = await _director_engine()
     if eng is None or not hasattr(eng, "interrupt_http"):
-        log("导演纠偏跳过：引擎不支持 interrupt（%s）", getattr(eng, "name", "?"))
+        log("导演纠偏跳过：引擎不支持 interrupt（%s）", getattr(eng, "name", "?"), kind=KIND_DIRECTOR, warn=True)
         return False
     ok_int = await eng.interrupt_http()
     if not ok_int:
-        log("导演纠偏：打断失败，跳过注入")
+        log("导演纠偏：打断失败，跳过注入", kind=KIND_DIRECTOR, warn=True)
         return False
     ok_inj = await eng.inject(text.strip())
     return ok_inj
@@ -169,12 +169,12 @@ async def _director_evaluate(reason: str, note: str) -> bool:
             return False
         ok = await _director_inject(instr)
         if ok:
-            log("导演带外递话[%s]：%s", reason, instr[:40].replace("\n", " "))
+            log("导演带外递话[%s]：%s", reason, instr[:40].replace("\n", " "), kind=KIND_DIRECTOR)
             # 重置冷场计时，避免导演连环递话
             ACT["last_asr"] = time.monotonic()
             ACT["last_ai_done"] = time.monotonic()
         else:
-            log("导演递话失败（inject 未成功）[%s]", reason)
+            log("导演递话失败（inject 未成功）[%s]", reason, kind=KIND_DIRECTOR, warn=True)
         return ok
     finally:
         ACT["director_busy"] = False
@@ -252,9 +252,9 @@ async def director_watch():
                     if instr and instr.strip(" 。.，,！!？?~～") != "无":
                         ok = await _director_hush(instr)
                         if ok:
-                            log("导演纠偏打断：%s", instr[:40].replace("\n", " "))
+                            log("导演纠偏打断：%s", instr[:40].replace("\n", " "), kind=KIND_DIRECTOR)
                         else:
-                            log("导演纠偏失败")
+                            log("导演纠偏失败", kind=KIND_DIRECTOR, warn=True)
                     gated_since = 0.0         # 无论成败，这一轮不再重复打断
                 finally:
                     ACT["director_busy"] = False
@@ -265,11 +265,11 @@ async def director_watch():
             if since < cfg.director_cooldown:
                 continue                      # 还没冷到要介入
             if await _director_evaluate("heartbeat", "冷场时长：%.0f 秒" % since):
-                log("导演心跳兜底递话")
+                log("导演心跳兜底递话", kind=KIND_DIRECTOR)
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            log("导演观察：%s", e)
+            log("导演观察：%s", e, kind=KIND_DIRECTOR, warn=True)
 
 
 async def _director_reply() -> None:
@@ -282,10 +282,10 @@ async def _director_reply() -> None:
         if not text.strip():
             text = "（导演没给出内容）"
         _pp.append("导演", text, "text")
-        log("导演已回：%d 字", len(text))
+        log("导演已回：%d 字", len(text), kind=KIND_DIRECTOR)
         await _broadcast({"type": "prep", "count": len(_pp.read())})
     except Exception as e:
-        log("导演失败：%s", e)
+        log("导演失败：%s", e, kind=KIND_DIRECTOR, warn=True)
         try:
             _pp.append("导演", "（导演没回：%s）" % e, "text")
             await _broadcast({"type": "prep", "count": len(_pp.read())})
