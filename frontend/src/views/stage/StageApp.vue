@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 舞台页（直播前台）根组件。
 // F3c：摄像头 + 准备/对词 + 主画面 + 卡片 + 快捷键 + 控制台，全量对齐 app.js。
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useStageStore } from '@/stores/stage'
 import { useVoice } from '@/composables/useVoice'
 import { mount as mountFace, type FaceHandle } from '@/lib/face'
@@ -79,6 +79,7 @@ const faceEl = ref<HTMLElement | null>(null)
 const waveEl = ref<HTMLElement | null>(null)
 const haloEl = ref<HTMLElement | null>(null)
 const camInputEl = ref<HTMLInputElement | null>(null)
+const typingOpen = ref(false)
 const prepFileEl = ref<HTMLInputElement | null>(null)
 const feedText = ref('')
 let face: FaceHandle | null = null
@@ -118,9 +119,9 @@ watch([scene, phase], applyBodyAttrs)
 // 高频视觉：wave 的 mode 由 voice 事件驱动，同步到 Wave（命令式）。
 watch(voice.waveMode, (m) => wave?.setMode(m))
 
-// face 只在「看她」版面可见（app.js 同款规则）。
+// face 在「看她」「看人」「同台」三个版面可见；它是点开打字框的入口。
 watch(scene, (s) => {
-  if (face) face.el.hidden = s !== 'ai'
+  if (face) face.el.hidden = !(s === 'ai' || s === 'solo' || s === 'dual')
 })
 
 // ---------------------------------------------------------------- 摄像头
@@ -400,6 +401,28 @@ async function loadOutro() {
 }
 
 // ---------------------------------------------------------------- 打字代替说话
+// 不再固定在页面上：点「半拍」的 face 才弹出，发送/再点 face/点空白处收起。
+function openTyping() {
+  typingOpen.value = true
+  nextTick(() => camInputEl.value?.focus())
+}
+
+function closeTyping() {
+  typingOpen.value = false
+}
+
+function onFaceClick() {
+  if (typingOpen.value) closeTyping()
+  else openTyping()
+}
+
+function onStageClick(e: MouseEvent) {
+  if (!typingOpen.value) return
+  const t = e.target as HTMLElement
+  if (t.closest('.typing-bar') || t.closest('.face')) return
+  closeTyping()
+}
+
 function submitCamInput() {
   const t = (camInputEl.value?.value || '').trim()
   if (!t) return
@@ -408,6 +431,7 @@ function submitCamInput() {
   voice.hostCaption.value = t
   voice.hostCaptionOn.value = true
   if (camInputEl.value) camInputEl.value.value = ''
+  closeTyping()
 }
 
 // ---------------------------------------------------------------- 快捷键
@@ -745,7 +769,7 @@ const orientText = computed(() => document.body.dataset.orient || '')
   </section>
 
   <!-- ============ 舞台 ============ -->
-  <div class="stage">
+  <div class="stage" @click="onStageClick">
     <header class="topbar">
       <h1>{{ S.title }}</h1>
       <p>{{ S.subtitle }}</p>
@@ -789,14 +813,11 @@ const orientText = computed(() => document.body.dataset.orient || '')
         <div class="cp-en">Preparing…</div>
       </div>
       <div class="cam-caption" :class="{ on: voice.hostCaptionOn.value }">{{ voice.hostCaption.value }}</div>
-      <form class="cam-input" autocomplete="off" @submit.prevent="submitCamInput">
-        <input ref="camInputEl" type="text" placeholder="打字也行 · ↑ 改上一句" enterkeyhint="send" @keydown.up="(e) => { if (!(e.target as HTMLInputElement).value && lastHeard) { (e.target as HTMLInputElement).value = lastHeard } }" />
-      </form>
     </div>
 
     <section class="ai-panel" :class="{ thinking: voice.thinking.value }" :hidden="!(S.aiVisible && ['dual', 'ai', 'media', 'solo'].includes(scene))">
       <span ref="haloEl" class="halo"></span>
-      <div ref="faceEl" class="face" aria-hidden="true"></div>
+      <div ref="faceEl" class="face" title="点我打字" @click="onFaceClick"></div>
       <span class="nameplate">{{ listening ? '半拍 · 聆听' : '半拍' }}</span>
       <div ref="waveEl" class="wave"></div>
       <div class="ai-body" :class="{ transcript: listening, empty: !listening && !voice.aiText.value, 'idle-ph': !listening && !voice.aiText.value && !voice.thinking.value }">
@@ -834,6 +855,10 @@ const orientText = computed(() => document.body.dataset.orient || '')
       <div class="g-top"></div>
       <div class="g-bottom"></div>
     </div>
+
+    <form v-show="typingOpen" class="typing-bar" autocomplete="off" @submit.prevent="submitCamInput">
+      <input ref="camInputEl" type="text" placeholder="打字也行 · ↑ 改上一句" enterkeyhint="send" @keydown.up="(e) => { if (!(e.target as HTMLInputElement).value && lastHeard) { (e.target as HTMLInputElement).value = lastHeard } }" />
+    </form>
   </div>
 
   <!-- ============ 控制台：只在 ?control=1 时出现 ============ -->

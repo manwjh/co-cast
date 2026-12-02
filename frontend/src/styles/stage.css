@@ -154,6 +154,7 @@ body[data-who="host"]{--is-host:1}
   aspect-ratio:1/1;border-radius:50%;
   box-shadow:0 0 0 2px rgba(217,255,67,.52);   /* 平时只有一条线，一点光晕都不给 */
   transition:box-shadow .22s ease;
+  cursor:pointer;
 }
 /* 开口才加粗发光；其余状态环一直亮着，只是不刺眼 */
 .face[data-state="speak"]{
@@ -218,16 +219,33 @@ body[data-scene="solo"] .ai-panel{
 }
 body[data-scene="solo"] .ai-panel::before,
 body[data-scene="solo"] .ai-panel::after{display:none}
-body[data-scene="solo"] .ai-panel .nameplate{position:static;align-self:flex-start}
+body[data-scene="solo"]{--solo-face:min(13vw,16vh)}
+/* 小号 face：她退成左下角一个圆，名字和话在右边。 */
+body[data-scene="solo"] .face{
+  --face-size:var(--solo-face);
+  position:absolute;left:5vw;top:0;bottom:0;margin:auto 0;z-index:2;
+}
+body[data-scene="solo"] .face-name{display:none}
+body[data-scene="solo"] .ai-panel .nameplate{display:none}
 body[data-scene="solo"] .halo{display:none}
 body[data-scene="solo"] .wave{display:none}
 body[data-scene="solo"] .ai-body{
   flex:0 1 auto;font-size:calc(var(--fs-live) * .92);line-height:1.5;
+  margin-left:calc(var(--solo-face) + 9vw);
   color:#D5CDBD;transition:color .2s;
   display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
 }
 body[data-scene="solo"][data-who="ai"] .ai-body{color:#F2EDE3}
 body[data-scene="solo"] .ai-body::after{margin-left:.1em}
+
+/* ---------- 同台：小号 face 在 ai 面板左上角，是点开打字框的入口 ---------- */
+body[data-scene="dual"]{--dual-face:min(16vw,18vh)}
+body[data-scene="dual"] .face{
+  --face-size:var(--dual-face);
+  position:absolute;left:4.5%;top:4%;z-index:6;
+}
+body[data-scene="dual"] .ai-panel .nameplate{display:none}
+
 /* 他的话放上面，她的话放下面：一条画面里两个说话人，各有各的位置 */
 body[data-scene="solo"] .cam-caption{
   top:0;bottom:auto;
@@ -237,10 +255,6 @@ body[data-scene="solo"] .cam-caption{
   transform:translateY(-6px);
 }
 body[data-scene="solo"] .cam-caption.on{transform:none}
-/* 打字框：满屏的时候别把它摆在画面上，鼠标移上去才出现 */
-body[data-scene="solo"] .cam-input{opacity:0;transition:opacity .18s}
-body[data-scene="solo"] .cam-slot:hover .cam-input,
-body[data-scene="solo"] .cam-input:focus-within{opacity:1}
 
 /* ---------- 看她：她一个圆，他在角上 ---------- */
 body[data-scene="ai"] .stage{display:block;padding:0}
@@ -261,7 +275,6 @@ body[data-scene="ai"] .cam-slot .nameplate{
   backdrop-filter:none;background:rgba(8,8,9,.58);border-color:rgba(242,239,233,.14)}
 body[data-scene="ai"] .cam-slot .mic-off,
 body[data-scene="ai"] .cam-slot .cam-caption,
-body[data-scene="ai"] .cam-slot .cam-input,
 body[data-scene="ai"] .cam-slot .cam-ph em{display:none}
 body[data-scene="ai"] .cam-ph{font-size:calc(var(--fs-kicker)*.66);gap:.3em}
 body[data-scene="ai"] .topbar{display:flex;top:5vh;height:auto;padding:0 5vw}
@@ -374,7 +387,6 @@ body[data-scene="media"] .ai-body{
 body[data-scene="media"] .ai-body::after{display:none}
 body[data-scene="media"] .nameplate{font-size:calc(var(--fs-kicker) * .72);padding:3px 8px}
 body[data-scene="media"] .cam-caption{font-size:calc(var(--fs-live) * .72);padding:16px 5% 14px}
-body[data-scene="media"] .cam-input{display:none}
 
 .ai-engine{margin-left:auto;font-family:ui-monospace,Menlo,monospace;font-size:.85em;opacity:.7}
 
@@ -474,24 +486,26 @@ body.control .ctl{
 .cam-caption em{font-style:normal;color:var(--dim)}
 
 
-/* ---------- 他的方框里：打字输入 ----------
-   定位在字幕下方，长得像节目的字幕条，不像表单。 */
-.cam-input{
-  position:absolute;left:0;right:0;bottom:0;z-index:7;
-  padding:10px 5% 14px;margin:0;
-  background:linear-gradient(to top, rgba(6,6,7,.94), rgba(6,6,7,.86));
-  border-top:1px solid rgba(242,239,233,.08);
-  transform:translateY(0);transition:border-color .2s;
+/* ---------- 打字输入：点 face 弹出，浮在画面底部的输入条 ----------
+   不再是 cam-slot 里的固定栏，长得像回复框，不压字幕。 */
+.typing-bar{
+  position:absolute;left:50%;bottom:calc(var(--bottom-pad) + 2.5vh);z-index:60;
+  transform:translateX(-50%);
+  width:min(88vw, 640px);margin:0;
+  padding:12px 16px;
+  background:rgba(10,10,11,.92);
+  border:1px solid rgba(217,255,67,.35);border-radius:12px;
+  box-shadow:0 8px 40px rgba(0,0,0,.5);
+  backdrop-filter:blur(8px);
+  transition:border-color .2s;
 }
-.cam-input:focus-within{border-top-color:var(--accent)}
-.cam-input input{
-  width:100%;font:inherit;font-size:calc(var(--fs-body) * .68);
+.typing-bar:focus-within{border-color:var(--accent)}
+.typing-bar input{
+  width:100%;font:inherit;font-size:calc(var(--fs-body) * .72);
   background:transparent;border:0;outline:0;color:var(--ink);
   padding:6px 0;letter-spacing:.01em;
 }
-.cam-input input::placeholder{color:#5A5852}
-/* 字幕上移，别被输入行压住 */
-body[data-scene="dual"] .cam-caption{bottom:56px}
+.typing-bar input::placeholder{color:#5A5852}
 
 
 /* ---------- 系统状态条 ----------
@@ -645,7 +659,6 @@ body[data-phase="prep"] .cam-slot video{
   width:100%;height:100%;object-fit:cover;
 }
 body[data-phase="prep"] .cam-slot .nameplate,
-body[data-phase="prep"] .cam-slot .cam-input,
 body[data-phase="prep"] .cam-slot .cam-caption,
 body[data-phase="prep"] .cam-slot .cam-ph{display:none}
 /* 摄像头关着，封面就是唯一的内容 */
