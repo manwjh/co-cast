@@ -180,7 +180,7 @@ dsh.py（主，DSH headless，自带搜索/抓取）
 4. **引擎会话按场次常驻**：刷新页面不丢上下文，换场次才关旧会话。
 5. **leader 选举**：只有 `role=stage` 的页面接管引擎；多标签只同步画面。
 6. **`show.state` 唯一真源**：`rev` 单调、`fcntl` 锁、`_touch` 敲门，写路径唯一。
-7. **上行前处理默认开**：`AUDIO_ENHANCE` 默认 spectral，`AUDIO_ENHANCE=off` 才关；噪声门默认 -42 dBFS；前处理/门控**按连接隔离**（`Session` 级实例，不跨页共享）。
+7. **上行前处理默认开**：`AUDIO_ENHANCE` 默认 spectral；`off` 只关谱减/AGC/门控这一层，帧级静音门默认 -42 dBFS（带 3 dB 回滞 + 100ms 拖尾）仍生效。前处理/门控**按连接隔离**（`Session` 级实例，不跨页共享）。
 8. **prompt 措辞只迁移不改语义**：`prompts/` 文本原样搬，不趁机改人设。
 
 ---

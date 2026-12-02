@@ -1,0 +1,30 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "lib": [
+      "ES2020",
+      "DOM"
+    ],
+    "types": [
+      "node"
+    ],
+    "strict": true,
+    "skipLibCheck": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": [
+        "src/*"
+      ]
+    },
+    "rootDir": "src",
+    "outDir": "../.vc-test",
+    "sourceMap": false,
+    "declaration": false,
+    "ignoreDeprecations": "6.0"
+  },
+  "files": [
+    "src/lib/voice-client.ts"
+  ]
+}

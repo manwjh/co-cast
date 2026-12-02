@@ -1,14 +1,16 @@
 /**
  * 环境声电平（波形条数据源）的接线测试。
  *
- * 为什么单独测这条：波形一直读的是 `upLevels`，那是**过完 AGC** 的值，
- * 而且断线时会被清零。两个后果用户都能直接看到：
+ * 为什么单独测这条：波形一直读的是 `upLevels`，而且断线时会被清零。
+ * 两个后果用户能直接看到：
  *
- *   1 安静房间被 AGC 拉高 → 没人说话，波形照样在动
+ *   1 安静房间被客户端增益拉高 → 没人说话，波形照样在动
  *   2 WS 重连的 0.6 秒里你在说话 → 波形全平，看着像麦克风坏了
  *
  * 所以环境声必须是独立一条：增益前算、不因连接状态清零。
- * 这里用真实的 voice-client.js 起一个假环境，把这两条钉死。
+ * 生产客户端已把 AGC 移到服务端，这里验证探针版不再偷偷加增益
+ * （环境声和上行同口径），并钉住断线/关麦时的行为。
+ * 这里用真实的 voice-client.js 起一个假环境。
  */
 const fs = require('fs');
 const path = require('path');
@@ -104,17 +106,15 @@ function check(name, ok, detail) {
 (async () => {
   console.log('环境声电平');
 
-  // 1 安静房间：AGC 会把上行拉高，但环境声必须保持低
+  // 1 安静房间：客户端不再做 AGC，环境声和上行必须是同一个增益前口径
   {
     const { vc, FakeNode } = boot();
     await vc.start();
-    // 用 0.006（约 -44 dBFS）：要**高于**增益门限（-55）才会被 AGC 处理。
-    // 拿低于门限的电平来测"AGC 有没有拉高"是无效测试 —— 本来就不该拉。
     feed(FakeNode, 0.006, 600);
     const amb = peak(vc.ambientLevels());
     const up = peak(vc.upLevels());
     check('安静房间的环境声仍是原值', amb < 0.05, '环境声 ' + amb.toFixed(4));
-    check('上行被 AGC 拉高了（说明两者口径真的不同）', up > amb * 1.5,
+    check('上行与环境声同口径（客户端不加增益）', Math.abs(up - amb) < 1e-9,
       '上行 ' + up.toFixed(4) + ' vs 环境 ' + amb.toFixed(4));
   }
 

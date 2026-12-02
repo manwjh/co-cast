@@ -14,3 +14,6 @@ __pycache__/
 .DS_Store
 _look.png
 *.log
+
+# 前端单测的临时编译产物
+.vc-test/

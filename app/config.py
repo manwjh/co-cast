@@ -118,21 +118,23 @@ class Config:
     @property
     def vad_backend(self) -> str:
         # 本地端点判定后端：silero / energy / off。
-        # 之前默认 off——静音时全交给云端自己断句，云端在底噪上会脑补出
-        # 乱码（"幽灵"）。默认改 silero（神经网络，最准）：本地先把静音段
-        # 判掉，挡住没人声的底噪段；onnxruntime/模型不可用时自动降级 energy。
+        # 默认 silero（神经网络，最准）：本地先把静音段判掉，挡住没人声的
+        # 底噪段；onnxruntime/模型不可用时自动降级 energy。
+        # `off` 只关**端点判定**；上行前处理里的门控 VAD 仍会跑（降级 energy）。
+        # 实际跑的是哪个后端看 /__health 的 vad.actual，不要只看这个配置值。
         return os.environ.get("VAD_BACKEND") or "silero"
 
     @property
     def audio_enhance(self) -> str:
-        """上行前处理：spectral（默认）/ off（纯透传）。
+        """上行前处理：spectral（默认）/ off（只关这一层，静音门仍生效）。
 
-        **默认开**（王哥确认）：宁可多 20ms 延迟，也要把工频/啸叫这类
-        稳态噪声先抠掉 —— 实测 50Hz 工频 SNR +12.3 dB、人声保真 0.997。
+        **默认开**：宁可多 20ms 延迟，也要把工频/啸叫这类稳态噪声先抠掉。
+        实测（合成语音 + 噪声、AGC 关）50Hz 工频 SNR +6~8 dB、人声保真 0.98；
+        宽带噪声（白噪/风扇粉红噪）只有 +0.1~0.4 dB、保真 0.72~0.95 ——
+        那种环境开了收益很小，甚至有反效果。
 
-        但必须知道它的边界：对宽带噪声（白噪、风扇粉红噪）只有 +0.3~0.4 dB，
-        人声保真掉到 0.88 —— 那种环境开了反而更差。要关就用环境变量：
-        `AUDIO_ENHANCE=off`。
+        要关就用 `AUDIO_ENHANCE=off`。注意 off 只关「谱减 + 门控 + AGC」这一层，
+        帧级静音门（NOISE_GATE_DB）仍会跑；要彻底透传得再把它设到 -120。
         """
         v = (os.environ.get("AUDIO_ENHANCE") or "spectral").strip().lower()
         return v if v in ("off", "spectral") else "spectral"
@@ -159,7 +161,8 @@ class Config:
         #
         # 门控是「帧级」判定：轻声说话（-40 上下）保留、纯底噪（-45 以下）
         # 填零。和 mic.py 的「电平过低告警」是两套独立机制，阈值不必对齐。
-        # 设到 -120（或更负）等于关闭门控。
+        # 实现带 3 dB 回滞 + 5 帧（100ms）拖尾，避免门槛附近一帧一帧地翻。
+        # 设到 -120（或更负）等于关闭门控 —— 这是「彻底透传」的最后一层。
         return _float("NOISE_GATE_DB", -42.0)
 
     @property

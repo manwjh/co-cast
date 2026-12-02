@@ -1,5 +1,11 @@
 /**
- * 舞台页的语音客户端。
+ * 舞台页语音客户端的**探针版**（仅 tools/probe_mic.py 使用）。
+ *
+ * 生产客户端是 frontend/src/lib/voice-client.ts。这里保留一份可直接注入
+ * 无头 Chrome 的独立脚本，只为「量客户端到底发出了什么」服务。
+ *
+ * 音频路径必须和生产保持一致：AEC/NS 开、AGC 关（增益在服务端），
+ * 否则探针量到的是另一条链，结论会误导。改动这里时同步看 TS 版本。
  *
  * 三件事，都在这一页里完成：
  *   1. 采集（浏览器 AEC，参考信号天然成立）
@@ -81,7 +87,6 @@ window.VoiceClient = (function () {
     };
   }
 
-  create._makeAgc = makeAgc;   // 单测入口（test_agc.js），运行时不碰
   return create;
 
   function create(opts) {
@@ -120,7 +125,9 @@ window.VoiceClient = (function () {
     let micProbe = false, micUpRms = 0, micRawRms = 0, micPreRms = 0;
     let isLeader = true;           // 服务端告知：非 leader 只同步画面，不开麦
     const agc = makeAgc();
-    let agcOn = true;      // 自动增益开关：控制台可切，关掉 = 上行原样送
+    // 生产客户端已把 AGC 移到服务端；探针默认跟随生产 = 关。
+    // 保留 makeAgc/agc 消息只为兼容旧服务端的「自动增益」开关。
+    let agcOn = false;
 
     const log = (m) => { if (o.onLog) o.onLog(m); };
 
@@ -184,7 +191,7 @@ window.VoiceClient = (function () {
       if (running) return true;
       try {
         stream = await openMic({
-          echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+          echoCancellation: true, noiseSuppression: true, autoGainControl: false,
           channelCount: 1, sampleRate: SR
         });
       } catch (e) {
@@ -541,8 +548,6 @@ window.VoiceClient = (function () {
       },
 
       start, speak, interrupt,
-      /** 单测用：增益单元本身，不依赖浏览器环境。 */
-      _makeAgc: makeAgc,
       /** 当前采集用的设备名。虚拟声卡会整段静音，这个值必须能看见。 */
       device: () => deviceLabel,
       get micRms() { return micRms; },

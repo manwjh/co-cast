@@ -187,6 +187,7 @@ async def health_endpoint(request):
         # 两边对不上，排查就是猜。
         "conns": [{
             "cid": getattr(s, "cid", 0),
+            "client_id": getattr(s, "client_id", "") or None,
             "leader": (w is leader),
             "device": getattr(s, "mic_device", "") or None,
             "frames": getattr(s, "mic", None).frames if getattr(s, "mic", None) else 0,
@@ -203,16 +204,33 @@ async def health_endpoint(request):
                      gain_db=getattr(sess, "mic_gain_db", None),
                      virtual=bool(VR_MIC_RE.search(getattr(sess, "mic_device", "") or "")))
                 if sess is not None and getattr(sess, "mic", None) is not None else None),
-        # 客户端电平链路观测（dBFS）：raw=AGC 前、up=AGC 后，和 mic.dbfs_now
-        # （服务端收包）、enhance.out_dbfs_now（前处理后）拼成完整上行对照。
+        # 浏览器实际授予的 AEC/NS/AGC。和 enhance.stats 一起看，才知道
+        # 哪一段是浏览器 NS 干的、哪一段是服务端谱减干的。
+        "client_caps": (getattr(sess, "client_caps", None) or None
+                        if sess is not None else None),
+        # 客户端电平链路观测（dBFS）：raw=采集（48k，已过 AEC/NS）、
+        # up=降采样后的 16k；和 mic.dbfs_now（服务端收包）、
+        # enhance.out_dbfs_now（前处理后）拼成完整上行对照。都不含服务端 AGC。
         "client_levels": ({
             "raw_dbfs": getattr(sess, "client_raw_dbfs", None),
             "up_dbfs": getattr(sess, "client_up_dbfs", None),
         } if sess is not None else None),
-        # 前处理压掉了多少帧。默认 None = 没接（AUDIO_ENHANCE=off）。
+        # VAD 实际后端：配置写 silero 不代表真的跑上了 silero。
+        "vad": ({
+            "requested": getattr(sess, "vad_requested", None) or cfg.vad_backend,
+            "actual": getattr(sess, "vad_actual", None) or "energy",
+            # off 只关端点判定；前处理里的门控 VAD 仍会跑。
+            "endpoint": cfg.vad_backend != "off",
+        } if sess is not None else None),
+        # 前处理压掉了多少帧。None = 谱减层没接（AUDIO_ENHANCE=off），
+        # 但下面的 noise_gate 仍会在跑 —— 想彻底透传要再把 NOISE_GATE_DB 设到 -120。
         "enhance": (getattr(sess.enhancer, "stats", None)
                     if sess is not None and getattr(sess, "enhancer", None) is not None
                     else None),
+        # 帧级静音门（和谱域门控分开记账，避免两个 gated 指标互相污染）。
+        "noise_gate": (getattr(sess.noise_gate, "stats", None)
+                       if sess is not None and getattr(sess, "noise_gate", None) is not None
+                       else None),
         # 下行播放电平（dBFS）：客户端报「喇叭当前播的这帧 RMS」，观测台看响没响。
         "downlink": ({
             "spk_dbfs": getattr(sess, "spk_dbfs", None),
@@ -233,8 +251,9 @@ async def levels_push_loop():
     门控/AGC 瞬态全被抹平。这里直接 SSE 推送，100ms 一帧：观测台订阅
     `levels` 事件即可看到实时起伏，不再为电平去拉 /__health。
 
-    字段：raw=AGC 前、up=AGC 后、recv=服务端收包、out=前处理后、
-    spk=播放、gate=前处理门控（0~1 占空比）。
+    字段：raw=采集（AEC/NS 后）、up=降采样后、recv=服务端收包、
+    out=前处理后、spk=播放、gate=谱域门控瞬时占空比（0~1）、
+    ngate=帧级静音门瞬时占空比（0~1）。
 
     wave：上/下行的 20ms 峰值增量 [[epoch_ms, min, max], ...]（int16 原值）。
     放在同一个事件里而不是另开通道 —— 波形和电平必须同一时刻采样，
@@ -251,6 +270,8 @@ async def levels_push_loop():
         try:
             mic = sess.mic.report() if getattr(sess, "mic", None) is not None else {}
             enh = sess.enhancer.stats if getattr(sess, "enhancer", None) is not None else {}
+            ng = (sess.noise_gate.stats
+                  if getattr(sess, "noise_gate", None) is not None else {})
             now_s = time.time()
             wave = {
                 "up": _WAVE_CURSOR["up"].take(
@@ -264,7 +285,10 @@ async def levels_push_loop():
                 "recv": mic.get("dbfs_now"),
                 "out": enh.get("out_dbfs_now"),
                 "spk": getattr(sess, "spk_dbfs", None),
-                "gate": enh.get("gated_ratio"),
+                # gate 用最近 100ms 的瞬时占空比（不是累计 gated_ratio），
+                # 否则画在 100ms 曲线上是一条几乎不动的斜线。
+                "gate": enh.get("gate_now", enh.get("gated_ratio")),
+                "ngate": ng.get("gate_now"),
                 "wave": wave,
             })
         except Exception:

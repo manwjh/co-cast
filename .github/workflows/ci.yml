@@ -53,11 +53,19 @@ jobs:
       - name: 上行前处理（谱减 + 门控，1:1 不漂移）
         run: python tests/test_enhance.py
 
-      - name: 上行增益 / 环境声口径（纯 node）
-        run: |
-          node tests/test_agc.js
-          node tests/test_ambient.js
+      - name: 帧级静音门（回滞 / 拖尾）
+        run: python tests/test_gate.py
+
+      - name: 探针客户端环境声口径（纯 node）
+        run: node tests/test_ambient.js
 
       - name: JS 语法
         run: |
           node --check voice-client.js
+
+      - name: 前端类型检查 + 构建
+        run: |
+          cd frontend
+          npm ci
+          npm run build
+          npm run test:client

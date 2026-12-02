@@ -85,7 +85,12 @@ class EnergyVad(FrameVad):
     Silero（onnxruntime）不可用时的降级方案。判定：帧 RMS 超过噪声底的
     ``attack_ratio`` 倍算语音；低于 ``release_ratio`` 倍算静音。噪声底只在
     静音帧缓慢跟随，所以一段长句不会把噪声底抬高到自己的音量。
+
+    ``name`` 是给 /__health 和日志用的**实际后端**：配置写 silero 不等于真的
+    跑上了 silero（onnxruntime/模型缺失会降级），归因时必须看这个值。
     """
+
+    name = "energy"
 
     def __init__(self, attack_ratio: float = 2.5, release_ratio: float = 1.5,
                  noise_floor: float = 0.0008) -> None:
@@ -124,6 +129,8 @@ class SileroVad(FrameVad):
     依赖 onnxruntime + 模型文件，由 ``ensure_silero_model()`` 提供路径。
     推理在 CPU 上每 32ms 音频约 <1ms，完全实时。
     """
+
+    name = "silero"
 
     def __init__(self, model_path: str, threshold: float = 0.5) -> None:
         import onnxruntime as ort  # 延迟 import：没有它就该降级 energy
@@ -235,6 +242,11 @@ class TurnDetector:
     def in_speech(self) -> bool:
         return self._speech
 
+    @property
+    def backend(self) -> str:
+        """实际在跑的后端（silero / energy），不是配置里写的那个。"""
+        return getattr(self._vad, "name", "energy")
+
     def reset(self) -> None:
         self._vad.reset()
         self._speech = False
@@ -277,19 +289,48 @@ def ensure_silero_model() -> Optional[str]:
         return None
 
 
+# 本进程实际能用的后端。每条连接会建 1~2 个 VAD；如果每个实例各自尝试
+# silero、各自降级，就会出现「门控用 silero、端点用 energy」的错位。
+# 这里只解析一次，后面所有 build_detector 都用同一个结果。
+_RESOLVED: dict = {}
+
+
+def resolve_backend(requested: Optional[str]) -> str:
+    """把请求的后端解析成本进程实际能用的后端（silero / energy），并缓存。"""
+    name = (requested or "").strip().lower()
+    if name != "silero":
+        return "energy"
+    if name in _RESOLVED:
+        return _RESOLVED[name]
+    model = ensure_silero_model()
+    if not model:
+        _RESOLVED[name] = "energy"
+        return "energy"
+    try:
+        # 探一次构造：模型文件在、但 onnxruntime 不可用 / 模型版本不匹配时，
+        # 只有真正建 session 才会暴露。探完的实例丢给 GC，真正用的再建。
+        SileroVad(model)
+        _RESOLVED[name] = "silero"
+    except Exception:
+        _RESOLVED[name] = "energy"
+    return _RESOLVED[name]
+
+
 def build_detector(config: Optional[VadConfig] = None,
                    backend: Optional[str] = None) -> TurnDetector:
-    """按配置建一个端点检测器；backend 不是 silero（或模型不可用）就落到 energy。"""
+    """按配置建一个端点检测器；backend 不是 silero（或不可用）就落到 energy。"""
     cfg = config or VadConfig()
     from app.config import cfg as _app_cfg
-    backend = backend or _app_cfg.vad_backend
+    requested = backend or _app_cfg.vad_backend
+    actual = resolve_backend(requested)
     frame_vad: Optional[FrameVad] = None
-    if backend == "silero":
+    if actual == "silero":
         model = ensure_silero_model()
         if model:
             try:
                 frame_vad = SileroVad(model, threshold=cfg.threshold)
             except Exception:
+                _RESOLVED["silero"] = "energy"
                 frame_vad = None
     if frame_vad is None:
         frame_vad = EnergyVad()

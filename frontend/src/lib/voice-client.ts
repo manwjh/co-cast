@@ -1,5 +1,6 @@
 // 舞台页语音客户端：采集 / 播放 / AEC，浏览器原生能力。
-// 从 voice-client.js 一比一迁移（语义不变，只加 TS 类型）。
+// 最初从 voice-client.js 迁来；之后 AGC 移到服务端、帧头/遥测/麦生命周期
+// 都有改动 —— 现在以本文件为准，根目录 voice-client.js 只留给 probe_mic。
 //
 // 三件事都在这一页完成：
 //   1. 采集（浏览器 AEC，参考信号天然成立）
@@ -27,6 +28,25 @@ const N_DOWN = 3
 const MIC_MAGIC = 0xa7
 const MIC_FLAG_ZERO = 0x01
 
+// 同一个标签页内保持稳定：服务端据此区分「同一页断线重连」和「第二个标签页」。
+// 重连时带同一个 cid，服务端可以直接把 leader 接过去；否则新连接会被当成
+// 第二页、收到 role:false 后把自己静音 —— 那是「麦开一次关一次就失声」的根因之一。
+const CLIENT_ID = (() => {
+  try {
+    const k = 'live.clientId'
+    let v = sessionStorage.getItem(k)
+    if (!v) {
+      v =
+        (crypto as Crypto & { randomUUID?: () => string }).randomUUID?.() ||
+        'c-' + Math.random().toString(36).slice(2) + Date.now().toString(36)
+      sessionStorage.setItem(k, v)
+    }
+    return v
+  } catch {
+    return 'c-' + Math.random().toString(36).slice(2)
+  }
+})()
+
 const WORKLET = `
   class Cap extends AudioWorkletProcessor {
     constructor(){ super(); this.n = 960; this.buf = new Float32Array(this.n); this.i = 0; }
@@ -51,8 +71,12 @@ const rmsF = (a: Float32Array | Int16Array): number => {
 // ---------------------------------------------------------------- 上行增益说明
 // 软件 AGC 已从浏览器移到服务端 voice/enhance.py（Agc 类），并放在 silero
 // VAD 之后、谱减之前 —— 「VAD 放 AGC 前」：silero 在原始信号上判人声，
-// 再 gate 增益，底噪不会被放大成人声。浏览器这里只负责采集 + AEC + 降噪，
-// 系统 autoGainControl 也一并关掉，把最原始的 PCM 交给服务端统一处理。
+// 再 gate 增益，底噪不会被放大成人声。
+//
+// 浏览器这边只保留 AEC + NS，系统 autoGainControl 关掉；服务端拿到的 PCM
+// 已经是「AEC/NS 之后、任何增益之前」的信号。注意 NS 仍然是浏览器黑盒，
+// 所以客户端上报的 raw 电平是**过完 NS 的**，不是麦克风裸信号 —— 归因时
+// 别把服务端谱减的功劳和 NS 的功劳混在一起。
 
 // ---------------------------------------------------------------- 选项 / 返回
 
@@ -60,6 +84,8 @@ export interface VoiceClientOptions {
   wsUrl?: string
   bargeRatio?: number
   bargeEnabled?: boolean
+  // 浏览器 NS。默认开；`?ns=0` 可关，用来 A/B「NS 对 ASR 到底有没有帮助」。
+  noiseSuppression?: boolean
   onSay?: (m: { text: string; [k: string]: unknown }) => void
   onHeard?: (m: unknown) => void
   onVad?: (m: unknown) => void
@@ -103,15 +129,19 @@ export interface VoiceClient {
 }
 
 export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
+  const withCid = (u: string): string =>
+    /[?&]cid=/.test(u) ? u : u + (u.includes('?') ? '&' : '?') + 'cid=' + encodeURIComponent(CLIENT_ID)
   const o: Required<Pick<VoiceClientOptions, 'wsUrl' | 'bargeRatio' | 'bargeEnabled'>> &
     VoiceClientOptions = Object.assign(
     {
       wsUrl: (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?role=stage',
       bargeRatio: 0.25,
       bargeEnabled: false,
+      noiseSuppression: new URLSearchParams(location.search).get('ns') !== '0',
     },
     opts,
   )
+  o.wsUrl = withCid(o.wsUrl)
 
   let ctx: AudioContext | null = null
   let stream: MediaStream | null = null
@@ -127,6 +157,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   let lastReport = false
   let bargeHits = 0
   let bytes = 0
+  let playedBytes = 0
 
   const upLevels = new Array<number>(64).fill(0)
   let upIndex = 0
@@ -146,6 +177,17 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   let micRawRms = 0
   let micPreRms = 0
   let isLeader = true
+  let started = false
+  let workletP: Promise<void> | null = null
+  let startP: Promise<boolean> | null = null
+  // 浏览器实际授予的音频处理能力。上报给服务端，归因时才能分清
+  // 「服务端压掉了」和「浏览器 NS 已经先动过手」。
+  let devCaps: { aec: boolean | null; ns: boolean | null; agc: boolean | null } = {
+    aec: null,
+    ns: null,
+    agc: null,
+  }
+  const timers: ReturnType<typeof setInterval>[] = []
 
   const log = (m: string) => {
     if (o.onLog) o.onLog(m)
@@ -209,12 +251,48 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     return st
   }
 
-  async function start(): Promise<boolean> {
-    if (running) return true
+  // AudioContext / worklet 只建一次：关麦再开麦时复用，既不泄漏上下文，
+  // 也不会因为重复 addModule 触发「processor 已注册」而整条采集起不来。
+  async function ensureCtx(): Promise<AudioContext> {
+    if (!ctx || ctx.state === 'closed') {
+      ctx = new AudioContext({ sampleRate: SR })
+      workletP = null
+    }
+    if (ctx.state === 'suspended') {
+      try {
+        await ctx.resume()
+      } catch {
+        /* ignore */
+      }
+    }
+    if (!workletP) {
+      const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }))
+      workletP = ctx.audioWorklet.addModule(url).catch((e) => {
+        workletP = null
+        throw e
+      })
+    }
+    await workletP
+    return ctx
+  }
+
+  // 并发保护：onMounted 的 start()、phase watcher 的 setMic(true)、
+  // 500ms 后的兜底可能几乎同时发生。共享同一个 Promise，避免开两路采集。
+  function start(): Promise<boolean> {
+    if (running) return Promise.resolve(true)
+    if (startP) return startP
+    startP = doStart().finally(() => {
+      startP = null
+    })
+    return startP
+  }
+
+  async function doStart(): Promise<boolean> {
     try {
       stream = await openMic({
         echoCancellation: true,
-        noiseSuppression: true,
+        // 默认开；?ns=0 关掉做 A/B。NS 是浏览器黑盒，归因时必须知道它开没开。
+        noiseSuppression: o.noiseSuppression !== false,
         autoGainControl: false, // 关系统 AGC：增益统一交给服务端，VAD 才能判到原始信号
         channelCount: 1,
         sampleRate: SR,
@@ -226,6 +304,12 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
 
     const track = stream.getAudioTracks()[0]
     const st: MediaTrackSettings = (track.getSettings && track.getSettings()) || {}
+    const tri = (v: unknown): boolean | null => (typeof v === 'boolean' ? v : null)
+    devCaps = {
+      aec: tri(st.echoCancellation),
+      ns: tri(st.noiseSuppression),
+      agc: tri(st.autoGainControl),
+    }
     log(
       '麦克风：' +
         (deviceLabel || '（未知）') +
@@ -241,18 +325,18 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     )
     if (st.echoCancellation === false) log('警告：浏览器没开 AEC')
 
-    ctx = new AudioContext({ sampleRate: SR })
-    if (ctx.state === 'suspended') {
-      try {
-        await ctx.resume()
-      } catch {
-        /* ignore */
+    let c: AudioContext
+    try {
+      c = await ensureCtx()
+    } catch (e) {
+      log('音频上下文起不来：' + (e as Error).message)
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop())
+        stream = null
       }
+      return false
     }
-
-    const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }))
-    await ctx.audioWorklet.addModule(url)
-    node = new AudioWorkletNode(ctx, 'cap')
+    node = new AudioWorkletNode(c, 'cap')
 
     node.port.onmessage = (ev: MessageEvent<Float32Array>) => {
       const f = ev.data
@@ -307,32 +391,51 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       }
     }
 
-    const sink = ctx.createGain()
+    const sink = c.createGain()
     sink.gain.value = 0
-    ctx.createMediaStreamSource(stream).connect(node).connect(sink).connect(ctx.destination)
+    c.createMediaStreamSource(stream).connect(node).connect(sink).connect(c.destination)
 
-    connectWS()
+    started = true
+    ensureWS()
     running = true
     return true
   }
 
-  function connectWS() {
-    ws = new WebSocket(o.wsUrl)
-    ws.binaryType = 'arraybuffer'
+  // 关麦再开麦时必须复用这条 WS：它同时是音频通道和控制通道（stop_play /
+  // mic on）。旧实现每次 start() 都 new 一条，旧连接还挂在服务端当 leader，
+  // 新连接被回 role:false，于是客户端又把自己静音 —— 麦就再也开不起来。
+  function ensureWS() {
+    if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return
+    connectWS()
+  }
 
-    ws.onopen = () => {
+  function connectWS() {
+    const sock = new WebSocket(o.wsUrl)
+    ws = sock
+    sock.binaryType = 'arraybuffer'
+
+    sock.onopen = () => {
       log('语音通道已连接')
-      ws?.send(
-        JSON.stringify({ type: 'config', echo: true, mic: 1, device: deviceLabel || '' }),
+      sock.send(
+        JSON.stringify({
+          type: 'config',
+          echo: true,
+          mic: 1,
+          device: deviceLabel || '',
+          aec: devCaps.aec,
+          ns: devCaps.ns,
+          agc: devCaps.agc,
+        }),
       )
     }
-    ws.onclose = () => {
+    sock.onclose = () => {
+      if (ws !== sock) return // 旧连接的回调，别去重连新连接
       log('语音通道断开，2 秒后重连')
-      if (running) setTimeout(connectWS, 2000)
+      if (started) setTimeout(connectWS, 2000)
     }
-    ws.onerror = () => log('语音通道出错')
+    sock.onerror = () => log('语音通道出错')
 
-    ws.onmessage = (ev: MessageEvent) => {
+    sock.onmessage = (ev: MessageEvent) => {
       if (typeof ev.data === 'string') {
         let m: { type?: string; [k: string]: unknown }
         try {
@@ -378,6 +481,9 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     const i16 = new Int16Array(ab)
     if (!i16.length) return
     bytes += ab.byteLength
+    // 实际排进播放队列的字节数。缺了这一行，/__health 的 player.played 恒为 0，
+    // 观测台的「下行缓冲」就会把已播完的音频一直算成积压。
+    playedBytes += ab.byteLength
 
     const buf = ctx.createBuffer(1, i16.length, SR)
     const ch = buf.getChannelData(0)
@@ -454,6 +560,8 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     if (!micOn) {
       upLevels.fill(0)
       ambLevels.fill(0)
+      // 关麦后不能再上报上一次的电平：否则观测台会显示「没人说话但一直有声」。
+      micRms = micRawRms = micUpRms = micPreRms = 0
       if (stream) {
         stream.getTracks().forEach((t) => t.stop())
         stream = null
@@ -469,7 +577,13 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       running = false
       log('麦克风已关（不采集）')
     } else {
-      await start()
+      const ok = await start()
+      if (!ok) {
+        micOn = false
+        if (o.onMic) o.onMic(false)
+        log('麦克风没开起来')
+        return
+      }
       log('麦克风已开')
     }
   }
@@ -485,82 +599,91 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
 
   let idleSince = 0
   let hbAt = 0
-  setInterval(() => {
-    if (!ws || ws.readyState !== 1) return
-    const playing = performance.now() < playUntil
-    if (playing) {
-      idleSince = 0
-      const remain = Math.max(0, Math.round(playUntil - performance.now())) + 400
-      if (!lastReport || performance.now() - hbAt > 300) {
-        lastReport = true
-        hbAt = performance.now()
-        ws.send(JSON.stringify({ type: 'play', state: 'start', ms: remain }))
+  timers.push(
+    setInterval(() => {
+      if (!ws || ws.readyState !== 1) return
+      const playing = performance.now() < playUntil
+      if (playing) {
+        idleSince = 0
+        const remain = Math.max(0, Math.round(playUntil - performance.now())) + 400
+        if (!lastReport || performance.now() - hbAt > 300) {
+          lastReport = true
+          hbAt = performance.now()
+          ws.send(JSON.stringify({ type: 'play', state: 'start', ms: remain }))
+        }
+        return
       }
-      return
-    }
-    if (!lastReport) return
-    if (!idleSince) idleSince = performance.now()
-    if (performance.now() - idleSince < 250) return
-    lastReport = false
-    idleSince = 0
-    ws.send(JSON.stringify({ type: 'play', state: 'end' }))
-  }, 100)
+      if (!lastReport) return
+      if (!idleSince) idleSince = performance.now()
+      if (performance.now() - idleSince < 250) return
+      lastReport = false
+      idleSince = 0
+      ws.send(JSON.stringify({ type: 'play', state: 'end' }))
+    }, 100),
+  )
 
   // 电平链路观测：始终上报（不跟 debug 探针走），观测台靠它逐环节对照。
-  // raw = 原始电平（48k），up = 降采样后原始电平，spk = 下行播放。线性 RMS → dBFS。
-  // 客户端不再做 AGC，up 恒等于 raw 的 16k 版本；AGC 前后的对照由服务端完成。
+  // raw = 采集电平（48k，已过浏览器 AEC/NS），up = 降采样后的 16k 电平，
+  // spk = 下行播放。客户端不做 AGC，raw/up 都不含服务端增益；
+  // 「AGC 前/后」的对照在服务端 enhance.stats（agc_db / out_dbfs_now）里。
   const toDb = (r: number) => {
     if (!(r > 0)) return null
     const db = 20 * Math.log10(r)
     return Math.round(Math.max(-60, Math.min(0, db)) * 10) / 10
   }
-  setInterval(() => {
-    if (!ws || ws.readyState !== 1) return
-    ws.send(
-      JSON.stringify({
-        type: 'levels',
-        raw: toDb(micRawRms),
-        up: toDb(micUpRms),
-        spk: toDb(spkRms),
-      }),
-    )
-  }, 100)
+  timers.push(
+    setInterval(() => {
+      if (!ws || ws.readyState !== 1) return
+      ws.send(
+        JSON.stringify({
+          type: 'levels',
+          raw: toDb(micRawRms),
+          up: toDb(micUpRms),
+          spk: toDb(spkRms),
+        }),
+      )
+    }, 100),
+  )
 
-  setInterval(() => {
-    if (!micProbe || !ws || ws.readyState !== 1) return
-    ws.send(
-      JSON.stringify({
-        type: 'mic_stat',
-        posts: micPosts,
-        zero: micUpZero,
-        rawZero: micRawZero,
-        rawRms: Math.round(micRawRms * 10000) / 10000,
-        upRms: Math.round(micUpRms * 10000) / 10000,
-        preRms: Math.round(micPreRms * 10000) / 10000,
-        seq: micSeq,
-        device: deviceLabel || '',
-      }),
-    )
-  }, 2000)
+  timers.push(
+    setInterval(() => {
+      if (!micProbe || !ws || ws.readyState !== 1) return
+      ws.send(
+        JSON.stringify({
+          type: 'mic_stat',
+          posts: micPosts,
+          zero: micUpZero,
+          rawZero: micRawZero,
+          rawRms: Math.round(micRawRms * 10000) / 10000,
+          upRms: Math.round(micUpRms * 10000) / 10000,
+          preRms: Math.round(micPreRms * 10000) / 10000,
+          seq: micSeq,
+          device: deviceLabel || '',
+        }),
+      )
+    }, 2000),
+  )
 
-  let playedBytes = 0
-  setInterval(() => {
-    if (!ws || ws.readyState !== 1) return
-    ws.send(
-      JSON.stringify({
-        type: 'player',
-        ctx: ctx ? ctx.state : 'none',
-        bytes,
-        played: playedBytes,
-        playing: performance.now() < playUntil,
-      }),
-    )
-  }, 3000)
+  timers.push(
+    setInterval(() => {
+      if (!ws || ws.readyState !== 1) return
+      ws.send(
+        JSON.stringify({
+          type: 'player',
+          ctx: ctx ? ctx.state : 'none',
+          bytes,
+          played: playedBytes,
+          playing: performance.now() < playUntil,
+        }),
+      )
+    }, 3000),
+  )
 
   const resume = () => {
     if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {})
   }
-  window.addEventListener('pointerdown', resume, { once: false })
+  const onPointerDown = () => resume()
+  window.addEventListener('pointerdown', onPointerDown, { once: false })
 
   return {
     __setUpLevels: (arr: number[]) => {
@@ -590,7 +713,10 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     },
     start,
     stop: () => {
+      started = false
       running = false
+      for (const t of timers.splice(0)) clearInterval(t)
+      window.removeEventListener('pointerdown', onPointerDown)
       if (ws) {
         try {
           ws.close()
@@ -603,9 +729,18 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         stream.getTracks().forEach((t) => t.stop())
         stream = null
       }
+      if (node) {
+        try {
+          node.disconnect()
+        } catch {
+          /* ignore */
+        }
+        node = null
+      }
       if (ctx) {
         ctx.close()
         ctx = null
+        workletP = null
       }
     },
     speak,

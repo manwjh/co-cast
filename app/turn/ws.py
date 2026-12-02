@@ -24,7 +24,7 @@ try:
 except Exception:                     # 没装 opencv：视觉降级，服务照跑
     vision = None
 
-from app.audio.dsp import noise_gate, resample
+from app.audio.dsp import NoiseGate, resample
 from app.config import cfg
 from app.turn.core import (
     ACT, ENGINE, KIND_ALERT, KIND_SESSION, KIND_STREAM, KIND_VISION, SHOW, SR_OUT,
@@ -36,6 +36,7 @@ from app.turn.session import Session
 from show import recorder
 from voice.mic import FRAME_BYTES
 from voice.ports import AudioChunk, Mode, TurnRequest
+from voice.vad import resolve_backend
 
 
 async def stream_engine_tts(ws, text):
@@ -127,18 +128,31 @@ async def ws_handler(request):
     sess = Session()
     ACT["cid"] = ACT.get("cid", 0) + 1
     sess.cid = ACT["cid"]
+    # 同一标签页重连会带同一个 cid：服务端据此把 leader 直接接过去，
+    # 而不是把它当第二个标签页回 role:false（那会让客户端把自己静音）。
+    sess.client_id = (request.query.get("cid") or "").strip()
+    # 后端只解析一次：门控 VAD 和端点 VAD 必须用同一个**实际**后端，
+    # 否则一个 silero 一个 energy，判决会打架，/__health 也说不清谁在跑。
+    sess.vad_requested = cfg.vad_backend
+    sess.vad_actual = resolve_backend(cfg.vad_backend)
+    if cfg.vad_backend == "silero" and sess.vad_actual != "silero":
+        log("silero 不可用，VAD 降级为 energy（模型/onnxruntime 缺失）",
+            kind=KIND_ALERT, warn=True)
     if cfg.audio_enhance != "off":
         try:
             from voice.enhance import EnhanceConfig, VoiceChain
-            # 后端跟 cfg.vad_backend（默认 silero）：门控 VAD 和端点 VAD 同一
-            # 套神经网路，AGC 在 silero 判出的人声上 gate（VAD 放 AGC 前）。
-            # silero 不可用时 build_detector 自动降级 energy，不阻塞启动。
-            sess.enhancer = VoiceChain(EnhanceConfig(), backend=cfg.vad_backend)
+            sess.enhancer = VoiceChain(EnhanceConfig(), backend=sess.vad_actual)
             log("上行前处理：AGC + 谱减 + 门控（VAD=%s，延迟 +20ms）",
-                cfg.vad_backend, kind=KIND_STREAM)
+                sess.vad_actual, kind=KIND_STREAM)
         except Exception as e:
             sess.enhancer = None
             log("上行前处理建不起来，改直通：%s", e, kind=KIND_ALERT, warn=True)
+    # 静音门：默认 -42 dBFS，带 3dB 回滞 + 100ms 拖尾；设到 -120 关闭。
+    # 它只负责「别把底噪送进引擎」，谱域门控负责「压掉稳态噪声」，两者分开记账。
+    sess.noise_gate = NoiseGate(cfg.noise_gate_db) if cfg.noise_gate_db > -120.0 else None
+    if sess.noise_gate is not None:
+        log("上行静音门：< %.0f dBFS 填零（回滞 3dB / 拖尾 100ms）",
+            cfg.noise_gate_db, kind=KIND_STREAM)
     last_vad = 0.0
     log("client connected from %s", request.remote, kind=KIND_STREAM)
 
@@ -235,23 +249,27 @@ async def ws_handler(request):
                 return
             await asyncio.sleep(0.5)
 
-    async def become_leader():
+    async def become_leader(force: bool = False):
         """把引擎接过来。刷新时新旧连接会短暂重叠，所以这个动作可能发生在
         连接之后（旧 leader 断开、这一页的下一个音频帧）。
 
         只有舞台页（?role=stage）能接管；控制台、脚本、检查连接都不抢 leader，
         否则它们一断，直播页的常开流就被带停。
+
+        force=True 只给「同一页面重连」用：旧连接可能还没被服务端回收，
+        但同一个 cid 的舞台页必须能把 leader 接过去。
         """
         if request.query.get("role") != "stage":
             log("非舞台连接，不接管 leader", kind=KIND_STREAM)
             return False
-        if ACT.get("leader") is not None:
+        if ACT.get("leader") is not None and not force:
             return False
         old = ACT.get("loop_task")
         if old is not None and not old.done():
             old.cancel()
             log("旧的常开流已停（换页）", kind=KIND_STREAM)
         ACT["leader"] = ws
+        ACT["leader_cid"] = sess.client_id
         ACT.update({"ws": ws, "sess": sess, "emit": emit})
         ACT["loop_task"] = asyncio.create_task(_rtc_supervisor())
         ACT["tr_task"] = asyncio.create_task(_tr_supervisor())
@@ -269,6 +287,13 @@ async def ws_handler(request):
 
     if ACT.get("leader") is None:
         await become_leader()
+    elif sess.client_id and ACT.get("leader") is not ws \
+            and ACT.get("leader_cid") == sess.client_id:
+        # 同一页面的旧连接还没被服务端回收（刷新/断线重连的竞态）：
+        # 直接把 leader 接过来。否则新连接收到 role:false 会把自己静音，
+        # 表现就是「麦开着，但没有声音」。
+        log("同一页面重连，接管 leader（cid=%s）", sess.client_id, kind=KIND_STREAM)
+        await become_leader(force=True)
     else:
         log("已有一页在跑，这一页只同步画面", kind=KIND_STREAM)
         # 告诉它别开麦：这不只是省带宽，macOS 上两个标签页同抢输入时，
@@ -330,7 +355,8 @@ async def ws_handler(request):
                     _mic_event(sess, ev)
                 if pcm is None:
                     continue
-                # 上行前处理（默认开，AUDIO_ENHANCE=off 才关）。只在「正好一帧 640 字节」时过链：
+                # 上行前处理（谱减+门控，默认开；AUDIO_ENHANCE=off 只关这一层，
+                # 下面的静音门仍会跑）。只在「正好一帧 640 字节」时过链：
                 # 链固定延迟一帧、按整帧吐字节，长度对不上就是对不齐，
                 # 那种情况宁可不处理也不能让下游收到错位的音频。
                 if sess.enhancer is not None and len(pcm) == FRAME_BYTES:
@@ -346,13 +372,15 @@ async def ws_handler(request):
                 # 静音门控：低于阈值的帧填零再送引擎。没人说话时麦克风收进来的
                 # 是 -45~-54 dBFS 底噪，服务端 VAD 会把它判成"语音"→断句→ASR 脑补
                 # 乱码（幽灵）。填零（而非丢帧）保住了本地 VAD 的静音检测和协议时序。
-                if cfg.noise_gate_db > -120.0 and pcm:
-                    pcm, gated = noise_gate(pcm, cfg.noise_gate_db)
+                # 它和上面的谱域门控是两层：谱域压稳态噪声（连续增益），这里只做
+                # 帧级静音判决（带 3dB 回滞 + 100ms 拖尾，避免门槛抖动切碎尾音）。
+                if sess.noise_gate is not None and pcm:
+                    pcm, gated = sess.noise_gate.process(pcm)
                     if gated:
                         sess.up_gated_noise += 1
                     else:
-                        # 有效声音（≥ 门控阈值）：刷新「最后有人声」时刻。
-                        # 主动续期拿它判断「是不是安静期」，有人声绝不重连。
+                        # 有效声音（≥ 门控阈值，或在拖尾窗口内）：刷新「最后有人声」
+                        # 时刻。主动续期拿它判断「是不是安静期」，有人声绝不重连。
                         sess.last_voice = time.monotonic()
                 # 聆听：只进专职会话；对话：进主会话
                 _m = _mode_now()
@@ -416,6 +444,19 @@ async def ws_handler(request):
                                 "请换成内置或外接麦克风", dev, kind=KIND_ALERT, warn=True)
                         else:
                             log("麦克风设备：%s", dev, kind=KIND_STREAM)
+                    # 浏览器实际授予的 AEC/NS/AGC。归因「谁动了这条音频」时，
+                    # 这三面旗子和服务端的 enhance.stats 必须一起看。
+                    caps = {k: cmd.get(k) for k in ("aec", "ns", "agc")}
+                    if any(isinstance(v, bool) for v in caps.values()):
+                        sess.client_caps = {k: (v if isinstance(v, bool) else None)
+                                            for k, v in caps.items()}
+
+                        def _on(v):
+                            return "?" if v is None else ("开" if v else "关")
+
+                        log("浏览器音频处理：AEC=%s NS=%s AGC=%s（NS 在服务端 VAD 之前）",
+                            _on(caps["aec"]), _on(caps["ns"]), _on(caps["agc"]),
+                            kind=KIND_STREAM)
                     await emit({"type": "config_ack", "mic": ver,
                                 "micProbe": cfg.audio_debug})
                     log("客户端握手：帧头 v%s，探针 %s", ver,
@@ -423,8 +464,8 @@ async def ws_handler(request):
                     continue
 
                 if t == "mic_gain":
-                    # 一直上报（不跟探针走）：电平低的时候，这一项是唯一能分清
-                    # "没放大"和"放大了但信号本身不行"的证据。
+                    # 兼容旧探针客户端（voice-client.js）里的浏览器 AGC。
+                    # 生产 TS 客户端已不发：AGC 在服务端，增益看 enhance.agc_db。
                     try:
                         sess.mic_gain_db = round(float(cmd.get("db")), 1)
                     except (TypeError, ValueError):
@@ -432,9 +473,10 @@ async def ws_handler(request):
                     continue
 
                 if t == "levels":
-                    # 客户端电平链路观测：raw=AGC 前、up=AGC 后、spk=下行播放。
+                    # 客户端电平链路观测：raw=采集（48k，已过浏览器 AEC/NS）、
+                    # up=降采样后的 16k、spk=下行播放。三者都不含服务端 AGC 的
+                    # 增益；「AGC 前/后」的对照在 enhance.stats（agc_db / out_dbfs_now）。
                     # 都是 dBFS（客户端已 clamp 到 [-60,0]，静音为 null）。
-                    # 观测台靠这三条 + 服务端收包电平做全链路对照。
                     def _db(v):
                         try:
                             if v is None:
@@ -551,12 +593,6 @@ async def ws_handler(request):
                     log("interrupt (%s)", cmd.get("why", "manual"), kind=KIND_SESSION)
                     REC.emit("barge", ratio=cmd.get("ratio"), why=cmd.get("why"))
 
-                elif t == "erle":
-                    log("ERLE  α(far→mic)=%.1f dB  β(after AEC)=%.1f dB  Δ=%.1f dB",
-                        cmd.get("off", 0), cmd.get("on", 0), cmd.get("erle", 0), kind=KIND_STREAM)
-                    REC.emit("erle", off=cmd.get("off"), on=cmd.get("on"),
-                             erle=cmd.get("erle"))
-
                 elif t == "speak":
                     text = (cmd.get("text") or "").strip()
                     if not text:
@@ -608,6 +644,7 @@ async def ws_handler(request):
             if dw is not None and not dw.done():
                 dw.cancel()         # 导演观察跟着 leader 一起停
             ACT["dwatch_task"] = None
+            ACT["leader_cid"] = ""
             log("leader 页已断开（常开流已停）", kind=KIND_STREAM)
         if ACT.get("ws") is ws:
             ACT.update({"ws": None, "sess": None, "emit": None})

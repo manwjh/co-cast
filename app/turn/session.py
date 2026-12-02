@@ -46,7 +46,8 @@ class Session:
         self.down_peaks = PeakRing(12.0)
         self.mic_device = ""          # 浏览器报上来的麦克风设备名（查虚拟声卡用）
         self.mic_gain_db = None       # 客户端增益级当前倍率（dB），诊断电平问题用
-        # 客户端电平链路观测（dBFS）：raw=AGC 前、up=AGC 后、spk=下行播放。
+        # 客户端电平链路观测（dBFS）：raw=采集（48k，已过浏览器 AEC/NS）、
+        # up=降采样后的 16k、spk=下行播放；都不含服务端 AGC。
         # 观测台靠这三条 + 服务端收包/前处理后电平做全链路对照。
         self.client_raw_dbfs = None
         self.client_up_dbfs = None
@@ -64,9 +65,16 @@ class Session:
         self.eng_events = 0           # 引擎回的事件总数（含超时以外的任何事件）
         self.eng_last_name = ""       # 最近一个事件名
         self.eng_last_at = 0.0        # 最近一个事件的时刻
-        # 上行前处理（默认关）。**必须每条连接一个实例**：它自带噪声底和
+        # 上行前处理（默认开）。**必须每条连接一个实例**：它自带噪声底和
         # 增益历史，跨连接共用等于把别人的房间噪声当自己的。
         self.enhancer = None
+        # 浏览器标签页的稳定 id：同一页重连时接管 leader，而不是当第二页静音。
+        self.client_id = ""
+        self.client_caps = {}         # 浏览器实际授予的 AEC/NS/AGC
+        self.vad_requested = ""       # 配置里写的 VAD 后端
+        self.vad_actual = "energy"    # 本进程实际跑的后端（/__health 归因）
+        # 帧级静音门：和谱域门控分开记账，按连接隔离。
+        self.noise_gate = None
 
     # --- 门控 ---
     #

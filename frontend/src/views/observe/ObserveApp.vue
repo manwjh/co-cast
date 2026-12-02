@@ -586,11 +586,14 @@ async function pollHealth() {
 
     metric('fps', '帧率/秒', String(Math.round(fps)), 'up')
     metric('drops', '队列丢帧', fmt(up.drops || 0), (up.drops || 0) > 0 ? 'drop' : '')
-    metric('raw', '原始', cl.raw_dbfs != null ? cl.raw_dbfs + 'dB' : '—', '')
+    metric('raw', '采集', cl.raw_dbfs != null ? cl.raw_dbfs + 'dB' : '—', '')
     metric('dbfs', '收包', dbfs != null ? dbfs + 'dB' : '—', mic.low_level ? 'drop' : '')
     metric('out', '前处理后', enh.out_dbfs_now != null ? enh.out_dbfs_now + 'dB' : '—', '')
     metric('spk', '播放', dl.spk_dbfs != null ? dl.spk_dbfs + 'dB' : '—', '')
-    metric('gain', 'AGC 增益', mic.gain_db != null ? (mic.gain_db > 0 ? '+' : '') + mic.gain_db + 'dB' : '—', '')
+    // AGC 已移到服务端：增益在 enhance.stats.agc_db，旧的 mic.gain_db 只留给
+    // 早期客户端（它还会发 mic_gain 消息）。两者都没有时显示 —。
+    const agcDb = enh.agc_db != null ? enh.agc_db : mic.gain_db
+    metric('gain', 'AGC 增益', agcDb != null ? (agcDb > 0 ? '+' : '') + agcDb + 'dB' : '—', '')
     metric('floor', '噪声底', enh.floor != null ? (20 * Math.log10(enh.floor)).toFixed(0) + 'dB' : '—', '')
     metric('bytes', '下行 MB', ((h.audio_bytes_sent || 0) / 1048576).toFixed(1), '')
     // 下行缓冲 = 客户端「收到」-「已播」的积压字节。正常边收边播≈0；
@@ -643,7 +646,7 @@ onMounted(() => {
     ], 5000, { waves: true }) // 上下行 5s 窗口：和电平图窗口对齐，竖屏纵向堆叠时时间轴可垂直对照
   if (cLevel.value)
     levelChart = new LineChart(cLevel.value, [
-      { label: '原始(AGC前)', color: COLORS.cool, data: [] },
+      { label: '采集(AEC/NS后)', color: COLORS.cool, data: [] },
       { label: '收包', color: COLORS.accent, fill: 'rgba(217,255,67,.10)', data: [] },
       { label: '前处理后', color: COLORS.ok, data: [] },
       { label: '播放', color: COLORS.live, data: [] },
@@ -733,11 +736,11 @@ onMounted(() => {
       // 才不会互相打脸。
       if (l && l.wave) uplinkChart?.pushWave(l.wave.up || [], l.wave.down || [])
       levelChart?.push(new Date(), [
-        l.raw != null ? l.raw : null,   // 客户端 AGC 前
+        l.raw != null ? l.raw : null,   // 客户端采集（浏览器 AEC/NS 之后）
         l.recv != null ? l.recv : null, // 服务端收包
         l.out != null ? l.out : null,   // 前处理后
         l.spk != null ? l.spk : null,   // 下行播放
-        l.gate != null ? l.gate : null, // 前处理门控
+        l.gate != null ? l.gate : null, // 前处理门控（最近 100ms 占空比）
       ])
     },
     stopPlay: () => appendSignal('stop', '停止播放', 'sig'),
@@ -776,7 +779,7 @@ onUnmounted(() => {
       <div class="body"><div class="chart-wrap"><canvas ref="cUplink"></canvas></div></div>
     </div>
     <div class="card">
-      <h2>电平链路对照 · 原始 → AGC → 前处理 → 播放</h2>
+      <h2>电平链路对照 · 采集 → 收包 → 前处理 → 播放</h2>
       <div class="body"><div class="chart-wrap"><canvas ref="cLevel"></canvas></div></div>
     </div>
     <div class="card">

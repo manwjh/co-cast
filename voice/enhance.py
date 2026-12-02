@@ -23,7 +23,8 @@
   3 起音不能等 VAD。VAD 判到「说了 100ms」才敢开门，头一个字就被削了；
     所以在链里加一道「能量陡升」的即时预判，起音当帧就开门。
 
-默认开（王哥确认）：`AUDIO_ENHANCE=spectral`；设成 `off` 才退成纯透传。
+默认开：`AUDIO_ENHANCE=spectral`；设成 `off` 只关这一层（谱减/AGC/门控），
+帧级静音门（`NOISE_GATE_DB`）仍会生效 —— 要彻底透传得把它也设到 -120。
 
 离线跑一遍同一套算法（拿 .private/last-mic.wav 做 A/B）：
 
@@ -225,6 +226,15 @@ class VoiceChain:
         # 100ms 窗口（而非 200ms）才能露出音节级包络和门控瞬态。
         self._out_ring: list[float] = []
         self._out_n = 5
+        # 最近 5 帧「有没有被门控压掉」：给 SSE 画瞬时占空比。
+        # 累计 gated_ratio 只能看趋势，画在 100ms 曲线上是一条几乎不动的斜线。
+        self._pass_ring: list[float] = []
+        self._pass_n = 5
+
+    @property
+    def backend(self) -> str:
+        """实际在跑的 VAD 后端（silero / energy），给 /__health 归因用。"""
+        return self._det.backend
 
     def set_agc(self, on: bool) -> None:
         """运行时切 AGC（控制台开关）。关掉时把增益归 1，下次开重新爬。"""
@@ -267,6 +277,9 @@ class VoiceChain:
             elif self._hang > 0:
                 self._hang -= 1
             passed = speaking or rise or self._hang > 0
+            self._pass_ring.append(1.0 if passed else 0.0)
+            if len(self._pass_ring) > self._pass_n:
+                self._pass_ring.pop(0)
 
             y = self._gate.process(x, passed)
             out_pcm = np.clip(y * 32768.0, -32768, 32767).astype(np.int16)
@@ -291,6 +304,7 @@ class VoiceChain:
         self._frames = 0
         self._gated = 0
         self._out_ring = []
+        self._pass_ring = []
 
     @property
     def stats(self) -> dict:
@@ -298,7 +312,10 @@ class VoiceChain:
         n = max(1, self._frames)
         out = {"frames": self._frames, "gated": self._gated,
                "gated_ratio": round(self._gated / n, 3),
-               "floor": round(self._floor, 4)}
+               "floor": round(self._floor, 4),
+               "vad": self._det.backend}
+        if self._pass_ring:
+            out["gate_now"] = round(1.0 - sum(self._pass_ring) / len(self._pass_ring), 3)
         if self._agc is not None:
             out["agc_db"] = round(self._agc.db, 1)
             out["agc_on"] = self._agc_on

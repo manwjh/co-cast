@@ -79,6 +79,12 @@ def main():
     # 6 显式指定 energy 后端（不触发 silero 模型下载）
     d2 = build_detector(cfg, backend="energy")
     check("build energy 不炸", d2 is not None and isinstance(d2, TurnDetector))
+    check("实际后端可读", d2.backend == "energy", f"backend={d2.backend}")
+
+    # 7 后端解析：非 silero 一律 energy；配置 off 也不会去碰 silero 下载
+    from voice.vad import resolve_backend
+    check("resolve energy", resolve_backend("energy") == "energy")
+    check("resolve off → energy", resolve_backend("off") == "energy")
 
     print("-" * 46)
     print("通过" if ok else "不通过")

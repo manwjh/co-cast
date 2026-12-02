@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc -b && vite build",
+    "test:client": "tsc -p tsconfig.client.json && node ../tests/test_client.cjs",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -120,9 +120,12 @@ def main():
     ok &= check("非人声段被压低", rms(out) < rms(quiet_in) * 0.9,
                 "%.2e → %.2e" % (rms(quiet_in), rms(out)))
 
-    # 6 stats 可读（接 /__health 用）
+    # 6 stats 可读（接 /__health 用），且能说清「实际在跑哪个 VAD」
     st = chain.stats
     ok &= check("stats 可读", set(("frames", "gated", "gated_ratio")) <= set(st), str(st))
+    ok &= check("stats 带实际 VAD 后端", st.get("vad") == "energy", str(st.get("vad")))
+    ok &= check("stats 带瞬时门控占空比", 0.0 <= st.get("gate_now", -1) <= 1.0,
+                str(st.get("gate_now")))
 
     # 7 满幅输入不许越界
     chain = VoiceChain(EnhanceConfig(), backend="energy")

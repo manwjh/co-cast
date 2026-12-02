@@ -289,7 +289,10 @@ async def rtc_loop(ws, sess, emit, R):
     vad_backend = cfg.vad_backend
     _vc = VadConfig()
     _vc.min_silence_ms = cfg.vad_silence_ms
-    vad = build_detector(_vc, backend=vad_backend) if vad_backend != "off" else None
+    # 用连接建立时解析好的实际后端（sess.vad_actual）：不要再让这里单独
+    # 试一次 silero，否则会出现「门控 silero、端点 energy」的错位。
+    _vb = getattr(sess, "vad_actual", None) or vad_backend
+    vad = build_detector(_vc, backend=_vb) if vad_backend != "off" else None
 
     answering = False
     _ans = []                 # 这一轮她说的话，落记录用
@@ -639,7 +642,8 @@ async def translate_loop(ws, sess, emit, R):
                     break
             _vc = VadConfig()
             _vc.min_silence_ms = cfg.vad_silence_ms
-            vad = (build_detector(_vc, backend=cfg.vad_backend)
+            _vb = getattr(sess, "vad_actual", None) or cfg.vad_backend
+            vad = (build_detector(_vc, backend=_vb)
                    if cfg.vad_backend != "off" else None)
             answering = False
 

@@ -69,9 +69,11 @@ async def rtc(request):
     print(f"[mock] + {sid}", flush=True)
 
     current = None
+    turn_no = 0
 
     async def reply():
         """按当前配置产出一轮回答。"""
+        nonlocal turn_no
         mode_text_out = "text" in str(cfg.get("output", ""))
         mode_audio_out = "audio" in str(cfg.get("output", ""))
 
@@ -81,6 +83,14 @@ async def rtc(request):
             answer = "这是一段替身转写，用来验证 ASR 通道。"
         else:
             answer = "这是替身回答，服务端此刻不在线。"
+
+        # 真实引擎在音频送完后会先回一个 ASR 定稿，编排层靠它把
+        # answering 置真；少了这一步，先到的回答音频会被当成
+        # 「未经请求」掐掉。这里补一个合成定稿，模拟真实时序。
+        if cfg.get("input") == "audio" and not cfg.get("bypass_llm"):
+            turn_no += 1
+            await ws.send_str(json.dumps({
+                "event": "finish_text", "text": "（替身转写 %d）" % turn_no}))
 
         await ws.send_str(json.dumps({"event": "response.created"}))
 
@@ -128,7 +138,9 @@ async def rtc(request):
             text_in.append(m.get("text", ""))
         elif ev in ("finish_text", "finish_audio"):
             if current and not current.done():
-                current.cancel()
+                # 已经在回答：这多半是服务端收到我们补发的 finish_text 后
+                # 又扣了一次扳机。重开会把本轮的音频掐断，直接忽略。
+                continue
             current = asyncio.create_task(reply())
         elif ev == "cancel":
             if current and not current.done():

@@ -654,7 +654,8 @@ onMounted(async () => {
   }, 1500)
 
   if (!isControl && S.camVisible && !camHold) camOn()
-  if (!isControl) setTimeout(() => voice.client.setMic((S.phase || 'prep') === 'live'), 500)
+  // 准备阶段只申请权限、不开采集；到 live 由下面的 phase watcher 正式开麦。
+  if (!isControl) setTimeout(() => void voice.client.setMic((S.phase || 'prep') === 'live'), 500)
 
   onUnmounted(() => {
     window.removeEventListener('keydown', onKeydown)
@@ -673,8 +674,11 @@ watch(phase, (p) => {
     loadOutro()
   }
   if (p !== 'end') outroLoaded = false
-  // 阶段切换时摄像头开关
+  // 阶段切换时摄像头 + 麦克风开关
   if (!isControl) {
+    // 开播才开麦；准备/收场关掉，暂停保持原样（服务端在 pause 本来就不收帧）。
+    if (p === 'live') void voice.client.setMic(true)
+    else if (p === 'prep' || p === 'end') void voice.client.setMic(false)
     if (p === 'prep') camOff()
     else if (S.camVisible && !camDisabled) camOn()
   }
