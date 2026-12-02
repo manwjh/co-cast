@@ -59,6 +59,11 @@ function fmt(n: number): string {
 }
 
 // ---------------------------------------------------------------- 轻量折线图
+// 波形纵向放大倍数。1.0 = 满幅（0 dBFS）顶满泳道，实测说话只有 ±0.1~0.3，
+// 按 1.0 画出来几乎是条直线。放大 3 倍（约 -10 dBFS 顶满）后正常说话能看清，
+// 更响的削顶——但真实幅度看电平图，这里只回答「什么时候有声、有没有断」。
+const WAVE_GAIN = 3
+
 // 波形点：t=epoch ms（已换算到浏览器时基），lo/hi = 归一化到 [-1, 1] 的峰谷
 interface WavePoint {
   t: number
@@ -131,10 +136,11 @@ class LineChart {
     }
     const add = (arr: WavePoint[], pts: number[][]) => {
       for (const p of pts) {
+        const clamp = (v: number) => Math.max(-1, Math.min(1, v * WAVE_GAIN))
         arr.push({
           t: p[0] + this.waveSkew,
-          lo: Math.min(p[1], p[2]) / 32768,
-          hi: Math.max(p[1], p[2]) / 32768,
+          lo: clamp(Math.min(p[1], p[2]) / 32768),
+          hi: clamp(Math.max(p[1], p[2]) / 32768),
         })
       }
     }
@@ -199,14 +205,20 @@ class LineChart {
     const w = cv.clientWidth
     const h = cv.clientHeight
     if (!w || !h) return
-    if (cv.width !== w * dpr) {
-      cv.width = w * dpr
-      cv.height = h * dpr
+    // 宽高都要比：只看宽度的话，卡片高度变化时缓冲不会重建，
+    // 下面按新高度画、上面留旧帧残留 —— 表现就是时间刻度画了两遍。
+    // dpr 非整数时 w*dpr 是小数，也统一取整再比，免得每帧都重建。
+    const bw = Math.round(w * dpr)
+    const bh = Math.round(h * dpr)
+    if (cv.width !== bw || cv.height !== bh) {
+      cv.width = bw
+      cv.height = bh
     }
     const g = cv.getContext('2d')
     if (!g) return
     g.setTransform(dpr, 0, 0, dpr, 0, 0)
-    g.clearRect(0, 0, w, h)
+    // 按缓冲的真实尺寸清，别按 CSS 尺寸：两者不一致时清不干净会留残影
+    g.clearRect(0, 0, cv.width / dpr, cv.height / dpr)
 
     const padL = 30
     const padR = 30
