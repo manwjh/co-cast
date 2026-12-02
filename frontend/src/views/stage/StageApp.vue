@@ -160,7 +160,9 @@ function toggleCam() {
 function pushFrame() {
   const v = camEl.value
   if (!voice.client || !v || !v.videoWidth) return
-  const W = 480
+  // 抓帧宽度：480 会把 1080p 里约 400px 的人脸压到 ~100px，低于 Haar minSize(56)
+  // 的可靠区间，导致「人在画面里但检测不到」。提到 1280 保住人脸特征。
+  const W = 1280
   const H = Math.round((v.videoHeight / v.videoWidth) * W)
   const c = document.createElement('canvas')
   c.width = W
