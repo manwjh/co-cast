@@ -9,6 +9,7 @@ import type {
   TranslationEvent,
   SseBusyPayload,
   SseDirectivePayload,
+  SseLevelsPayload,
   SseMicPayload,
   StageState,
 } from './types'
@@ -19,6 +20,7 @@ export interface SseHandlers {
   busy?: (b: SseBusyPayload) => void
   directive?: (d: SseDirectivePayload) => void
   mic?: (m: SseMicPayload) => void
+  levels?: (l: SseLevelsPayload) => void
   stopPlay?: () => void
   // 语音引擎事件（经 ws.py emit 同时 publish 进 SSE）
   asr?: (e: AsrEvent) => void
@@ -58,6 +60,7 @@ export function connectSse(h: SseHandlers): () => void {
   if (h.busy) on('busy', (d) => h.busy?.(d as SseBusyPayload))
   if (h.directive) on('directive', (d) => h.directive?.(d as SseDirectivePayload))
   if (h.mic) on('mic', (d) => h.mic?.(d as SseMicPayload))
+  if (h.levels) on('levels', (d) => h.levels?.(d as SseLevelsPayload))
   on('stop_play', () => h.stopPlay?.())
   if (h.asr) on('asr', (d) => h.asr?.(d as AsrEvent))
   if (h.aiText) on('ai_text', (d) => h.aiText?.(d as AiTextEvent))

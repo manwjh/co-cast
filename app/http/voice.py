@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import time
 
@@ -196,12 +197,55 @@ async def health_endpoint(request):
                      gain_db=getattr(sess, "mic_gain_db", None),
                      virtual=bool(VR_MIC_RE.search(getattr(sess, "mic_device", "") or "")))
                 if sess is not None and getattr(sess, "mic", None) is not None else None),
+        # 客户端电平链路观测（dBFS）：raw=AGC 前、up=AGC 后，和 mic.dbfs_now
+        # （服务端收包）、enhance.out_dbfs_now（前处理后）拼成完整上行对照。
+        "client_levels": ({
+            "raw_dbfs": getattr(sess, "client_raw_dbfs", None),
+            "up_dbfs": getattr(sess, "client_up_dbfs", None),
+        } if sess is not None else None),
         # 前处理压掉了多少帧。默认 None = 没接（AUDIO_ENHANCE=off）。
         "enhance": (getattr(sess.enhancer, "stats", None)
                     if sess is not None and getattr(sess, "enhancer", None) is not None
                     else None),
+        # 下行播放电平（dBFS）：客户端报「喇叭当前播的这帧 RMS」，观测台看响没响。
+        "downlink": ({
+            "spk_dbfs": getattr(sess, "spk_dbfs", None),
+        } if sess is not None else None),
     }
     return web.json_response(st)
+
+
+async def levels_push_loop():
+    """每 100ms 把电平链路快照推给 SSE（观测台），替代 HTTP 轮询。
+
+    电平是 20ms 帧级信号，HTTP 轮询 /__health 撑死 500ms，音节级包络和
+    门控/AGC 瞬态全被抹平。这里直接 SSE 推送，100ms 一帧：观测台订阅
+    `levels` 事件即可看到实时起伏，不再为电平去拉 /__health。
+
+    字段：raw=AGC 前、up=AGC 后、recv=服务端收包、out=前处理后、
+    spk=播放、gate=前处理门控（0~1 占空比）。
+    """
+    from app.bus import SUBSCRIBERS, publish
+    while True:
+        await asyncio.sleep(0.1)
+        if not SUBSCRIBERS:
+            continue
+        sess = ACT.get("sess")
+        if sess is None:
+            continue
+        try:
+            mic = sess.mic.report() if getattr(sess, "mic", None) is not None else {}
+            enh = sess.enhancer.stats if getattr(sess, "enhancer", None) is not None else {}
+            await publish("levels", {
+                "raw": getattr(sess, "client_raw_dbfs", None),
+                "up": getattr(sess, "client_up_dbfs", None),
+                "recv": mic.get("dbfs_now"),
+                "out": enh.get("out_dbfs_now"),
+                "spk": getattr(sess, "spk_dbfs", None),
+                "gate": enh.get("gated_ratio"),
+            })
+        except Exception:
+            pass
 
 
 async def mic_wav_endpoint(request):

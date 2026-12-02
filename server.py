@@ -32,8 +32,8 @@ from app.http.stage import (
 )
 from app.http.voice import (
     busy_endpoint, health_endpoint, hold_endpoint, interrupt_endpoint,
-    mic_endpoint, mic_wav_endpoint, mute_endpoint, nudge_endpoint,
-    phase_endpoint, session_info, subtitle_endpoint,
+    levels_push_loop, mic_endpoint, mic_wav_endpoint, mute_endpoint,
+    nudge_endpoint, phase_endpoint, session_info, subtitle_endpoint,
 )
 from app.turn import core as _core
 from app.turn.rtc import idle_watch
@@ -122,6 +122,7 @@ async def main():
     _core._TTS_LOCK = asyncio.Lock()
 
     asyncio.create_task(_watch_loop())
+    asyncio.create_task(levels_push_loop())
 
     # 带外凭据（live.py tell/hush 用）
     # 路径跟 state_file 走：沙盒测试指到临时目录时，凭据也一并隔离，

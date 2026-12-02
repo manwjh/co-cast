@@ -166,6 +166,10 @@ class VoiceChain:
         self._hang = 0
         self._frames = 0
         self._gated = 0
+        # 输出电平：最近 5 帧（100ms）前处理后 RMS，观测台看「送到引擎的最终电平」。
+        # 100ms 窗口（而非 200ms）才能露出音节级包络和门控瞬态。
+        self._out_ring: list[float] = []
+        self._out_n = 5
 
     def process(self, pcm: bytes) -> bytes:
         self._buf.extend(pcm)
@@ -194,7 +198,12 @@ class VoiceChain:
             passed = speaking or rise or self._hang > 0
 
             y = self._gate.process(x, passed)
-            out.extend(np.clip(y * 32768.0, -32768, 32767).astype(np.int16).tobytes())
+            out_pcm = np.clip(y * 32768.0, -32768, 32767).astype(np.int16)
+            out.extend(out_pcm.tobytes())
+            # 前处理后送到引擎的最终电平：和收包电平一比，就知道前处理压掉了多少
+            self._out_ring.append(float(rms(out_pcm.astype(np.float32) / 32768.0)))
+            if len(self._out_ring) > self._out_n:
+                self._out_ring.pop(0)
             self._frames += 1
             if not passed:
                 self._gated += 1
@@ -208,14 +217,19 @@ class VoiceChain:
         self._hang = 0
         self._frames = 0
         self._gated = 0
+        self._out_ring = []
 
     @property
     def stats(self) -> dict:
         """给 /__health 和日志看：前处理到底压掉了多少帧。"""
         n = max(1, self._frames)
-        return {"frames": self._frames, "gated": self._gated,
-                "gated_ratio": round(self._gated / n, 3),
-                "floor": round(self._floor, 4)}
+        out = {"frames": self._frames, "gated": self._gated,
+               "gated_ratio": round(self._gated / n, 3),
+               "floor": round(self._floor, 4)}
+        if self._out_ring:
+            r = float(np.mean(self._out_ring))
+            out["out_dbfs_now"] = round(20.0 * float(np.log10(max(r, 1e-8))), 1)
+        return out
 
 
 # ---------------------------------------------------------------- 离线 A/B

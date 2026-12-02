@@ -400,6 +400,22 @@ async def ws_handler(request):
                         pass
                     continue
 
+                if t == "levels":
+                    # 客户端电平链路观测：raw=AGC 前、up=AGC 后、spk=下行播放。
+                    # 都是 dBFS（客户端已 clamp 到 [-60,0]，静音为 null）。
+                    # 观测台靠这三条 + 服务端收包电平做全链路对照。
+                    def _db(v):
+                        try:
+                            if v is None:
+                                return None
+                            return round(float(v), 1)
+                        except (TypeError, ValueError):
+                            return None
+                    sess.client_raw_dbfs = _db(cmd.get("raw"))
+                    sess.client_up_dbfs = _db(cmd.get("up"))
+                    sess.spk_dbfs = _db(cmd.get("spk"))
+                    continue
+
                 if t == "mic_stat":
                     # 客户端自报的发送侧统计。和 sess.mic.stats 一比，
                     # 就能分清"零"是发送端产生的还是链路产生的。

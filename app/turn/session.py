@@ -42,6 +42,11 @@ class Session:
         self.mic = MicIngest()
         self.mic_device = ""          # 浏览器报上来的麦克风设备名（查虚拟声卡用）
         self.mic_gain_db = None       # 客户端增益级当前倍率（dB），诊断电平问题用
+        # 客户端电平链路观测（dBFS）：raw=AGC 前、up=AGC 后、spk=下行播放。
+        # 观测台靠这三条 + 服务端收包/前处理后电平做全链路对照。
+        self.client_raw_dbfs = None
+        self.client_up_dbfs = None
+        self.spk_dbfs = None
         # 上行送引擎的账本。之前只统计「收到多少帧」，但「送没送出去、
         # 引擎回没回话」没有数 —— 没转写的时候这两件事分不开。
         self.up_pushed = 0            # 真正 push 给引擎的帧数

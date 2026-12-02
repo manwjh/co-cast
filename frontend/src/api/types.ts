@@ -70,6 +70,16 @@ export interface SseMicPayload {
   on: boolean
 }
 
+/** 观测台电平链路快照（SSE `levels` 事件，100ms 一帧）。 */
+export interface SseLevelsPayload {
+  raw?: number | null
+  up?: number | null
+  recv?: number | null
+  out?: number | null
+  spk?: number | null
+  gate?: number | null
+}
+
 // ---------------------------------------------------------------- WS 下行事件（/ws）
 // 对齐 audio_server.py `emit(...)` / `_broadcast(...)` 的 type 字段。
 

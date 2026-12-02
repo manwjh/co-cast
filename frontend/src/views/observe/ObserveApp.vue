@@ -1,12 +1,14 @@
 <script setup lang="ts">
 // 观测台（只读）：从 observe.html + observe.js 一比一迁移到 Vue 3。
 // 图表用 canvas 自绘（不引入 chart.js 依赖），数据源三个：
-//   GET /__health（1s）、GET /__events（SSE）、GET /__tail（2s）
+//   GET /__health（1s，徽章/帧率/metric 慢信号）
+//   GET /__events（SSE，其中 `levels` 100ms 推电平，快信号不走轮询）
+//   GET /__tail（2s）
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { connectSse } from '@/api/sse'
 
 // x 轴时间窗口（毫秒）：图表只显示最近这么长的时间，按真实时间戳滚动，
-// 不随采样点数压缩。采样频率（pollHealth 间隔）与窗口解耦。
+// 不随采样点数压缩。采样频率（SSE `levels` 100ms / pollHealth 1s）与窗口解耦。
 const WINDOW_MS = 5000
 
 const COLORS = {
@@ -23,6 +25,12 @@ const COLORS = {
 const badges = ref<{ id: string; key: string; val: string; cls: string }[]>([])
 function badge(id: string, key: string, val: string, cls: string) {
   const i = badges.value.findIndex((b) => b.id === id)
+  // 空内容 = 这个徽章当前无意义（如「电平过低」未触发）：
+  // 直接移除，别留空壳占位 —— 否则告警进出会让整排徽章来回跳动。
+  if (!val && !key) {
+    if (i >= 0) badges.value.splice(i, 1)
+    return
+  }
   const b = { id, key, val, cls }
   if (i >= 0) badges.value[i] = b
   else badges.value.push(b)
@@ -71,6 +79,8 @@ class LineChart {
   canvas: HTMLCanvasElement
   windowMs: number
   private tNow = 0 // 最近一次 push 的时间戳；draw/resize 共用
+  private smoothL: [number, number] | null = null // 左轴平滑范围（防 Y 轴跳动）
+  private smoothR: [number, number] | null = null // 右轴平滑范围
   constructor(canvas: HTMLCanvasElement, series: Series[], windowMs = WINDOW_MS) {
     this.canvas = canvas
     this.series = series
@@ -91,24 +101,45 @@ class LineChart {
   }
 
   private axisRange(right: boolean): [number, number] {
-    // 显式范围优先（如 dBFS 用 [-60, 0]、比例用 [0, 1]）
+    // 轴归属：right=true 的系列走右轴，其余（含 right=undefined）走左轴。
+    // 必须用 !!(s.right) 归一化 —— 老代码 s.right === right 严格相等，
+    // undefined === false 为 false，左轴系列（未设 right 的 dBFS 线）全被跳过，
+    // 左轴退化成 [0,1]，dBFS 数据被压出绘图区底部 =「贴地飞行」的根因。
+    const match = (s: Series) => !!s.right === right
+    // 显式范围优先（比例类用 [0, 1]；dBFS 不固定，交给下面自动缩放）
     for (const s of this.series) {
-      if (s.right === right && s.range) return [s.range[0], s.range[1]]
+      if (match(s) && s.range) return [s.range[0], s.range[1]]
     }
-    // 否则按窗口内数据自动求 min/max（支持负值）
-    let lo = 0
-    let hi = 1
+    // 否则按窗口内数据自动求 min/max（支持负值）。
+    let lo = Infinity
+    let hi = -Infinity
     for (const s of this.series) {
-      if (s.right !== right) continue
+      if (!match(s)) continue
       for (const p of s.data) {
         if (p.v == null) continue
         lo = Math.min(lo, p.v)
         hi = Math.max(hi, p.v)
       }
     }
+    if (!isFinite(lo) || !isFinite(hi)) return [0, 1] // 窗口内还没有数据
     if (hi === lo) hi = lo + 1
     const pad = (hi - lo) * 0.1
-    return [lo - pad, hi + pad]
+    const target: [number, number] = [lo - pad, hi + pad]
+    // 平滑：扩张快（说话电平突升立刻能看到）、收缩慢（停顿后缓慢回落），
+    // 避免量程来回跳，画面就不会「呼吸」。
+    const store = right ? this.smoothR : this.smoothL
+    if (!store) {
+      if (right) this.smoothR = target
+      else this.smoothL = target
+      return target
+    }
+    const out: [number, number] = [
+      target[0] < store[0] ? target[0] : store[0] * 0.85 + target[0] * 0.15,
+      target[1] > store[1] ? target[1] : store[1] * 0.85 + target[1] * 0.15,
+    ]
+    if (right) this.smoothR = out
+    else this.smoothL = out
+    return out
   }
 
   draw() {
@@ -256,34 +287,48 @@ function appendSignal(tag: string, text: string, cls: string) {
   scrollBottom(sigEl.value)
 }
 
+// 流式转写/回答：非 final 只更新「当前这行」，final 才落进历史，避免刷屏。
+const liveAsr = ref('')
+const liveAnswer = ref('')
+const liveTranslation = ref('')
+let answerBuf = ''
+let lastVisionDesc = ''
+
 // ---------------------------------------------------------------- 日志流
 interface LogRow { t: string; tag: string; cls: string; text: string; dim?: boolean }
 const logs = ref<LogRow[]>([])
-const LOG_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3})\s+(\w+)\s+\w+\s+(.*)$/
+const LOG_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3})\s+(\w+)\s+(\S+)\s+(\S+)\s+(.*)$/
+// kind → 标签/配色。kind 由后端 log(kind=...) 结构化给出，前端不再猜文本。
+const KIND_META: Record<string, { label: string; cls: string }> = {
+  '听': { label: '听到', cls: 'heard' },
+  '视': { label: 'vision', cls: 'sig' },
+  '导': { label: '导演', cls: 'sig' },
+  '话': { label: '递话', cls: 'state' },
+  '会': { label: '会话', cls: 'state' },
+  '委': { label: '委托', cls: 'state' },
+  '流': { label: '流', cls: '' },
+  '警': { label: '告警', cls: 'warn' },
+}
 let logAnchor: string | null = null
 function appendLog(line: string) {
   const m = LOG_RE.exec(line)
   if (m) {
     const t = m[1].slice(11)
     const lvl = m[2]
-    const msg = m[3]
+    const kind = m[4] === '-' ? '' : m[4]
+    const msg = m[5]
+    const meta = KIND_META[kind]
     let tag = 'log'
     let cls = ''
-    if (msg.startsWith('听到')) {
-      tag = '听到'
-      cls = 'heard'
-    } else if (msg.startsWith('vision')) {
-      tag = 'vision'
-      cls = 'sig'
-    } else if (msg.startsWith('!!') || msg.startsWith('委托')) {
-      tag = '告警'
+    if (lvl === 'ERROR') {
+      tag = '错误'
+      cls = 'err'
+    } else if (lvl === 'WARN') {
+      tag = (meta && meta.label) || '告警'
       cls = 'warn'
-    } else if (msg.startsWith('上行电平过低')) {
-      tag = '告警'
-      cls = 'err'
-    } else if (lvl === 'WARN' || lvl === 'ERROR') {
-      tag = lvl
-      cls = 'err'
+    } else if (meta) {
+      tag = meta.label
+      cls = meta.cls
     }
     logs.value.push({ t, tag, cls, text: msg })
   } else {
@@ -313,7 +358,7 @@ async function pollHealth() {
 
     const now = new Date()
     const up = h.uplink || {}
-    // 帧率/丢帧率/门控率都按「实际时间差」归一化到每秒
+    // 帧率/丢帧率/闭麦丢弃率都按「实际时间差」归一化到每秒
     const nowMs = now.getTime()
     const dt = prevHealthAt ? (nowMs - prevHealthAt) / 1000 : 0
     const fps = prevPushed == null || !dt ? 0 : Math.max(0, (up.pushed || 0) - prevPushed) / dt
@@ -327,26 +372,41 @@ async function pollHealth() {
     uplinkChart?.push(now, [fps, gps, dps])
     const mic = h.mic || {}
     const enh = h.enhance || {}
-    // 实时电平（200ms 窗口）优先；老服务端没这个字段时回退到 5 秒窗口的中位数
+    const cl = h.client_levels || {}
+    const dl = h.downlink || {}
+    // 实时电平（100ms 窗口）优先；老服务端没这个字段时回退到 5 秒窗口的中位数。
+    // 电平曲线已改走 SSE `levels`（100ms），这里只保留 metric 需要的当前值。
     const dbfs = mic.dbfs_now != null ? mic.dbfs_now : mic.dbfs_median != null ? mic.dbfs_median : null
-    levelChart?.push(now, [dbfs, enh.gated_ratio != null ? enh.gated_ratio : null])
 
-    // 关键诊断信号 —— 说话没反应时，先看这三个「龄」：
-    //   上行龄 = 多久没推帧了（判断麦克风/客户端在不在送）
-    //   引擎龄 = 引擎最后事件多久前（finish = 刚答完一轮）
-    //   ASR 龄 = 多久没听到转写（判断引擎在不在听）
+    // 关键诊断「龄」—— 说话没反应时按顺序看：
+    //   上行龄 = 多久没推帧（麦克风/客户端在不在送）
+    //   引擎龄 = 引擎最后事件多久前
+    //   ASR 龄  = 多久没听到转写
     const upAge = up.last_push_age != null ? up.last_push_age + 's' : '—'
     const evtAge = up.last_event_age != null ? up.last_event_age + 's' : '—'
     const asrAge = h.last_asr_age != null ? h.last_asr_age + 's' : '—'
     badge('upage', '上行', upAge, up.last_push_age != null && up.last_push_age > 2 ? 'err' : '')
     badge('asr', 'ASR', asrAge, h.last_asr_age != null && h.last_asr_age > 10 ? 'err' : '')
-    badge('evt', '', up.last_event || '—', up.last_event ? 'on' : '')
+    badge('evt', '', (up.last_event || '—') + (evtAge !== '—' ? '·' + evtAge : ''), up.last_event ? 'on' : '')
+
+    // AI 在不在出声：player.playing 是唯一真源
+    const player = h.player || {}
+    badge('playing', '', player.playing ? 'AI 出声中' : 'AI 静默', player.playing ? 'live' : '')
+
+    // 电平体检：低电平/虚拟声卡/增益，直接上徽章，别让用户去读 hint
+    if (mic.low_level) badge('lowlvl', '', '电平过低', 'err')
+    else badge('lowlvl', '', '', '')
+    if (mic.virtual) badge('vmic', '', '虚拟声卡', 'err')
+    else badge('vmic', '', '', '')
 
     metric('fps', '帧率/秒', String(Math.round(fps)), 'up')
-    metric('drops', '丢帧累计', fmt(up.drops || 0), (up.drops || 0) > 0 ? 'drop' : '')
-    metric('dbfs', '电平 dBFS', dbfs != null ? dbfs : '—', '')
-    metric('evt', '引擎龄', evtAge, 'acc')
-    metric('upage', '上行龄', upAge, '')
+    metric('drops', '队列丢帧', fmt(up.drops || 0), (up.drops || 0) > 0 ? 'drop' : '')
+    metric('raw', '原始', cl.raw_dbfs != null ? cl.raw_dbfs + 'dB' : '—', '')
+    metric('dbfs', '收包', dbfs != null ? dbfs + 'dB' : '—', mic.low_level ? 'drop' : '')
+    metric('out', '前处理后', enh.out_dbfs_now != null ? enh.out_dbfs_now + 'dB' : '—', '')
+    metric('spk', '播放', dl.spk_dbfs != null ? dl.spk_dbfs + 'dB' : '—', '')
+    metric('gain', 'AGC 增益', mic.gain_db != null ? (mic.gain_db > 0 ? '+' : '') + mic.gain_db + 'dB' : '—', '')
+    metric('floor', '噪声底', enh.floor != null ? (20 * Math.log10(enh.floor)).toFixed(0) + 'dB' : '—', '')
     metric('bytes', '下行 MB', ((h.audio_bytes_sent || 0) / 1048576).toFixed(1), '')
   } catch {
     /* 服务重启瞬间会失败，忽略，下一轮重试 */
@@ -386,14 +446,17 @@ onMounted(() => {
   if (cUplink.value)
     uplinkChart = new LineChart(cUplink.value, [
       { label: '上行帧/秒', color: COLORS.cool, fill: 'rgba(63,224,255,.12)', data: [] },
-      { label: '门控/秒', color: COLORS.warm, data: [] },
-      { label: '丢帧/秒(右)', color: COLORS.live, data: [], right: true },
+      { label: '闭麦丢弃/秒', color: COLORS.warm, data: [] },
+      { label: '队列丢帧/秒(右)', color: COLORS.live, data: [], right: true },
     ], 30000) // 上行流 30s 窗口：帧率是慢信号，看趋势
   if (cLevel.value)
     levelChart = new LineChart(cLevel.value, [
-      { label: '电平 dBFS', color: COLORS.accent, fill: 'rgba(217,255,67,.10)', data: [], range: [-60, 0] },
-      { label: '门控比例(右)', color: COLORS.warm, data: [], right: true, range: [0, 1] },
-    ], 5000) // 电平 5s 窗口：快信号，看起伏
+      { label: '原始(AGC前)', color: COLORS.cool, data: [] },
+      { label: '收包', color: COLORS.accent, fill: 'rgba(217,255,67,.10)', data: [] },
+      { label: '前处理后', color: COLORS.ok, data: [] },
+      { label: '播放', color: COLORS.live, data: [] },
+      { label: '前处理门控(右)', color: COLORS.warm, data: [], right: true, range: [0, 1] },
+    ], 5000) // 电平 5s 窗口：快信号，看起伏；左轴自适应撑满，波动可见
 
   window.addEventListener('resize', () => {
     uplinkChart?.resize()
@@ -401,6 +464,62 @@ onMounted(() => {
   })
 
   offSse = connectSse({
+    // ---- 语音引擎事件：观测台最该看到的东西 ----
+    asr: (e) => {
+      if (e.final) {
+        liveAsr.value = ''
+        if (e.text && e.text.trim()) appendSignal('听到', e.text.trim(), 'heard')
+      } else {
+        liveAsr.value = e.text || ''
+      }
+    },
+    aiText: (e) => {
+      answerBuf += e.text || ''
+      liveAnswer.value = answerBuf
+    },
+    aiDone: (e) => {
+      if (answerBuf) {
+        appendSignal('回答', answerBuf, 'answer')
+        answerBuf = ''
+        liveAnswer.value = ''
+      }
+      if (e && e.timeout) appendSignal('告警', '回答超时（重新开流）', 'warn')
+      else if (e && e.canceled) appendSignal('回答', '（被取消）', 'sig')
+    },
+    turn: (e) => {
+      if (e && e.state === 'start') {
+        answerBuf = '' // 新一轮开始，清掉上一轮可能没收尾的流式缓冲
+        liveAnswer.value = ''
+        appendSignal('轮次', '开始', 'sig')
+      }
+    },
+    translation: (e) => {
+      if (e && e.final) {
+        liveTranslation.value = ''
+        if (e.text) appendSignal('翻译', e.text, 'sig')
+      } else {
+        liveTranslation.value = (e && e.text) || ''
+      }
+    },
+    vision: (e) => {
+      const d = (e && e.desc) || ''
+      if (!d || d === lastVisionDesc) return // 相同画面不重复刷屏
+      lastVisionDesc = d
+      appendSignal('视觉', d.slice(0, 80), 'sig')
+    },
+    say: (e) => {
+      const t = (e && e.text) || ''
+      if (t) appendSignal('说', t.slice(0, 80), 'sig')
+    },
+    log: (e) => {
+      const lvl = (e && e.level) || ''
+      const msg = (e && e.msg) || ''
+      if (lvl === 'err') appendSignal('错误', msg, 'err')
+    },
+    role: (e) => {
+      appendSignal('角色', e && e.leader ? '接管 leader' : '让出 leader', 'sig')
+    },
+    // ---- 导演台 / 控制信号 ----
     state: (d) => {
       const text = ['phase', 'scene', 'studio', 'muted', 'director']
         .filter((k) => (d as any)[k] != null)
@@ -409,18 +528,29 @@ onMounted(() => {
       appendSignal('state', text, 'state')
     },
     prep: (p) => appendSignal('prep', 'count=' + (p.count != null ? p.count : '?'), 'sig'),
-    busy: (b) => appendSignal('busy', JSON.stringify(b), 'sig'),
+    busy: (b) => appendSignal('busy', b.on ? (b.text || '忙') : '空闲', 'sig'),
     directive: (d) => appendSignal('directive', (d.name || '') + (d.label != null ? ' ' + d.label : ''), 'sig'),
-    mic: (m) => appendSignal('mic', JSON.stringify(m), 'sig'),
-    subtitle: (s) => appendSignal('subtitle', s.text || '', 'sig'),
+    mic: (m) => appendSignal('mic', m.on ? '麦克风开' : '麦克风关', 'sig'),
+    // 电平链路快照：服务端 100ms 推一帧，走 SSE 而不是轮询 /__health，
+    // 音节级包络和门控/AGC 瞬态才看得见。
+    levels: (l) => {
+      levelChart?.push(new Date(), [
+        l.raw != null ? l.raw : null,   // 客户端 AGC 前
+        l.recv != null ? l.recv : null, // 服务端收包
+        l.out != null ? l.out : null,   // 前处理后
+        l.spk != null ? l.spk : null,   // 下行播放
+        l.gate != null ? l.gate : null, // 前处理门控
+      ])
+    },
     stopPlay: () => appendSignal('stop', '停止播放', 'sig'),
     onopen: () => appendSignal('SSE', '事件流已连接', 'sig'),
   })
 
   pollHealth()
   pollLogs()
-  // 采样 500ms：5 秒窗口内约 10 个点，曲线够平滑；帧率已按时间差归一化
-  healthTimer = setInterval(pollHealth, 500)
+  // 电平走 SSE `levels`（100ms）后，pollHealth 只剩慢信号（徽章/帧率/metric），
+  // 1s 一次足够；帧率仍按时间差归一化，不受间隔影响。
+  healthTimer = setInterval(pollHealth, 1000)
   logTimer = setInterval(pollLogs, 2000)
 })
 
@@ -438,22 +568,26 @@ onUnmounted(() => {
     <div class="badges">
       <span v-for="b in badges" :key="b.id" class="badge" :class="b.cls"><span class="k">{{ b.key }}</span> {{ b.val }}</span>
     </div>
-    <div class="spacer"></div>
     <label class="autoscroll"><input type="checkbox" v-model="autoScroll" /> 自动滚动</label>
-    <div class="hint">只读 · 不碰主系统 · <span id="clock">{{ clock }}</span></div>
+    <div class="hint"><span class="hint-txt">只读 · 不碰主系统</span> <span id="clock">{{ clock }}</span></div>
   </header>
 
   <main>
     <div class="card">
-      <h2>上行数据流（帧率 / 丢帧 / 门控）</h2>
+      <h2>上行数据流（帧率 / 闭麦丢弃 / 队列丢帧）</h2>
       <div class="body"><div class="chart-wrap"><canvas ref="cUplink"></canvas></div></div>
     </div>
     <div class="card">
-      <h2>麦克风电平 与 前处理门控</h2>
+      <h2>电平链路对照 · 原始 → AGC → 前处理 → 播放</h2>
       <div class="body"><div class="chart-wrap"><canvas ref="cLevel"></canvas></div></div>
     </div>
     <div class="card">
-      <h2>控制信号（SSE 实时）</h2>
+      <h2>语音链路 · 事件流</h2>
+      <div class="live">
+        <div v-if="liveAsr" class="live-asr">▸ 听到：{{ liveAsr }}</div>
+        <div v-if="liveAnswer" class="live-answer">◂ 回答：{{ liveAnswer }}</div>
+        <div v-if="liveTranslation" class="live-tr">⇄ 翻译：{{ liveTranslation }}</div>
+      </div>
       <div class="body"><div ref="sigEl" class="stream">
         <div v-for="(s, i) in signals" :key="i" class="row">
           <span class="t">{{ s.t }}</span><span class="tag" :class="s.cls">{{ s.tag }}</span><span class="msg">{{ s.text }}</span>
@@ -522,11 +656,17 @@ header {
   padding: 10px 16px;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
+  /* 固定高度：徽章内容再怎么变都不许换行撑高，下面的图表就不会被挤压抖动 */
+  height: 44px;
+  min-height: 44px;
+  overflow: hidden;
 }
 header .logo {
   font-weight: 700;
   font-size: 15px;
   letter-spacing: 0.5px;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 header .logo em {
   color: var(--accent);
@@ -536,10 +676,20 @@ header .logo em {
 .badges {
   display: flex;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap; /* 不换行：换行会让 header 变高、图表被挤压 */
   margin-left: 8px;
+  overflow-x: auto; /* 窄屏放不下可横向滚动，宽屏则全部显示 */
+  overflow-y: hidden;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  scrollbar-width: none; /* 隐藏滚动条，保持干净 */
+}
+.badges::-webkit-scrollbar {
+  display: none;
 }
 .badge {
+  flex: 0 0 auto;
   font-size: 12px;
   padding: 3px 10px;
   border-radius: 12px;
@@ -547,6 +697,8 @@ header .logo em {
   color: var(--dim);
   background: transparent;
   white-space: nowrap;
+  /* 等宽数字：龄/连接数这些数字变化时，宽度不再跟着跳 */
+  font-variant-numeric: tabular-nums;
 }
 .badge .k {
   opacity: 0.6;
@@ -571,6 +723,8 @@ header .spacer {
 header .hint {
   font-size: 11px;
   color: var(--dim);
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .autoscroll {
   display: flex;
@@ -580,6 +734,8 @@ header .hint {
   color: var(--dim);
   cursor: pointer;
   user-select: none;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .autoscroll input {
   accent-color: var(--accent);
@@ -626,6 +782,31 @@ main {
   flex: 1;
   min-height: 0;
   position: relative;
+}
+.live {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 12px;
+  border-bottom: 1px dashed var(--line);
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 12px;
+  min-height: 0;
+}
+.live > div {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.live-asr {
+  color: var(--accent);
+}
+.live-answer {
+  color: var(--cool);
+}
+.live-tr {
+  color: var(--warm);
 }
 .chart-wrap {
   position: absolute;
@@ -680,8 +861,12 @@ canvas {
   border-color: var(--live);
 }
 .stream .tag.heard {
-  color: var(--ink);
-  border-color: var(--ink);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.stream .tag.answer {
+  color: var(--cool);
+  border-color: var(--cool);
 }
 .stream .msg {
   color: var(--ink);
@@ -726,5 +911,25 @@ canvas {
 }
 .metric .v.acc {
   color: var(--accent);
+}
+
+/* ---------------------------------------------------------------- 横竖屏适配
+ * 观测台要同时投到横屏桌面和竖屏手机/竖屏投屏上。
+ * 方向用 CSS orientation 判断：横屏 2×2 网格（现状），竖屏纵向堆叠。
+ */
+@media (orientation: portrait) {
+  main {
+    grid-template-columns: 1fr;
+    grid-template-rows: repeat(4, minmax(0, 1fr));
+  }
+  /* 指标条：竖屏窄，一行 9 个会挤成缝，改成 3 列网格 */
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+  /* header 精简：说明文字在竖屏太占地方，只留时钟 */
+  .hint .hint-txt {
+    display: none;
+  }
 }
 </style>

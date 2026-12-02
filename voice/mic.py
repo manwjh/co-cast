@@ -73,10 +73,11 @@ class MicIngest:
         self._w_client_zero = 0
         self._w_bad = 0
         self._w_db = []
-        # 实时电平：最近 10 帧（200ms）的线性 RMS 均值，给观测台看即时变化。
+        # 实时电平：最近 5 帧（100ms）的线性 RMS 均值，给观测台看即时变化。
         # 5 秒窗口的中位数（dbfs_median）用来判「增益不足」，这个用来画波形。
+        # 100ms 窗口（而非 200ms）才能露出音节级包络和门控/AGC 瞬态。
         self._now_ring: list[float] = []
-        self._now_n = 10
+        self._now_n = 5
 
         self.frames = 0               # 累计
         self.zeros = 0

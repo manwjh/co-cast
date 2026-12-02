@@ -170,6 +170,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   let nextPlay = 0
   let playUntil = 0
   let spkLevel = 0
+  let spkRms = 0 // 最近一帧下行播放的 RMS（观测台看喇叭响没响）
   let sources: AudioBufferSourceNode[] = []
   let lastReport = false
   let bargeHits = 0
@@ -458,6 +459,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     )
     const rms = rmsF(ch)
     spkLevel = Math.max(spkLevel, rms)
+    spkRms = rms
     downLevels[downIndex] = Math.min(1, rms)
     downIndex = (downIndex + 1) % downLevels.length
   }
@@ -576,6 +578,25 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     lastGainReport = d
     ws.send(JSON.stringify({ type: 'mic_gain', db: d }))
   }, 2000)
+
+  // 电平链路观测：始终上报（不跟 debug 探针走），观测台靠它逐环节对照。
+  // raw = AGC 前原始电平，up = AGC 后，spk = 下行播放。线性 RMS → dBFS。
+  const toDb = (r: number) => {
+    if (!(r > 0)) return null
+    const db = 20 * Math.log10(r)
+    return Math.round(Math.max(-60, Math.min(0, db)) * 10) / 10
+  }
+  setInterval(() => {
+    if (!ws || ws.readyState !== 1) return
+    ws.send(
+      JSON.stringify({
+        type: 'levels',
+        raw: toDb(micRawRms),
+        up: toDb(micUpRms),
+        spk: toDb(spkRms),
+      }),
+    )
+  }, 100)
 
   setInterval(() => {
     if (!micProbe || !ws || ws.readyState !== 1) return
