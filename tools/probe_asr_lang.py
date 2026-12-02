@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from show.config import cfg
+from app.config import cfg
 from voice.adapters.xknot_rtc import XknotRTC
 
 WAV = sys.argv[1] if len(sys.argv) > 1 else "/tmp/now-mic.wav"

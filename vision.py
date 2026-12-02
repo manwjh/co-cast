@@ -7,9 +7,15 @@
 不做情绪、年龄、性别、衣着，那些靠不住，而且一旦说错，当场就露馅。
 
 模型是 OpenCV 自带的 Haar 级联，不下载、不联网、一帧约 10ms。
+
+输出分两层：
+- 结构化 dict（observe 返回）：给程序/模型用，字段用英文枚举。
+- 中文文本（render / lines / render_delta）：给人看、给日志、给前端。
 """
 
 from __future__ import annotations
+
+import time
 
 import cv2
 import numpy as np
@@ -19,14 +25,27 @@ _EYE = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_eye.xml")
 
 EMPTY = {"ok": False, "faces": 0, "desc": "没有画面"}
 
+# 枚举 → 中文（渲染层专用，程序侧一律用英文 key）
+_DIST_CN = {"far": "远", "mid": "中", "near": "近", "very_near": "很近"}
+_HX_CN = {"left": "左", "center": "中", "right": "右"}
+_VY_CN = {"top": "上", "center": "中", "bottom": "下"}
+_DIST_ORDER = {"far": 0, "mid": 1, "near": 2, "very_near": 3}
+
 
 def _pos(x, y, w, h, W, H) -> tuple[str, str, str]:
     cx, cy = x + w / 2, y + h / 2
-    hx = "左" if cx < W * 0.36 else "右" if cx > W * 0.64 else "中"
-    hy = "上" if cy < H * 0.36 else "下" if cy > H * 0.64 else "中"
+    hx = "left" if cx < W * 0.36 else "right" if cx > W * 0.64 else "center"
+    vy = "top" if cy < H * 0.36 else "bottom" if cy > H * 0.64 else "center"
     ratio = w / W
-    dist = "很近" if ratio > 0.45 else "近" if ratio > 0.28 else "中" if ratio > 0.16 else "远"
-    return hx, hy, dist
+    dist = "very_near" if ratio > 0.45 else "near" if ratio > 0.28 else "mid" if ratio > 0.16 else "far"
+    return hx, vy, dist
+
+
+def _where_cn(p: dict) -> str:
+    """横向+纵向拼中文，center+center 收敛成「中间」，避免「中中」。"""
+    if p["hx"] == "center" and p["vy"] == "center":
+        return "中间"
+    return _HX_CN[p["hx"]] + _VY_CN[p["vy"]]
 
 
 def observe(jpeg: bytes) -> dict:
@@ -48,53 +67,186 @@ def observe(jpeg: bytes) -> dict:
         except Exception as e:
             return {"ok": False, "faces": 0, "desc": "视觉暂不可用：%s" % e, "w": W, "h": H}
 
-    if len(faces) == 0:
-        return {"ok": True, "faces": 0, "desc": "画面里没有看到人脸", "w": W, "h": H}
-
-    # 取最大的一张（最近的人）
-    x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
-    hx, hy, dist = _pos(x, y, w, h, W, H)
-
-    # 正对镜头：在检测到的人脸区域里还能找到眼睛
-    roi = g[y:y + h, x:x + w]
-    eyes = _EYE.detectMultiScale(roi, 1.1, 6, minSize=(max(10, w // 10),) * 2)
-    looking = len(eyes) >= 1
-
-    parts = [f"画面里有 {len(faces)} 张脸" if len(faces) > 1 else "画面里有一个人"]
-    parts.append(f"在画面{hx}{hy}，离镜头{dist}")
-    parts.append("正对镜头" if looking else "没有正对镜头（可能侧着头或低头）")
-
-    return {
+    out = {
         "ok": True,
-        "faces": int(len(faces)),
-        "where": f"{hx}{hy}",
-        "dist": dist,
-        "looking": bool(looking),
-        "desc": "，".join(parts),
+        "ts": time.time(),
         "w": W, "h": H,
+        "faces": int(len(faces)),          # 人数（向后兼容布尔判断用）
+        "scene": {"caption": None, "motion": None, "people": int(len(faces))},
+        "persons": [],                     # 每张脸一个对象，按面积降序
+        "focus": None,                     # 主脸在 persons 里的下标（最靠前那张）
     }
 
+    if len(faces) == 0:
+        out["desc"] = render(out)
+        return out
 
-def delta(a: dict | None, b: dict) -> str | None:
+    for x, y, w, h in sorted(faces, key=lambda f: f[2] * f[3], reverse=True):
+        hx, vy, dist = _pos(x, y, w, h, W, H)
+
+        # 正对镜头：在检测到的人脸区域里还能找到眼睛
+        roi = g[y:y + h, x:x + w]
+        eyes = _EYE.detectMultiScale(roi, 1.1, 6, minSize=(max(10, w // 10),) * 2)
+        facing = "toward" if len(eyes) >= 1 else "away"
+
+        out["persons"].append({
+            "box": [round(x / W, 3), round(y / H, 3), round(w / W, 3), round(h / H, 3)],
+            "hx": hx,
+            "vy": vy,
+            "dist": dist,
+            "facing": facing,
+            "gaze": "unknown",             # 待接入（MediaPipe / VLM）
+            "expression": {"label": None, "conf": 0.0},  # 待接入
+        })
+
+    out["focus"] = 0                       # persons 已按面积降序，0 号即主脸
+    out["desc"] = render(out)
+    return out
+
+
+def render(o: dict) -> str:
+    """一句话中文，给人看 / 前端 / 日志。"""
+    if not o.get("ok"):
+        return o.get("desc", "没有画面")
+    n = o.get("faces", 0)
+    if n == 0:
+        return "画面里没有看到人脸"
+    p = o["persons"][o["focus"]]
+    parts = [f"画面里有 {n} 张脸" if n > 1 else "画面里有一个人"]
+    parts.append("在画面" + _where_cn(p) + "，离镜头" + _DIST_CN[p["dist"]])
+    parts.append("正对镜头" if p["facing"] == "toward" else "没有正对镜头（可能侧着头或低头）")
+    return "，".join(parts)
+
+
+def lines(o: dict) -> list[str]:
+    """给 LLM 读的结构化事实行（分点，便于模型准确取用）。"""
+    if not o.get("ok"):
+        return ["没有画面"]
+    n = o.get("faces", 0)
+    if n == 0:
+        return ["画面里没有人"]
+    p = o["persons"][o["focus"]]
+    out = [f"人脸 {n} 张"]
+    out.append(f"主脸在画面{_where_cn(p)}，离镜头{_DIST_CN[p['dist']]}")
+    out.append("主脸" + ("正对镜头" if p["facing"] == "toward" else "没有正对镜头（侧头或低头）"))
+    cap = (o.get("scene") or {}).get("caption")
+    if cap:
+        out.append("环境：" + cap)
+    return out
+
+
+def _sig(o: dict):
+    """稳定签名：只取「有人/无人 + 距离档 + 正对档」，用于去抖比较。
+
+    Haar 检测的单帧抖动集中在 facing（眼睛检测边缘敏感）和 dist
+    （ratio 在阈值附近来回跳），所以签名只含这三项，不含位置/盒框。
     """
-    只在"变化"时给一句话 —— 每两秒播报一次画面状态会烦死人。
-    返回 None 表示没什么值得说的。
+    if not o.get("ok"):
+        return None
+    if not o.get("persons"):
+        return ("empty",)
+    p = o["persons"][o["focus"]]
+    return ("face", p["dist"], p["facing"])
+
+
+def _diff(prev_sig, new_sig) -> dict | None:
+    """两个稳定签名之间的结构化 diff（仅当确认变化时调用）。"""
+    if prev_sig == ("empty",) and new_sig != ("empty",):
+        return {"kind": "entered"}
+    if prev_sig != ("empty",) and new_sig == ("empty",):
+        return {"kind": "left"}
+    if prev_sig == ("empty",) or new_sig == ("empty",):
+        return None
+    p_dist, p_facing = prev_sig[1], prev_sig[2]
+    n_dist, n_facing = new_sig[1], new_sig[2]
+    if p_dist != n_dist:
+        return {"kind": "dist", "from": p_dist, "to": n_dist}
+    if p_facing != n_facing:
+        return {"kind": "facing", "from": p_facing, "to": n_facing}
+    return None
+
+
+class VisionState:
+    """带迟滞的稳定状态机：连续 n 帧一致才确认变化，吞掉单帧抖动。
+
+    每个连接（Session）持有一个实例，状态不跨页共享。update(obs) 返回
+    确认的变化 diff（dict）或 None —— 这是喂给 LLM 的「事件」，不是每帧快照。
+    """
+
+    def __init__(self, n: int = 3):
+        self.n = n
+        self.confirmed = None   # 上次确认的稳定签名
+        self.pending = None     # 候选签名
+        self.count = 0          # 候选已连续出现的帧数
+
+    def update(self, obs: dict) -> dict | None:
+        if not obs.get("ok"):
+            return None
+        sig = _sig(obs)
+        if self.confirmed is None:
+            # 首次：直接设为锚点，不报变化（没有「之前」可比较）
+            self.confirmed = sig
+            self.pending = None
+            self.count = 0
+            return None
+        if sig == self.confirmed:
+            # 回到锚点：清空候选，抖动到此为止
+            self.pending = None
+            self.count = 0
+            return None
+        if self.pending == sig:
+            self.count += 1
+        else:
+            self.pending = sig
+            self.count = 1
+        if self.count >= self.n:
+            diff = _diff(self.confirmed, sig)
+            self.confirmed = sig
+            self.pending = None
+            self.count = 0
+            return diff
+        return None
+
+
+def delta(a: dict | None, b: dict) -> dict | None:
+    """
+    无迟滞的即时 diff（保留给测试/简单场景）。生产用 VisionState.update，
+    它有迟滞去抖。程序侧拿 kind/from/to 做判断，中文交给 render_delta。
     """
     if not b.get("ok"):
         return None
     if a is None:
         return None
-    if a.get("faces") and not b.get("faces"):
-        return "人离开了画面"
-    if not a.get("faces") and b.get("faces"):
-        return "有人回到画面里了"
-    if a.get("dist") != b.get("dist"):
-        return f"离镜头比刚才{dist_cn(b.get('dist'), a.get('dist'))}"
-    if a.get("looking") and not b.get("looking"):
-        return "刚才把头转开了"
+
+    a_focus, b_focus = a.get("focus"), b.get("focus")
+    if a_focus is None and b_focus is not None:
+        return {"kind": "entered"}
+    if a_focus is not None and b_focus is None:
+        return {"kind": "left"}
+    if a_focus is None and b_focus is None:
+        return None
+
+    pa = a["persons"][a_focus]
+    pb = b["persons"][b_focus]
+    if pa["dist"] != pb["dist"]:
+        return {"kind": "dist", "from": pa["dist"], "to": pb["dist"]}
+    if pa["facing"] != pb["facing"]:
+        return {"kind": "facing", "from": pa["facing"], "to": pb["facing"]}
     return None
 
 
-def dist_cn(new: str, old: str) -> str:
-    order = {"远": 0, "中": 1, "近": 2, "很近": 3}
-    return "近了" if order.get(new, 0) > order.get(old, 0) else "远了"
+def render_delta(d: dict | None) -> str:
+    """把结构化 diff 转中文，给人看 / 日志 / 前端。"""
+    if not d:
+        return ""
+    k = d.get("kind")
+    if k == "entered":
+        return "有人回到画面里了"
+    if k == "left":
+        return "人离开了画面"
+    if k == "dist":
+        newer = _DIST_ORDER.get(d.get("to"), 0) > _DIST_ORDER.get(d.get("from"), 0)
+        return "离镜头比刚才" + ("近了" if newer else "远了")
+    if k == "facing":
+        return "刚才把头转开了" if d.get("to") == "away" else "刚才把头转回来了"
+    return ""

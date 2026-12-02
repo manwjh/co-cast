@@ -108,8 +108,8 @@ def test_stage_state():
     """版面（scene）与观看模式的纯逻辑。CI 里也跑，不依赖服务。"""
     print("版面与观看模式")
     print("-" * 54)
-    from show import state as _st
-    from show.state import clean_media, SCENES, MEDIA_KINDS
+    from app import state as _st
+    from app.state import clean_media, SCENES, MEDIA_KINDS
 
     case("scene 白名单含 media", "media" in SCENES and "dual" in SCENES)
     case("版面只剩一条轴（没有 focus）", "focus" not in _st.read())
@@ -157,7 +157,7 @@ def test_phase_scene():
     print("阶段与版面")
     print("-" * 54)
     import asyncio
-    from show import state as _st
+    from app import state as _st
 
     rec = {}
     old_read, old_update = _st.read, _st.update
@@ -205,7 +205,7 @@ def test_studio():
     """工作状态：聆听不出声、进笔记；对话出声；话语权。"""
     print("工作状态")
     print("-" * 54)
-    from show import state as _st
+    from app import state as _st
     old = _st.read
     try:
         _st.read = lambda: {"studio": "listen", "muted": False, "scene": "dual", "media": {}}
@@ -250,7 +250,7 @@ def test_translate_dirs():
     """翻译方向白名单。"""
     print("翻译方向")
     print("-" * 54)
-    from show.state import TRANSLATE_DIRS
+    from app.state import TRANSLATE_DIRS
     case("白名单", TRANSLATE_DIRS == ("en2zh", "zh2en"))
 
 
@@ -445,7 +445,7 @@ def test_runtime():
     """运行时容器：能重置、守着"一条会话"、别名不漂移。"""
     print("运行时")
     print("-" * 54)
-    from show import runtime as rt
+    from app import runtime as rt
 
     ctx = rt.CTX
     ctx.reset()
@@ -497,18 +497,21 @@ def test_translate_lang():
     case("ASR 语言不钉源语言", "language=src" not in code)
 
     # 不符时要告警一次，而且只一次
+    # 注意：_warn_dir_mismatch 函数体在 app/turn/core.py，内部调用的是 core.log；
+    # 所以这里 patch 的是 core.log，不是 audio_server 的 re-export 名字（A.log）。
     class S:
         _dir_warned = False
     s = S()
     n = []
-    old = A.log
+    from app.turn import core as _core
+    old = _core.log
     try:
-        A.log = lambda fmt, *a, **k: n.append(fmt % a if a else fmt)
+        _core.log = lambda fmt, *a, **k: n.append(fmt % a if a else fmt)
         A._warn_dir_mismatch(s, "今天天气不错", "en", "zh")
         A._warn_dir_mismatch(s, "今天天气不错", "en", "zh")   # 第二次不该再报
         A._warn_dir_mismatch(S(), "hello there", "en", "zh")  # 方向对，不报
     finally:
-        A.log = old
+        _core.log = old
     case("不符时告警一次", len(n) == 1, "报了 %d 次" % len(n))
     case("告警给出该切的方向", n and "zh2en" in n[0], (n[0][:60] if n else ""))
 
@@ -525,14 +528,16 @@ def test_leader_gate():
     """
     print("leader 闸门")
     print("-" * 54)
-    src = open(ROOT / "audio_server.py", encoding="utf-8").read()
+    # ws_handler 已抽到 app/turn/ws.py；health 端点抽到 app/http/voice.py。
+    src = open(ROOT / "app/turn/ws.py", encoding="utf-8").read()
+    health = open(ROOT / "app/http/voice.py", encoding="utf-8").read()
     i_take = src.find("# 上一页刚断开：这一帧就把引擎接过来。")
     i_drop = src.find("# 非 leader 页面的音频直接丢")
     case("接管判断在丢弃之前", 0 <= i_take < i_drop,
          "take=%d drop=%d" % (i_take, i_drop))
     case("会告诉页面它不是 leader", "\"type\": \"role\", \"leader\": False" in src)
     case("也会告诉页面它是 leader", "\"type\": \"role\", \"leader\": True" in src)
-    case("健康接口按连接列出", "\"conns\":" in src)
+    case("健康接口按连接列出", "\"conns\":" in health)
 
 
 def main():

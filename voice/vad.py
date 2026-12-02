@@ -281,7 +281,7 @@ def build_detector(config: Optional[VadConfig] = None,
                    backend: Optional[str] = None) -> TurnDetector:
     """按配置建一个端点检测器；backend 不是 silero（或模型不可用）就落到 energy。"""
     cfg = config or VadConfig()
-    from show.config import cfg as _app_cfg
+    from app.config import cfg as _app_cfg
     backend = backend or _app_cfg.vad_backend
     frame_vad: Optional[FrameVad] = None
     if backend == "silero":

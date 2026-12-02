@@ -56,12 +56,16 @@ def main():
     print("-" * 56)
 
     # 1 页面
-    st, body = req(STAGE + "/console")
+    st, _ = req(STAGE + "/console")
     ok("控制台页面可访问", "") if st == 200 else bad("控制台页面可访问", str(st))
+    # 按钮从静态 HTML 迁到了 Vue 组件（frontend/src/views/console/ConsoleApp.vue）：
+    # 运行时 HTML 只是 Vue 壳，按钮文本在组件源码里 —— 检查源码，确认迁移没丢按钮。
+    _vue = Path(ROOT, "frontend", "src", "views", "console", "ConsoleApp.vue")
+    _vue_src = _vue.read_text(encoding="utf-8") if _vue.is_file() else ""
     for btn in ("打断", "开始直播", "暂停", "结束", "聆听", "对话", "说完了",
                 "声音", "试听", "应用", "字幕", "版面", "同台", "看人", "看她",
                 "AI 只看不说", "导演", "自动增益"):
-        (ok if btn in str(body) else bad)("按钮存在：%s" % btn)
+        (ok if btn in _vue_src else bad)("按钮存在：%s" % btn)
 
     # 2 版面：观看 + 主画面，全部只改传入字段
     st, d = req(STAGE + "/__stage", "POST", {
@@ -192,7 +196,7 @@ def main():
     # 记住测试前的现场，测完还原 —— 这个测试会切阶段、开新场次，
     # 不收拾的话，正在直播的那场就被它改成了 end。
     import show.recorder as _R
-    from show import state as _st
+    from app import state as _st
     before_phase = _st.phase()
     before = _R.peek_current()
     before_ids = {d.name for d in _R.SESSIONS.iterdir() if d.is_dir() and d.name.isdigit()}

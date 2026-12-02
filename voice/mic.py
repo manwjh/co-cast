@@ -73,6 +73,10 @@ class MicIngest:
         self._w_client_zero = 0
         self._w_bad = 0
         self._w_db = []
+        # 实时电平：最近 10 帧（200ms）的线性 RMS 均值，给观测台看即时变化。
+        # 5 秒窗口的中位数（dbfs_median）用来判「增益不足」，这个用来画波形。
+        self._now_ring: list[float] = []
+        self._now_n = 10
 
         self.frames = 0               # 累计
         self.zeros = 0
@@ -167,6 +171,9 @@ class MicIngest:
             v = a.astype(np.float32) / 32768.0
             rms = float(np.sqrt(np.mean(np.square(v)) + 1e-12))
             self._w_db.append(20.0 * float(np.log10(max(rms, 1e-8))))
+            self._now_ring.append(rms)
+            if len(self._now_ring) > self._now_n:
+                self._now_ring.pop(0)
         else:
             self._w_db.append(-120.0)
 
@@ -274,6 +281,9 @@ class MicIngest:
         # 但不算"链路坏了"，所以不算进 ok。中间电平（-45 ~ -30）也要能看出来。
         out = {"ok": not issues, "issues": issues, **s,
                "low_level": self._low_state}
+        if self._now_ring:
+            now_rms = float(np.mean(self._now_ring))
+            out["dbfs_now"] = round(20.0 * float(np.log10(max(now_rms, 1e-8))), 1)
         if self._last_mid is not None:
             out["dbfs_median"] = round(self._last_mid, 1)
             if self._last_mid < LOW_LEVEL_DBFS:

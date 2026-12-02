@@ -1,0 +1,72 @@
+# -*- coding: utf-8 -*-
+"""
+一条连接的半双工门控状态。
+
+从 audio_server.py 抽出。这里只放「状态 + 门控判定」，不放任何
+引擎 / 网络 / 状态文件的逻辑，保持无循环依赖（不 import audio_server）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+from voice.mic import MicIngest
+
+
+class Session:
+    """一条连接的状态。
+
+    门控只靠两个事实：
+      · 她说话时麦克风不听（所以不需要回声消除）
+      · 主播想插话，按控制台上的「打断」
+    信号处理不参与判断，只有一个布尔量。
+    """
+
+    def __init__(self):
+        self.cid = 0                 # 连接号：日志和 /__health 用它区分是哪一页
+        self.speaking = False        # 她正在说话 → 麦克风不听
+        self.cut = False             # 刚被打断：这一轮剩下的音频全部丢弃
+        self.rtc_q = None            # 常开流的送音队列
+        self.tr_q = None             # 翻译会话的送音队列（转录/翻译模式）
+        self.tr_engine = None        # 翻译会话
+        self.send_lock = asyncio.Lock()   # 常开流和别的写手共用同一个 socket
+        self.engine = None           # 当前正在回答的引擎；打断时要 cancel 它
+        self.tool_tasks = {}         # 委托：call_id → 任务描述
+        self.mode = "talk"           # talk / external / silent
+        self.subtitle_ext = True     # 外部音源的字幕
+        self.vision = None           # 最近一次观察
+        self.vision_change = None    # 相比上一次的变化（已确认、去抖后）
+        self.vision_state = None     # VisionState 实例（去抖状态机，延迟初始化）
+        # 上行的唯一入口：拆帧头、体检、留证。按连接隔离，不跨页共享 ——
+        # 之前那个全局环会被第二个标签页/重连重叠污染，证据天生不可信。
+        self.mic = MicIngest()
+        self.mic_device = ""          # 浏览器报上来的麦克风设备名（查虚拟声卡用）
+        self.mic_gain_db = None       # 客户端增益级当前倍率（dB），诊断电平问题用
+        # 上行送引擎的账本。之前只统计「收到多少帧」，但「送没送出去、
+        # 引擎回没回话」没有数 —— 没转写的时候这两件事分不开。
+        self.up_pushed = 0            # 真正 push 给引擎的帧数
+        self.up_drops = 0             # 队列满被丢的帧数（静默丢帧最难查）
+        self.up_gated = 0             # 她说话时按设计丢掉的帧（不是故障）
+        self.up_gated_noise = 0       # 静音门控填零的帧数（底噪被压掉，防「幽灵」）
+        self.up_last_push = 0.0       # 最后一次 push 的时刻（monotonic）
+        self.eng_events = 0           # 引擎回的事件总数（含超时以外的任何事件）
+        self.eng_last_name = ""       # 最近一个事件名
+        self.eng_last_at = 0.0        # 最近一个事件的时刻
+        # 上行前处理（默认关）。**必须每条连接一个实例**：它自带噪声底和
+        # 增益历史，跨连接共用等于把别人的房间噪声当自己的。
+        self.enhancer = None
+
+    # --- 门控 ---
+    #
+    # 只有一个状态：她**正在不在说话**。
+    #   在说 → 麦克风不听（所以不需要回声消除）
+    #   不在说 → 麦克风直接进引擎
+    # 主播想插话就按「打断」，这一下立刻把 speaking 置 false。
+    def play_start(self, ms=None):
+        self.speaking = True
+
+    def play_end(self, force=False):
+        self.speaking = False
+
+    def gated(self):
+        return getattr(self, "speaking", False)

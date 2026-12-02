@@ -1,0 +1,1125 @@
+<script setup lang="ts">
+// 导演台（控制台）—— 从 console.html 一比一迁移到 Vue 3。
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { useStageStore } from '@/stores/stage'
+import { connectSse } from '@/api/sse'
+import type { StageState } from '@/api/types'
+
+const store = useStageStore()
+
+const S = reactive<Partial<StageState>>({
+  scene: '',
+  media: { kind: 'none', url: '', title: '', sound: false, mute_ai: true },
+  phase: 'prep',
+  studio: 'talk',
+  floor: 'auto',
+  translate: true,
+  subtitle_ext: false,
+  voice: '',
+  rate: 1,
+  agc: true,
+  director: false,
+  hold: false,
+  live_at: 0,
+  rundown: [],
+  rundownIndex: -1,
+  ai: {},
+  version: '',
+})
+
+const prepLines = ref<{ who: string; text: string; pending?: boolean }[]>([])
+const prepCnt = ref('0')
+const histList = ref<any[]>([])
+const histCur = ref('')
+const histTotal = ref('')
+const statusText = ref('')
+const newTitle = ref('')
+const newSub = ref('')
+const voiceId = ref('')
+const rateVal = ref(1)
+let prepLast = 0
+let toastTimer: ReturnType<typeof setTimeout> | null = null
+let prepTimer: ReturnType<typeof setInterval> | null = null
+let histTimer: ReturnType<typeof setInterval> | null = null
+let offSse: (() => void) | null = null
+
+function toast(msg: string) {
+  statusText.value = msg
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => (statusText.value = ''), 1400)
+}
+
+async function post(path: string, body: unknown): Promise<any> {
+  const r = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  })
+  const d = await r.json().catch(() => ({}))
+  return r.ok ? d : Object.assign({ ok: false }, d)
+}
+
+// ---------------------------------------------------------------- 状态加载
+function applyState(s: Partial<StageState>) {
+  if (!s) return
+  Object.assign(S, s)
+  if (document.activeElement !== document.getElementById('voiceId')) {
+    voiceId.value = s.voice || ''
+  }
+  if (document.activeElement !== document.getElementById('rate')) {
+    rateVal.value = Number(s.rate || 1) || 1
+  }
+}
+
+async function loadStage(preset?: Partial<StageState>) {
+  try {
+    let s: Partial<StageState> | undefined = preset
+    if (!s) {
+      const r = await fetch('/__state', { cache: 'no-store' })
+      const d = await r.json()
+      s = (d && d.state) || {}
+    }
+    if (!s) return
+    applyState(s)
+    const r2 = await fetch('/__state', { cache: 'no-store' })
+    const d2 = await r2.json()
+    if (d2 && d2.state && d2.state.version) S.version = d2.state.version
+  } catch {
+    /* ignore */
+  }
+}
+
+async function setStage(patch: Record<string, unknown>, msg: string) {
+  const r = await post('/__stage', patch)
+  if (r && r.ok) {
+    toast(msg)
+    loadStage()
+  } else {
+    toast('没切成：' + ((r && r.why) || '服务没应'))
+  }
+}
+
+// ---------------------------------------------------------------- 准备 · 导演
+async function loadPrep() {
+  try {
+    const r = await fetch('/__prep?since=' + prepLast, { cache: 'no-store' })
+    const d = await r.json()
+    const rows = d.rows || d.prep || []
+    for (const x of rows) {
+      prepLines.value.push({ who: x.who, text: x.text })
+      if (x.t) prepLast = Math.max(prepLast, x.t)
+    }
+    if (prepLines.value.length > 200) prepLines.value.splice(0, prepLines.value.length - 200)
+    prepCnt.value = String(typeof d.total === 'number' ? d.total : rows.length)
+  } catch {
+    /* ignore */
+  }
+}
+
+async function submitPrep() {
+  const inp = document.getElementById('prepText') as HTMLInputElement | null
+  const t = (inp?.value || '').trim()
+  if (!t) return
+  if (inp) inp.value = ''
+  prepLines.value.push({ who: '王哥', text: t })
+  prepLines.value.push({ who: '导演', text: '正在看…', pending: true })
+  await post('/__prep', { who: '王哥', text: t, kind: 'text' })
+}
+
+// ---------------------------------------------------------------- 场次历史
+function plain(t: string): string {
+  return String(t)
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/\*\*/g, '')
+    .replace(/^\s*[-*]\s+/gm, '· ')
+    .replace(/`/g, '')
+}
+
+const openedSummary = ref<Record<string, string>>({})
+
+async function toggleSummary(m: any) {
+  if (openedSummary.value[m.id]) {
+    delete openedSummary.value[m.id]
+    return
+  }
+  openedSummary.value[m.id] = '读取中…'
+  try {
+    const r = await fetch('/__summary?sid=' + m.id, { cache: 'no-store' })
+    const d = await r.json()
+    let txt = plain((d && d.summary) || '这一场没有总结。')
+    const miss = m.problems || []
+    if (miss.length) txt = '缺：' + miss.join('；') + '\n\n' + txt
+    openedSummary.value[m.id] = txt
+  } catch {
+    openedSummary.value[m.id] = '读不到这场记录。'
+  }
+}
+
+async function loadHist() {
+  try {
+    const r = await fetch('/__sessions', { cache: 'no-store' })
+    const d = await r.json()
+    histList.value = (d && d.sessions) || []
+    histCur.value = (d && d.current) || ''
+    histTotal.value = histList.value.length ? histList.value.length + ' 场' : ''
+  } catch {
+    /* ignore */
+  }
+}
+
+async function restartSession(from?: string) {
+  if (!confirm(from ? '重开「' + from + '」？复用它的准备，新建一场并直接开播。' : '重开直播？保留本场准备，新建场次并直接开播。')) return
+  toast('重开中…')
+  try {
+    const r = await post('/__restart', from ? { from } : {})
+    if (!r.ok) {
+      toast('重开失败：' + (r.why || ''))
+      return
+    }
+    toast('已重开，进入直播')
+    setTimeout(() => location.reload(), 500)
+  } catch (e) {
+    toast('重开失败：' + e)
+  }
+}
+
+// ---------------------------------------------------------------- 阶段
+async function doPhase(ph: string) {
+  const r = await post('/__phase', { phase: ph })
+  if (r && r.ok) {
+    setTimeout(loadHist, 800)
+    toast('已切到「' + ({ prep: '准备', live: '直播中', pause: '暂停', end: '结束' } as Record<string, string>)[ph] + '」')
+    loadStage()
+  } else {
+    toast('没切成：' + ((r && r.why) || '服务没应'))
+  }
+}
+
+async function newShow() {
+  const title = newTitle.value.trim()
+  const subtitle = newSub.value.trim()
+  if (!title || !subtitle) {
+    toast('标题和副标题都要填')
+    return
+  }
+  const r = await post('/__newshow', { title, subtitle })
+  if (!r || !r.ok) {
+    toast('没开成：' + ((r && r.why) || '服务没应'))
+    return
+  }
+  toast('新的一场已建好 · 进入准备')
+  newTitle.value = ''
+  newSub.value = ''
+  loadStage()
+  loadHist()
+}
+
+// ---------------------------------------------------------------- 打断 / hold / yield
+async function doStop() {
+  const r = await post('/__interrupt', {})
+  toast(r && r.ok ? '已打断 · 麦克风开着' : '打断失败（服务没应）')
+  if (navigator.vibrate) navigator.vibrate(30)
+}
+
+async function toggleHold() {
+  const on = !S.hold
+  const r = await post('/__hold', { on })
+  if (r && r.ok) {
+    S.hold = on
+    toast(on ? '这一轮不接话' : '已取消')
+  } else {
+    toast('没设成：' + ((r && r.why) || '服务没应'))
+  }
+}
+
+async function doYield() {
+  const r = await post('/__yield', {})
+  toast(r && r.ok ? '说完了 · 让她接' : '没接上：' + ((r && r.why) || '服务没应'))
+}
+
+async function workMode(w: string) {
+  if (w === 'pause') {
+    const r = await post('/__phase', { phase: 'pause' })
+    if (r && r.ok) {
+      toast('暂停')
+      loadStage()
+    } else toast('没暂停成：' + ((r && r.why) || '服务没应'))
+    return
+  }
+  const r = await post('/__stage', { studio: w })
+  if (!r || !r.ok) {
+    toast('没切成：' + ((r && r.why) || '服务没应'))
+    return
+  }
+  if (S.phase !== 'live') await post('/__phase', { phase: 'live' })
+  toast(w === 'listen' ? '聆听' : '对话')
+  loadStage()
+}
+
+async function toggleSubtitle() {
+  const on = !S.subtitle_ext
+  S.subtitle_ext = on
+  await post('/__subtitle', { on })
+  toast(on ? '字幕：含外部音源' : '字幕：仅对话')
+}
+
+// ---------------------------------------------------------------- 声音
+async function voiceApply() {
+  const voice = voiceId.value.trim()
+  const rate = Number(rateVal.value) || 1
+  const r = await post('/__stage', { voice, rate })
+  if (r && r.ok) {
+    toast('声音已存：音色下一场生效，语速立即')
+    loadStage()
+  } else {
+    toast('没存上：' + ((r && r.why) || '服务没应'))
+  }
+}
+
+async function voiceTry() {
+  const voice = voiceId.value.trim()
+  const rate = Number(rateVal.value) || 1
+  try {
+    const r = await fetch('/__voice/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voice, rate }),
+    })
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}))
+      toast('试听失败：' + (d.why || r.status))
+      return
+    }
+    const bytes = await r.arrayBuffer()
+    const Ctx = window.AudioContext || (window as any).webkitAudioContext
+    const actx = new Ctx()
+    const buf = await actx.decodeAudioData(bytes)
+    const src = actx.createBufferSource()
+    src.buffer = buf
+    src.playbackRate.value = rate
+    src.connect(actx.destination)
+    src.onended = () => {
+      try {
+        actx.close()
+      } catch {
+        /* ignore */
+      }
+    }
+    src.start()
+    toast('试听：' + (voice || '服务默认') + ' · ' + rate.toFixed(2) + 'x')
+  } catch (e) {
+    toast('试听失败：' + ((e && (e as Error).message) || e))
+  }
+}
+
+// ---------------------------------------------------------------- 派生显示
+const phaseLabel = computed(() => ({ prep: '准备', live: '直播', pause: '暂停', end: '结束' } as Record<string, string>)[S.phase || ''] || S.phase || '')
+const studioLabel = computed(() => ({ listen: '聆听', talk: '对话' } as Record<string, string>)[S.studio || ''] || '')
+const floorLabel = computed(() => ({ auto: '自动', human: '人' } as Record<string, string>)[S.floor || ''] || '')
+const layoutLabel = computed(() => ({ dual: '同台', media: '观看', blank: '黑场', solo: '看人', ai: '看她', card: '卡片', intro: '开场', outro: '结束' } as Record<string, string>)[S.scene || ''] || S.scene || '')
+const voiceNow = computed(() => (S.voice || '服务默认') + ' · ' + Number(S.rate || 1).toFixed(2) + 'x')
+
+const nowStrip = computed(() => {
+  const parts: string[] = []
+  const onAir = S.phase === 'live' || S.phase === 'pause'
+  if (S.phase === 'live') {
+    parts.push('直播中')
+    if (S.studio) parts.push(studioLabel.value)
+  } else if (S.phase === 'pause') parts.push('暂停')
+  else if (S.phase === 'end') parts.push('已结束')
+  else parts.push('准备中')
+  if (S.phase === 'live' && S.live_at) {
+    const sec = Math.max(0, Math.floor(Date.now() / 1000 - S.live_at))
+    parts.push('已播 ' + String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0'))
+  }
+  if (onAir) parts.push(layoutLabel.value)
+  const lst = S.rundown || []
+  if (lst.length) {
+    const ri = Number(S.rundownIndex)
+    parts.push(ri >= 0 ? '素材 ' + (ri + 1) + '/' + lst.length : '素材 ' + lst.length + ' 个待用')
+  }
+  const her = (((S.ai as any) || {}).text || '').replace(/\s+/g, ' ').slice(0, 16)
+  if (her) parts.push('她：' + her)
+  return parts.join(' · ')
+})
+
+// 按钮可用性
+const phaseLive = computed(() => S.phase === 'live')
+const talkOn = computed(() => S.phase === 'live' && S.studio === 'talk')
+const listenOn = computed(() => S.phase === 'live' && S.studio === 'listen')
+
+// ---------------------------------------------------------------- 生命周期
+onMounted(() => {
+  store.startSync()
+  loadStage()
+  loadPrep()
+  loadHist()
+
+  offSse = connectSse({
+    state: (s) => {
+      applyState(s)
+    },
+    prep: () => loadPrep(),
+  })
+
+  prepTimer = setInterval(loadPrep, 3000)
+  histTimer = setInterval(loadHist, 10000)
+})
+
+onUnmounted(() => {
+  offSse?.()
+  if (prepTimer) clearInterval(prepTimer)
+  if (histTimer) clearInterval(histTimer)
+  if (toastTimer) clearTimeout(toastTimer)
+})
+</script>
+
+<template>
+  <h1>导演台</h1>
+
+  <div class="now" id="nowStrip">{{ nowStrip }}</div>
+
+  <div class="block">
+    <div class="sec-h"><span>阶段</span><span id="phaseNow">{{ phaseLabel }}</span></div>
+    <div class="grid2">
+      <button id="go" class="ph" @click="doPhase('live')">开始直播</button>
+      <button id="end" class="ph" @click="doPhase('end')">结束</button>
+    </div>
+  </div>
+
+  <details class="newshow">
+    <summary>新的一场</summary>
+    <input v-model="newTitle" placeholder="标题：这一场叫什么" aria-label="新场标题" enterkeyhint="next" />
+    <input v-model="newSub" placeholder="副标题：一句话说明这期聊什么" aria-label="新场副标题" enterkeyhint="go" @keydown.enter.prevent="newShow" />
+    <button class="ph" @click="newShow">开新场 · 进准备</button>
+    <button class="ph" @click="restartSession()">重开直播 <small>保留准备</small></button>
+  </details>
+
+  <div class="block">
+    <div class="sec-h"><span>工作</span><span id="studioNow">{{ studioLabel }}</span></div>
+    <div class="grid" id="workRow">
+      <button class="ph" :class="{ on: phaseLive && S.studio === 'listen' }" :disabled="S.phase === 'prep' || S.phase === 'end'" @click="workMode('listen')">聆听</button>
+      <button class="ph" :class="{ on: phaseLive && S.studio === 'talk' }" :disabled="S.phase === 'prep' || S.phase === 'end'" @click="workMode('talk')">对话</button>
+      <button class="ph" :class="{ on: S.phase === 'pause' }" :disabled="S.phase === 'prep' || S.phase === 'end'" @click="workMode('pause')">暂停</button>
+    </div>
+    <div class="media-hint">聆听：她只记；对话：她参与；暂停：都离开。</div>
+  </div>
+
+  <div class="block" id="listenBlock">
+    <div class="sec-h"><span>聆听</span></div>
+    <div class="grid2">
+      <button id="translate" class="ph tog" :class="{ on: S.translate }" :disabled="!listenOn" @click="setStage({ translate: !S.translate }, S.translate ? '翻译关' : '翻译开')">翻译</button>
+      <button id="sub" class="ph tog" :class="{ on: S.subtitle_ext }" @click="toggleSubtitle">字幕</button>
+    </div>
+    <div class="grid2" id="dirRow">
+      <button class="ph" :class="{ on: S.translateDir === 'en2zh' }" :disabled="S.studio !== 'listen'" @click="setStage({ translateDir: 'en2zh' }, '翻译：英 → 中')">英 → 中</button>
+      <button class="ph" :class="{ on: S.translateDir === 'zh2en' }" :disabled="S.studio !== 'listen'" @click="setStage({ translateDir: 'zh2en' }, '翻译：中 → 英')">中 → 英</button>
+    </div>
+  </div>
+
+  <div class="block" id="talkBlock">
+    <div class="sec-h"><span>对话</span><span id="floorNow">{{ floorLabel }}</span></div>
+    <div class="grid2" id="floorRow">
+      <button class="ph" :class="{ on: S.floor === 'auto' }" :disabled="!talkOn" @click="setStage({ floor: 'auto' }, '话语权：自动')">自动</button>
+      <button class="ph" :class="{ on: S.floor === 'human' }" :disabled="!talkOn" @click="setStage({ floor: 'human' }, '话语权：人')">人</button>
+    </div>
+    <button id="yield" class="ph" :disabled="!talkOn || S.floor !== 'human'" @click="doYield">说完了 <small>让 AI 接</small></button>
+    <button id="director" class="ph tog" :class="{ on: !!S.director }" :disabled="!phaseLive" @click="setStage({ director: !S.director }, S.director ? '导演自主关' : '导演自主开')">导演 <small>冷场/跑题时带外递话</small></button>
+    <button id="stop" :disabled="!talkOn" @click="doStop">打断 <small>停了让她听</small></button>
+    <button id="hold" class="ph" :class="{ on: S.hold }" :disabled="!talkOn || S.floor !== 'auto'" @click="toggleHold">这一轮别接 <small>下次停顿不接话</small></button>
+    <div class="media-hint">导演：开 = 冷场/跑题时她（DSH）自动带外递话或纠偏。直播中才动。</div>
+  </div>
+
+  <div class="block" id="voiceBlock">
+    <div class="sec-h"><span>声音</span><span id="voiceNow">{{ voiceNow }}</span></div>
+    <input v-model="voiceId" id="voiceId" class="voice-id" list="voiceList" autocomplete="off" aria-label="音色 ID" placeholder="音色 ID（留空 = 服务默认）" />
+    <datalist id="voiceList">
+      <option value="alloy"></option>
+      <option value="echo"></option>
+      <option value="fable"></option>
+      <option value="onyx"></option>
+      <option value="nova"></option>
+      <option value="shimmer"></option>
+    </datalist>
+    <div class="voice-row"><span>语速</span><span id="rateNow">{{ rateVal.toFixed(2) }}</span></div>
+    <input v-model.number="rateVal" id="rate" type="range" min="0.75" max="1.4" step="0.05" aria-label="语速" />
+    <button id="agc" class="ph tog" :class="{ on: S.agc !== false }" @click="setStage({ agc: S.agc === false }, S.agc === false ? '自动增益开' : '自动增益关')">自动增益 <small>AGC · 放大说话音量</small></button>
+    <div class="grid2">
+      <button id="voiceTry" class="ph" @click="voiceTry">试听</button>
+      <button id="voiceApply" class="ph" @click="voiceApply">应用</button>
+    </div>
+    <div class="media-hint">试听立即；音色下一场生效（本场不换声，免得清掉上下文）；语速是播放速度，音高会略变。</div>
+  </div>
+
+  <div class="block">
+    <div class="sec-h"><span>版面</span><span id="layoutNow">{{ layoutLabel }}</span></div>
+    <div class="grid" id="layoutRow">
+      <button class="ph" :class="{ on: S.scene === 'dual' }" @click="setStage({ scene: 'dual' }, '版面：同台')">同台</button>
+      <button class="ph" :class="{ on: S.scene === 'solo' }" @click="setStage({ scene: 'solo' }, '版面：看人')">看人</button>
+      <button class="ph" :class="{ on: S.scene === 'ai' }" @click="setStage({ scene: 'ai' }, '版面：看她')">看她</button>
+      <button class="ph" :class="{ on: S.scene === 'media' }" @click="setStage({ scene: 'media' }, '版面：观看')">观看</button>
+      <button class="ph" :class="{ on: S.scene === 'blank' }" @click="setStage({ scene: 'blank' }, '版面：黑场')">黑场</button>
+    </div>
+    <div class="media-in">
+      <button id="aiWatch" class="ph tog" :class="{ on: (S.media as any)?.mute_ai !== false }" :disabled="!(S.media && S.media.url && S.media.kind !== 'none')" @click="setStage({ media: Object.assign({}, S.media, { mute_ai: (S.media as any)?.mute_ai === false }) }, (S.media as any)?.mute_ai === false ? 'AI 只看不说' : 'AI 可接话')">AI 只看不说</button>
+    </div>
+    <div class="media-hint">版面 = 画面归谁。同台两块等大 · 看人他满屏 · 看她她一个圆 · 观看素材为主 · 黑场只剩标题</div>
+  </div>
+
+  <div class="sec">
+    <div class="sec-h"><span>准备 · 导演</span><span id="prepCnt">{{ prepCnt }}</span></div>
+    <div id="prepLog" class="prep-log">
+      <div v-for="(l, i) in prepLines" :key="i" class="prep-msg" :class="{ dir: l.who === '导演', pending: l.pending }">
+        <span class="who">{{ l.who }}</span>
+        <span class="say">{{ l.text }}</span>
+      </div>
+    </div>
+    <form id="prepForm" class="prep-form" autocomplete="off" @submit.prevent="submitPrep">
+      <input id="prepText" placeholder="发想法、材料；导演会回" aria-label="给导演发想法或材料" />
+      <button type="submit">发</button>
+    </form>
+  </div>
+
+  <div class="sec">
+    <div class="sec-h"><span>场次历史</span><span id="cnt">{{ histTotal }}</span></div>
+    <div id="hist">
+      <div v-if="!histList.length" class="h"><span class="no"></span><span class="ti">还没有场次</span><span class="me"></span></div>
+      <div v-for="m in histList" :key="m.id" class="h" :class="{ now: m.id === histCur }" @click="toggleSummary(m)">
+        <span class="no">第{{ m.no || m.id }}场</span>
+        <span class="ti">{{ m.title || '（未命名）' }}<i v-if="m.problems && m.problems.length">⚠ {{ m.problems[0] }}</i></span>
+        <button class="h-re" type="button" @click.stop="restartSession(m.id)">重开</button>
+        <span class="me">{{ [m.id === histCur ? '进行中' : '', (m.started_at || '').replace('T', ' ').slice(0, 16), m.turns ? m.turns + '轮' : ''].filter(Boolean).join(' · ') }}</span>
+        <div v-if="openedSummary[m.id]" class="body">{{ openedSummary[m.id] }}</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="ver">{{ S.version ? 'v' + S.version : '' }}</div>
+  <div id="status" :class="{ on: !!statusText }">{{ statusText }}</div>
+</template>
+
+<style>
+:root {
+  --bg: #0b0b0c;
+  --bg-2: #111113;
+  --panel: #151518;
+  --panel-2: #1b1b1f;
+  --panel-3: #232328;
+  --line: rgba(232, 220, 200, 0.1);
+  --line-hi: rgba(232, 220, 200, 0.22);
+  --ink: #e8dfd0;
+  --dim: #8e887b;
+  --warm: #ff7a45;
+  --warm-soft: rgba(255, 122, 69, 0.14);
+  --cool: #3fe0ff;
+  --cool-soft: rgba(63, 224, 255, 0.1);
+  --stop: #ff4d3d;
+  --live: #ff3b30;
+}
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+button {
+  cursor: pointer;
+}
+button:focus-visible,
+summary:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--cool);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+body {
+  background: radial-gradient(120% 55% at 50% -8%, rgba(255, 122, 69, 0.1), transparent 62%),
+    radial-gradient(110% 50% at 50% 112%, rgba(63, 224, 255, 0.05), transparent 60%), var(--bg);
+  color: var(--ink);
+  font: 16px/1.4 -apple-system, 'PingFang SC', 'Hiragino Sans GB', system-ui, sans-serif;
+}
+#app {
+  height: 100%;
+  padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+h1 {
+  margin: 0 0 2px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  color: var(--dim);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+h1::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, var(--line-hi), transparent);
+}
+#stop {
+  flex: 0 0 auto;
+  height: 72px;
+  min-height: 72px;
+  border: 0;
+  border-radius: 16px;
+  background: linear-gradient(180deg, #ff6a56, #d8321f);
+  color: #fff;
+  font-size: clamp(20px, 5.5vw, 26px);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  box-shadow: 0 8px 26px rgba(255, 77, 61, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25em;
+}
+#stop:not([disabled]) {
+  animation: breathe 2.6s ease-in-out infinite;
+}
+#stop:active {
+  transform: translateY(2px);
+  filter: brightness(1.12);
+}
+#stop[disabled] {
+  opacity: 0.4;
+  box-shadow: none;
+  animation: none;
+}
+#stop small {
+  font-size: 0.34em;
+  font-weight: 400;
+  opacity: 0.75;
+  letter-spacing: 0.08em;
+}
+@keyframes breathe {
+  0%,
+  100% {
+    box-shadow: 0 8px 26px rgba(255, 77, 61, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  }
+  50% {
+    box-shadow: 0 8px 34px rgba(255, 77, 61, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  }
+}
+#hold {
+  flex: 0 0 auto;
+  height: 46px;
+  border: 1px solid var(--line-hi);
+  border-radius: 12px;
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  color: var(--dim);
+  font: inherit;
+  font-size: 14px;
+  letter-spacing: 0.08em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45em;
+  transition: border-color 0.2s, color 0.2s, background 0.2s;
+}
+#hold small {
+  font-size: 0.76em;
+  opacity: 0.65;
+  letter-spacing: 0.04em;
+}
+#hold.on {
+  border-color: var(--warm);
+  color: var(--warm);
+  background: linear-gradient(180deg, var(--warm-soft), rgba(255, 122, 69, 0.05));
+  box-shadow: 0 0 0 1px rgba(255, 122, 69, 0.25), 0 0 12px rgba(255, 122, 69, 0.15);
+}
+#hold[disabled] {
+  opacity: 0.35;
+}
+.row3 {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+.ph {
+  background: linear-gradient(180deg, var(--panel-3), var(--panel-2));
+  border: 1px solid var(--line-hi);
+  color: var(--ink);
+  font: inherit;
+  font-size: clamp(14px, 3.8vw, 17px);
+  padding: 16px 8px;
+  border-radius: 12px;
+  letter-spacing: 0.06em;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 2px 0 rgba(0, 0, 0, 0.45);
+  transition: transform 0.15s ease, border-color 0.2s, color 0.2s, background 0.2s, box-shadow 0.2s;
+}
+.ph:active {
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 0 rgba(0, 0, 0, 0.45);
+}
+.ph.on {
+  border-color: var(--warm);
+  color: var(--warm);
+  background: linear-gradient(180deg, var(--warm-soft), rgba(255, 122, 69, 0.05));
+  box-shadow: inset 0 0 0 1px rgba(255, 122, 69, 0.3), 0 0 14px rgba(255, 122, 69, 0.18);
+}
+.ph[disabled] {
+  opacity: 0.35;
+}
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 10px;
+}
+.grid2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.tog.on {
+  border-color: var(--warm);
+  color: var(--warm);
+  background: linear-gradient(180deg, var(--warm-soft), rgba(255, 122, 69, 0.05));
+}
+.block,
+.sec {
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 10px 26px rgba(0, 0, 0, 0.35);
+}
+.block {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+}
+.sec-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--dim);
+  font-size: 12px;
+  letter-spacing: 0.18em;
+}
+.sec-h::before {
+  content: '';
+  flex: 0 0 auto;
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--warm);
+  margin-right: 8px;
+  box-shadow: 0 0 6px rgba(255, 122, 69, 0.6);
+}
+#layoutNow {
+  font-size: 12px;
+  color: var(--dim);
+  letter-spacing: 0.06em;
+}
+.media-in {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.media-in .ph {
+  flex: 0 0 auto;
+  padding: 10px 14px;
+  font-size: 14px;
+}
+.media-hint {
+  font-size: 12px;
+  color: var(--dim);
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+}
+.newshow {
+  flex: 0 0 auto;
+  border: 1px solid rgba(255, 122, 69, 0.4);
+  border-radius: 16px;
+  padding: 0 14px;
+  background: linear-gradient(180deg, rgba(255, 122, 69, 0.08), rgba(255, 122, 69, 0.03));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.newshow summary {
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--warm);
+  letter-spacing: 0.1em;
+  padding: 14px 0;
+  list-style: none;
+  text-align: center;
+  font-weight: 500;
+}
+.newshow summary::-webkit-details-marker {
+  display: none;
+}
+.newshow summary::before {
+  content: '＋ ';
+}
+.newshow[open] summary::before {
+  content: '－ ';
+}
+.newshow input {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 14px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line-hi);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.newshow input:focus {
+  border-color: var(--cool);
+  box-shadow: 0 0 0 1px rgba(63, 224, 255, 0.25);
+}
+.newshow .ph {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px;
+  font-size: 14px;
+  margin-bottom: 12px;
+}
+.voice-id {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 14px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line-hi);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.voice-id:focus {
+  border-color: var(--cool);
+  box-shadow: 0 0 0 1px rgba(63, 224, 255, 0.25);
+}
+.voice-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  color: var(--dim);
+  font-size: 13px;
+  margin: 2px 0 4px;
+}
+#rate {
+  width: 100%;
+  accent-color: var(--warm);
+  margin: 0 0 10px;
+}
+.now {
+  flex: 0 0 auto;
+  position: relative;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--dim);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 9px 12px 9px 22px;
+}
+.now::before {
+  content: '';
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--live);
+  box-shadow: 0 0 6px rgba(255, 59, 48, 0.7);
+}
+.sec {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+}
+#add {
+  background: transparent;
+  border: 1px solid var(--line-hi);
+  color: var(--dim);
+  font: inherit;
+  font-size: 13px;
+  border-radius: 8px;
+  padding: 5px 12px;
+  letter-spacing: 0.06em;
+  transition: color 0.2s, border-color 0.2s;
+}
+#add:active {
+  color: var(--cool);
+  border-color: var(--cool);
+}
+#list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  align-content: start;
+}
+.p {
+  background: linear-gradient(180deg, var(--panel-3), var(--panel-2));
+  border: 1px solid var(--line-hi);
+  border-radius: 12px;
+  color: var(--ink);
+  font: inherit;
+  font-size: clamp(14px, 3.6vw, 18px);
+  line-height: 1.35;
+  padding: 14px 12px;
+  text-align: left;
+  min-height: 64px;
+  transition: transform 0.15s ease, border-color 0.2s, color 0.2s;
+}
+.p:active {
+  transform: translateY(1px);
+  border-color: var(--cool);
+  color: var(--cool);
+}
+.p.hold {
+  border-color: var(--warm);
+  color: var(--warm);
+  box-shadow: 0 0 0 1px rgba(255, 122, 69, 0.3);
+}
+.p b {
+  display: block;
+  font-weight: 500;
+  margin-bottom: 2px;
+}
+.p span {
+  display: block;
+  font-size: 0.78em;
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#hist {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 2px 80px;
+}
+.h {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 3px 10px;
+  align-items: center;
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 11px 12px;
+  transition: border-color 0.2s, transform 0.12s;
+}
+.h:active {
+  transform: translateY(1px);
+}
+.h.now {
+  border-color: rgba(255, 122, 69, 0.55);
+  box-shadow: 0 0 0 1px rgba(255, 122, 69, 0.18), 0 0 16px rgba(255, 122, 69, 0.12);
+}
+.h .no {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  align-self: start;
+  color: var(--dim);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.h .ti {
+  grid-column: 2;
+  grid-row: 1;
+  color: var(--ink);
+  font-size: clamp(13px, 3.4vw, 16px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.h .ti i {
+  font-style: normal;
+  color: var(--dim);
+  font-size: 0.82em;
+  margin-left: 0.5em;
+}
+.h .me {
+  grid-column: 2 / 4;
+  grid-row: 2;
+  color: var(--dim);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.h.now .no {
+  color: var(--warm);
+}
+.h-re {
+  grid-column: 3;
+  grid-row: 1;
+  align-self: center;
+  background: linear-gradient(180deg, var(--panel-3), var(--panel-2));
+  border: 1px solid rgba(255, 122, 69, 0.4);
+  border-radius: 8px;
+  color: var(--warm);
+  font: inherit;
+  font-size: 13px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 0.2s, box-shadow 0.2s;
+}
+.h-re:active {
+  opacity: 0.55;
+}
+.h-re:disabled {
+  opacity: 0.4;
+  color: var(--dim);
+}
+.h {
+  cursor: pointer;
+}
+.h .body {
+  grid-column: 1 / -1;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.h .body:empty {
+  display: none;
+}
+#ver {
+  position: fixed;
+  right: 14px;
+  top: calc(10px + env(safe-area-inset-top));
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  opacity: 0.5;
+}
+#status {
+  position: fixed;
+  left: 50%;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  background: linear-gradient(180deg, var(--panel-3), var(--panel-2));
+  color: var(--ink);
+  border: 1px solid var(--line-hi);
+  padding: 9px 18px;
+  border-radius: 999px;
+  font-size: 14px;
+  letter-spacing: 0.08em;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  opacity: 0;
+  transition: opacity 0.2s;
+  pointer-events: none;
+}
+#status.on {
+  opacity: 1;
+}
+.prep-log {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 38vh;
+  overflow: auto;
+  padding: 2px 2px 4px;
+}
+.prep-msg {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  line-height: 1.45;
+  font-size: 14px;
+}
+.prep-msg .who {
+  flex: 0 0 auto;
+  color: var(--dim);
+  font-size: 12px;
+  padding-top: 2px;
+  min-width: 32px;
+  font-variant-numeric: tabular-nums;
+}
+.prep-msg .say {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ink);
+  max-height: 30vh;
+  overflow: auto;
+}
+.prep-msg.pending .say {
+  color: var(--dim);
+}
+.prep-msg.dir .who {
+  color: var(--warm);
+}
+.prep-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.prep-form input {
+  flex: 1;
+  background: var(--bg);
+  border: 1px solid var(--line-hi);
+  border-radius: 9px;
+  padding: 10px 12px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.prep-form input:focus {
+  border-color: var(--cool);
+  box-shadow: 0 0 0 1px rgba(63, 224, 255, 0.25);
+}
+.prep-form button {
+  background: linear-gradient(180deg, var(--panel-3), var(--panel-2));
+  border: 1px solid var(--line-hi);
+  border-radius: 9px;
+  color: var(--ink);
+  font: inherit;
+  padding: 0 16px;
+  transition: border-color 0.2s, color 0.2s;
+}
+.prep-form button:active {
+  border-color: var(--cool);
+  color: var(--cool);
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+</style>

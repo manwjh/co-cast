@@ -1,0 +1,223 @@
+// 语音状态 composable：把 voice-client 的命令式回调转成响应式状态。
+// 只承接「低频事件」（文字 / 转录 / 遮罩 / 字幕 / 提示），
+// 高频电平仍由 Wave 直接读 client 的电平表，不进这里。
+//
+// 与 app.js 的语音路由一一对应：聆听转录、主播字幕（talk）、
+// 准备阶段导演流式回复、思考/说话波形模式切换。
+
+import { ref, type Ref } from 'vue'
+import { createVoiceClient, type VoiceClient } from '@/lib/voice-client'
+import type { WaveMode } from '@/lib/wave'
+import { useStageStore } from '@/stores/stage'
+
+export interface TranscriptLine {
+  text: string
+  tr: string
+  trPending: boolean
+  dir: 'en2zh' | 'zh2en'
+  who: string | null
+  label: string
+  known: boolean
+}
+
+export interface VoiceState {
+  client: VoiceClient
+  aiText: Ref<string>
+  thinking: Ref<boolean>
+  transcript: Ref<TranscriptLine[]>
+  transcriptLive: Ref<string>
+  transcriptLiveLabel: Ref<string>
+  busy: Ref<boolean>
+  busyText: Ref<string>
+  subtitle: Ref<string>
+  micOn: Ref<boolean>
+  muted: Ref<boolean>
+  sysChip: Ref<{ label: string; state: string; transient?: boolean } | null>
+  waveMode: Ref<WaveMode>
+  // talk 模式：主播说话的字幕（半拍的方框里是它自己的话，主播的话在他自己的方框）
+  hostCaption: Ref<string>
+  hostCaptionOn: Ref<boolean>
+  // prep 阶段：导演流式回复（对词窗里逐字长出来）
+  prepStream: Ref<string>
+  prepStreamOn: Ref<boolean>
+  start: () => Promise<boolean>
+}
+
+export function useVoice(isControl: boolean): VoiceState {
+  const store = useStageStore()
+
+  const aiText = ref('')
+  const thinking = ref(false)
+  const transcript = ref<TranscriptLine[]>([])
+  const transcriptLive = ref('')
+  const transcriptLiveLabel = ref('')
+  const busy = ref(false)
+  const busyText = ref('正在准备')
+  const subtitle = ref('')
+  const micOn = ref(true)
+  const muted = ref(false)
+  const sysChip = ref<{ label: string; state: string; transient?: boolean } | null>(null)
+  const waveMode = ref<WaveMode>('idle')
+  const hostCaption = ref('')
+  const hostCaptionOn = ref(false)
+  const prepStream = ref('')
+  const prepStreamOn = ref(false)
+
+  const studio = () => store.state?.studio ?? 'talk'
+  const phase = () => store.state?.phase ?? 'prep'
+  const translateDir = () => store.state?.translateDir ?? 'en2zh'
+
+  let hostCaptionTimer: ReturnType<typeof setTimeout> | null = null
+  let chipTimer: ReturnType<typeof setTimeout> | null = null
+
+  function showHostCaption(text: string, final: boolean) {
+    hostCaption.value = text
+    hostCaptionOn.value = true
+    if (hostCaptionTimer) clearTimeout(hostCaptionTimer)
+    if (final) {
+      hostCaptionTimer = setTimeout(() => {
+        if (hostCaption.value === text) hostCaptionOn.value = false
+      }, 5000)
+    }
+  }
+
+  function renderTranscript(text: string, final: boolean, m: { who?: string; known?: boolean; label?: string }) {
+    const who = m.who ? m.who : null
+    const known = !!m.known
+    const label = m.label || (known ? who || '' : '现场')
+    if (final) {
+      if (text && text.trim()) {
+        const line: TranscriptLine = {
+          text: text.trim(),
+          tr: '',
+          trPending: false,
+          dir: translateDir(),
+          who,
+          label,
+          known,
+        }
+        transcript.value.push(line)
+        if (transcript.value.length > 40) transcript.value.shift()
+        transcriptLive.value = ''
+        transcriptLiveLabel.value = ''
+      }
+    } else {
+      transcriptLive.value = text
+      transcriptLiveLabel.value = label
+    }
+  }
+
+  const client = createVoiceClient({
+    onAsr: (m) => {
+      if (studio() === 'listen') {
+        if (m.filler) return
+        renderTranscript(m.text, m.final, m)
+        return
+      }
+      if (m.filler) return
+      // talk 模式：主播的话进他自己的方框（字幕），不进 AI 面板
+      if (m.text) showHostCaption(m.text, m.final)
+    },
+    onTurn: (m) => {
+      if (studio() === 'listen') return
+      if (!m || m.state !== 'start') return
+      aiText.value = ''
+      thinking.value = true
+      waveMode.value = 'think'
+    },
+    onTranslation: (m) => {
+      const line = transcript.value[transcript.value.length - 1]
+      if (!line) return
+      line.dir = translateDir()
+      if (m.final) {
+        line.tr = (line.tr || '').trim()
+        line.trPending = false
+      } else {
+        line.tr = (line.tr || '') + (m.text || '')
+      }
+    },
+    onAiText: (m) => {
+      if (muted.value || studio() === 'listen') return
+      if (phase() === 'prep') {
+        // 准备阶段：边到边显示导演的回复，不能等 ai_done
+        prepStream.value += m.text || ''
+        prepStreamOn.value = true
+        return
+      }
+      aiText.value += m.text
+      thinking.value = false
+      waveMode.value = 'speak'
+    },
+    onAiDone: (m) => {
+      if (studio() === 'listen') return
+      if (phase() === 'prep') {
+        // 导演这轮回完：流式文本收尾（正式行由 /__prep 轮询带回来，别叠两份）
+        prepStream.value = ''
+        prepStreamOn.value = false
+      }
+      if (m && m.empty) {
+        aiText.value = ''
+        thinking.value = false
+        waveMode.value = 'listen'
+        return
+      }
+      waveMode.value = 'listen'
+      // 主播的字幕框在她答完后再留 2.5 秒收掉
+      if (hostCaptionTimer) clearTimeout(hostCaptionTimer)
+      hostCaptionTimer = setTimeout(() => (hostCaptionOn.value = false), 2500)
+    },
+    onBusy: (m) => {
+      busy.value = !!m.on
+      if (m.on && m.text) busyText.value = m.text
+    },
+    onSubtitle: (m) => {
+      subtitle.value = m.text || ''
+    },
+    onMic: (on) => {
+      micOn.value = on
+    },
+    onMuted: (m) => {
+      muted.value = !!(m && m.on)
+    },
+    onDirective: (m) => {
+      if (!m.label || m.state === 'off') {
+        sysChip.value = null
+        return
+      }
+      sysChip.value = { label: m.label, state: m.state === 'bad' ? 'bad' : 'on' }
+      if (chipTimer) clearTimeout(chipTimer)
+      if (m.state === 'bad' || m.name === 'note') {
+        chipTimer = setTimeout(() => (sysChip.value = null), 2600)
+      }
+    },
+    onLog: (m) => {
+      console.info('[voice]', m)
+    },
+  })
+
+  const start = () => {
+    if (isControl) return Promise.resolve(false)
+    return client.start()
+  }
+
+  return {
+    client,
+    aiText,
+    thinking,
+    transcript,
+    transcriptLive,
+    transcriptLiveLabel,
+    busy,
+    busyText,
+    subtitle,
+    micOn,
+    muted,
+    sysChip,
+    waveMode,
+    hostCaption,
+    hostCaptionOn,
+    prepStream,
+    prepStreamOn,
+    start,
+  }
+}

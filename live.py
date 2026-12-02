@@ -54,8 +54,8 @@ import sys
 import urllib.error
 import urllib.request
 
-from show.config import cfg
-from show.state import SCENES, MEDIA_KINDS
+from app.config import cfg
+from app.state import SCENES, MEDIA_KINDS
 PORT = str(cfg.stage_port)
 BASE = "http://127.0.0.1:%s" % PORT
 
@@ -380,7 +380,7 @@ def cmd_start(args):
 
     # 新场次必须从「准备」开始。
     # 不重置的话，阶段会停上一场的 end —— 耳朵开着，它就会乱搭话。
-    from show import state as _st
+    from app import state as _st
     _st.update(phase="prep", scene="intro", muted=False,
                work={"label": "", "started": 0.0, "steps": []},
                rundown=[], rundownIndex=-1, live_at=0.0,
@@ -481,7 +481,7 @@ def cmd_work(args):
         if not text:
             die('用法：live.py work "正在查 A股细节"  |  work --step "板块回来了"  |  work --done')
         body = {"label": text}
-    from show import state as _st
+    from app import state as _st
     if body.get("done"):
         _st.set_work()
         print("· 已结束")
@@ -594,7 +594,7 @@ def cmd_reply(args):
 
 
 def cmd_mute(on):
-    from show import state as _st
+    from app import state as _st
     _st.set_muted(on)
     print("✓ 已%s" % ("静音" if on else "放开"))
 
@@ -710,7 +710,7 @@ def cmd_phase(args):
     # state 是整体替换，必须先取回当前状态再合并，
     # 否则 camVisible 之类的字段会被一起冲掉（画面会跳回默认场景）。
     import time as _t
-    from show import state as _st
+    from app import state as _st
     cur = _st.read()
     kw = {"phase": ph}
     if ph == "live":

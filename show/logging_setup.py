@@ -35,7 +35,7 @@ def setup(service: str) -> logging.Logger:
     try:
         # 日志跟 state_file 走：沙盒测试（LIVE_STATE_FILE 指到临时目录）
         # 就不会把"连接失败"这类预期日志写进真实服务的 .private/audio.log。
-        from .config import cfg
+        from app.config import cfg
         d = cfg.state_file.parent
         d.mkdir(parents=True, exist_ok=True)
         fh = logging.handlers.RotatingFileHandler(

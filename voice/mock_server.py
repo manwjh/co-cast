@@ -27,7 +27,7 @@ import uuid
 import numpy as np
 from aiohttp import WSMsgType, web
 
-from show.config import cfg as _cfg
+from app.config import cfg as _cfg
 TOKEN = _cfg.mock_api_key   # 只从环境变量来
 SR_OUT = 24000
 

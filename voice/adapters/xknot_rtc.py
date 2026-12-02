@@ -38,7 +38,7 @@ FRAME = 0.02                           # 上行按 20ms 切片推，别一把全
 # agent.delegate：RTC 侧只做了"发起"，没有"带 id 回传结果"的通道，
 # 调用后立刻 response.done，模型只能判定失败并说"主 agent 没接上"。
 # 直播里这句话会出戏，所以在通道补齐前一律关掉。
-from show.config import cfg as _cfg
+from app.config import cfg as _cfg
 AGENT_TOOL = _cfg.agent_tool
 
 # 两段式快慢路由。开着的话同一句话有时走快路径、有时升级深想 ——

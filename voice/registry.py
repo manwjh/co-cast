@@ -23,7 +23,7 @@ from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
 from .ports import EngineError, VoiceEngine
-from show.config import cfg
+from app.config import cfg
 
 
 def _from_env() -> VoiceEngine:

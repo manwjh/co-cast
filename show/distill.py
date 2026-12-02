@@ -10,8 +10,6 @@
 
 from __future__ import annotations
 
-import asyncio
-
 import json
 
 
@@ -23,58 +21,10 @@ MAX_INPUT = 6000        # 准备记录太长会挤爆上下文，截断
 # 开播前提炼简报的模板，外置到 prompts/tasks/distill_brief.md，占位符 {content}。
 
 
-async def _run_plan(prompt: str, image_b64: str | None = None,
-                    image_mime: str = "image/png") -> str:
-    """只出文字的一次调用。不出声、不打扰现场。"""
-    from .runtime import CTX
-    sess = CTX.act.get("sess")
-    if sess is not None and getattr(sess, "rtc_q", None) is not None:
-        # 直播常开流在跑：同一 token 只允许一条会话，这里再开会把直播语音踢断。
-        # 这是「语音莫名断掉」的一个漏网入口 —— 宁可慢活失败，也不许踢断直播。
-        raise RuntimeError("直播常开流活跃，禁止另开引擎会话")
-
-    from voice.adapters.xknot_rtc import XknotRTC
-    from voice.ports import Mode, TextDelta, TurnRequest
-
-    tok = ""
-    try:
-        from live import _creds  # 复用同一份凭据，注意返回顺序是 (token, base)
-        tok, _base = _creds()
-    except Exception:
-        from .config import cfg
-        tok = cfg.token_or()
-        base = cfg.engine.split("token=")[0]
-
-    if not tok:
-        raise RuntimeError("没有引擎凭据")
-
-    uri = "wss://llmworld.net/v1/tools/rtc"
-    eng = XknotRTC(uri, tok)
-    out = []
-    try:
-        async for ev in eng.turn(TurnRequest(mode=Mode.PLAN, text=prompt,
-                                             image_b64=image_b64,
-                                             image_mime=image_mime)):
-            if isinstance(ev, TextDelta):
-                out.append(ev.text)
-    finally:
-        try:
-            await eng.close()
-        except Exception:
-            pass
-    return "".join(out).strip()
-
-
 async def _brain(prompt: str) -> str:
-    """慢活统一入口：先让 DSH（headless, deepseek-flash）做，失败再回 RTC。"""
-    try:
-        from .dsh_director import run as _dsh_run
-        t = await asyncio.to_thread(_dsh_run, prompt)
-        if (t or "").strip():
-            return t.strip()
-    except Exception:
-        pass
-    return await _run_plan(prompt)
+    """慢活统一入口：DSH → RTC PLAN。实现迁到 app.brain.run。"""
+    from app.brain import run
+    return await run(prompt)
 
 
 def prep_rows(sid: str) -> list[dict]:

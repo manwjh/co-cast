@@ -1,0 +1,887 @@
+<script setup lang="ts">
+// 舞台页（直播前台）根组件。
+// F3c：摄像头 + 准备/对词 + 主画面 + 卡片 + 快捷键 + 控制台，全量对齐 app.js。
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useStageStore } from '@/stores/stage'
+import { useVoice } from '@/composables/useVoice'
+import { mount as mountFace, type FaceHandle } from '@/lib/face'
+import { createWave, type WaveHandle } from '@/lib/wave'
+import { embedUrl, mediaKindOf } from '@/lib/media'
+
+interface Card { kicker: string; title: string; body: string; media?: string; src?: string }
+interface WorkState { label: string; started: number; steps: string[] }
+interface PrepLine { who: string; text: string; kind: string; name?: string; done?: boolean; note?: string }
+
+const store = useStageStore()
+
+// URL 参数：live.py open 和 bookmark 靠它们开窗口，语义保持。
+const P = new URLSearchParams(location.search)
+const isControl = P.get('control') === '1'
+const forcedOrient =
+  P.get('ratio') === 'portrait' ? 'portrait' : P.get('ratio') === 'landscape' ? 'landscape' : null
+const camDisabled = P.get('cam') === 'none'
+const camHold = P.get('cam') === 'off'
+const transparent = P.get('bg') === 'transparent'
+
+const voice = useVoice(isControl)
+
+// ---------------------------------------------------------------- 状态
+// 场次态（scene/phase/media/rundown…）从 store（/__state + SSE）来，
+// 页面自持的（mirror/guides/ai…）在这里合并，和 app.js 的 S 一个语义。
+const S = reactive<Record<string, any>>({
+  scene: 'blank',
+  phase: 'prep',
+  media: { kind: 'none', url: '', title: '', sound: false, mute_ai: true },
+  rundown: [] as unknown[],
+  rundownIndex: -1,
+  camVisible: true,
+  aiVisible: true,
+  mirror: true,
+  guides: false,
+  cardIndex: 0,
+  studio: 'talk',
+  translate: true,
+  translateDir: 'en2zh',
+  floor: 'auto',
+  ai: { text: '', status: 'idle', since: 0 },
+  muted: false,
+  title: '',
+  subtitle: '',
+  live_at: 0,
+})
+
+watch(
+  () => store.state,
+  (s) => {
+    if (s) Object.assign(S, s)
+  },
+  { immediate: true, deep: true },
+)
+
+const cards = ref<Card[]>([])
+const work = reactive<WorkState>({ label: '', started: 0, steps: [] })
+const summary = ref<{ title: string; minutes: number; lines: { who: string; text: string; head?: boolean }[]; cards: Card[] } | null>(null)
+
+const studio = computed(() => S.studio || 'talk')
+const phase = computed(() => S.phase || 'prep')
+const scene = computed(() => S.scene || 'blank')
+const listening = computed(() => studio.value === 'listen')
+
+// prep 状态
+const prepMeta = reactive({ sid: '', title: '', subtitle: '', category: '', topics: [] as string[], total: 0, last: 0 })
+const prepLines = ref<PrepLine[]>([])
+const prepPending = ref(false)
+const prepSeen = new Set<string>()
+
+// 摄像头 / 元素
+const camEl = ref<HTMLVideoElement | null>(null)
+const faceEl = ref<HTMLElement | null>(null)
+const waveEl = ref<HTMLElement | null>(null)
+const haloEl = ref<HTMLElement | null>(null)
+const camInputEl = ref<HTMLInputElement | null>(null)
+const prepFileEl = ref<HTMLInputElement | null>(null)
+const feedText = ref('')
+let face: FaceHandle | null = null
+let wave: WaveHandle | null = null
+let stream: MediaStream | null = null
+let faceScale = Number(P.get('face')) || 1
+const camPhText = ref(camHold ? '你的画面' : '摄像头待开启')
+const camPhHint = ref(camHold ? '' : '按 C')
+let lastHeard = ''
+let workTimer: ReturnType<typeof setInterval> | null = null
+let outroLoaded = false
+const workTick = ref(0)
+
+// 记下最新一句识别结果，供 ↑ 调出
+watch(voice.hostCaption, (t) => {
+  if (voice.hostCaptionOn.value && t) lastHeard = t
+})
+
+// ---------------------------------------------------------------- body 属性
+function applyBodyAttrs() {
+  document.body.dataset.scene = scene.value
+  document.body.dataset.phase = phase.value
+  if (forcedOrient) {
+    document.body.dataset.fit = forcedOrient
+    document.body.dataset.orient = forcedOrient
+  } else {
+    delete document.body.dataset.fit
+    document.body.dataset.orient = window.innerHeight >= window.innerWidth ? 'portrait' : 'landscape'
+  }
+  document.body.classList.toggle('control', isControl)
+  document.body.classList.toggle('transparent', transparent)
+  document.body.classList.toggle('cam-hold', camHold)
+  document.body.classList.toggle('guides', !!S.guides)
+}
+watch([scene, phase], applyBodyAttrs)
+
+// 高频视觉：wave 的 mode 由 voice 事件驱动，同步到 Wave（命令式）。
+watch(voice.waveMode, (m) => wave?.setMode(m))
+
+// face 只在「看她」版面可见（app.js 同款规则）。
+watch(scene, (s) => {
+  if (face) face.el.hidden = s !== 'ai'
+})
+
+// ---------------------------------------------------------------- 摄像头
+async function camOn() {
+  if ((S.phase || 'prep') === 'prep') return
+  if (stream || camDisabled || !navigator.mediaDevices) return
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 1920 }, height: { ideal: 1080 }, facingMode: 'user' },
+      audio: false,
+    })
+    if (camEl.value) camEl.value.srcObject = stream
+    camEl.value?.classList.add('ready')
+    camPhText.value = ''
+  } catch {
+    camPhText.value = '摄像头未授权'
+    camPhHint.value = '按 C 重试'
+  }
+}
+
+function camOff() {
+  if (!stream) return
+  stream.getTracks().forEach((t) => t.stop())
+  stream = null
+  if (camEl.value) camEl.value.srcObject = null
+  camEl.value?.classList.remove('ready')
+  camPhText.value = '摄像头已关闭'
+  camPhHint.value = '按 C'
+}
+
+function toggleCam() {
+  if (stream) camOff()
+  else camOn()
+}
+
+// 本地视觉：每 2.5 秒送一帧。画面只到本机，不上网。
+function pushFrame() {
+  const v = camEl.value
+  if (!voice.client || !v || !v.videoWidth) return
+  const W = 480
+  const H = Math.round((v.videoHeight / v.videoWidth) * W)
+  const c = document.createElement('canvas')
+  c.width = W
+  c.height = H
+  const g = c.getContext('2d')
+  if (!g) return
+  g.translate(W, 0)
+  g.scale(-1, 1)
+  g.drawImage(v, 0, 0, W, H)
+  c.toBlob((b) => {
+    if (b) voice.client.frame(b)
+  }, 'image/jpeg', 0.7)
+}
+
+// ---------------------------------------------------------------- 准备 / 对词
+function plain(t: string): string {
+  return String(t || '')
+    .replace(/\*\*/g, '')
+    .replace(/__/g, '')
+    .replace(/`/g, '')
+    .replace(/^\s*#{1,6}\s*/gm, '')
+    .replace(/^\s*[-*·]\s+/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+}
+
+function prepAdd(who: string, text: string, kind: string, extra?: Record<string, any>) {
+  prepLines.value.push({ who, text, kind, name: extra?.name, done: extra?.done, note: extra?.note })
+  if (prepLines.value.length > 200) prepLines.value.shift()
+  prepSeen.add((who || '') + '|' + (text || '').slice(0, 80))
+  updatePending()
+}
+
+function updatePending() {
+  let p = false
+  for (const l of prepLines.value) {
+    if (l.who === '王哥') p = true
+    if (l.who === '导演') p = false
+  }
+  prepPending.value = p
+}
+
+async function prepPoll() {
+  try {
+    const r = await fetch('/__prep?since=' + prepMeta.last, { cache: 'no-store' })
+    if (!r.ok) return
+    const d = await r.json()
+    if (!d || !d.sid) return
+    if (d.sid !== prepMeta.sid) {
+      prepLines.value = []
+      prepSeen.clear()
+      prepMeta.sid = d.sid
+      prepMeta.last = 0
+      return prepPoll()
+    }
+    if (d.title) prepMeta.title = d.title
+    if (d.subtitle) prepMeta.subtitle = d.subtitle
+    prepMeta.category = d.category || ''
+    prepMeta.topics = d.topics || []
+    prepMeta.total = d.total || 0
+    for (const row of d.rows || []) {
+      const key = (row.who || '') + '|' + (row.text || '').slice(0, 80)
+      if (prepSeen.has(key)) continue
+      prepAdd(row.who, row.text, row.kind, row)
+    }
+    if (d.last) prepMeta.last = d.last
+    // 场次标题同步到台上
+    if (d.title && S.title !== d.title) S.title = d.title
+    if (d.subtitle && S.subtitle !== d.subtitle) S.subtitle = d.subtitle
+  } catch {
+    /* ignore */
+  }
+}
+
+async function prepSend(text: string) {
+  text = (text || '').trim()
+  if (!text) return
+  const isUrl = /^https?:\/\//.test(text)
+  prepAdd('王哥', text, isUrl ? 'link' : '')
+  if (isUrl) {
+    try {
+      const r = await fetch('/__link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: text }),
+      })
+      const d = await r.json()
+      if (!d.ok) prepAdd('系统', '这个链接打不开：' + (d.why || ''), '')
+      else prepAdd('系统', '导演看了一遍。' + (d.summary || '').slice(0, 120) + '…', '')
+    } catch {
+      /* ignore */
+    }
+    return
+  }
+  // 交给导演（user_text 走 WS，服务端起导演）
+  voice.client.sayText(text)
+}
+
+async function prepUpload(file: File) {
+  const reader = new FileReader()
+  reader.onload = async () => {
+    const b64 = String(reader.result).split(',')[1] || ''
+    const kind = /^image\//.test(file.type) ? 'image' : 'file'
+    prepAdd('王哥', '（上传中）' + file.name, kind, { name: file.name })
+    try {
+      const r = await fetch('/__upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: file.name, kind, data: b64 }),
+      })
+      const d = await r.json()
+      if (!d.ok) prepAdd('系统', '这个文件没处理成：' + (d.why || ''), '')
+      else prepAdd('系统', d.summary || '收下了。', '')
+    } catch {
+      /* ignore */
+    }
+  }
+  reader.readAsDataURL(file)
+}
+
+function triggerPrepFile() {
+  prepFileEl.value?.click()
+}
+
+function onPrepFileChange(e: Event) {
+  const files = (e.target as HTMLInputElement).files
+  if (files) Array.from(files).forEach(prepUpload)
+  ;(e.target as HTMLInputElement).value = ''
+}
+
+// ---------------------------------------------------------------- 主画面 / 素材
+function postStage(patch: Record<string, unknown>) {
+  fetch('/__stage', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) }).catch(() => {})
+}
+
+function postRundown(patch: Record<string, unknown>) {
+  fetch('/__rundown', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) })
+    .then((r) => r.json())
+    .then((d) => {
+      if (!d || !d.ok) return
+      if (Array.isArray(d.rundown)) S.rundown = d.rundown
+      if (typeof d.index === 'number') S.rundownIndex = d.index
+      if (d.media) S.media = d.media
+      if (d.scene) S.scene = d.scene
+    })
+    .catch(() => {})
+}
+
+function setScene(s: string) {
+  S.scene = s
+  postStage({ scene: s })
+}
+
+function applyMedia(kind: string, url: string, show: boolean) {
+  if (!url) return
+  postRundown({ action: 'add', show: show !== false, media: { kind, url, title: '', sound: false, mute_ai: true } })
+}
+
+function uploadMediaFile(file: File, show: boolean) {
+  const ok = /^image\//.test(file.type || '') || /^video\//.test(file.type || '') || /\.(png|jpe?g|gif|webp|avif|mp4|webm|mov|m4v)$/i.test(file.name || '')
+  if (!ok) return
+  const reader = new FileReader()
+  reader.onload = async () => {
+    const b64 = String(reader.result).split(',')[1] || ''
+    try {
+      const r = await fetch('/__media', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: file.name || 'media', type: file.type || '', data: b64 }),
+      })
+      const d = await r.json()
+      if (d && d.ok && d.url) applyMedia(d.kind, d.url, show)
+    } catch {
+      /* ignore */
+    }
+  }
+  reader.readAsDataURL(file)
+}
+
+const mediaEmbed = computed(() => (S.media?.kind === 'embed' && S.media?.url ? embedUrl(S.media.url, !!S.media.sound) : ''))
+
+// ---------------------------------------------------------------- 卡片
+const currentCard = computed<Card>(() => cards.value[S.cardIndex] || ({} as Card))
+
+function nextCard(d: number) {
+  if (!cards.value.length) return
+  S.cardIndex = (S.cardIndex + d + cards.value.length) % cards.value.length
+  setScene('card')
+}
+
+// ---------------------------------------------------------------- 后台工作条
+async function pollWork() {
+  try {
+    const r = await fetch('/__work', { cache: 'no-store' })
+    if (!r.ok) return
+    const d = await r.json()
+    if (!d || !d.label) {
+      work.label = ''
+      if (workTimer) {
+        clearInterval(workTimer)
+        workTimer = null
+      }
+      return
+    }
+    if (d.label !== work.label) {
+      work.label = d.label
+      work.started = d.started || Date.now() / 1000
+    }
+    work.steps = d.steps || []
+    if (!workTimer) {
+      workTimer = setInterval(() => {
+        workTick.value++
+      }, 1000)
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function fmtWork() {
+  void workTick.value
+  if (!work.label) return ''
+  const sec = Math.max(0, Math.round(Date.now() / 1000 - work.started))
+  return work.label + ' · ' + String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0')
+}
+
+// ---------------------------------------------------------------- 结束页
+async function loadOutro() {
+  try {
+    const r = await fetch('/__summary', { cache: 'no-store' })
+    if (!r.ok) return
+    summary.value = await r.json()
+  } catch {
+    /* ignore */
+  }
+}
+
+// ---------------------------------------------------------------- 打字代替说话
+function submitCamInput() {
+  const t = (camInputEl.value?.value || '').trim()
+  if (!t) return
+  if (voice.client.playing) voice.client.interrupt()
+  voice.client.sayText(t)
+  voice.hostCaption.value = t
+  voice.hostCaptionOn.value = true
+  if (camInputEl.value) camInputEl.value.value = ''
+}
+
+// ---------------------------------------------------------------- 快捷键
+function onKeydown(e: KeyboardEvent) {
+  if (isControl) return
+  const tag = (e.target as HTMLElement).tagName || ''
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return
+  const k = e.key
+  const scenes: Record<string, string> = { '2': 'solo', '3': 'dual', '4': 'ai', '5': 'card', '6': 'blank', '7': 'media' }
+  if (scenes[k]) {
+    if (k === '5' && S.scene === 'card') nextCard(1)
+    else setScene(scenes[k])
+    e.preventDefault()
+    return
+  }
+  if (k === ']') {
+    postRundown({ action: 'next' })
+    e.preventDefault()
+    return
+  }
+  if (k === '[') {
+    postRundown({ action: 'prev' })
+    e.preventDefault()
+    return
+  }
+  if (k === '0') {
+    postRundown({ action: 'close' })
+    e.preventDefault()
+    return
+  }
+  if (k === ' ') {
+    const v = document.querySelector<HTMLVideoElement>('.media-main video')
+    if (v) {
+      if (v.paused) v.play().catch(() => {})
+      else v.pause()
+    }
+    e.preventDefault()
+    return
+  }
+  if (k === 'h') {
+    setScene('solo')
+    e.preventDefault()
+    return
+  }
+  if (k === 'j') {
+    setScene('ai')
+    e.preventDefault()
+    return
+  }
+  if (k === 'k') {
+    setScene('dual')
+    e.preventDefault()
+    return
+  }
+  if (k === '=' || k === '-') {
+    faceScale = Math.max(0.7, Math.min(1.3, faceScale + (k === '=' ? 0.06 : -0.06)))
+    face?.setScale(faceScale)
+    e.preventDefault()
+    return
+  }
+  switch (k) {
+    case 'c':
+    case 'C':
+      toggleCam()
+      break
+    case 'm':
+    case 'M':
+      S.mirror = !S.mirror
+      postStage({ mirror: S.mirror })
+      break
+    case 'a':
+    case 'A':
+      S.aiVisible = !S.aiVisible
+      postStage({ aiVisible: S.aiVisible })
+      break
+    case 'g':
+    case 'G':
+      S.guides = !S.guides
+      applyBodyAttrs()
+      break
+    case 'f':
+    case 'F':
+      if (document.fullscreenElement) document.exitFullscreen()
+      else document.documentElement.requestFullscreen().catch(() => {})
+      break
+    case 'x':
+    case 'X':
+    case 'Escape':
+      setScene('blank')
+      break
+    case 'ArrowRight':
+      nextCard(1)
+      break
+    case 'ArrowLeft':
+      nextCard(-1)
+      break
+  }
+}
+
+// ---------------------------------------------------------------- 拖放 / 粘贴
+function onDrop(e: DragEvent) {
+  const dt = e.dataTransfer
+  if (!dt) return
+  const types = Array.from(dt.types || [])
+  const hasPayload = types.includes('Files') || types.includes('text/uri-list') || types.includes('text/plain')
+  if (!hasPayload) return
+  e.preventDefault()
+  document.body.classList.remove('dragging')
+  const files = Array.from(dt.files || [])
+  const live = (S.phase || 'prep') === 'live'
+  const f = files.find(
+    (x) => /^image\/|^video\//.test(x.type || '') || /\.(png|jpe?g|gif|webp|avif|mp4|webm|mov|m4v)$/i.test(x.name || ''),
+  )
+  if (f) {
+    if (live) uploadMediaFile(f, true)
+    else prepUpload(f)
+    return
+  }
+  const url = (dt.getData('text/uri-list') || dt.getData('text/plain') || '').trim().split('\n')[0]
+  if (url && /^https?:\/\//i.test(url)) {
+    applyMedia(mediaKindOf(url), url, live)
+    return
+  }
+  files.forEach(prepUpload)
+}
+
+function onPaste(e: ClipboardEvent) {
+  if (isControl || (S.phase || 'prep') !== 'live') return
+  const tag = ((e.target as HTMLElement).tagName || '').toLowerCase()
+  if (tag === 'input' || tag === 'textarea') return
+  const cd = e.clipboardData
+  if (!cd) return
+  const img = Array.from(cd.items || []).find((it) => (it.type || '').startsWith('image/'))
+  if (img) {
+    e.preventDefault()
+    const file = img.getAsFile()
+    if (file) uploadMediaFile(file, true)
+    return
+  }
+  const text = (cd.getData('text/plain') || '').trim()
+  if (text && /^https?:\/\//i.test(text)) {
+    e.preventDefault()
+    applyMedia(mediaKindOf(text), text, true)
+  }
+}
+
+// ---------------------------------------------------------------- 控制台操作
+function ctlToggle(t: string) {
+  if (t === 'cam') {
+    S.camVisible = !S.camVisible
+    postStage({ camVisible: S.camVisible })
+  }
+  if (t === 'mirror') {
+    S.mirror = !S.mirror
+    postStage({ mirror: S.mirror })
+  }
+  if (t === 'guides') {
+    S.guides = !S.guides
+    applyBodyAttrs()
+  }
+}
+
+function ctlPush(status: string) {
+  const t = feedText.value.trim()
+  if (!t) return
+  S.ai = { text: t, status, since: Date.now() }
+  feedText.value = ''
+  postStage({ ai: S.ai })
+  if (status === 'typing' && t) voice.client.speak(t)
+}
+
+// ---------------------------------------------------------------- 启动
+onMounted(async () => {
+  applyBodyAttrs()
+  store.startSync()
+  await store.refresh()
+
+  face = mountFace(faceEl.value, { name: '半拍' })
+  face?.setScale(faceScale)
+  if (waveEl.value) wave = createWave(waveEl.value, haloEl.value, face, () => voice.client)
+
+  await voice.start()
+
+  // 初始拉取
+  prepPoll()
+  pollWork()
+  try {
+    const r = await fetch('/__cards', { cache: 'no-store' })
+    const d = await r.json()
+    if (d && Array.isArray(d.cards)) cards.value = d.cards
+  } catch {
+    /* ignore */
+  }
+
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('drop', onDrop)
+  document.addEventListener('paste', onPaste)
+  const frameTimer = setInterval(pushFrame, 2500)
+  const prepTimer = setInterval(() => {
+    if ((S.phase || 'prep') === 'prep') prepPoll()
+  }, 1500)
+
+  if (!isControl && S.camVisible && !camHold) camOn()
+  if (!isControl) setTimeout(() => voice.client.setMic((S.phase || 'prep') === 'live'), 500)
+
+  onUnmounted(() => {
+    window.removeEventListener('keydown', onKeydown)
+    window.removeEventListener('drop', onDrop)
+    document.removeEventListener('paste', onPaste)
+    clearInterval(frameTimer)
+    clearInterval(prepTimer)
+    if (workTimer) clearInterval(workTimer)
+  })
+})
+
+// phase=end 时加载结束页
+watch(phase, (p) => {
+  if (p === 'end' && !outroLoaded) {
+    outroLoaded = true
+    loadOutro()
+  }
+  if (p !== 'end') outroLoaded = false
+  // 阶段切换时摄像头开关
+  if (!isControl) {
+    if (p === 'prep') camOff()
+    else if (S.camVisible && !camDisabled) camOn()
+  }
+})
+
+const titleParts = computed(() => {
+  const t = S.title || ''
+  const i = t.indexOf('+')
+  if (i >= 0) return { warm: t.slice(0, i), cool: t.slice(i + 1), hasPlus: true, plain: '' }
+  return { warm: '', cool: '', hasPlus: false, plain: t }
+})
+
+const orientText = computed(() => document.body.dataset.orient || '')
+</script>
+
+<template>
+  <div class="syschip" :hidden="!voice.sysChip.value" :data-state="voice.sysChip.value?.state">
+    {{ voice.sysChip.value?.label }}
+  </div>
+
+  <div class="drop-veil" hidden>
+    <div class="drop-mark">丢进来</div>
+    <div class="drop-sub">图片、视频、链接都行</div>
+  </div>
+
+  <div class="busy-veil" :hidden="!voice.busy.value">
+    <div class="busy-spin"></div>
+    <div class="busy-text">{{ voice.busyText.value }}</div>
+  </div>
+
+  <div class="pause-veil" :hidden="phase !== 'pause'">
+    <div class="pause-mark">暂停</div>
+    <div class="pause-sub">马上回来</div>
+  </div>
+
+  <!-- ============ 准备阶段 ============ -->
+  <section class="prep" :hidden="phase !== 'prep'">
+    <div class="prep-main">
+      <header class="prep-head">
+        <h1 class="ph-title">
+          <template v-if="titleParts.hasPlus">
+            <span class="warm">{{ titleParts.warm }}</span><span class="plus">+</span><span class="cool">{{ titleParts.cool }}</span>
+          </template>
+          <template v-else>{{ titleParts.plain }}</template>
+        </h1>
+        <p class="ph-sub">{{ prepMeta.subtitle }}</p>
+        <div class="ph-hosts">
+          <span class="host h1"><em>主播</em><b>王哥</b></span>
+          <span class="host sep">·</span>
+          <span class="host h2"><em>搭档</em><b>半拍</b></span>
+        </div>
+        <div class="ph-tax" :hidden="!prepMeta.category && !prepMeta.topics.length">
+          <span v-if="prepMeta.category" class="cat">{{ prepMeta.category }}</span>
+          <span v-for="(t, i) in prepMeta.topics" :key="i" class="tag">{{ t }}</span>
+        </div>
+      </header>
+      <div class="work-bar" :hidden="!work.label">
+        <div class="work-main">{{ fmtWork() }}</div>
+        <div class="work-steps">
+          <div v-for="(s, i) in work.steps" :key="i" class="work-step">· {{ s }}</div>
+        </div>
+      </div>
+      <div class="prep-log">
+        <div
+          v-for="(l, i) in prepLines"
+          :key="i"
+          class="prep-msg"
+          :class="{ me: l.who !== '导演' && l.who !== '半拍' && l.who !== '后台', work: l.who === '后台', dir: l.who === '导演', done: l.done, [l.kind]: !!l.kind }"
+        >
+          <span class="who">{{ l.who === '后台' ? '' : l.who === '导演' ? '导演' : l.who === '半拍' ? '系统' : '王哥' }}</span>
+          <span class="say">{{ plain(l.text) }}</span>
+        </div>
+        <div v-if="voice.prepStreamOn.value" class="prep-msg dir">
+          <span class="who">导演</span><span class="say">{{ voice.prepStream.value }}</span>
+        </div>
+        <div v-if="prepPending" class="prep-msg pending">
+          <span class="who"></span><span class="say">⟳ 导演正在看…</span>
+        </div>
+      </div>
+    </div>
+    <form class="prep-form" autocomplete="off" @submit.prevent="prepSend(($event.target as HTMLFormElement).prepText.value); ($event.target as HTMLFormElement).prepText.value = ''">
+      <input ref="prepFileEl" type="file" multiple hidden @change="onPrepFileChange" />
+      <button type="button" class="prep-btn" title="加文件、图片" @click="triggerPrepFile">＋</button>
+      <input name="prepText" class="prep-text" placeholder="交办给导演 · 拖文件 · 贴链接" enterkeyhint="send" />
+      <button type="submit" class="prep-send" aria-label="发送" title="发送">→</button>
+    </form>
+  </section>
+
+  <!-- ============ 结束 ============ -->
+  <section class="outro" :hidden="phase !== 'end'">
+    <div class="outro-top">
+      <div class="outro-kicker">本场结束</div>
+      <h2 class="outro-title">{{ summary?.title || '这一场' }}</h2>
+      <div class="outro-meta">{{ summary?.minutes || 0 }} 分钟 · {{ summary?.lines?.length || 0 }} 来句</div>
+    </div>
+    <div class="outro-roll">
+      <div class="outro-lines">
+        <template v-for="(l, i) in (summary?.lines || []).concat(summary?.lines || [])" :key="i">
+          <div v-if="l.head" class="outro-line head"><span class="say">{{ l.text }}</span></div>
+          <div v-else class="outro-line"><span class="who">{{ l.who }}</span><span class="say">{{ l.text }}</span></div>
+        </template>
+      </div>
+    </div>
+    <div class="outro-cards">
+      <div v-for="(c, i) in (summary?.cards || []).slice(0, 4)" :key="i" class="outro-card">
+        <div class="k">{{ c.kicker }}</div>
+        <div class="t">{{ c.title }}</div>
+        <div class="b">{{ c.body }}</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 舞台 ============ -->
+  <div class="stage">
+    <header class="topbar">
+      <h1>{{ S.title }}</h1>
+      <p>{{ S.subtitle }}</p>
+    </header>
+
+    <section class="media-main" :hidden="scene !== 'media'">
+      <template v-if="scene === 'media'">
+        <div v-if="S.media?.title" class="media-title">{{ S.media.title }}</div>
+        <div v-if="(S.rundown || []).length > 1" class="media-count">{{ Math.max(0, S.rundownIndex) + 1 }} / {{ S.rundown.length }}</div>
+        <div v-if="S.media?.kind === 'none' || !S.media?.url" class="media-ph"><span>主画面待命</span><em>拖图片/视频进来 · 粘贴链接</em></div>
+        <img v-else-if="S.media?.kind === 'image'" :src="S.media.url" :alt="S.media.title || ''" @error="S.media = { kind: 'none', url: '', title: '', sound: false, mute_ai: true }" />
+        <video
+          v-else-if="S.media?.kind === 'video'"
+          :src="S.media.url"
+          autoplay
+          loop
+          :muted="!S.media.sound"
+          playsinline
+        ></video>
+        <iframe
+          v-else-if="mediaEmbed"
+          :src="mediaEmbed"
+          :title="S.media.title || '主画面'"
+          allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+          allowfullscreen
+          referrerpolicy="strict-origin-when-cross-origin"
+        ></iframe>
+      </template>
+    </section>
+
+    <div class="cam-slot" :class="{ mirror: S.mirror }" :hidden="!(S.camVisible && (phase === 'prep' || ['solo', 'dual', 'media', 'ai'].includes(scene)))">
+      <span class="nameplate">王哥</span>
+      <span class="mic-off" :hidden="voice.micOn.value">麦已关</span>
+      <video ref="camEl" autoplay muted playsinline></video>
+      <div class="cam-ph" :hidden="!camPhText">
+        <span>{{ camPhText }}</span><em :hidden="!camPhHint">{{ camPhHint }}</em>
+      </div>
+      <div class="cam-prep">
+        <div class="cp-title"></div>
+        <div class="cp-sub"></div>
+        <div class="cp-en">Preparing…</div>
+      </div>
+      <div class="cam-caption" :class="{ on: voice.hostCaptionOn.value }">{{ voice.hostCaption.value }}</div>
+      <form class="cam-input" autocomplete="off" @submit.prevent="submitCamInput">
+        <input ref="camInputEl" type="text" placeholder="打字也行 · ↑ 改上一句" enterkeyhint="send" @keydown.up="(e) => { if (!(e.target as HTMLInputElement).value && lastHeard) { (e.target as HTMLInputElement).value = lastHeard } }" />
+      </form>
+    </div>
+
+    <section class="ai-panel" :class="{ thinking: voice.thinking.value }" :hidden="!(S.aiVisible && ['dual', 'ai', 'media', 'solo'].includes(scene))">
+      <span ref="haloEl" class="halo"></span>
+      <div ref="faceEl" class="face" aria-hidden="true"></div>
+      <span class="nameplate">{{ listening ? '半拍 · 聆听' : '半拍' }}</span>
+      <div ref="waveEl" class="wave"></div>
+      <div class="ai-body" :class="{ transcript: listening, empty: !listening && !voice.aiText.value, 'idle-ph': !listening && !voice.aiText.value && !voice.thinking.value }">
+        <template v-if="!listening">{{ voice.aiText.value }}</template>
+        <template v-else>
+          <div v-for="(line, i) in voice.transcript.value" :key="i" class="tline" :data-known="line.known ? '1' : '0'">
+            <span class="tsrc">{{ line.label || '现场' }}</span>
+            <span class="ttext">{{ line.text }}</span>
+            <span v-if="line.tr" class="ttr">
+              <span class="tdir">{{ line.dir === 'zh2en' ? '英' : '中' }}</span>
+              {{ line.tr }}
+            </span>
+          </div>
+          <div v-if="voice.transcriptLive.value" class="tline live">
+            <span class="tsrc">{{ voice.transcriptLiveLabel.value || '现场' }}</span>
+            <span class="ttext">{{ voice.transcriptLive.value }}</span>
+            <span class="live-caret"></span>
+          </div>
+        </template>
+      </div>
+      <div class="ai-meta">
+        <span class="ai-state">{{ listening ? '只记不说 · 来源未知' : '' }}</span>
+        <span class="ai-warn" hidden>语音异常</span>
+      </div>
+    </section>
+
+    <section class="card-scene" :hidden="scene !== 'card'">
+      <div class="card-kicker">{{ currentCard.kicker }}</div>
+      <h2 class="card-title">{{ currentCard.title }}</h2>
+      <p class="card-body" :hidden="!currentCard.body">{{ currentCard.body }}</p>
+      <div class="card-media">
+        <img v-if="currentCard.media === 'image' && currentCard.src" :src="currentCard.src" />
+        <video v-else-if="currentCard.media === 'video' && currentCard.src" :src="currentCard.src" autoplay loop muted playsinline></video>
+      </div>
+      <div class="card-count">{{ cards.length ? `${S.cardIndex + 1} / ${cards.length}` : '' }}</div>
+    </section>
+
+    <div class="guides-layer">
+      <div class="g-top"></div>
+      <div class="g-bottom"></div>
+    </div>
+  </div>
+
+  <!-- ============ 控制台：只在 ?control=1 时出现 ============ -->
+  <aside v-if="isControl" class="ctl">
+    <header>
+      <h1>控制台</h1>
+      <span class="ctl-hint">这个窗口不要投出去</span>
+    </header>
+    <div class="grp">
+      <h2>场景</h2>
+      <div class="row">
+        <button :class="{ active: scene === 'solo' }" @click="setScene('solo')">2 看人</button>
+        <button :class="{ active: scene === 'dual' }" @click="setScene('dual')">3 同台</button>
+        <button :class="{ active: scene === 'ai' }" @click="setScene('ai')">4 看她</button>
+        <button :class="{ active: scene === 'card' }" @click="setScene('card')">5 卡片</button>
+        <button :class="{ active: scene === 'blank' }" @click="setScene('blank')">6 黑场</button>
+        <button :class="{ active: scene === 'media' }" @click="setScene('media')">7 观看</button>
+      </div>
+    </div>
+    <div class="grp">
+      <h2>开关</h2>
+      <div class="row">
+        <button :class="{ on: S.camVisible }" @click="ctlToggle('cam')">摄像头 C</button>
+        <button :class="{ on: S.mirror }" @click="ctlToggle('mirror')">镜像 M</button>
+        <button :class="{ on: S.guides }" @click="ctlToggle('guides')">安全区 G</button>
+      </div>
+    </div>
+    <div class="grp">
+      <h2>喂稿</h2>
+      <textarea v-model="feedText" rows="5" placeholder="把要显示的文本粘进来，Enter 推送（Shift+Enter 换行）" @keydown.enter.exact.prevent="ctlPush('typing')"></textarea>
+      <div class="row">
+        <button class="primary" @click="ctlPush('typing')">推送 · 打字机</button>
+        <button @click="ctlPush('done')">立即出现</button>
+        <button @click="S.ai = { text: '', status: 'thinking', since: Date.now() }; postStage({ ai: S.ai })">思考中</button>
+        <button @click="S.ai = { text: '', status: 'idle', since: 0 }; postStage({ ai: S.ai })">清空</button>
+      </div>
+    </div>
+    <div class="grp">
+      <h2>卡片</h2>
+      <div class="cards">
+        <button v-for="(c, i) in cards" :key="i" @click="S.cardIndex = i; setScene('card')">{{ i + 1 }}  {{ c.title || c.kicker || '卡片' }}</button>
+      </div>
+    </div>
+    <div class="grp">
+      <h2>状态</h2>
+      <div class="stat">{{ `scene   ${scene}\nmedia   ${S.media?.kind || 'none'}${S.media?.url ? '  ' + S.media.url : ''}\norient  ${orientText}\ncam     ${S.camVisible ? 'on' : 'off'}   stream=${stream ? 'live' : 'none'}\nai      ${S.ai?.status}\ncard    ${S.cardIndex + 1}/${cards.length}` }}</div>
+    </div>
+  </aside>
+</template>

@@ -1,0 +1,346 @@
+# -*- coding: utf-8 -*-
+"""
+语音控制端点：health / interrupt / phase / mute / hold / subtitle / mic / busy / nudge / mic.wav / session。
+
+从 audio_server.py 抽出。依赖方向：http → turn → (audio, director)。
+"""
+
+from __future__ import annotations
+
+import io
+import time
+
+from aiohttp import web
+
+from app.config import cfg
+from app.turn.core import (
+    ACT, ENGINE, SR_IN, VR_MIC_RE, _VERSION,
+    _SafeLock, _broadcast, current_phase, log, tts_lock,
+)
+from app.turn.rtc import nudge, set_phase
+from show import recorder
+
+
+async def phase_endpoint(request):
+    """按钮切阶段。和语音指令走同一条路：开播前提炼，下播前总结。"""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    ph = (data.get("phase") or "").strip()
+    if ph not in ("prep", "live", "pause", "end"):
+        return web.json_response({"ok": False, "why": "不认识的阶段"}, status=400)
+    if ph == "prep" and current_phase() != "prep":
+        return web.json_response(
+            {"ok": False, "why": "已经开播了，回不到准备。要重新准备就新建一场"}, status=409)
+
+    labels = {"prep": "准备", "live": "直播中", "pause": "暂停", "end": "结束"}
+
+    if ph == "live":
+        # 身份不全不许开播：没标题没副标题，这场在历史里就是一个编号
+        try:
+            from show import schema as _sc
+            from show.recorder import current_session as _cur
+            _m = _cur()
+            bad = _sc.problems(_m)
+            log("开播校验：%s（title=%r subtitle=%r）", bad or "合规",
+                _m.get("title"), _m.get("subtitle"))
+            if bad:
+                return web.json_response(
+                    {"ok": False, "why": "；".join(bad),
+                     "fix": "python3 live.py start \"标题\" \"副标题\""}, status=409)
+        except Exception as e:
+            log("身份校验跳过：%s", e)
+
+        await _broadcast({"type": "busy", "on": True, "text": "正在提炼本场简报"})
+        try:
+            from show.distill import distill
+            r = await distill()
+            log("开播前提炼：%s", ("成功 %d 字" % r.get("chars", 0)) if r.get("ok") else r.get("why"))
+        except Exception as e:
+            log("提炼失败（继续开播）：%s", e)
+        await _broadcast({"type": "busy", "on": False})
+        # 准备阶段没有常开流，开播时把它停掉（没东西可停也无妨）
+
+    if ph == "pause":
+        sess = ACT.get("sess")
+        try:
+            if sess is not None:
+                sess.play_end(force=True)
+                sess.speaking = False
+                sess.cut = True
+                eng = getattr(sess, "engine", None)
+                if eng is not None:
+                    await eng.cancel()
+            await _broadcast({"type": "stop_play"})
+        except Exception as e:
+            log("暂停取消失败：%s", e)
+
+    if ph == "end":
+        try:
+            from show.distill import summarize_show
+            r = await summarize_show()
+            log("下播总结：%s", ("%d 字" % r["chars"]) if r.get("ok") else r.get("why"))
+            from show.memory import write_memory_file
+            m = write_memory_file()
+            log("本场记忆：%d 字（归档到 sessions/<id>/memory.md）", len(m or ""))
+        except Exception as e:
+            log("总结/记忆失败（不影响下播）：%s", e)
+
+    ok = await set_phase(ph)
+    if ph == "live":
+        ACT["live_since"] = time.monotonic()
+    await _broadcast({"type": "directive", "name": "phase",
+                      "state": "on" if ok else "bad",
+                      "label": labels[ph] if ok else "切换失败"})
+    log("按钮切阶段：%s", ph)
+    return web.json_response({"ok": bool(ok), "phase": ph})
+
+
+async def interrupt_endpoint(request):
+    """打断：她那句立刻停，麦克风交给主播。
+
+    这是整套"倾听"设计的开关——按下它就不需要回声消除、不需要打断阈值、
+    不需要估算她还要说多久。人比算法可靠。
+    """
+    sess = ACT.get("sess")
+    if sess is None:
+        return web.json_response({"ok": False, "why": "台上没人"}, status=409)
+    try:
+        sess.play_end(force=True)          # 开门
+        sess.speaking = False
+        sess.cut = True                    # 这一轮剩下的音频全丢
+        try:
+            ACT.setdefault("interrupted_partial", "")
+        except Exception:
+            pass
+    except Exception:
+        pass
+    eng = getattr(sess, "engine", None)
+    try:
+        if eng is not None:
+            await eng.cancel()
+    except Exception as e:
+        log("打断引擎失败（继续）：%s", e)
+    try:
+        from app import state as _st
+        _st.update(floor="human")
+    except Exception:
+        pass
+    ok = await _broadcast({"type": "stop_play"})   # 让页面把正在放的掐掉
+    try:
+        R = recorder.get("audio", "audio_server")
+        R.emit("interrupt", by="王哥")
+    except Exception:
+        pass
+    log("主播按下打断")
+    return web.json_response({"ok": True, "page": bool(ok)})
+
+
+async def health_endpoint(request):
+    """一眼看清语音通道死活。直播时排查用。"""
+    sess = ACT.get("sess")
+    leader = ACT.get("leader")
+    st = {
+        "leader": leader is not None,
+        "clients": len(ACT.get("clients") or {}),
+        "stream": bool(sess is not None and getattr(sess, "rtc_q", None) is not None),
+        "stream_age": (round(time.monotonic() - ACT.get("rtc_ready_at", 0), 1)
+                       if ACT.get("rtc_ready_at") else None),
+        "engine": (ENGINE.name if ENGINE is not None else None),
+        "phase": current_phase(),
+        "version": _VERSION,
+        "config": cfg.dump(),
+        "reconnects": ACT.get("rtc_reconnects", 0),
+        "last_asr_age": (round(time.monotonic() - ACT.get("last_asr", 0), 1)
+                         if ACT.get("last_asr") else None),
+        "last_ai_done_age": (round(time.monotonic() - ACT.get("last_ai_done", 0), 1)
+                             if ACT.get("last_ai_done") else None),
+        # 出不出声，这几个数就能判断
+        "last_audio_sent_age": (round(time.monotonic() - ACT.get("last_audio", 0), 1)
+                                if ACT.get("last_audio") else None),
+        "audio_bytes_sent": ACT.get("audio_bytes", 0),
+        "player": ACT.get("player"),
+        # 上行有没有真的送到引擎。只有客户端帧数、没有这一组数的时候，
+        # "说了话但没转写"就分不清是没送出去还是引擎没回话。
+        "uplink": ({
+            "pushed": getattr(sess, "up_pushed", 0),
+            "drops": getattr(sess, "up_drops", 0),
+            "gated": getattr(sess, "up_gated", 0),
+            "gated_noise": getattr(sess, "up_gated_noise", 0),
+            "last_push_age": (round(time.monotonic() - sess.up_last_push, 1)
+                              if getattr(sess, "up_last_push", 0) else None),
+            "engine_events": getattr(sess, "eng_events", 0),
+            "last_event": getattr(sess, "eng_last_name", "") or None,
+            "last_event_age": (round(time.monotonic() - sess.eng_last_at, 1)
+                               if getattr(sess, "eng_last_at", 0) else None),
+        } if sess is not None else None),
+        # 按连接列出：两个标签页同时开着时，只有 leader 的音频有意义。
+        # 之前只报 leader 一条，另一条在刷 zero_ratio 告警，而上面 mic 全是 0 ——
+        # 两边对不上，排查就是猜。
+        "conns": [{
+            "cid": getattr(s, "cid", 0),
+            "leader": (w is leader),
+            "device": getattr(s, "mic_device", "") or None,
+            "frames": getattr(s, "mic", None).frames if getattr(s, "mic", None) else 0,
+            "zero_ratio": round(getattr(s, "mic", None).zeros /
+                                max(1, getattr(s, "mic", None).frames), 3)
+                          if getattr(s, "mic", None) else 0,
+            "dbfs": getattr(s, "mic", None).report().get("dbfs_median")
+                    if getattr(s, "mic", None) else None,
+            "pushed": getattr(s, "up_pushed", 0),
+        } for w, (s, _e) in (ACT.get("clients") or {}).items()],
+        # 上行体检：这些数为 0 才正常
+        "mic": (dict(sess.mic.report(),
+                     device=getattr(sess, "mic_device", "") or None,
+                     gain_db=getattr(sess, "mic_gain_db", None),
+                     virtual=bool(VR_MIC_RE.search(getattr(sess, "mic_device", "") or "")))
+                if sess is not None and getattr(sess, "mic", None) is not None else None),
+        # 前处理压掉了多少帧。默认 None = 没接（AUDIO_ENHANCE=off）。
+        "enhance": (getattr(sess.enhancer, "stats", None)
+                    if sess is not None and getattr(sess, "enhancer", None) is not None
+                    else None),
+    }
+    return web.json_response(st)
+
+
+async def mic_wav_endpoint(request):
+    """GET /__mic.wav —— 当前这条连接最近 10 秒的上行音频。
+
+    没有这个入口的时候，要看"ASR 到底听到了什么"只能等它出怪话落盘，
+    或者翻 13 点那份过期录音 —— 全是猜。现在直接拉，就能听、能算频谱。
+    """
+    sess = ACT.get("sess")
+    mic = getattr(sess, "mic", None) if sess is not None else None
+    if mic is None:
+        return web.Response(status=404, text="还没有连接")
+    pcm = mic.ring_pcm()
+    if not pcm:
+        return web.Response(status=404, text="环里还没有音频")
+    import wave as _w
+    buf = io.BytesIO()
+    with _w.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR_IN)
+        w.writeframes(pcm)
+    return web.Response(body=buf.getvalue(), content_type="audio/wav",
+                        headers={"Cache-Control": "no-store"})
+
+
+async def busy_endpoint(request):
+    """POST /__busy {"on":true,"text":"…"} —— 让页面弹/收遮罩。"""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    ok = await _broadcast({"type": "busy", "on": bool(data.get("on")),
+                           "text": data.get("text") or ""})
+    return web.json_response({"ok": ok})
+
+
+async def mic_endpoint(request):
+    """把主播这边的麦克风关掉/打开（浏览器停发音频）。"""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    on = bool(data.get("on"))
+    ok = await _broadcast({"type": "mic", "on": on})
+    await _broadcast({"type": "directive", "name": "mic",
+                      "state": "on" if on else "off",
+                      "label": "麦克风开" if on else "麦克风关"})
+    log("主播麦克风：%s", "开" if on else "关")
+    return web.json_response({"ok": bool(ok), "mic": on})
+
+
+async def subtitle_endpoint(request):
+    """字幕：含外部音源 / 仅对话。"""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    on = bool(data.get("on"))
+    try:
+        from app import state as _st
+        _st.update(subtitle_ext=on)   # 写进 state.json：刷新控制台后开关状态不丢
+    except Exception:
+        pass
+    sess = ACT.get("sess")
+    if sess is not None:
+        sess.subtitle_ext = on
+    await _broadcast({"type": "directive", "name": "subtitle",
+                      "state": "on" if on else "off",
+                      "label": "字幕 · 含外部音源" if on else "字幕 · 仅对话"})
+    return web.json_response({"ok": True, "subtitle": on})
+
+
+async def hold_endpoint(request):
+    """这一轮别接：按一次，只挡下一轮；之后自动恢复。"""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    on = bool(data.get("on", True))
+    ACT["hold_once"] = on
+    ACT["hold_until"] = (time.monotonic() + 120) if on else 0.0
+    if not on:
+        ACT["hold_guard"] = 0.0
+    log("这一轮别接：%s", "armed" if on else "取消")
+    return web.json_response({"ok": True, "hold": on})
+
+
+async def mute_endpoint(request):
+    """准备期间让台上闭嘴 / 或放它说话。"""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    on = bool(body.get("on", True))
+    sess = ACT.get("sess")
+    try:
+        from app import state as _st
+        _st.set_muted(on)
+    except Exception:
+        pass
+    if sess is not None:
+        sess.mode = "silent" if on else "talk"
+    if ACT.get("emit"):
+        try:
+            await ACT["emit"]({"type": "directive", "name": "mute",
+                               "state": "on" if on else "off",
+                               "label": "后方准备中 · 已静音" if on else ""})
+        except Exception:
+            pass
+    log("静默 → %s", "开" if on else "关")
+    return web.json_response({"ok": True, "muted": on})
+
+
+async def nudge_endpoint(request):
+    """导演点一下，让它自己接一句。"""
+    if not ACT["ws"] or ACT["sess"] is None:
+        return web.json_response({"ok": False, "why": "没有在线客户端"}, status=409)
+    if current_phase() == "live":
+        # 手动作一句会另开引擎会话，同一个 token 只允许一条 —— 会把正在跑的语音踢断。
+        return web.json_response(
+            {"ok": False,
+             "why": "直播中不能用：它会另开一个引擎会话，服务端会把正在跑的语音断开"}, status=409)
+    try:
+        async with _SafeLock(tts_lock(), "TTS"):
+            ok = await nudge(ACT["ws"], ACT["sess"], ACT["emit"])
+        return web.json_response({"ok": ok})
+    except Exception as e:
+        return web.json_response({"ok": False, "why": str(e)}, status=500)
+
+
+async def session_info(request):
+    """把引擎当前的 session_id 和它的 HTTP 基地址交出去，供带外干预使用。"""
+    sid = getattr(ENGINE, "session_id", "") if ENGINE else ""
+    uri = getattr(ENGINE, "uri", "") if ENGINE else ""
+    base = ""
+    if uri:
+        # 保留完整路径：wss://host/v1/tools/rtc → https://host/v1/tools/rtc。
+        # 切掉路径会让 inject 打到 404。
+        base = uri.replace("wss://", "https://").replace("ws://", "http://")
+    return web.json_response({"session_id": sid, "base": base,
+                              "engine": ENGINE.name if ENGINE else None})

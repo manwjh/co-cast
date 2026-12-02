@@ -145,7 +145,7 @@ def test_assemble():
 # ---------------------------------------------------------------- 模型行为
 
 def _run_dsh(task: str) -> str:
-    from show.dsh_director import run
+    from app.brain.dsh import run
     return (run(task, timeout=150.0) or "").strip()
 
 

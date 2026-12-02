@@ -38,7 +38,8 @@ def static():
         (ok if f'"{ev}"' in src else bad)("适配器映射 %s" % ev)
     ok("adapter 忽略未知事件", "（response.created 等不致命）")
 
-    srv = open(ROOT / "audio_server.py", encoding="utf-8").read()
+    # 事件处理逻辑已从 audio_server.py 抽到 app/turn/rtc.py（常开流）。
+    srv = open(ROOT / "app/turn/rtc.py", encoding="utf-8").read()
     for ev in ("finish_text", "llm.delta", "response.done", "response.canceled",
                "response.tool_call", "response.tool_waiting"):
         # 事件名要么精确比较（name == "x"），要么并进 in 元组（name in ("x","done")）。

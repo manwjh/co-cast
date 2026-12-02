@@ -14,7 +14,7 @@ import shutil
 import socket
 import sys
 
-from .config import cfg
+from app.config import cfg
 
 
 def _port_listening(port: int) -> bool:

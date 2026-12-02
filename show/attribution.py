@@ -60,7 +60,7 @@ def studio(d: dict | None = None) -> str:
     """原始工作状态：talk / listen。不看 phase，只读一个字段。"""
     if d is None:
         try:
-            from . import state
+            from app import state
             d = state.read()
         except Exception:
             return "talk"
@@ -86,7 +86,7 @@ def current() -> Attribution:
     if now - _cache["t"] < _TTL:
         return _cache["a"]
     try:
-        from . import state
+        from app import state
         a = for_state(state.read())
     except Exception:
         a = SILENT

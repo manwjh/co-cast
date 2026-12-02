@@ -60,5 +60,4 @@ jobs:
 
       - name: JS 语法
         run: |
-          node --check app.js
           node --check voice-client.js

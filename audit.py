@@ -37,7 +37,8 @@ def section(t):
 
 
 def pyfiles():
-    return list(ROOT.glob("*.py")) + list((ROOT / "show").glob("*.py")) + \
+    return list(ROOT.glob("*.py")) + list((ROOT / "app").rglob("*.py")) + \
+           list((ROOT / "show").glob("*.py")) + \
            list((ROOT / "voice").rglob("*.py")) + \
            list((ROOT / "tests").glob("*.py")) + \
            list((ROOT / "tools").glob("*.py"))
@@ -70,7 +71,7 @@ def main():
             bad("%s 语法" % f.name, "第 %s 行 %s" % (e.lineno, e.msg))
     if not BAD:
         ok("python 全部通过")
-    for js in ("app.js", "voice-client.js"):
+    for js in ("voice-client.js",):
         r = subprocess.run(["node", "--check", str(ROOT / js)], capture_output=True)
         (ok if r.returncode == 0 else bad)("%s 语法" % js)
 
@@ -102,8 +103,12 @@ def main():
                     dead.append("%s:%s" % (f.name, n.name))
     (ok if not dead else bad)("死函数", ", ".join(dead) if dead else "")
 
+    # re-export 兼容壳：import 的都是给外部 re-export 用的，不算未用
+    REEXPORT = {"audio_server.py"}
     unused = []
     for f in pyfiles():
+        if f.name in REEXPORT:
+            continue
         src = f.read_text("utf-8")
         tree = ast.parse(src)
         imported = {}

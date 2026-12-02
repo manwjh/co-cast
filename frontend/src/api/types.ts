@@ -1,0 +1,178 @@
+// 与后端契约对齐的 TS 类型。
+//
+// 字段以 server.py `_snapshot()`、audio_server.py `emit()`/`_broadcast()`、
+// app.js / voice-client.js 的既有用法为准——这里只做「翻译」，不发明新接口。
+
+// ---------------------------------------------------------------- 场次状态
+// 对齐 server.py `_snapshot()` 返回的 body 字段。
+
+export type Studio = 'talk' | 'listen'
+export type TranslateDir = 'en2zh' | 'zh2en'
+export type Floor = 'auto' | 'human'
+
+export interface MediaState {
+  kind: string // none / image / video / audio / link
+  url: string
+  title: string
+  sound: boolean
+  mute_ai: boolean // 主画面是主角时 AI 只看不说
+}
+
+export interface StageState {
+  rev: number
+  phase: string // prep / live / pause / outro ...
+  muted: boolean
+  work: unknown
+  title: string
+  subtitle: string
+  scene: string
+  studio: Studio
+  translate: boolean
+  translateDir: TranslateDir
+  subtitle_ext: boolean
+  floor: Floor
+  voice: string
+  rate: number
+  director: unknown
+  agc: unknown
+  media: MediaState
+  rundown: unknown[]
+  rundownIndex: number
+  live_at: number
+  prep_count: number
+  hold: boolean
+  version: string
+  ai?: { text?: string; status?: string; since?: number } // 舞台上 AI 最后一句（跨页同步）
+}
+
+// ---------------------------------------------------------------- SSE 事件（/__events）
+// 事件名由 bus.publish(ev, payload) 的 ev 决定。
+// 引擎事件（asr/ai_text/ai_done/turn/translation/vision/say/log）经
+// ws.py `emit()` 同时 publish 进 SSE，观测台/控制台才能看到语音链路本身。
+
+export type SseEventName =
+  | 'state' | 'prep' | 'busy' | 'stop_play' | 'directive' | 'mic'
+  | 'asr' | 'ai_text' | 'ai_done' | 'turn' | 'translation'
+  | 'vision' | 'say' | 'log' | 'role'
+
+export interface SseBusyPayload {
+  on: boolean
+  text?: string
+}
+
+export interface SseDirectivePayload {
+  name: string
+  label?: string
+  state?: string
+}
+
+export interface SseMicPayload {
+  on: boolean
+}
+
+// ---------------------------------------------------------------- WS 下行事件（/ws）
+// 对齐 audio_server.py `emit(...)` / `_broadcast(...)` 的 type 字段。
+
+export interface AsrEvent {
+  type: 'asr'
+  text: string
+  final: boolean
+  filler?: boolean
+  who?: string
+  known?: boolean
+  label?: string
+}
+
+export interface AiTextEvent {
+  type: 'ai_text'
+  text: string
+}
+
+export interface AiDoneEvent {
+  type: 'ai_done'
+  canceled?: boolean
+  timeout?: boolean
+  empty?: boolean
+}
+
+export interface TurnEvent {
+  type: 'turn'
+  state: string
+}
+
+export interface TranslationEvent {
+  type: 'translation'
+  text?: string
+  final?: boolean
+}
+
+export interface RoleEvent {
+  type: 'role'
+  leader: boolean
+}
+
+export interface DirectiveEvent {
+  type: 'directive'
+  name: string
+  label?: string
+  state?: string
+}
+
+export interface BusyEvent {
+  type: 'busy'
+  on: boolean
+  text?: string
+}
+
+export interface SubtitleEvent {
+  type: 'subtitle'
+  text: string
+}
+
+export interface MicEvent {
+  type: 'mic'
+  on: boolean
+}
+
+export interface MutedEvent {
+  type: 'muted'
+  on: boolean
+}
+
+export interface LogEvent {
+  type: 'log'
+  level: string
+  msg: string
+}
+
+export type StageEvent =
+  | AsrEvent
+  | AiTextEvent
+  | AiDoneEvent
+  | TurnEvent
+  | TranslationEvent
+  | RoleEvent
+  | DirectiveEvent
+  | BusyEvent
+  | SubtitleEvent
+  | MicEvent
+  | MutedEvent
+  | LogEvent
+  | { type: 'say'; text: string; [k: string]: unknown }
+  | { type: 'vision'; desc: string; [k: string]: unknown }
+  | { type: 'config_ack'; mic: number; [k: string]: unknown }
+  | { type: 'stop_play' }
+
+// ---------------------------------------------------------------- 准备材料（/__prep）
+
+export interface PrepRow {
+  [k: string]: unknown
+}
+
+// ---------------------------------------------------------------- 通用 HTTP 包装
+
+export interface JsonResp<T = unknown> {
+  ok: boolean
+  data?: T
+  error?: string
+}

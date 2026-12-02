@@ -25,8 +25,9 @@ MAX_INPUT = 6000
 
 async def reply(rows: list[dict]) -> str:
     """读准备记录，分节问导演，避开单次 300 字上限。"""
-    from .distill import _brain, render
+    from .distill import render
     from .compose import director_task
+    from app.brain import run as _brain
     content = render(rows)[-MAX_INPUT:]
     if not content.strip():
         return ""
@@ -43,7 +44,7 @@ async def reply(rows: list[dict]) -> str:
 
 async def describe_image(path: str, context: str = "") -> str:
     """把一张图交给主 agent 的视觉，**带着本场上下文**说清楚它是什么。"""
-    from .distill import _brain
+    from app.brain import run as _brain
     from .compose import director_task
     raw = Path(path).read_bytes()
     prompt = (director_task("director_describe_image")
@@ -55,7 +56,7 @@ async def describe_image(path: str, context: str = "") -> str:
 
 async def answer(task: str, context: str = "") -> str:
     """RTC 决策时的暗线：它在直播里问一个外部问题，导演给一段可直接转述的答复。"""
-    from .distill import _brain
+    from app.brain import run as _brain
     from .compose import director_task
     prompt = (director_task("director_answer")
               .replace("{task}", task or "")
@@ -71,5 +72,6 @@ async def decide(context: str) -> str:
     if not (context or "").strip():
         return ""
     from .compose import director_task
+    from app.brain import run as _brain
     text = await _brain(director_task("director_decide").replace("{context}", context))
     return (text or "").strip()
