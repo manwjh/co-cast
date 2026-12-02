@@ -169,12 +169,17 @@ def _diff(prev_sig, new_sig) -> dict | None:
 class VisionState:
     """带迟滞的稳定状态机：连续 n 帧一致才确认变化，吞掉单帧抖动。
 
+    非对称去抖：Haar 在远距离/侧头/低头时极易漏检（误报「没人」），
+    而「有人」的检测更可靠。所以：
+      - 判「离开」（新签名是 empty）要 n_leave 帧，宁可慢几秒也不误报
+      - 判「回来/变化」（新签名是 face）用 n 帧，快速响应
     每个连接（Session）持有一个实例，状态不跨页共享。update(obs) 返回
     确认的变化 diff（dict）或 None —— 这是喂给 LLM 的「事件」，不是每帧快照。
     """
 
-    def __init__(self, n: int = 3):
+    def __init__(self, n: int = 3, n_leave: int = 5):
         self.n = n
+        self.n_leave = n_leave
         self.confirmed = None   # 上次确认的稳定签名
         self.pending = None     # 候选签名
         self.count = 0          # 候选已连续出现的帧数
@@ -199,7 +204,9 @@ class VisionState:
         else:
             self.pending = sig
             self.count = 1
-        if self.count >= self.n:
+        # 判「离开」用更保守的帧数，杀 Haar 远距漏检造成的误报
+        need = self.n_leave if sig == ("empty",) else self.n
+        if self.count >= need:
             diff = _diff(self.confirmed, sig)
             self.confirmed = sig
             self.pending = None

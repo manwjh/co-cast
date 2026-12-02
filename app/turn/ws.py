@@ -472,8 +472,10 @@ async def ws_handler(request):
                             continue
                         obs = await loop.run_in_executor(None, vision.observe, jpg)
                         # 去抖状态机按连接隔离；vision 模块可能没装 opencv，延迟初始化
+                        # 帧率 2.5s/帧：n_leave=5 ≈ 12.5s 才确认「离开」，n=3 ≈ 7.5s
+                        # 确认「回来」——Haar 远距漏检多，离开方向宁慢勿误报。
                         if getattr(sess, "vision_state", None) is None:
-                            sess.vision_state = vision.VisionState(n=3)
+                            sess.vision_state = vision.VisionState(n=3, n_leave=5)
                         ch = sess.vision_state.update(obs)
                         sess.vision, sess.vision_change = obs, ch
                         ch_txt = vision.render_delta(ch) if ch else ""

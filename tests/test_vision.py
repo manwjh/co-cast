@@ -139,6 +139,13 @@ def test_vstate():
     vs4.update(face("far", "toward"))
     case("无效帧 -> None", vs4.update({"ok": False}) is None)
 
+    # 非对称去抖：判「离开」比「进入」更保守（Haar 远距漏检多）
+    vs5 = vision.VisionState(n=3, n_leave=5)
+    vs5.update(face("far", "toward"))
+    for _ in range(4):
+        case("离开 4 帧仍不确认", vs5.update(empty) is None)
+    case("离开第 5 帧确认", vs5.update(empty) == {"kind": "left"})
+
 
 def test_observe():
     print("observe 真实解码")
