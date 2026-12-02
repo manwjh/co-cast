@@ -379,7 +379,11 @@ onUnmounted(() => {
 
   <div class="now" id="nowStrip">{{ nowStrip }}</div>
 
-  <div class="block">
+  <!-- 宽屏三栏：左＝直播控制，中＝对话/声音，右＝准备/场次；窄屏靠 data-order 回到单列顺序 -->
+  <div class="board">
+  <div class="col col-a">
+  <!-- 左列：阶段 / 新场 / 工作 / 聆听 / 版面 -->
+  <div class="block" data-order="1">
     <div class="sec-h"><span>阶段</span><span id="phaseNow">{{ phaseLabel }}</span></div>
     <div class="grid2">
       <button id="go" class="ph" @click="doPhase('live')">开始直播</button>
@@ -387,7 +391,7 @@ onUnmounted(() => {
     </div>
   </div>
 
-  <details class="newshow">
+  <details class="newshow" data-order="2">
     <summary>新的一场</summary>
     <input v-model="newTitle" placeholder="标题：这一场叫什么" aria-label="新场标题" enterkeyhint="next" />
     <input v-model="newSub" placeholder="副标题：一句话说明这期聊什么" aria-label="新场副标题" enterkeyhint="go" @keydown.enter.prevent="newShow" />
@@ -395,7 +399,7 @@ onUnmounted(() => {
     <button class="ph" @click="restartSession()">重开直播 <small>保留准备</small></button>
   </details>
 
-  <div class="block">
+  <div class="block" data-order="3">
     <div class="sec-h"><span>工作</span><span id="studioNow">{{ studioLabel }}</span></div>
     <div class="grid" id="workRow">
       <button class="ph" :class="{ on: phaseLive && S.studio === 'listen' }" :disabled="S.phase === 'prep' || S.phase === 'end'" @click="workMode('listen')">聆听</button>
@@ -405,7 +409,7 @@ onUnmounted(() => {
     <div class="media-hint">聆听：她只记；对话：她参与；暂停：都离开。</div>
   </div>
 
-  <div class="block" id="listenBlock">
+  <div class="block" id="listenBlock" data-order="4">
     <div class="sec-h"><span>聆听</span></div>
     <div class="grid2">
       <button id="translate" class="ph tog" :class="{ on: S.translate }" :disabled="!listenOn" @click="setStage({ translate: !S.translate }, S.translate ? '翻译关' : '翻译开')">翻译</button>
@@ -417,7 +421,26 @@ onUnmounted(() => {
     </div>
   </div>
 
-  <div class="block" id="talkBlock">
+  <div class="block" data-order="7">
+    <div class="sec-h"><span>版面</span><span id="layoutNow">{{ layoutLabel }}</span></div>
+    <div class="grid" id="layoutRow">
+      <button class="ph" :class="{ on: S.scene === 'dual' }" @click="setStage({ scene: 'dual' }, '版面：同台')">同台</button>
+      <button class="ph" :class="{ on: S.scene === 'solo' }" @click="setStage({ scene: 'solo' }, '版面：看人')">看人</button>
+      <button class="ph" :class="{ on: S.scene === 'ai' }" @click="setStage({ scene: 'ai' }, '版面：看她')">看她</button>
+      <button class="ph" :class="{ on: S.scene === 'media' }" @click="setStage({ scene: 'media' }, '版面：观看')">观看</button>
+      <button class="ph" :class="{ on: S.scene === 'blank' }" @click="setStage({ scene: 'blank' }, '版面：黑场')">黑场</button>
+    </div>
+    <div class="media-in">
+      <button id="aiWatch" class="ph tog" :class="{ on: (S.media as any)?.mute_ai !== false }" :disabled="!(S.media && S.media.url && S.media.kind !== 'none')" @click="setStage({ media: Object.assign({}, S.media, { mute_ai: (S.media as any)?.mute_ai === false }) }, (S.media as any)?.mute_ai === false ? 'AI 只看不说' : 'AI 可接话')">AI 只看不说</button>
+    </div>
+    <div class="media-hint">版面 = 画面归谁。同台两块等大 · 看人他满屏 · 看她她一个圆 · 观看素材为主 · 黑场只剩标题</div>
+  </div>
+
+  </div>
+
+  <div class="col col-b">
+  <!-- 中列：对话 / 声音 -->
+  <div class="block" id="talkBlock" data-order="5">
     <div class="sec-h"><span>对话</span><span id="floorNow">{{ floorLabel }}</span></div>
     <div class="grid2" id="floorRow">
       <button class="ph" :class="{ on: S.floor === 'auto' }" :disabled="!talkOn" @click="setStage({ floor: 'auto' }, '话语权：自动')">自动</button>
@@ -430,7 +453,7 @@ onUnmounted(() => {
     <div class="media-hint">导演：开 = 冷场/跑题时她（DSH）自动带外递话或纠偏。直播中才动。</div>
   </div>
 
-  <div class="block" id="voiceBlock">
+  <div class="block" id="voiceBlock" data-order="6">
     <div class="sec-h"><span>声音</span><span id="voiceNow">{{ voiceNow }}</span></div>
     <input v-model="voiceId" id="voiceId" class="voice-id" list="voiceList" autocomplete="off" aria-label="音色 ID" placeholder="音色 ID（留空 = 服务默认）" />
     <datalist id="voiceList">
@@ -451,22 +474,11 @@ onUnmounted(() => {
     <div class="media-hint">试听立即；音色下一场生效（本场不换声，免得清掉上下文）；语速是播放速度，音高会略变。</div>
   </div>
 
-  <div class="block">
-    <div class="sec-h"><span>版面</span><span id="layoutNow">{{ layoutLabel }}</span></div>
-    <div class="grid" id="layoutRow">
-      <button class="ph" :class="{ on: S.scene === 'dual' }" @click="setStage({ scene: 'dual' }, '版面：同台')">同台</button>
-      <button class="ph" :class="{ on: S.scene === 'solo' }" @click="setStage({ scene: 'solo' }, '版面：看人')">看人</button>
-      <button class="ph" :class="{ on: S.scene === 'ai' }" @click="setStage({ scene: 'ai' }, '版面：看她')">看她</button>
-      <button class="ph" :class="{ on: S.scene === 'media' }" @click="setStage({ scene: 'media' }, '版面：观看')">观看</button>
-      <button class="ph" :class="{ on: S.scene === 'blank' }" @click="setStage({ scene: 'blank' }, '版面：黑场')">黑场</button>
-    </div>
-    <div class="media-in">
-      <button id="aiWatch" class="ph tog" :class="{ on: (S.media as any)?.mute_ai !== false }" :disabled="!(S.media && S.media.url && S.media.kind !== 'none')" @click="setStage({ media: Object.assign({}, S.media, { mute_ai: (S.media as any)?.mute_ai === false }) }, (S.media as any)?.mute_ai === false ? 'AI 只看不说' : 'AI 可接话')">AI 只看不说</button>
-    </div>
-    <div class="media-hint">版面 = 画面归谁。同台两块等大 · 看人他满屏 · 看她她一个圆 · 观看素材为主 · 黑场只剩标题</div>
   </div>
 
-  <div class="sec">
+  <div class="col col-c">
+  <!-- 右列：准备 / 场次历史 -->
+  <div class="sec" data-order="8">
     <div class="sec-h"><span>准备 · 导演</span><span id="prepCnt">{{ prepCnt }}</span></div>
     <div id="prepLog" class="prep-log">
       <div v-for="(l, i) in prepLines" :key="i" class="prep-msg" :class="{ dir: l.who === '导演', pending: l.pending }">
@@ -480,7 +492,7 @@ onUnmounted(() => {
     </form>
   </div>
 
-  <div class="sec">
+  <div class="sec" data-order="9">
     <div class="sec-h"><span>场次历史</span><span id="cnt">{{ histTotal }}</span></div>
     <div id="hist">
       <div v-if="!histList.length" class="h"><span class="no"></span><span class="ti">还没有场次</span><span class="me"></span></div>
@@ -492,6 +504,8 @@ onUnmounted(() => {
         <div v-if="openedSummary[m.id]" class="body">{{ openedSummary[m.id] }}</div>
       </div>
     </div>
+  </div>
+  </div>
   </div>
 
   <div id="ver">{{ S.version ? 'v' + S.version : '' }}</div>
@@ -701,7 +715,7 @@ h1::after {
 .sec-h {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   color: var(--dim);
   font-size: 12px;
   letter-spacing: 0.18em;
@@ -715,6 +729,9 @@ h1::after {
   background: var(--warm);
   margin-right: 8px;
   box-shadow: 0 0 6px rgba(255, 122, 69, 0.6);
+}
+.sec-h > span + span {
+  margin-left: auto;
 }
 #layoutNow {
   font-size: 12px;
@@ -1116,6 +1133,86 @@ h1::after {
   border-color: var(--cool);
   color: var(--cool);
 }
+
+/* 桌面：三栏导演台；窄屏（手机/侧栏）保持单列和原顺序 */
+.board,
+.col {
+  display: contents;
+}
+[data-order="1"] { order: 1; }
+[data-order="2"] { order: 2; }
+[data-order="3"] { order: 3; }
+[data-order="4"] { order: 4; }
+[data-order="5"] { order: 5; }
+[data-order="6"] { order: 6; }
+[data-order="7"] { order: 7; }
+[data-order="8"] { order: 8; }
+[data-order="9"] { order: 9; }
+
+@media (min-width: 980px) {
+  #app {
+    gap: 14px;
+    padding: 18px 20px 24px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .board {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+    align-items: stretch;
+    flex: 0 0 auto;
+  }
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+  }
+  .block,
+  .sec,
+  .newshow {
+    flex: 0 0 auto;
+  }
+  #hist {
+    height: 300px;
+    flex: 0 0 300px;
+  }
+  .col-c .sec:last-child {
+    flex: 1 1 auto;
+  }
+  .col-c #hist {
+    height: auto;
+    flex: 1 1 auto;
+    min-height: 200px;
+  }
+  .prep-log {
+    max-height: 260px;
+  }
+  .block {
+    gap: 8px;
+    padding: 12px;
+  }
+  .sec {
+    padding: 12px;
+  }
+  .ph {
+    padding: 12px 10px;
+    font-size: 15px;
+  }
+  #stop {
+    height: 64px;
+    min-height: 64px;
+    font-size: 22px;
+  }
+  .media-hint {
+    font-size: 11px;
+  }
+  #ver {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation: none !important;
