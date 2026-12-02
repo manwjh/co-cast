@@ -94,8 +94,12 @@ class LineChart {
     for (let i = 0; i < this.series.length; i++) {
       const arr = this.series[i].data
       arr.push({ t, v: values[i] ?? null })
-      // 滚出时间窗口的点直接丢弃 —— 窗口宽度恒定，永不压缩
-      while (arr.length && arr[0].t < cutoff) arr.shift()
+      // 滚出时间窗口的点丢弃 —— 窗口宽度恒定，永不压缩。
+      // 但要留「最后一个窗口外的点」当衔接口：只保留 t >= cutoff 的点，
+      // 折线就从窗口内的第一个采样点才开始画。1Hz 轮询时左边缘会恒空出
+      // windowMs mod 采样周期 ≈ 0.9s 的空白（看上去就是「左边缺一块」）。
+      // 保留一个锚点 + 绘图区裁剪，折线才能从 -5s 一路贴到左边缘。
+      while (arr.length > 1 && arr[1].t < cutoff) arr.shift()
     }
     this.draw()
   }
@@ -226,7 +230,11 @@ class LineChart {
       g.fillText(secAgo === 0 ? '现在' : '-' + secAgo + 's', tx, padT + plotH + 4)
     }
 
-    // 折线
+    // 折线（裁剪到绘图区：第一个点可能是窗口外的锚点，不能画到轴标上去）
+    g.save()
+    g.beginPath()
+    g.rect(padL, padT, plotW, plotH)
+    g.clip()
     for (const s of this.series) {
       const [lo, hi] = s.right ? [loR, hiR] : [loL, hiL]
       const pts: [number, number][] = []
@@ -251,6 +259,7 @@ class LineChart {
       g.lineWidth = 1.4
       g.stroke()
     }
+    g.restore()
   }
 
   resize = () => this.draw()
@@ -342,6 +351,7 @@ function appendLog(line: string) {
 let prevPushed: number | null = null
 let prevGated: number | null = null
 let prevDrops: number | null = null
+let prevBytes: number | null = null
 let prevHealthAt = 0
 async function pollHealth() {
   try {
@@ -361,15 +371,25 @@ async function pollHealth() {
     // 帧率/丢帧率/闭麦丢弃率都按「实际时间差」归一化到每秒
     const nowMs = now.getTime()
     const dt = prevHealthAt ? (nowMs - prevHealthAt) / 1000 : 0
-    const fps = prevPushed == null || !dt ? 0 : Math.max(0, (up.pushed || 0) - prevPushed) / dt
-    const gps = prevGated == null || !dt ? 0 : Math.max(0, (up.gated || 0) - prevGated) / dt
-    const dps = prevDrops == null || !dt ? 0 : Math.max(0, (up.drops || 0) - prevDrops) / dt
+    // 首次只记基线不画点：prev 全 null 时算出来的 0 点会污染填充区，
+    // 让图加载瞬间 fill 从 0 暴涨到 50 闪一下。
+    const hasBase = prevPushed != null && prevGated != null && prevDrops != null && prevBytes != null
+    const fps = hasBase && dt ? Math.max(0, (up.pushed || 0) - prevPushed!) / dt : 0
+    const gps = hasBase && dt ? Math.max(0, (up.gated || 0) - prevGated!) / dt : 0
+    const dps = hasBase && dt ? Math.max(0, (up.drops || 0) - prevDrops!) / dt : 0
+    // 下行帧/秒：服务端 audio_bytes_sent 每帧累加（48kHz/16bit，20ms 帧 = 1920 字节）。
+    // 用字节差 ÷ 1920 ÷ dt 换算成帧/秒，和上行帧/秒同轴对照（正常都 ~50）。
+    const DOWN_FRAME_BYTES = 48000 * 2 / 50
+    const downFps = hasBase && dt
+      ? Math.max(0, ((h.audio_bytes_sent || 0) - prevBytes!) / DOWN_FRAME_BYTES / dt)
+      : 0
     prevPushed = up.pushed || 0
     prevGated = up.gated || 0
     prevDrops = up.drops || 0
+    prevBytes = h.audio_bytes_sent || 0
     prevHealthAt = nowMs
 
-    uplinkChart?.push(now, [fps, gps, dps])
+    if (hasBase) uplinkChart?.push(now, [fps, downFps, gps, dps])
     const mic = h.mic || {}
     const enh = h.enhance || {}
     const cl = h.client_levels || {}
@@ -408,6 +428,10 @@ async function pollHealth() {
     metric('gain', 'AGC 增益', mic.gain_db != null ? (mic.gain_db > 0 ? '+' : '') + mic.gain_db + 'dB' : '—', '')
     metric('floor', '噪声底', enh.floor != null ? (20 * Math.log10(enh.floor)).toFixed(0) + 'dB' : '—', '')
     metric('bytes', '下行 MB', ((h.audio_bytes_sent || 0) / 1048576).toFixed(1), '')
+    // 下行缓冲 = 客户端「收到」-「已播」的积压字节。正常边收边播≈0；
+    // 积压超过 0.5 秒音频（48000Hz×2B×0.5s=48000B）说明播放时钟拖后（卡顿前兆）。
+    const dbuf = (player.got || 0) - (player.played || 0)
+    metric('dbuf', '下行缓冲', dbuf > 0 ? (dbuf / 1024).toFixed(0) + 'KB' : '—', dbuf > 48000 ? 'drop' : '')
   } catch {
     /* 服务重启瞬间会失败，忽略，下一轮重试 */
   }
@@ -445,10 +469,13 @@ onMounted(() => {
 
   if (cUplink.value)
     uplinkChart = new LineChart(cUplink.value, [
-      { label: '上行帧/秒', color: COLORS.cool, fill: 'rgba(63,224,255,.12)', data: [] },
-      { label: '闭麦丢弃/秒', color: COLORS.warm, data: [] },
-      { label: '队列丢帧/秒(右)', color: COLORS.live, data: [], right: true },
-    ], 30000) // 上行流 30s 窗口：帧率是慢信号，看趋势
+      // 帧率是 0↔50 的方波（半双工：说话上行 50/下行 0，AI 回答反之），
+      // 左轴固定 [0,60] 不自适应 —— 否则轴追着方波缩放，画面整块「呼吸」闪动。
+      { label: '上行帧/秒', color: COLORS.cool, fill: 'rgba(63,224,255,.12)', data: [], range: [0, 60] },
+      { label: '下行帧/秒', color: COLORS.accent, fill: 'rgba(217,255,67,.08)', data: [], range: [0, 60] },
+      { label: '闭麦丢弃/秒(右)', color: COLORS.warm, data: [], right: true, range: [0, 60] },
+      { label: '队列丢帧/秒(右)', color: COLORS.live, data: [], right: true, range: [0, 60] },
+    ], 5000) // 上下行 5s 窗口：和电平图窗口对齐，竖屏纵向堆叠时时间轴可垂直对照
   if (cLevel.value)
     levelChart = new LineChart(cLevel.value, [
       { label: '原始(AGC前)', color: COLORS.cool, data: [] },
@@ -574,7 +601,7 @@ onUnmounted(() => {
 
   <main>
     <div class="card">
-      <h2>上行数据流（帧率 / 闭麦丢弃 / 队列丢帧）</h2>
+      <h2>数据流 · 上下行对照（帧/秒）</h2>
       <div class="body"><div class="chart-wrap"><canvas ref="cUplink"></canvas></div></div>
     </div>
     <div class="card">
