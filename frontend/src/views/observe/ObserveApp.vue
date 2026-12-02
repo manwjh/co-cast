@@ -309,6 +309,14 @@ class LineChart {
         pts.push([x(p.t), y(p.v, lo, hi)])
       }
       if (pts.length < 2) continue
+      // 收口：帧率 1 秒采一次，x 轴却是 10Hz 在滑（波形带的功劳）。
+      // 不把最后一个值 hold 到右边缘，线头就永远比「现在」晚 0~1 秒，
+      // 看上去像波形跑在前面、帧率线跟不上。只在最近 2 秒内 hold：
+      // 掉线/暂停时不画一条凭空的长线。
+      const last = s.data[s.data.length - 1]
+      if (last && last.v != null && tHi - last.t > 0 && tHi - last.t <= 2000) {
+        pts.push([x(tHi), pts[pts.length - 1][1]])
+      }
       if (s.fill) {
         g.beginPath()
         g.moveTo(pts[0][0], padT + plotH)
