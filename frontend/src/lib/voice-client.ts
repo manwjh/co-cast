@@ -48,58 +48,11 @@ const rmsF = (a: Float32Array | Int16Array): number => {
   return Math.sqrt(s / a.length)
 }
 
-// ---------------------------------------------------------------- 上行增益
-// 本机实测：内置麦克风 + 浏览器请求 AGC=true，送进 ASR 的中位电平仍只有
-// -47 dBFS（正常说话应在 -20 左右）。差 25 dB 以上，云端 VAD 判不出人声。
-// 这条链路是自己的，所以在这里补增益（做法刻意保守，详见 voice-client.js 原注释）。
-const AGC_TARGET = 0.1 // -20 dBFS
-const AGC_MAX = 31.6 // 30 dB
-const AGC_FLOOR = 0.0018 // 约 -55 dBFS
-const AGC_STEP = 0.008 // 每帧最多 0.07 dB
-
-export interface Agc {
-  apply(up: Int16Array, frameRms: number): number
-  readonly gain: number
-  readonly db: number
-  readonly env: number
-  reset(): void
-}
-
-export function makeAgc(): Agc {
-  let env = 0
-  let gain = 1
-  return {
-    apply(up, frameRms) {
-      env = frameRms > env ? frameRms : env * 0.995 + frameRms * 0.005
-      if (env > AGC_FLOOR) {
-        const want = Math.min(AGC_MAX, Math.max(1, AGC_TARGET / env))
-        const d = want - gain
-        gain += d > 0 ? Math.min(d, AGC_STEP) : Math.max(d, -AGC_STEP)
-        if (gain < 1) gain = 1
-        else if (gain > AGC_MAX) gain = AGC_MAX
-      }
-      if (gain <= 1) return gain
-      for (let i = 0; i < up.length; i++) {
-        const v = up[i] * gain
-        up[i] = v > 32767 ? 32767 : v < -32768 ? -32768 : v | 0
-      }
-      return gain
-    },
-    get gain() {
-      return gain
-    },
-    get db() {
-      return 20 * Math.log10(gain)
-    },
-    get env() {
-      return env
-    },
-    reset() {
-      env = 0
-      gain = 1
-    },
-  }
-}
+// ---------------------------------------------------------------- 上行增益说明
+// 软件 AGC 已从浏览器移到服务端 voice/enhance.py（Agc 类），并放在 silero
+// VAD 之后、谱减之前 —— 「VAD 放 AGC 前」：silero 在原始信号上判人声，
+// 再 gate 增益，底噪不会被放大成人声。浏览器这里只负责采集 + AEC + 降噪，
+// 系统 autoGainControl 也一并关掉，把最原始的 PCM 交给服务端统一处理。
 
 // ---------------------------------------------------------------- 选项 / 返回
 
@@ -130,7 +83,6 @@ export interface VoiceClient {
   downLevels: () => number[]
   connected: () => boolean
   setMic: (on: boolean) => Promise<void>
-  setAgc: (on: boolean) => void
   setRate: (r: number) => void
   start: () => Promise<boolean>
   stop: () => void
@@ -194,8 +146,6 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   let micRawRms = 0
   let micPreRms = 0
   let isLeader = true
-  const agc = makeAgc()
-  let agcOn = true
 
   const log = (m: string) => {
     if (o.onLog) o.onLog(m)
@@ -265,7 +215,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       stream = await openMic({
         echoCancellation: true,
         noiseSuppression: true,
-        autoGainControl: true,
+        autoGainControl: false, // 关系统 AGC：增益统一交给服务端，VAD 才能判到原始信号
         channelCount: 1,
         sampleRate: SR,
       })
@@ -316,17 +266,10 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         sum += v * v
       }
       for (let i = 0; i < f.length; i++) rawSum += f[i] * f[i]
-      let upRms = Math.sqrt(sum / up.length)
+      const upRms = Math.sqrt(sum / up.length)
       const rawRms = Math.sqrt(rawSum / f.length)
       micPreRms = upRms
-      if (agcOn) agc.apply(up, upRms)
-      let sum2 = 0
-      for (let i = 0; i < up.length; i++) {
-        const v = up[i] / 32768
-        sum2 += v * v
-      }
-      upRms = Math.sqrt(sum2 / up.length)
-      micUpRms = upRms
+      micUpRms = upRms // 无客户端 AGC：up = pre（原始），AGC 移到服务端做
       micRawRms = rawRms
 
       ambLevels[ambIndex] = Math.min(1, micPreRms * 8)
@@ -418,7 +361,6 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         else if (t === 'busy' && o.onBusy) o.onBusy(m as unknown as BusyEvent)
         else if (t === 'stop_play') stopPlayback(false)
         else if (t === 'mic') setMic(!!m.on)
-        else if (t === 'agc') setAgc(!!m.on)
         else if (t === 'muted' && o.onMuted) o.onMuted(m as unknown as MutedEvent)
         else if (t === 'turn' && o.onTurn) o.onTurn(m as unknown as TurnEvent)
         else if (t === 'log') log(String(m.msg))
@@ -532,12 +474,6 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     }
   }
 
-  function setAgc(on: boolean) {
-    agcOn = !!on
-    if (!agcOn) agc.reset()
-    log('自动增益：' + (agcOn ? '开' : '关'))
-  }
-
   function speak(text: string): boolean {
     if (!ws || ws.readyState !== 1) {
       log('语音通道没连上，这句话没有声音')
@@ -570,17 +506,9 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     ws.send(JSON.stringify({ type: 'play', state: 'end' }))
   }, 100)
 
-  let lastGainReport = -1
-  setInterval(() => {
-    if (!ws || ws.readyState !== 1) return
-    const d = Math.round(agc.db * 10) / 10
-    if (Math.abs(d - lastGainReport) < 0.5) return
-    lastGainReport = d
-    ws.send(JSON.stringify({ type: 'mic_gain', db: d }))
-  }, 2000)
-
   // 电平链路观测：始终上报（不跟 debug 探针走），观测台靠它逐环节对照。
-  // raw = AGC 前原始电平，up = AGC 后，spk = 下行播放。线性 RMS → dBFS。
+  // raw = 原始电平（48k），up = 降采样后原始电平，spk = 下行播放。线性 RMS → dBFS。
+  // 客户端不再做 AGC，up 恒等于 raw 的 16k 版本；AGC 前后的对照由服务端完成。
   const toDb = (r: number) => {
     if (!(r > 0)) return null
     const db = 20 * Math.log10(r)
@@ -609,7 +537,6 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         rawRms: Math.round(micRawRms * 10000) / 10000,
         upRms: Math.round(micUpRms * 10000) / 10000,
         preRms: Math.round(micPreRms * 10000) / 10000,
-        gainDb: Math.round(agc.db * 10) / 10,
         seq: micSeq,
         device: deviceLabel || '',
       }),
@@ -658,7 +585,6 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     },
     connected: () => !!(ws && ws.readyState === 1),
     setMic: (on: boolean) => setMic(on),
-    setAgc: (on: boolean) => setAgc(on),
     setRate: (r: number) => {
       rate = Math.max(0.75, Math.min(1.4, Number(r) || 1))
     },

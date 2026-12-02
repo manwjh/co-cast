@@ -443,7 +443,7 @@ onUnmounted(() => {
     </datalist>
     <div class="voice-row"><span>语速</span><span id="rateNow">{{ rateVal.toFixed(2) }}</span></div>
     <input v-model.number="rateVal" id="rate" type="range" min="0.75" max="1.4" step="0.05" aria-label="语速" />
-    <button id="agc" class="ph tog" :class="{ on: S.agc !== false }" @click="setStage({ agc: S.agc === false }, S.agc === false ? '自动增益开' : '自动增益关')">自动增益 <small>AGC · 放大说话音量</small></button>
+    <button id="agc" class="ph tog" :class="{ on: S.agc !== false }" @click="setStage({ agc: S.agc === false }, S.agc === false ? '自动增益开' : '自动增益关')">自动增益 <small>AGC · 服务端放大说话音量</small></button>
     <div class="grid2">
       <button id="voiceTry" class="ph" @click="voiceTry">试听</button>
       <button id="voiceApply" class="ph" @click="voiceApply">应用</button>

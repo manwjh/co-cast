@@ -58,12 +58,9 @@ watch(
   { immediate: true, deep: true },
 )
 
-// 闭环：控制台「自动增益」「语速」写进 state.json 并经 SSE 推到这边，
-// 但必须显式落到语音链路（setAgc/setRate）才算生效。之前是死开关。
-watch(
-  () => S.agc,
-  (v) => voice.client.setAgc(v !== false),
-)
+// 闭环：控制台「语速」写进 state.json 并经 SSE 推到这边，显式落到语音链路。
+// 「自动增益」已移到服务端（voice/enhance.py 的 Agc），服务端直接读 state.agc，
+// 舞台页不再碰 AGC —— 这里只落地语速。
 watch(
   () => S.rate,
   (v) => voice.client.setRate(Number(v) || 1),

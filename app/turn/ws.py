@@ -130,11 +130,12 @@ async def ws_handler(request):
     if cfg.audio_enhance != "off":
         try:
             from voice.enhance import EnhanceConfig, VoiceChain
-            # 后端钉 energy：实测和 silero 效果完全一致，但不用下载/加载模型，
-            # 也不会因为模型缺失在启动时失败。
-            sess.enhancer = VoiceChain(EnhanceConfig(), backend="energy")
-            log("上行前处理：谱减 + 门控（AUDIO_ENHANCE=%s，延迟 +20ms）",
-                cfg.audio_enhance, kind=KIND_STREAM)
+            # 后端跟 cfg.vad_backend（默认 silero）：门控 VAD 和端点 VAD 同一
+            # 套神经网路，AGC 在 silero 判出的人声上 gate（VAD 放 AGC 前）。
+            # silero 不可用时 build_detector 自动降级 energy，不阻塞启动。
+            sess.enhancer = VoiceChain(EnhanceConfig(), backend=cfg.vad_backend)
+            log("上行前处理：AGC + 谱减 + 门控（VAD=%s，延迟 +20ms）",
+                cfg.vad_backend, kind=KIND_STREAM)
         except Exception as e:
             sess.enhancer = None
             log("上行前处理建不起来，改直通：%s", e, kind=KIND_ALERT, warn=True)
@@ -288,6 +289,17 @@ async def ws_handler(request):
             _mode_cache["t"] = now
         return _mode_cache["mode"]
 
+    # AGC 开关缓存：控制台切「自动增益」→ state.agc 落盘，这里 0.5 秒内跟上。
+    _agc_cache = {"t": 0.0, "on": True}
+
+    def _agc_now():
+        now = time.monotonic()
+        if now - _agc_cache["t"] > 0.5:
+            from app import state as _st
+            _agc_cache["on"] = bool(_st.read().get("agc", True))
+            _agc_cache["t"] = now
+        return _agc_cache["on"]
+
     try:
         async for msg in ws:
             if msg.type == WSMsgType.BINARY:
@@ -323,6 +335,10 @@ async def ws_handler(request):
                 # 那种情况宁可不处理也不能让下游收到错位的音频。
                 if sess.enhancer is not None and len(pcm) == FRAME_BYTES:
                     try:
+                        # AGC 开关跟 state 走（0.5s 内生效），变了就同步给链。
+                        _agc_on = _agc_now()
+                        if _agc_on != sess.enhancer.agc_on:
+                            sess.enhancer.set_agc(_agc_on)
                         pcm = sess.enhancer.process(pcm)
                     except Exception as e:
                         log("上行前处理失败，改直通：%s", e, kind=KIND_ALERT, warn=True)

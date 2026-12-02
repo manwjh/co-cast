@@ -32,6 +32,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from typing import Optional
@@ -63,6 +64,58 @@ class EnhanceConfig:
     hangover_ms: int = 200       # 人声结束后门再开多久，别削尾音
     min_speech_ms: int = 100     # 和 VAD 同一套语义
     min_silence_ms: int = 550
+    agc: bool = True             # 上行软件 AGC（VAD 后、谱减前）。关掉 = 原样透传增益
+
+
+class Agc:
+    """上行软件 AGC（移植自浏览器 voice-client 的 makeAgc）。
+
+    只在「VAD 判为人声」时抬增益、静音时缓慢回落——这就是
+    「VAD 放 AGC 前」：底噪永远不会被放大成人声。增益只放大（≥1）、
+    上限 30 dB、限速滑动，和目标电平 -20 dBFS 保持同一套语义。
+
+    参数和浏览器版逐字对齐（AGC_TARGET/MAX/FLOOR/STEP），换位置
+    不换行为，方便对照。
+    """
+
+    TARGET = 0.1     # -20 dBFS
+    MAX_GAIN = 31.6  # 30 dB
+    FLOOR = 0.0018   # 约 -55 dBFS
+    STEP = 0.008     # 每帧最多 0.07 dB
+
+    def __init__(self) -> None:
+        self.env = 0.0
+        self.gain = 1.0
+
+    def apply(self, x: np.ndarray, speech: bool) -> np.ndarray:
+        """x：HOP 个 float32 样本（-1~1）。返回放大后的副本，不就地改。"""
+        level = float(np.sqrt(np.mean(np.square(x)) + 1e-12))
+        if speech:
+            # 人声：正常跟踪包络、逼近目标增益。
+            self.env = level if level > self.env else self.env * 0.995 + level * 0.005
+            if self.env > self.FLOOR:
+                want = min(self.MAX_GAIN, max(1.0, self.TARGET / self.env))
+                d = want - self.gain
+                self.gain += min(d, self.STEP) if d > 0 else max(d, -self.STEP)
+                if self.gain < 1.0:
+                    self.gain = 1.0
+                elif self.gain > self.MAX_GAIN:
+                    self.gain = self.MAX_GAIN
+        else:
+            # 静音：增益缓慢回落，别把房间底噪长期放大成「人声」。
+            self.gain = max(1.0, self.gain * 0.999)
+            self.env = self.env * 0.99
+        if self.gain <= 1.0:
+            return x
+        return x * self.gain
+
+    @property
+    def db(self) -> float:
+        return 20.0 * math.log10(self.gain)
+
+    def reset(self) -> None:
+        self.env = 0.0
+        self.gain = 1.0
 
 
 class SpectralGate:
@@ -161,6 +214,8 @@ class VoiceChain:
                        min_silence_ms=self._cfg.min_silence_ms)
         self._det = build_detector(vc, backend=backend)
         self._gate = SpectralGate(self._cfg)
+        self._agc = Agc() if self._cfg.agc else None
+        self._agc_on = self._cfg.agc
         self._buf = bytearray()
         self._floor = 0.004              # 噪声底（RMS），起手给个房间底噪量级
         self._hang = 0
@@ -170,6 +225,16 @@ class VoiceChain:
         # 100ms 窗口（而非 200ms）才能露出音节级包络和门控瞬态。
         self._out_ring: list[float] = []
         self._out_n = 5
+
+    def set_agc(self, on: bool) -> None:
+        """运行时切 AGC（控制台开关）。关掉时把增益归 1，下次开重新爬。"""
+        self._agc_on = bool(on) and self._agc is not None
+        if not self._agc_on and self._agc is not None:
+            self._agc.reset()
+
+    @property
+    def agc_on(self) -> bool:
+        return self._agc_on
 
     def process(self, pcm: bytes) -> bytes:
         self._buf.extend(pcm)
@@ -190,6 +255,12 @@ class VoiceChain:
                 self._floor = 0.97 * self._floor + 0.03 * level
             # 起音即时预判：VAD 要攒 100ms 才开口，头一个字等不起
             rise = level > max(self._floor * cfg.rise_ratio, 0.004)
+
+            # 软件 AGC 放在 VAD 之后、谱减之前：用「原始信号上的人声判定」
+            # gate 增益（VAD 放 AGC 前）。speaking 是 silero/energy 的端点态，
+            # rise 补上句首 100ms 的起音迟滞，二者缺一不可。
+            if self._agc_on and self._agc is not None:
+                x = self._agc.apply(x, speaking or rise)
 
             if speaking or rise:
                 self._hang = max(1, cfg.hangover_ms // FRAME_MS)
@@ -212,6 +283,8 @@ class VoiceChain:
     def reset(self) -> None:
         self._gate.reset()
         self._det.reset()
+        if self._agc is not None:
+            self._agc.reset()
         self._buf.clear()
         self._floor = 0.004
         self._hang = 0
@@ -226,6 +299,9 @@ class VoiceChain:
         out = {"frames": self._frames, "gated": self._gated,
                "gated_ratio": round(self._gated / n, 3),
                "floor": round(self._floor, 4)}
+        if self._agc is not None:
+            out["agc_db"] = round(self._agc.db, 1)
+            out["agc_on"] = self._agc_on
         if self._out_ring:
             r = float(np.mean(self._out_ring))
             out["out_dbfs_now"] = round(20.0 * float(np.log10(max(r, 1e-8))), 1)
