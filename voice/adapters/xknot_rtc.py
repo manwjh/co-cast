@@ -276,7 +276,7 @@ class XknotRTC(VoiceEngine):
             return None
         except Exception as e:
             self._ws = None
-            raise EngineError(f"连接中断: {e}") from e
+            raise EngineError(f"连接中断: {e}", code=getattr(e, "code", None)) from e
         if isinstance(raw, bytes):
             return AudioChunk(pcm=raw, sr=self.caps.sr_out)
         try:
@@ -357,7 +357,7 @@ class XknotRTC(VoiceEngine):
                 raise EngineError("等待响应超时") from e
             except Exception as e:
                 self._ws = None
-                raise EngineError(f"连接中断: {e}") from e
+                raise EngineError(f"连接中断: {e}", code=getattr(e, "code", None)) from e
 
             first = False
             if isinstance(raw, bytes):

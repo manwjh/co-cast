@@ -248,6 +248,9 @@ async def rtc_loop(ws, sess, emit, R):
     q: asyncio.Queue = asyncio.Queue(maxsize=200)
     sess.rtc_q = q
     ACT["rtc_ready_at"] = time.monotonic()
+    # 重连即重新计时：从「现在」起算空闲窗口，别让上次的 last_voice
+    # 残留，否则一重连又立刻满足「空闲 > 50s」→ 死循环重连。
+    sess.last_voice = time.monotonic()
     # 流（重）建了，就没有"她正在说话"这回事 —— 重新开门。
     # 否则引擎在她说话时断线，speaking 卡 True，主播的麦就永远进不去。
     sess.speaking = False
@@ -286,6 +289,10 @@ async def rtc_loop(ws, sess, emit, R):
 
     TURN_TIMEOUT = 20.0       # 扣了扳机一直没出声
     TURN_STALL = 12.0         # 出声后音频停太久
+    # 主动续期：平台对空闲会话 ~60s 踢线（close 1000）。抢在它前面，
+    # 空闲满 50s 且无人声就自己重连——把断线时机控制在安静时，
+    # 用户一开口流一定是新鲜的，平台踢线永远赶不上。
+    IDLE_REFRESH_S = 50.0
     _turn_seq = 0
     _turn_id = 0
     _turn_tasks = set()
@@ -355,6 +362,12 @@ async def rtc_loop(ws, sess, emit, R):
                         return
                 except Exception:
                     pass
+                # 主动续期：空闲满 IDLE_REFRESH_S 且这段时间没检测到人声，
+                # 自己退出（supervisor 会立刻重连）。退出时机只在「安静时」，
+                # 绝不打断正在说的话——平台 60s 踢线就永远赶不上我们。
+                if time.monotonic() - sess.last_voice > IDLE_REFRESH_S:
+                    log("空闲 %.0fs，主动续期（重连）", IDLE_REFRESH_S, kind=KIND_SESSION)
+                    return
                 continue
             # 事件计数：不认识的、报错的、正常的一律算进来。
             # 「没转写」的时候，光看这个数就能分出是没送到还是引擎没回话。
@@ -546,7 +559,12 @@ async def rtc_loop(ws, sess, emit, R):
                 else:
                     _ans.clear()
     except Exception as e:
-        log("rtc_loop: %s", e, kind=KIND_ALERT, error=True)
+        # code 1000 = 服务端「正常关闭」（会话到期/空闲踢线），是平台的例行
+        # 行为，不是故障。降级为 INFO，别让观测台满屏「错误」。
+        if getattr(e, "code", None) == 1000:
+            log("会话到期（服务端正常关闭），准备重连", kind=KIND_SESSION)
+        else:
+            log("rtc_loop: %s", e, kind=KIND_ALERT, error=True)
     finally:
         pump_task.cancel()
         for _t in list(_turn_tasks):

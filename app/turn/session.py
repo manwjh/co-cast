@@ -54,6 +54,9 @@ class Session:
         self.up_gated = 0             # 她说话时按设计丢掉的帧（不是故障）
         self.up_gated_noise = 0       # 静音门控填零的帧数（底噪被压掉，防「幽灵」）
         self.up_last_push = 0.0       # 最后一次 push 的时刻（monotonic）
+        self.last_voice = 0.0         # 最后一次检测到人声/有效声音的时刻（monotonic）。
+                                      # 用于「主动续期」：空闲超时且无人声才重连，
+                                      # 绝不在说话瞬间断流。
         self.eng_events = 0           # 引擎回的事件总数（含超时以外的任何事件）
         self.eng_last_name = ""       # 最近一个事件名
         self.eng_last_at = 0.0        # 最近一个事件的时刻

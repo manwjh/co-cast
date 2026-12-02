@@ -172,6 +172,7 @@ async def ws_handler(request):
                     await asyncio.sleep(1.0)
                 if ACT.get("leader") is not ws:
                     return
+                started = time.monotonic()
                 task = asyncio.create_task(rtc_loop(ws, sess, emit, REC))
                 while not task.done():
                     try:
@@ -201,10 +202,18 @@ async def ws_handler(request):
                 task = None
                 if ACT.get("leader") is not ws:
                     return
-                n += 1
+                # 退避只在「抖动」时才有意义。连接活过 30s 就说明链路健康，
+                # 退出是主动续期或平台例行到期——计数器归位，0.6s 快重连，
+                # 且不打告警（rtc_loop 已用 INFO 记了原因）。
+                # 只有 30s 内就断（真抖动）才计数 + 告警 + 退避。
+                lived = time.monotonic() - started
+                if lived >= 30:
+                    n = 1
+                else:
+                    n += 1
                 ACT["rtc_reconnects"] = n
                 delay = 0.6 if n <= 2 else min(10.0, 0.6 * (2 ** min(n - 2, 5)))
-                if n <= 2 or n % 10 == 0:
+                if lived < 30 and (n <= 2 or n % 10 == 0):
                     log("常开流重连（第 %d 次，%.1fs 后，%s）", n, delay,
                         time.strftime("%H:%M:%S"), kind=KIND_STREAM, warn=True)
                 await asyncio.sleep(delay)
@@ -325,6 +334,10 @@ async def ws_handler(request):
                     pcm, gated = noise_gate(pcm, cfg.noise_gate_db)
                     if gated:
                         sess.up_gated_noise += 1
+                    else:
+                        # 有效声音（≥ 门控阈值）：刷新「最后有人声」时刻。
+                        # 主动续期拿它判断「是不是安静期」，有人声绝不重连。
+                        sess.last_voice = time.monotonic()
                 # 聆听：只进专职会话；对话：进主会话
                 _m = _mode_now()
                 if _m == "listen":
@@ -352,13 +365,14 @@ async def ws_handler(request):
                     sess.up_gated = getattr(sess, "up_gated", 0) + 1
                     continue
                 if ENGINE is not None and ENGINE.caps.supports("full"):
-                    # 常开流还没建好（刚连上 / 正在重连，约 0.6 秒）。
-                    # 这期间的话不能扔——先攒 3 秒，流一通就补推上去。
+                    # 常开流还没建好（刚连上 / 正在重连）。这期间的话不能扔——
+                    # 先攒 5 秒，流一通就补推上去。上限放宽到 250 帧（5s），
+                    # 配合主动续期：即使重连稍有延迟，说话的开头也绝不丢。
                     # 不退回旧断句路径：那条路没有热词、没有委托、语气词也不滤。
                     if not hasattr(sess, "rtc_pre"):
                         sess.rtc_pre = []
                     sess.rtc_pre.append(pcm)
-                    if len(sess.rtc_pre) > 90:        # 90 * 20ms ≈ 1.8 秒
+                    if len(sess.rtc_pre) > 250:       # 250 * 20ms ≈ 5 秒
                         sess.rtc_pre.pop(0)
                     continue
 

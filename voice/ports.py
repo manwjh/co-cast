@@ -149,4 +149,12 @@ class VoiceEngine(Protocol):
 
 
 class EngineError(RuntimeError):
-    """适配层统一抛这个，应用层不需要认识各家 SDK 的异常类型。"""
+    """适配层统一抛这个，应用层不需要认识各家 SDK 的异常类型。
+
+    可选 code 携带底层 WebSocket 的关闭码：code==1000 表示服务端
+    「正常关闭」（会话到期/空闲踢线），应用层据此降级日志、不走告警。
+    """
+
+    def __init__(self, msg: str, code: int | None = None):
+        super().__init__(msg)
+        self.code = code
