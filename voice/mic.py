@@ -27,6 +27,8 @@ from typing import Optional
 
 import numpy as np
 
+from .peaks import PeakRing
+
 # 帧头：magic(1) + seq_lo(1) + seq_hi(1) + flags(1)
 MAGIC = 0xA7
 HEADER = 4
@@ -87,6 +89,10 @@ class MicIngest:
         self.bad = 0
         self.client_zero = 0
         self.last_seq: Optional[int] = None
+
+        # 波形环：观测台把最近 5 秒画成上下行对照。和 _ring（留证 wav 用）分开 ——
+        # 那个只存字节、没有时间戳，画波形对不齐时间轴。
+        self.peaks = PeakRing(12.0)
 
         self._events = []
         self._last_emit = {}
@@ -170,6 +176,7 @@ class MicIngest:
             self.zeros += 1
             self._w_zeros += 1
         a = np.frombuffer(pcm, dtype=np.int16)
+        self.peaks.add_array(a, SR)
         if a.size:
             v = a.astype(np.float32) / 32768.0
             rms = float(np.sqrt(np.mean(np.square(v)) + 1e-12))

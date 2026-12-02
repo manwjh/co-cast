@@ -78,6 +78,9 @@ export interface SseLevelsPayload {
   out?: number | null
   spk?: number | null
   gate?: number | null
+  // 上下行 20ms 峰值增量：[[epoch_ms, min, max], ...]，int16 原值。
+  // 和电平同事件采样，观测台据此画出「什么时候有声」。
+  wave?: { up?: number[][]; down?: number[][] }
 }
 
 // ---------------------------------------------------------------- WS 下行事件（/ws）

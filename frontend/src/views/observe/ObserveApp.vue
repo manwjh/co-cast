@@ -59,6 +59,13 @@ function fmt(n: number): string {
 }
 
 // ---------------------------------------------------------------- 轻量折线图
+// 波形点：t=epoch ms（已换算到浏览器时基），lo/hi = 归一化到 [-1, 1] 的峰谷
+interface WavePoint {
+  t: number
+  lo: number
+  hi: number
+}
+
 interface Series {
   label: string
   color: string
@@ -81,15 +88,24 @@ class LineChart {
   private tNow = 0 // 最近一次 push 的时间戳；draw/resize 共用
   private smoothL: [number, number] | null = null // 左轴平滑范围（防 Y 轴跳动）
   private smoothR: [number, number] | null = null // 右轴平滑范围
-  constructor(canvas: HTMLCanvasElement, series: Series[], windowMs = WINDOW_MS) {
+  // 波形（可选）：上/下行各一条 20ms 峰包络，画在绘图区下方、时间刻度上方，
+  // 和帧率线共用同一根 x 轴 —— 纵向错开是为了不让两条 Y 轴的语义打架。
+  // null = 这张图不画波形（电平图就不需要，它自己已经是包络）。
+  waves: { up: WavePoint[]; down: WavePoint[] } | null = null
+  // 服务端时间 → 浏览器时间的偏移。观测台可能在另一台机器上打开，
+  // 两边时钟差几秒的话波形会整体错位；首包到达时对一次表就够。
+  private waveSkew = 0
+  constructor(canvas: HTMLCanvasElement, series: Series[], windowMs = WINDOW_MS,
+              opts: { waves?: boolean } = {}) {
     this.canvas = canvas
     this.series = series
     this.windowMs = windowMs
+    if (opts.waves) this.waves = { up: [], down: [] }
   }
 
   push(now: Date, values: (number | null)[]) {
     const t = now.getTime()
-    this.tNow = t
+    this.tNow = Math.max(this.tNow, t)
     const cutoff = t - this.windowMs
     for (let i = 0; i < this.series.length; i++) {
       const arr = this.series[i].data
@@ -101,6 +117,37 @@ class LineChart {
       // 保留一个锚点 + 绘图区裁剪，折线才能从 -5s 一路贴到左边缘。
       while (arr.length > 1 && arr[1].t < cutoff) arr.shift()
     }
+    this.draw()
+  }
+
+  // 波形：SSE `levels` 每 100ms 带 5 对 20ms 峰值过来（[[epoch_ms, min, max]]，
+  // int16 原值）。和帧率线共用 tNow，所以「有声的那一段」和「上行 50 帧/秒
+  // 的那一段」在图上必须完全重合 —— 对不齐就说明中间有丢帧或时钟不同步。
+  pushWave(up: number[][] = [], down: number[][] = []) {
+    if (!this.waves || (!up.length && !down.length)) return
+    if (!this.waveSkew) {
+      const last = up.length ? up[up.length - 1] : down[down.length - 1]
+      this.waveSkew = Date.now() - last[0]
+    }
+    const add = (arr: WavePoint[], pts: number[][]) => {
+      for (const p of pts) {
+        arr.push({
+          t: p[0] + this.waveSkew,
+          lo: Math.min(p[1], p[2]) / 32768,
+          hi: Math.max(p[1], p[2]) / 32768,
+        })
+      }
+    }
+    add(this.waves.up, up)
+    add(this.waves.down, down)
+    const tNow = Date.now()
+    const cutoff = tNow - this.windowMs
+    for (const arr of [this.waves.up, this.waves.down]) {
+      while (arr.length && arr[0].t < cutoff) arr.shift()
+      // 兜底：SSE 抖动时别让数组无限长（5s ≈ 250 点，1200 已经是 24 秒）
+      if (arr.length > 1200) arr.splice(0, arr.length - 1200)
+    }
+    this.tNow = Math.max(this.tNow, tNow)
     this.draw()
   }
 
@@ -164,9 +211,14 @@ class LineChart {
     const padL = 30
     const padR = 30
     const padT = 26
-    const padB = 18
+    // 波形带（上/下各 23px）占在绘图区和时间刻度之间，代价是绘图区矮 46px；
+    // 反过来把波形压在 [0,60] 帧率轴上会毁掉那根轴的语义。
+    const waveH = this.waves ? 46 : 0
+    const padB = 18 + (waveH ? waveH + 10 : 0)
     const plotW = w - padL - padR
     const plotH = h - padT - padB
+    const bandTop = padT + plotH + 6
+    const labelY = waveH ? bandTop + waveH + 2 : padT + plotH + 4
 
     // 图例（顶部一行，横向排列）—— 不画图例，用户根本不知道哪条线是什么
     g.textAlign = 'left'
@@ -227,8 +279,10 @@ class LineChart {
       const frac = k / (nTicks - 1)
       const secAgo = Math.round(((1 - frac) * this.windowMs) / 1000)
       const tx = padL + frac * plotW
-      g.fillText(secAgo === 0 ? '现在' : '-' + secAgo + 's', tx, padT + plotH + 4)
+      g.fillText(secAgo === 0 ? '现在' : '-' + secAgo + 's', tx, labelY)
     }
+
+    if (this.waves) this.drawWaves(g, bandTop, waveH, x, padL, plotW)
 
     // 折线（裁剪到绘图区：第一个点可能是窗口外的锚点，不能画到轴标上去）
     g.save()
@@ -260,6 +314,82 @@ class LineChart {
       g.stroke()
     }
     g.restore()
+  }
+
+  // 波形带：上下两条 20ms 峰包络，围绕各自中线镜像。
+  // 只画形状不画刻度 —— 这里要回答的是「什么时候有声、有没有断」，
+  // 不是「多少 dB」（那是电平图的事）。
+  private drawWaves(
+    g: CanvasRenderingContext2D,
+    top: number,
+    height: number,
+    x: (t: number) => number,
+    left: number,
+    width: number,
+  ) {
+    const w = this.waves
+    if (!w) return
+    const lanes = [
+      { key: 'up' as const, color: COLORS.cool, label: '上' },
+      { key: 'down' as const, color: COLORS.accent, label: '下' },
+    ]
+    const laneH = height / 2
+    for (let i = 0; i < lanes.length; i++) {
+      const cy = top + i * laneH + laneH / 2
+      const amp = laneH / 2 - 2
+      // 中线：没声音时也留一条参照，不是一块空白
+      g.strokeStyle = 'rgba(227,218,203,.10)'
+      g.lineWidth = 1
+      g.beginPath()
+      g.moveTo(left, cy + 0.5)
+      g.lineTo(left + width, cy + 0.5)
+      g.stroke()
+      const pts = w[lanes[i].key]
+      if (pts.length < 2) continue
+      // 断层必须断开：SSE 丢一包、停口、页面切走都会留下时间空洞，
+      // 直接连过去就画成「一直在响」—— 那是假象，比没有图更糟。
+      const runs: WavePoint[][] = []
+      let run: WavePoint[] = []
+      for (const p of pts) {
+        if (run.length && p.t - run[run.length - 1].t > 60) {
+          runs.push(run)
+          run = []
+        }
+        run.push(p)
+      }
+      if (run.length) runs.push(run)
+      g.save()
+      g.beginPath()
+      g.rect(left, cy - amp - 2, width, amp * 2 + 4)
+      g.clip()
+      for (const seg of runs) {
+        if (seg.length < 2) continue
+        g.beginPath()
+        for (let k = 0; k < seg.length; k++) {
+          const px = x(seg[k].t)
+          const py = cy - seg[k].hi * amp
+          k ? g.lineTo(px, py) : g.moveTo(px, py)
+        }
+        for (let k = seg.length - 1; k >= 0; k--) {
+          g.lineTo(x(seg[k].t), cy - seg[k].lo * amp)
+        }
+        g.closePath()
+        g.fillStyle = lanes[i].color + '55'
+        g.fill()
+        g.strokeStyle = lanes[i].color + 'AA'
+        g.lineWidth = 1
+        g.stroke()
+      }
+      g.restore()
+    }
+    // 标签放左侧留白：压在波形里就分不清是哪条流
+    g.textAlign = 'right'
+    g.textBaseline = 'middle'
+    g.font = '9px ui-monospace,Menlo,monospace'
+    g.fillStyle = COLORS.dim
+    for (let i = 0; i < lanes.length; i++) {
+      g.fillText(lanes[i].label, left - 4, top + i * laneH + laneH / 2)
+    }
   }
 
   resize = () => this.draw()
@@ -475,7 +605,7 @@ onMounted(() => {
       { label: '下行帧/秒', color: COLORS.accent, fill: 'rgba(217,255,67,.08)', data: [], range: [0, 60] },
       { label: '闭麦丢弃/秒(右)', color: COLORS.warm, data: [], right: true, range: [0, 60] },
       { label: '队列丢帧/秒(右)', color: COLORS.live, data: [], right: true, range: [0, 60] },
-    ], 5000) // 上下行 5s 窗口：和电平图窗口对齐，竖屏纵向堆叠时时间轴可垂直对照
+    ], 5000, { waves: true }) // 上下行 5s 窗口：和电平图窗口对齐，竖屏纵向堆叠时时间轴可垂直对照
   if (cLevel.value)
     levelChart = new LineChart(cLevel.value, [
       { label: '原始(AGC前)', color: COLORS.cool, data: [] },
@@ -561,6 +691,9 @@ onMounted(() => {
     // 电平链路快照：服务端 100ms 推一帧，走 SSE 而不是轮询 /__health，
     // 音节级包络和门控/AGC 瞬态才看得见。
     levels: (l) => {
+      // 波形和电平同一个事件到达：同一时刻采样，图上的「有声」和「有电平」
+      // 才不会互相打脸。
+      if (l && l.wave) uplinkChart?.pushWave(l.wave.up || [], l.wave.down || [])
       levelChart?.push(new Date(), [
         l.raw != null ? l.raw : null,   // 客户端 AGC 前
         l.recv != null ? l.recv : null, // 服务端收包

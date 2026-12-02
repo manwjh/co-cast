@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 
 from voice.mic import MicIngest
+from voice.peaks import PeakRing
 
 
 class Session:
@@ -40,6 +41,9 @@ class Session:
         # 上行的唯一入口：拆帧头、体检、留证。按连接隔离，不跨页共享 ——
         # 之前那个全局环会被第二个标签页/重连重叠污染，证据天生不可信。
         self.mic = MicIngest()
+        # 下行波形环：每发出去一块音频就记 20ms 峰值，观测台画「她在说什么」。
+        # 和上行分开存 —— 两条流同时有声音才是异常（回声），混在一起就看不出来。
+        self.down_peaks = PeakRing(12.0)
         self.mic_device = ""          # 浏览器报上来的麦克风设备名（查虚拟声卡用）
         self.mic_gain_db = None       # 客户端增益级当前倍率（dB），诊断电平问题用
         # 客户端电平链路观测（dBFS）：raw=AGC 前、up=AGC 后、spk=下行播放。

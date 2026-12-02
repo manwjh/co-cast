@@ -414,6 +414,13 @@ async def rtc_loop(ws, sess, emit, R):
                     a = resample(a, SR_OUT, ev.sr)
                 ACT["last_audio"] = time.monotonic()
                 ACT["audio_bytes"] = ACT.get("audio_bytes", 0) + a.nbytes
+                # 波形只记「真正发出去的这份样本」，和 audio_bytes 同一口径，
+                # 所以图上「下行帧/秒」和「下行波形」永远对得上。
+                # 绝不能因为它失败就少发一帧声音。
+                try:
+                    sess.down_peaks.add_array(a, SR_OUT)
+                except Exception:
+                    pass
                 async with sess.send_lock:
                     await ws.send_bytes(a.tobytes())
                 continue

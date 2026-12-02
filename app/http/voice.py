@@ -20,6 +20,7 @@ from app.turn.core import (
 )
 from app.turn.rtc import nudge, set_phase
 from show import recorder
+from voice.peaks import WaveCursor
 
 
 async def phase_endpoint(request):
@@ -220,6 +221,11 @@ async def health_endpoint(request):
     return web.json_response(st)
 
 
+# 波形增量游标（上/下行各一个）：只推「上次之后」的新峰值。
+# 逻辑在 voice/peaks.py 里，这里只持有实例，方便单测不 import 整个服务端。
+_WAVE_CURSOR = {"up": WaveCursor(), "down": WaveCursor()}
+
+
 async def levels_push_loop():
     """每 100ms 把电平链路快照推给 SSE（观测台），替代 HTTP 轮询。
 
@@ -229,6 +235,10 @@ async def levels_push_loop():
 
     字段：raw=AGC 前、up=AGC 后、recv=服务端收包、out=前处理后、
     spk=播放、gate=前处理门控（0~1 占空比）。
+
+    wave：上/下行的 20ms 峰值增量 [[epoch_ms, min, max], ...]（int16 原值）。
+    放在同一个事件里而不是另开通道 —— 波形和电平必须同一时刻采样，
+    否则「图上有声、波形没声」这种自相矛盾要花一晚上查。
     """
     from app.bus import SUBSCRIBERS, publish
     while True:
@@ -241,6 +251,13 @@ async def levels_push_loop():
         try:
             mic = sess.mic.report() if getattr(sess, "mic", None) is not None else {}
             enh = sess.enhancer.stats if getattr(sess, "enhancer", None) is not None else {}
+            now_s = time.time()
+            wave = {
+                "up": _WAVE_CURSOR["up"].take(
+                    getattr(getattr(sess, "mic", None), "peaks", None), now_s),
+                "down": _WAVE_CURSOR["down"].take(
+                    getattr(sess, "down_peaks", None), now_s),
+            }
             await publish("levels", {
                 "raw": getattr(sess, "client_raw_dbfs", None),
                 "up": getattr(sess, "client_up_dbfs", None),
@@ -248,6 +265,7 @@ async def levels_push_loop():
                 "out": enh.get("out_dbfs_now"),
                 "spk": getattr(sess, "spk_dbfs", None),
                 "gate": enh.get("gated_ratio"),
+                "wave": wave,
             })
         except Exception:
             pass
