@@ -221,8 +221,13 @@ class XknotRTC(VoiceEngine):
             pass
         # success / input_timeout 是平台例行收尾，按 1000 降级；其余算故障。
         normal = code in ("success", "input_timeout")
+        try:
+            retry = int(m.get("retry_after_ms") or 0)
+        except (TypeError, ValueError):
+            retry = 0
         raise EngineError(f"会话结束 code={code or '?'}: {msg}",
-                          code=1000 if normal else None)
+                          code=1000 if normal else None,
+                          retry_after_ms=retry or None)
 
     def _note_turn(self, m: dict) -> None:
         tid = m.get("turn_id") or m.get("request_id") or ""
@@ -559,14 +564,16 @@ class XknotRTC(VoiceEngine):
                     audio_end_ms=int(m.get("audio_end_ms") or 0),
                     audio_end_ms_source=str(m.get("audio_end_ms_source") or ""),
                     truncated_text=str(m.get("truncated_text") or ""),
+                    truncated_approximate=bool(m.get("truncated_approximate")),
                     cancel_ms=int(m.get("cancel_ms") or 0),
                     dropped_input_ms=int(m.get("dropped_input_ms") or 0),
                 )
                 return
             elif ev == "cancel.ack":
                 # 空闲/重复 cancel：不是终止事件，不能当 ResponseCanceled。
-                _adapter_log().info("cancel.ack active=%s already=%s",
-                                    m.get("active"), m.get("already_canceled"))
+                _adapter_log().info("cancel.ack active=%s state=%s already=%s",
+                                    m.get("active"), m.get("state"),
+                                    m.get("already_canceled"))
             elif ev == "input.ignored":
                 _adapter_log().warning("input.ignored reason=%s dropped_ms=%s",
                                        m.get("reason"), m.get("dropped_ms"))

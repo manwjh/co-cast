@@ -228,6 +228,10 @@ async def ws_handler(request):
                     n += 1
                 ACT["rtc_reconnects"] = n
                 delay = 0.6 if n <= 2 else min(10.0, 0.6 * (2 ** min(n - 2, 5)))
+                # protocol v2 finish.retry_after_ms：服务端知道该等多久。
+                hint = ACT.pop("rtc_retry_after_ms", 0) or 0
+                if hint:
+                    delay = max(delay, min(30.0, float(hint) / 1000.0))
                 if lived < 30 and (n <= 2 or n % 10 == 0):
                     log("常开流重连（第 %d 次，%.1fs 后，%s）", n, delay,
                         time.strftime("%H:%M:%S"), kind=KIND_STREAM, warn=True)

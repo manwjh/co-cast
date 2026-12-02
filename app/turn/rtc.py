@@ -458,8 +458,9 @@ async def rtc_loop(ws, sess, emit, R):
                     ev.get("dropped_text_chars"), kind=KIND_STREAM, warn=True)
                 continue
             if name == "cancel.ack":
-                log("cancel.ack active=%s already=%s",
-                    ev.get("active"), ev.get("already_canceled"), kind=KIND_STREAM)
+                log("cancel.ack active=%s state=%s already=%s",
+                    ev.get("active"), ev.get("state"),
+                    ev.get("already_canceled"), kind=KIND_STREAM)
                 continue
             if name == "text":
                 ACT["last_asr"] = time.monotonic()
@@ -587,9 +588,10 @@ async def rtc_loop(ws, sess, emit, R):
                     # 话轮边界事件：半拍被打断、话没收尾，导演判断要不要让它收个尾。
                     from app.director.orchestrate import _director_kick
                     _director_kick("ai_interrupted", "半拍被打断，话没收尾")
-                log("被打断：played=%sms source=%s 保留 %d 字 dropped=%sms",
+                log("被打断：played=%sms source=%s approx=%s 保留 %d 字 dropped=%sms",
                     ev.get("audio_end_ms"), ev.get("audio_end_ms_source"),
-                    len(spoken), ev.get("dropped_input_ms"), kind=KIND_SESSION)
+                    ev.get("truncated_approximate"), len(spoken),
+                    ev.get("dropped_input_ms"), kind=KIND_SESSION)
                 await emit({"type": "ai_done", "canceled": True})
             elif name in ("response.done", "done"):
                 # 服务端收尾可能是 response.done，也可能补一个 done；都算这轮结束。
@@ -624,6 +626,10 @@ async def rtc_loop(ws, sess, emit, R):
                 else:
                     _ans.clear()
     except Exception as e:
+        # protocol v2 finish.retry_after_ms：交给 supervisor 做退避。
+        hint = getattr(e, "retry_after_ms", None)
+        if hint:
+            ACT["rtc_retry_after_ms"] = int(hint)
         # code 1000 = 服务端「正常关闭」（会话到期/空闲踢线），是平台的例行
         # 行为，不是故障。降级为 INFO，别让观测台满屏「错误」。
         if getattr(e, "code", None) == 1000:

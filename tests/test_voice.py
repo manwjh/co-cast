@@ -137,7 +137,8 @@ async def main() -> int:
             await eng.cancel()
             ack = await eng.recv_event(2.0)
             r.add("空闲 cancel → cancel.ack",
-                  isinstance(ack, dict) and ack.get("event") == "cancel.ack",
+                  isinstance(ack, dict) and ack.get("event") == "cancel.ack"
+                  and ack.get("active") is False,
                   str(ack)[:60])
 
         # 3 ASR：语音进、文本出
@@ -168,6 +169,21 @@ async def main() -> int:
                       c.truncated_text[:24])
         except asyncio.TimeoutError:
             r.add("cancel 有回执", False, "超时")
+
+        # 5b 不带 played_ms：新契约要求 server_sent 也给 best-effort 前缀
+        task2 = asyncio.create_task(usage(eng, TurnRequest(mode=Mode.TTS, text="没有播放时钟时的取消测试，用来验证服务端估算的前缀。" * 4)))
+        await asyncio.sleep(0.3)
+        await eng.cancel()
+        try:
+            evs2, _, _ = await asyncio.wait_for(task2, 5)
+            canceled2 = [e for e in evs2 if isinstance(e, ResponseCanceled)]
+            if canceled2 and eng.protocol_version >= 2:
+                c2 = canceled2[0]
+                r.add("server_sent 有 best-effort 前缀",
+                      c2.audio_end_ms_source == "server_sent" and bool(c2.truncated_text),
+                      f"{c2.audio_end_ms_source} cut={len(c2.truncated_text)}")
+        except asyncio.TimeoutError:
+            r.add("server_sent 有 best-effort 前缀", False, "超时")
 
     except EngineError as e:
         r.add("xknot 主链路", False, str(e)[:70])

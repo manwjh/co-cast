@@ -136,7 +136,8 @@ class ResponseCanceled(Event):  # 被打断
     reason: str = ""
     audio_end_ms: int = 0
     audio_end_ms_source: str = ""   # client_played / server_sent
-    truncated_text: str = ""        # 已播前缀；server_sent 时为空
+    truncated_text: str = ""        # 已播前缀；server_sent 时是 best-effort
+    truncated_approximate: bool = False
     cancel_ms: int = 0
     dropped_input_ms: int = 0
 
@@ -175,6 +176,10 @@ class EngineError(RuntimeError):
     「正常关闭」（会话到期/空闲踢线），应用层据此降级日志、不走告警。
     """
 
-    def __init__(self, msg: str, code: int | None = None):
+    def __init__(self, msg: str, code: int | None = None,
+                 retry_after_ms: int | None = None):
         super().__init__(msg)
         self.code = code
+        # protocol v2 finish: rate_limited/busy 会带 retry_after_ms，
+        # supervisor 用它做退避；没有就是 None。
+        self.retry_after_ms = retry_after_ms

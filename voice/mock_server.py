@@ -212,9 +212,14 @@ async def rtc(request):
                 end = sent if played is None else min(max(0.0, played), sent)
                 source = "server_sent" if played is None else "client_played"
                 cut = ""
-                if played is not None and end > 0 and sent > 0 and cur["answer"]:
-                    ratio = max(0.0, min(1.0, end / sent))
-                    cut = cur["answer"][:max(1, int(len(cur["answer"]) * ratio))]
+                if cur["answer"]:
+                    if played is None:
+                        # §4.4 更新：server_sent 也给 best-effort 前缀，
+                        # 它可能比实际播放多（客户端还有缓冲）。
+                        cut = cur["answer"]
+                    elif end > 0 and sent > 0:
+                        ratio = max(0.0, min(1.0, end / sent))
+                        cut = cur["answer"][:max(1, int(len(cur["answer"]) * ratio))]
                 await send("response.canceled", turn_id=tid, item_id=tid,
                            content_index=0, status="cancelled", canceled=True,
                            reason=str(m.get("reason") or "client_cancel"),
@@ -225,8 +230,9 @@ async def rtc(request):
                 last_canceled = tid
                 dropped_ms = 0
             else:
-                await send("cancel.ack", active=False, turn_id=None,
-                           already_canceled=bool(last_canceled),
+                await send("cancel.ack", active=False,
+                           state="canceled" if last_canceled else "idle",
+                           turn_id=None, already_canceled=bool(last_canceled),
                            cancel_ms=1, request_id="ack-%d" % (seq + 1))
         elif ev == "finish":
             await send("finish", no_seq=True, code="success", message="bye",
