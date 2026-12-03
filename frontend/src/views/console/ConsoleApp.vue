@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 导演台（控制台）—— 从 console.html 一比一迁移到 Vue 3。
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useStageStore } from '@/stores/stage'
 import { connectSse } from '@/api/sse'
 import type { StageState } from '@/api/types'
@@ -384,6 +384,110 @@ const phaseLive = computed(() => S.phase === 'live')
 const talkOn = computed(() => S.phase === 'live' && S.studio === 'talk')
 const listenOn = computed(() => S.phase === 'live' && S.studio === 'listen')
 
+// ---------------------------------------------------------------- 布局拖动
+const LAYOUT_KEY = 'console.layout.v1'
+let dragEl: HTMLElement | null = null
+let dragAllowed = false
+
+function renumberLayout() {
+  let n = 0
+  document.querySelectorAll('.board > .col').forEach((col) => {
+    Array.from((col as HTMLElement).children).forEach((el) => {
+      if (el instanceof HTMLElement && el.dataset.blockId) el.style.order = String(n++)
+    })
+  })
+}
+
+function saveLayout() {
+  const cols = Array.from(document.querySelectorAll('.board > .col')).map((col) =>
+    Array.from((col as HTMLElement).children)
+      .filter((el): el is HTMLElement => el instanceof HTMLElement && !!el.dataset.blockId)
+      .map((el) => el.dataset.blockId as string),
+  )
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(cols))
+  } catch {
+    /* ignore */
+  }
+}
+
+function restoreLayout() {
+  let saved: string[][] = []
+  try {
+    saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '[]')
+  } catch {
+    return
+  }
+  if (!Array.isArray(saved) || !saved.length) return
+  const cols = Array.from(document.querySelectorAll('.board > .col'))
+  saved.forEach((ids, ci) => {
+    const col = cols[ci] as HTMLElement | undefined
+    if (!col || !Array.isArray(ids)) return
+    ids.forEach((id) => {
+      const el = document.querySelector(`[data-block-id="${id}"]`)
+      if (el instanceof HTMLElement && el.parentElement !== col) col.appendChild(el)
+    })
+  })
+  renumberLayout()
+}
+
+function clearDropMarks() {
+  document.querySelectorAll('.drop-before,.drop-after').forEach((el) => {
+    el.classList.remove('drop-before', 'drop-after')
+  })
+}
+
+function onDragMouseDown(e: MouseEvent) {
+  const t = e.target as HTMLElement
+  dragAllowed = !!t.closest('.sec-h, summary')
+}
+
+function onDragStart(e: DragEvent) {
+  const el = (e.target as HTMLElement).closest('[data-block-id]') as HTMLElement | null
+  if (!el || !dragAllowed) {
+    e.preventDefault()
+    return
+  }
+  dragEl = el
+  e.dataTransfer?.setData('text/plain', el.dataset.blockId || '')
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
+  requestAnimationFrame(() => el.classList.add('dragging'))
+}
+
+function onDragOver(e: DragEvent) {
+  if (!dragEl) return
+  e.preventDefault()
+  clearDropMarks()
+  const target = (e.target as HTMLElement).closest('[data-block-id]') as HTMLElement | null
+  if (!target || target === dragEl || target.contains(dragEl)) return
+  const rect = target.getBoundingClientRect()
+  target.classList.add(e.clientY < rect.top + rect.height / 2 ? 'drop-before' : 'drop-after')
+}
+
+function onDrop(e: DragEvent) {
+  if (!dragEl) return
+  e.preventDefault()
+  const target = (e.target as HTMLElement).closest('[data-block-id]') as HTMLElement | null
+  const col = (e.target as HTMLElement).closest('.col') as HTMLElement | null
+  if (target && target !== dragEl && !target.contains(dragEl)) {
+    const rect = target.getBoundingClientRect()
+    const before = e.clientY < rect.top + rect.height / 2
+    target.parentElement?.insertBefore(dragEl, before ? target : target.nextSibling)
+  } else if (col) {
+    col.appendChild(dragEl)
+  }
+  clearDropMarks()
+  renumberLayout()
+  saveLayout()
+}
+
+function onDragEnd() {
+  if (dragEl) dragEl.classList.remove('dragging')
+  dragEl = null
+  dragAllowed = false
+  clearDropMarks()
+}
+
 // ---------------------------------------------------------------- 生命周期
 onMounted(() => {
   store.startSync()
@@ -391,6 +495,13 @@ onMounted(() => {
   loadPrep()
   loadHist()
   loadRtcCfg()
+
+  nextTick(() => {
+    document.querySelectorAll('[data-block-id]').forEach((el) => {
+      if (el instanceof HTMLElement) el.draggable = true
+    })
+    restoreLayout()
+  })
 
   offSse = connectSse({
     state: (s) => {
@@ -419,10 +530,10 @@ onUnmounted(() => {
   <div class="now" id="nowStrip">{{ nowStrip }}</div>
 
   <!-- 宽屏三栏：左＝直播控制，中＝对话/声音，右＝准备/场次；窄屏靠 data-order 回到单列顺序 -->
-  <div class="board">
+  <div class="board" @mousedown="onDragMouseDown" @dragstart="onDragStart" @dragover="onDragOver" @drop="onDrop" @dragend="onDragEnd">
   <div class="col col-a">
   <!-- 左列：阶段 / 新场 / 工作 / 聆听 / 版面 -->
-  <div class="block" data-order="1">
+  <div class="block" data-block-id="phase" data-order="1">
     <div class="sec-h"><span>阶段</span><span id="phaseNow">{{ phaseLabel }}</span></div>
     <div class="grid2">
       <button id="go" class="ph" @click="doPhase('live')">开始直播</button>
@@ -430,7 +541,7 @@ onUnmounted(() => {
     </div>
   </div>
 
-  <details class="newshow" data-order="2">
+  <details class="newshow" data-block-id="newshow" data-order="2">
     <summary>新的一场</summary>
     <input v-model="newTitle" placeholder="标题：这一场叫什么" aria-label="新场标题" enterkeyhint="next" />
     <input v-model="newSub" placeholder="副标题：一句话说明这期聊什么" aria-label="新场副标题" enterkeyhint="go" @keydown.enter.prevent="newShow" />
@@ -438,7 +549,7 @@ onUnmounted(() => {
     <button class="ph" @click="restartSession()">重开直播 <small>保留准备</small></button>
   </details>
 
-  <div class="block" data-order="3">
+  <div class="block" data-block-id="work" data-order="3">
     <div class="sec-h"><span>工作</span><span id="studioNow">{{ studioLabel }}</span></div>
     <div class="grid" id="workRow">
       <button class="ph" :class="{ on: phaseLive && S.studio === 'listen' }" :disabled="S.phase === 'prep' || S.phase === 'end'" @click="workMode('listen')">聆听</button>
@@ -448,7 +559,7 @@ onUnmounted(() => {
     <div class="media-hint">聆听：她只记；对话：她参与；暂停：都离开。</div>
   </div>
 
-  <div class="block" id="listenBlock" data-order="4">
+  <div class="block" id="listenBlock" data-block-id="listen" data-order="4">
     <div class="sec-h"><span>聆听</span></div>
     <div class="grid2">
       <button id="translate" class="ph tog" :class="{ on: S.translate }" :disabled="!listenOn" @click="setStage({ translate: !S.translate }, S.translate ? '翻译关' : '翻译开')">翻译</button>
@@ -460,7 +571,7 @@ onUnmounted(() => {
     </div>
   </div>
 
-  <div class="block" data-order="7">
+  <div class="block" data-block-id="layout" data-order="7">
     <div class="sec-h"><span>版面</span><span id="layoutNow">{{ layoutLabel }}</span></div>
     <div class="grid" id="layoutRow">
       <button class="ph" :class="{ on: S.scene === 'dual' }" @click="setStage({ scene: 'dual' }, '版面：同台')">同台</button>
@@ -479,7 +590,7 @@ onUnmounted(() => {
 
   <div class="col col-b">
   <!-- 中列：对话 / 声音 -->
-  <div class="block" id="talkBlock" data-order="5">
+  <div class="block" id="talkBlock" data-block-id="talk" data-order="5">
     <div class="sec-h"><span>对话</span><span id="floorNow">{{ floorLabel }}</span></div>
     <div class="grid2" id="floorRow">
       <button class="ph" :class="{ on: S.floor === 'auto' }" :disabled="!talkOn" @click="setStage({ floor: 'auto' }, '话语权：自动')">自动</button>
@@ -492,7 +603,7 @@ onUnmounted(() => {
     <div class="media-hint">导演：开 = 冷场/跑题时她（DSH）自动带外递话或纠偏。直播中才动。</div>
   </div>
 
-  <div class="block" id="voiceBlock" data-order="6">
+  <div class="block" id="voiceBlock" data-block-id="voice" data-order="6">
     <div class="sec-h"><span>声音</span><span id="voiceNow">{{ voiceNow }}</span></div>
     <input v-model="voiceId" id="voiceId" class="voice-id" list="voiceList" autocomplete="off" aria-label="音色 ID" placeholder="音色 ID（留空 = 服务默认）" />
     <datalist id="voiceList">
@@ -517,7 +628,7 @@ onUnmounted(() => {
 
   <div class="col col-c">
   <!-- 右列：准备 / 场次历史 -->
-  <div class="sec" data-order="8">
+  <div class="sec" data-block-id="prep" data-order="8">
     <div class="sec-h"><span>准备 · 导演</span><span id="prepCnt">{{ prepCnt }}</span></div>
     <div id="prepLog" class="prep-log">
       <div v-for="(l, i) in prepLines" :key="i" class="prep-msg" :class="{ dir: l.who === '导演', pending: l.pending }">
@@ -531,7 +642,7 @@ onUnmounted(() => {
     </form>
   </div>
 
-  <div class="sec" data-order="9">
+  <div class="sec" data-block-id="hist" data-order="9">
     <div class="sec-h"><span>场次历史</span><span id="cnt">{{ histTotal }}</span></div>
     <div id="hist">
       <div v-if="!histList.length" class="h"><span class="no"></span><span class="ti">还没有场次</span><span class="me"></span></div>
@@ -545,7 +656,7 @@ onUnmounted(() => {
     </div>
   </div>
 
-  <div class="block" id="rtcBlock" data-order="10">
+  <div class="block" id="rtcBlock" data-block-id="rtc" data-order="10">
     <div class="sec-h"><span>RTC 配置</span><span>{{ rtcTitle }}</span></div>
     <div class="cfg-list">
       <div v-for="row in rtcRows" :key="row[0]" class="cfg-row">
@@ -1235,6 +1346,27 @@ h1::after {
 [data-order="8"] { order: 8; }
 [data-order="9"] { order: 9; }
 [data-order="10"] { order: 10; }
+[data-block-id] .sec-h,
+[data-block-id] summary {
+  cursor: grab;
+}
+[data-block-id] .sec-h::after,
+[data-block-id] summary::after {
+  content: '⠿';
+  margin-left: 8px;
+  opacity: 0.35;
+  font-size: 13px;
+  letter-spacing: 0;
+}
+[data-block-id].dragging {
+  opacity: 0.45;
+}
+[data-block-id].drop-before {
+  box-shadow: 0 -2px 0 var(--warm);
+}
+[data-block-id].drop-after {
+  box-shadow: 0 2px 0 var(--warm);
+}
 
 @media (min-width: 980px) {
   #app {
