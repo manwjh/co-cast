@@ -60,6 +60,8 @@ class Session:
         self.down_peaks = PeakRing(12.0)
         # 最近 30 秒真正入队送给引擎的 PCM + 逐帧来源（gate_zero 等）。
         self.push_tap = PushTap(30.0)
+        self.session_phase = ""
+        self.pending_tools = 0
         # 直播阶段的文字输入：ws 收到后入队，由 rtc_loop 串行执行
         # “cancel → 切 text → text+finish_text → 切回 audio”。
         self.text_q: asyncio.Queue = asyncio.Queue()

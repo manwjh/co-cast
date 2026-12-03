@@ -414,23 +414,13 @@ async def ws_handler(request):
                     if len(sess.tr_pre) > 90:
                         sess.tr_pre.pop(0)
                     continue
-                # 半双工：她正在说（speaking）或引擎已确认回答中
-                # （response.created）。后者也丢在本地 —— 引擎在回答期间
-                # 本来就不收音，发过去只会换回 dropped_input_ms。
-                engine_busy = sess.busy()
-                if getattr(sess, "rtc_q", None) is not None \
-                        and not sess.gated() and not engine_busy:
+                if getattr(sess, "rtc_q", None) is not None:
                     try:
                         sess.push_tap.add(pcm, kind, raw_db, out_db,
                                           seq=getattr(sess.mic, "last_seq", None))
                         sess.rtc_q.put_nowait(pcm)
                     except asyncio.QueueFull:
-                        sess.up_drops += 1     # 静默丢帧：一定要记账
-                    continue
-                if sess.gated() or engine_busy:
-                    # 按设计丢掉。单独记一笔，免得看 uplink.pushed 不动时
-                    # 误以为链路断了；engine_busy 的部分过去会变成服务端 dropped。
-                    sess.up_gated = getattr(sess, "up_gated", 0) + 1
+                        sess.up_drops += 1
                     continue
                 if ENGINE is not None and ENGINE.caps.supports("full"):
                     # 常开流还没建好（刚连上 / 正在重连）。这期间的话不能扔——

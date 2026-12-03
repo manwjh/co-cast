@@ -318,6 +318,8 @@ async def rtc_loop(ws, sess, emit, R):
     _turn_seq = 0
     _turn_id = 0
     _turn_tasks = set()
+    _audio_finished_at = 0.0
+    _finish_sent = False
     # 直播文字输入：抢占中的 cancel、文本轮、旧 ASR 屏蔽窗口。
     _text_turn = False
     _text_pending = None
@@ -469,26 +471,48 @@ async def rtc_loop(ws, sess, emit, R):
             await _start_text(text)
 
     async def pump():
+        _push = vad is None
+        _pre = []
         while True:
             data = await q.get()
-            try:
-                await eng.push_audio(data)
-                sess.up_pushed += 1
-                sess.up_last_push = time.monotonic()
-            except Exception:
-                return
-            # 本地 VAD 是「提前 flush」的触发者：speech_stopped 走 begin_turn。
-            # 云端 finish_text 也走同一个入口；谁先到谁扣扳机，后到的返回 False。
-            for ev_name in vad.feed(data) if vad is not None else ():
-                if ev_name == "speech_started":
-                    # 新一句开始：上一轮打断留下的 cut 清掉。
+            events = list(vad.feed(data)) if vad is not None else []
+            started = "speech_started" in events
+            stopped = "speech_stopped" in events
+            if vad is None:
+                _push = True
+            else:
+                _pre.append(data)
+                if len(_pre) > 50:
+                    _pre.pop(0)
+                if started:
+                    _push = True
+                    _finish_sent = False
+            if started:
+                if answering or sess.speaking:
+                    sess.cut = True
+                    sess.play_end(force=True)
+                    await emit({"type": "stop_play"})
+                else:
                     sess.cut = False
-                elif ev_name == "speech_stopped":
-                    if await begin_turn():
-                        try:
-                            await eng.trigger()
-                        except Exception:
-                            pass
+            if _push:
+                frames = list(_pre) if started else [data]
+                if started:
+                    _pre.clear()
+                for frame in frames:
+                    try:
+                        await eng.push_audio(frame)
+                        sess.up_pushed += 1
+                        sess.up_last_push = time.monotonic()
+                    except Exception:
+                        return
+            if stopped:
+                _push = False
+                _audio_finished_at = time.monotonic()
+                try:
+                    await eng.trigger()
+                    _finish_sent = True
+                except Exception:
+                    pass
 
     pump_task = asyncio.create_task(pump())
     _last_idle_check = 0.0
@@ -589,6 +613,21 @@ async def rtc_loop(ws, sess, emit, R):
                 continue
 
             name = ev.get("event", "")
+            if name == "session.state":
+                phase = str(ev.get("phase") or "")
+                sess.session_phase = phase
+                sess.pending_tools = int(ev.get("pending_tools") or 0)
+                if phase == "responding":
+                    sess.mark_responding()
+                    if not answering:
+                        await begin_turn("")
+                elif phase == "listening":
+                    if answering:
+                        answering = False
+                        _turn_id = 0
+                        sess.end_turn()
+                    sess.cut = False
+                continue
             if name == "response.created":
                 # 引擎已确认进入回答：状态 waiting → responding。
                 sess.mark_responding()
@@ -680,12 +719,15 @@ async def rtc_loop(ws, sess, emit, R):
                     # 本地 VAD 已经扣过扳机；finish_text 只补转写，不再触发。
                     log("本轮已扣过扳机，finish_text 只记转写", kind=KIND_STREAM)
                 if not answering and not dup:
-                    # 本地 VAD 没先扣（VAD 关闭/漏判）时，finish_text 是 owner。
                     if await begin_turn(said):
-                        try:
-                            await eng.trigger()
-                        except Exception:
-                            pass
+                        if not _finish_sent:
+                            _finish_sent = True
+                            try:
+                                await eng.trigger()
+                            except Exception:
+                                pass
+                        else:
+                            log("finish_audio 已发，finish_text 只记转写", kind=KIND_STREAM)
             elif name == "llm.delta":
                 if is_muted(sess):
                     continue
