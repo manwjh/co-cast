@@ -162,6 +162,11 @@ async def health_endpoint(request):
         "engine_protocol": ({
             "version": getattr(ENGINE, "protocol_version", None),
             "features": sorted(getattr(ENGINE, "features", set()) or []),
+            "limits": dict(getattr(ENGINE, "limits", {}) or {}),
+            "configure_required": bool(getattr(ENGINE, "configure_required", False)),
+            "configured": bool(getattr(ENGINE, "configured", False)),
+            "configure": dict(getattr(ENGINE, "configure_payload", {}) or {}),
+            "applied": dict(getattr(ENGINE, "config_applied", {}) or {}),
             "session_request_id": getattr(ENGINE, "session_request_id", "") or None,
             "unsupported": list(getattr(ENGINE, "unsupported", []) or []),
         } if ENGINE is not None else None),
@@ -261,6 +266,10 @@ async def health_endpoint(request):
                                   if getattr(sess, "audio_started_at", 0) else None),
             "audio_end_ms": getattr(sess, "audio_end_ms", 0),
             "dropped_input_ms": getattr(sess, "dropped_input_ms", 0),
+            "requested_played_ms": getattr(sess, "cancel_requested_ms", None),
+            "played_estimate_ms": getattr(sess, "cancel_estimate_ms", None),
+            "buffered_ms": getattr(sess, "cancel_buffered_ms", None),
+            "clamped": bool(getattr(sess, "cancel_clamped", False)),
         } if sess is not None else None),
     }
     return web.json_response(st)

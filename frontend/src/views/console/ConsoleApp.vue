@@ -41,6 +41,7 @@ let prepLast = 0
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 let prepTimer: ReturnType<typeof setInterval> | null = null
 let histTimer: ReturnType<typeof setInterval> | null = null
+let rtcTimer: ReturnType<typeof setInterval> | null = null
 let offSse: (() => void) | null = null
 
 function toast(msg: string) {
@@ -319,6 +320,40 @@ const floorLabel = computed(() => ({ auto: '自动', human: '人' } as Record<st
 const layoutLabel = computed(() => ({ dual: '同台', media: '观看', blank: '黑场', solo: '看人', ai: '看她', card: '卡片', intro: '开场', outro: '结束' } as Record<string, string>)[S.scene || ''] || S.scene || '')
 const voiceNow = computed(() => (S.voice || '服务默认') + ' · ' + Number(S.rate || 1).toFixed(2) + 'x')
 
+const rtcCfg = ref<any>(null)
+const rtcCfgError = ref('')
+const rtcRows = computed(() => {
+  const c = rtcCfg.value
+  if (!c) return [] as [string, string][]
+  const src = (c.applied && Object.keys(c.applied).length ? c.applied : c.configure) || {}
+  return Object.entries(src)
+    .filter(([k]) => k !== 'prompt')
+    .map(([k, v]) => [k, typeof v === 'object' ? JSON.stringify(v) : String(v)] as [string, string])
+})
+const rtcPrompt = computed(() => String((rtcCfg.value && (rtcCfg.value.configure || {}).prompt) || ''))
+const rtcTitle = computed(() => {
+  const c = rtcCfg.value
+  if (!c) return rtcCfgError.value || '未连接'
+  return 'v' + (c.version || '?') + (c.configured ? ' · ready' : c.configure_required ? ' · 待 configure' : '')
+})
+const rtcLimits = computed(() => {
+  const l = (rtcCfg.value && rtcCfg.value.limits) || {}
+  return Object.entries(l).map(([k, v]) => k + '=' + v).join(' · ')
+})
+const rtcUnsupported = computed(() => ((rtcCfg.value && rtcCfg.value.unsupported) || []).join(', '))
+
+async function loadRtcCfg() {
+  try {
+    const r = await fetch('/__health', { cache: 'no-store' })
+    const h = await r.json()
+    rtcCfg.value = h.engine_protocol || null
+    rtcCfgError.value = rtcCfg.value ? '' : '引擎未连接'
+  } catch (e) {
+    rtcCfg.value = null
+    rtcCfgError.value = '读不到 /__health'
+  }
+}
+
 const nowStrip = computed(() => {
   const parts: string[] = []
   const onAir = S.phase === 'live' || S.phase === 'pause'
@@ -354,6 +389,7 @@ onMounted(() => {
   loadStage()
   loadPrep()
   loadHist()
+  loadRtcCfg()
 
   offSse = connectSse({
     state: (s) => {
@@ -364,12 +400,14 @@ onMounted(() => {
 
   prepTimer = setInterval(loadPrep, 3000)
   histTimer = setInterval(loadHist, 10000)
+  rtcTimer = setInterval(loadRtcCfg, 2000)
 })
 
 onUnmounted(() => {
   offSse?.()
   if (prepTimer) clearInterval(prepTimer)
   if (histTimer) clearInterval(histTimer)
+  if (rtcTimer) clearInterval(rtcTimer)
   if (toastTimer) clearTimeout(toastTimer)
 })
 </script>
@@ -472,6 +510,22 @@ onUnmounted(() => {
       <button id="voiceApply" class="ph" @click="voiceApply">应用</button>
     </div>
     <div class="media-hint">试听立即；音色下一场生效（本场不换声，免得清掉上下文）；语速是播放速度，音高会略变。</div>
+  </div>
+
+  <div class="block" id="rtcBlock" data-order="10">
+    <div class="sec-h"><span>RTC 配置</span><span>{{ rtcTitle }}</span></div>
+    <div class="cfg-list">
+      <div v-for="row in rtcRows" :key="row[0]" class="cfg-row">
+        <span>{{ row[0] }}</span><b>{{ row[1] }}</b>
+      </div>
+      <div v-if="!rtcRows.length" class="cfg-row"><span>—</span><b>{{ rtcCfgError || '未 configure' }}</b></div>
+    </div>
+    <div v-if="rtcLimits" class="media-hint">{{ rtcLimits }}</div>
+    <div v-if="rtcUnsupported" class="media-hint">unsupported: {{ rtcUnsupported }}</div>
+    <details v-if="rtcPrompt" class="cfg-prompt">
+      <summary>prompt · {{ rtcPrompt.length }} 字</summary>
+      <pre>{{ rtcPrompt }}</pre>
+    </details>
   </div>
 
   </div>
@@ -804,6 +858,36 @@ h1::after {
   padding: 12px;
   font-size: 14px;
   margin-bottom: 12px;
+}
+.cfg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.cfg-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--dim);
+}
+.cfg-row b {
+  color: var(--text);
+  font-weight: 500;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.cfg-prompt {
+  font-size: 12px;
+  color: var(--dim);
+}
+.cfg-prompt pre {
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 6px 0 0;
+  color: var(--text);
 }
 .voice-id {
   width: 100%;

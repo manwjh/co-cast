@@ -29,9 +29,8 @@ class Capabilities:
     还要抽象"谁拥有哪个环节"，否则换引擎就会双保险变双阻塞。
     """
 
-    owns_vad: bool = False        # 引擎内部自己断句
-    # 端点判定分层：引擎 finish_text 主判答不答；本地 VAD（若开）只提前 flush。
-    owns_barge_in: bool = False   # 引擎自己处理打断
+    owns_vad: bool = False
+    owns_barge_in: bool = False
     owns_memory: bool = False     # 引擎自己保存多轮
     streaming_asr: bool = False   # ASR 出 partial
     streaming_tts: bool = False   # TTS 边生成边出音频
@@ -83,6 +82,8 @@ class Event:
 @dataclass
 class SessionOpened(Event):
     session_id: str = ""
+    features: tuple[str, ...] = ()
+    limits: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -118,7 +119,26 @@ class AudioStarted(Event):      # 本轮第一片 PCM 前的标记（protocol v2
 
 
 @dataclass
-class AudioChunk(Event):        # TTS 音频
+class AssistRequest(Event):
+    call_id: str = ""
+    task: str = ""
+    deadline_ms: int = 0
+
+
+@dataclass
+class AssistCanceled(Event):
+    call_id: str = ""
+
+
+@dataclass
+class SessionState(Event):
+    phase: str = ""
+    turn_id: str = ""
+    pending_tools: int = 0
+
+
+@dataclass
+class AudioChunk(Event):
     pcm: bytes = b""
     sr: int = 24000
 
@@ -132,11 +152,15 @@ class ResponseDone(Event):      # 本轮说完
 
 
 @dataclass
-class ResponseCanceled(Event):  # 被打断
+class ResponseCanceled(Event):
     reason: str = ""
     audio_end_ms: int = 0
-    audio_end_ms_source: str = ""   # client_played / server_sent
-    truncated_text: str = ""        # 已播前缀；server_sent 时是 best-effort
+    audio_end_ms_source: str = ""
+    requested_played_ms: int | None = None
+    clamped: bool = False
+    played_estimate_ms: int | None = None
+    buffered_ms: int | None = None
+    truncated_text: str = ""
     truncated_approximate: bool = False
     cancel_ms: int = 0
     dropped_input_ms: int = 0

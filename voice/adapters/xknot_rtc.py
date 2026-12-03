@@ -24,17 +24,25 @@ import logging
 from typing import AsyncIterator
 
 from ..ports import (
-    AsrFinal, AsrPartial, AudioChunk, AudioStarted, Capabilities, EngineError,
-    Event, Mode, ResponseCanceled, ResponseDone, SessionOpened,
-    TextDelta, Thinking, ToolCall, TurnRequest, VoiceEngine,
+    AsrFinal, AsrPartial, AssistCanceled, AssistRequest, AudioChunk, AudioStarted,
+    Capabilities, EngineError, Event, Mode, ResponseCanceled, ResponseDone,
+    SessionOpened, SessionState, TextDelta, Thinking, ToolCall, TurnRequest, VoiceEngine,
 )
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 try:                                   # websockets >= 13
     from websockets.asyncio.client import connect as ws_connect
 except ImportError:                    # 旧版兜底
     from websockets.client import connect as ws_connect
 
-FRAME = 0.02                           # 上行按 20ms 切片推，别一把全灌
+FRAME = 0.02
+
+
+def _opt_int(v):
+    try:
+        return int(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 _adapter_logger = None
@@ -49,9 +57,6 @@ def _adapter_log():
             _adapter_logger = logging.getLogger("co-cast.audio")
     return _adapter_logger
 
-# agent.delegate：RTC 侧只做了"发起"，没有"带 id 回传结果"的通道，
-# 调用后立刻 response.done，模型只能判定失败并说"主 agent 没接上"。
-# 直播里这句话会出戏，所以在通道补齐前一律关掉。
 from app.config import cfg as _cfg
 AGENT_TOOL = _cfg.agent_tool
 
@@ -60,13 +65,25 @@ AGENT_TOOL = _cfg.agent_tool
 AUTO_DEEP = _cfg.deep
 
 
+def _with_features(uri: str) -> str:
+    features = os.environ.get("VOICE_FEATURES", "assist").strip()
+    if not features:
+        return uri
+    parts = urlsplit(uri)
+    q = dict(parse_qsl(parts.query))
+    have = {x for x in (q.get("features") or "").split(",") if x}
+    have.update(x for x in features.split(",") if x)
+    q["features"] = ",".join(sorted(have))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(q), parts.fragment))
+
+
 class XknotRTC(VoiceEngine):
     name = "xknot-rtc"
 
     caps = Capabilities(
-        owns_vad=True,                 # 服务端 VAD 兜底断句
-        owns_barge_in=True,            # 半双工 + cancel
-        owns_memory=True,              # history / memory 在服务端
+        owns_vad=False,
+        owns_barge_in=True,
+        owns_memory=True,
         streaming_asr=True,
         streaming_tts=True,
         sr_in=16000,
@@ -76,7 +93,7 @@ class XknotRTC(VoiceEngine):
     def __init__(self, uri: str, token: str, *, language: str = "zh",
                  prompt: str | None = None, voice: str | None = None,
                  timeout: float = 20.0):
-        self.uri = uri
+        self.uri = _with_features(uri)
         self.token = token
         self.language = language
         self.prompt = prompt
@@ -89,9 +106,13 @@ class XknotRTC(VoiceEngine):
         # protocol v2 握手/回执
         self.protocol_version = 1
         self.features: set[str] = set()
+        self.limits: dict = {}
         self.session_request_id = ""
         self.config_applied: dict = {}
         self.unsupported: list = []
+        self.configure_required = False
+        self.configured = False
+        self.configure_payload: dict = {}
         self._unsupported_logged: set = set()
         self.last_seq = 0
         self.current_turn_id = ""
@@ -138,6 +159,8 @@ class XknotRTC(VoiceEngine):
         except (TypeError, ValueError):
             self.protocol_version = 1
         self.features = set(m.get("features") or [])
+        self.limits = dict(m.get("limits") or {})
+        self.configure_required = bool(m.get("configure_required"))
         self.last_seq = int(m.get("seq") or 0)
         if self.protocol_version >= 2:
             _adapter_log().info("RTC protocol v%d features=%s",
@@ -145,7 +168,34 @@ class XknotRTC(VoiceEngine):
         else:
             _adapter_log().warning(
                 "RTC 服务端是 protocol v%d（没有 played_ms/truncated_text）", self.protocol_version)
-        await self._send({"event": "session.config", "language": self.language, **self._cfg_base()})
+    async def _configure(self, prompt: str | None, cfg: dict,
+                         *, wait_ready: bool = True) -> None:
+        event = "session.configure" if self.configure_required else "session.config"
+        payload = {"event": event, "language": self.language, **self._cfg_base(), **cfg}
+        if prompt:
+            payload["prompt"] = prompt
+        self.configure_payload = {k: v for k, v in payload.items() if k != "event"}
+        await self._send(payload)
+        if not self.configure_required or not wait_ready:
+            self.configured = True
+            return
+        end = asyncio.get_event_loop().time() + self.timeout
+        while asyncio.get_event_loop().time() < end:
+            raw = await asyncio.wait_for(self._ws.recv(), self.timeout)
+            if isinstance(raw, bytes):
+                continue
+            m = json.loads(raw)
+            ev = m.get("event")
+            if ev == "session.ready":
+                self.config_applied = dict(m.get("applied") or {})
+                self.unsupported = list(m.get("unsupported") or [])
+                if not m.get("ready", True):
+                    raise EngineError("session.ready false: %s" % m.get("reason"))
+                self.configured = True
+                return
+            if ev == "finish":
+                await self._on_finish(m)
+        raise EngineError("等待 session.ready 超时")
 
     def _cfg_base(self) -> dict:
         # 字段以平台 TESTING.md §5 为准：
@@ -270,13 +320,12 @@ class XknotRTC(VoiceEngine):
                           output: str = "audio+text",
                           bypass_llm: bool = False) -> None:
         await self.open()
-        cfg = {"event": "session.config", "input": "audio", "output": output,
+        cfg = {"input": "audio", "output": output,
                "bypass_llm": bypass_llm, "agent": AGENT_TOOL}
-        if prompt:
-            cfg["prompt"] = prompt
         if self.voice:
             cfg["voice_id"] = self.voice
-        await self._send(cfg)
+        await self._configure(prompt or "你是实时语音助手。" if self.configure_required else prompt,
+                              cfg)
         self._streamed = True
 
     async def push_audio(self, pcm: bytes) -> None:
@@ -288,6 +337,22 @@ class XknotRTC(VoiceEngine):
         """扣扳机：让它开始回答。"""
         await self._send({"event": "finish_audio"})
 
+    def _http_base(self) -> str:
+        p = urlsplit(self.uri)
+        scheme = "https" if p.scheme == "wss" else "http"
+        return urlunsplit((scheme, p.netloc, p.path, "", ""))
+
+    async def assist_result(self, call_id: str, content: str) -> bool:
+        if not call_id:
+            return False
+        try:
+            await self._send({"event": "assist.result", "id": call_id,
+                              "content": content})
+            return True
+        except Exception as e:
+            _adapter_log().warning("assist.result 发送失败 %s", e)
+            return False
+
     async def tool_result(self, call_id: str, content: str) -> bool:
         """
         回传某次 agent.delegate 的结果。
@@ -296,7 +361,7 @@ class XknotRTC(VoiceEngine):
         """
         if not call_id:
             return False
-        base = self.uri.replace("wss://", "https://").replace("ws://", "http://")
+        base = self._http_base()
         url = "%s/sessions/%s/tool_result" % (base, self.session_id)
         body = json.dumps({"call_id": call_id, "content": content}).encode("utf-8")
         try:
@@ -314,57 +379,43 @@ class XknotRTC(VoiceEngine):
             _adapter_log().warning("tool_result 异常 %s", e)
             return False
 
-    async def inject(self, text: str) -> bool:
-        """
-        带外注入：把一段指令塞进正在跑的那一轮，让它接着接话/纠偏。
-
-        和 tool_result 不同：这是导演的主动干预，不是回传委托结果。
-        复用当前会话（不另开会话），所以直播中安全 —— 这正是「带外管理」的通道。
-        """
-        if not self.session_id or not (text or "").strip():
+    async def inject(self, text: str, role: str = "user") -> bool:
+        if not (text or "").strip():
             return False
-        base = self.uri.replace("wss://", "https://").replace("ws://", "http://")
-        url = "%s/sessions/%s/inject" % (base, self.session_id)
-        body = json.dumps({"text": text}).encode("utf-8")
         try:
-            import aiohttp
-            async with aiohttp.ClientSession() as sess:
-                async with sess.post(url, data=body, timeout=15, headers={
-                        "Authorization": "Bearer " + self.token,
-                        "Content-Type": "application/json"}) as r:
-                    ok = r.status == 200
-                    if not ok:
-                        hint = await r.text()
-                        _adapter_log().warning("inject 失败 %s %s", r.status, hint[:120])
-                    return ok
+            await self._send({"event": "session.inject", "text": text, "role": role})
+            return True
         except Exception as e:
-            _adapter_log().warning("inject 异常 %s", e)
+            _adapter_log().warning("session.inject 失败 %s", e)
             return False
 
-    async def interrupt_http(self) -> bool:
-        """
-        带外打断：停掉它正在说的那一轮。
+    async def session_interrupt(self) -> bool:
+        try:
+            await self._send({"event": "session.interrupt"})
+            return True
+        except Exception as e:
+            _adapter_log().warning("session.interrupt 失败 %s", e)
+            return False
 
-        和 inject 搭配是完整的带外纠偏：先 interrupt 掐断跑题/卡壳的这句，
-        再 inject 灌一句纠偏指令。语义对应 live.py 的 hush 命令。
-        """
+    async def sessions(self) -> list[str]:
+        data = await self._http_get("/sessions") or {}
+        return list(data.get("session_ids") or [])
+
+    async def snapshot(self) -> dict:
         if not self.session_id:
-            return False
-        base = self.uri.replace("wss://", "https://").replace("ws://", "http://")
-        url = "%s/sessions/%s/interrupt" % (base, self.session_id)
+            return {}
+        return await self._http_get("/sessions/%s" % self.session_id) or {}
+
+    async def _http_get(self, path: str):
+        import aiohttp
         try:
-            import aiohttp
             async with aiohttp.ClientSession() as sess:
-                async with sess.post(url, data=b"", timeout=15, headers={
+                async with sess.get(self._http_base() + path, timeout=10, headers={
                         "Authorization": "Bearer " + self.token}) as r:
-                    ok = r.status == 200
-                    if not ok:
-                        hint = await r.text()
-                        _adapter_log().warning("interrupt 失败 %s %s", r.status, hint[:120])
-                    return ok
+                    return await r.json() if r.status == 200 else None
         except Exception as e:
-            _adapter_log().warning("interrupt 异常 %s", e)
-            return False
+            _adapter_log().warning("HTTP GET %s 失败 %s", path, e)
+            return None
 
     async def recv_event(self, timeout: float = 30.0):
         """读一个事件（原始 JSON / AudioChunk / None）。
@@ -434,7 +485,15 @@ class XknotRTC(VoiceEngine):
         else:
             cfg.update(input="audio", output="audio+text", bypass_llm=False)
 
-        await self._send(cfg)
+        if self.configure_required:
+            if not self.configured:
+                await self._configure(req.prompt or "你是实时语音助手。",
+                                      {k: v for k, v in cfg.items() if k != "event"})
+            else:
+                cfg["event"] = "session.config.patch"
+                await self._send(cfg)
+        else:
+            await self._send(cfg)
 
         if req.mode in (Mode.TTS, Mode.CHAT, Mode.PLAN):
             if not req.text:
@@ -563,6 +622,10 @@ class XknotRTC(VoiceEngine):
                     reason=str(m.get("reason") or ""),
                     audio_end_ms=int(m.get("audio_end_ms") or 0),
                     audio_end_ms_source=str(m.get("audio_end_ms_source") or ""),
+                    requested_played_ms=_opt_int(m.get("requested_played_ms")),
+                    clamped=bool(m.get("clamped")),
+                    played_estimate_ms=_opt_int(m.get("played_estimate_ms")),
+                    buffered_ms=_opt_int(m.get("buffered_ms")),
                     truncated_text=str(m.get("truncated_text") or ""),
                     truncated_approximate=bool(m.get("truncated_approximate")),
                     cancel_ms=int(m.get("cancel_ms") or 0),
@@ -578,5 +641,17 @@ class XknotRTC(VoiceEngine):
                 _adapter_log().warning("input.ignored reason=%s dropped_ms=%s",
                                        m.get("reason"), m.get("dropped_ms"))
             elif ev == "session.created":
-                yield SessionOpened(session_id=m.get("session_id", ""))
+                yield SessionOpened(session_id=m.get("session_id", ""),
+                                    features=tuple(m.get("features") or ()),
+                                    limits=dict(m.get("limits") or {}))
+            elif ev == "assist.request":
+                yield AssistRequest(call_id=str(m.get("id") or ""),
+                                    task=str(m.get("task") or ""),
+                                    deadline_ms=int(m.get("deadline_ms") or 0))
+            elif ev == "assist.canceled":
+                yield AssistCanceled(call_id=str(m.get("id") or ""))
+            elif ev == "session.state":
+                yield SessionState(phase=str(m.get("phase") or ""),
+                                   turn_id=str(m.get("turn_id") or ""),
+                                   pending_tools=int(m.get("pending_tools") or 0))
             # response.created / tool_waiting / 未知事件不产生业务事件
