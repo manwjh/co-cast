@@ -340,6 +340,8 @@ async def rtc_loop(ws, sess, emit, R):
             _turn_t0 = _turn_first_audio = 0.0
             _ans.clear()
             sess.cut = True
+            sess.engine_responding = False
+            sess.trigger_at = 0.0
             played = sess.played_ms()
             try:
                 await eng.cancel(played_ms=played, reason="client_cancel")
@@ -365,8 +367,14 @@ async def rtc_loop(ws, sess, emit, R):
             # 这一轮该不该答由云端 finish_text 决定；本地不再碰 answering/turn。
             for ev_name in vad.feed(data) if vad is not None else ():
                 if ev_name == "speech_stopped":
+                    if getattr(sess, "engine_responding", False):
+                        # 引擎已经在回答：本地 VAD 再扣一次只会换回
+                        # input.ignored{response_in_progress}，不发。
+                        continue
                     try:
                         await eng.trigger()
+                        # 记下本地已扣扳机：finish_text 回来时不要再扣一次。
+                        sess.trigger_at = time.monotonic()
                     except Exception:
                         pass
 
@@ -405,6 +413,8 @@ async def rtc_loop(ws, sess, emit, R):
                 # 只听不说：她要说什么都丢掉，并让她停下别浪费算力
                 if not _mute_cut:
                     _mute_cut = True
+                    sess.engine_responding = False
+                    sess.trigger_at = 0.0
                     try:
                         await eng.cancel(played_ms=0, reason="client_cancel")
                     except Exception:
@@ -421,6 +431,8 @@ async def rtc_loop(ws, sess, emit, R):
                     if ACT["unsolicited"] <= 3:
                         log("未经请求的音频（第 %d 次）—— 引擎自己开口了，已掐断", ACT["unsolicited"],
                             kind=KIND_ALERT, warn=True)
+                    sess.engine_responding = False
+                    sess.trigger_at = 0.0
                     try:
                         await eng.cancel(played_ms=0, reason="client_cancel")
                     except Exception:
@@ -447,7 +459,13 @@ async def rtc_loop(ws, sess, emit, R):
                 continue
 
             name = ev.get("event", "")
+            if name == "response.created":
+                # 引擎已确认进入回答：从这一刻起收麦（本地丢弃，不发过去被丢）。
+                sess.engine_responding = True
+                sess.trigger_at = 0.0
+                continue
             if name == "response.audio_started":
+                sess.engine_responding = True
                 # protocol v2：第一片 PCM 前的标记。真正的 played_ms 以
                 # 浏览器上报为准；这里只记服务端时间，供日志/健康归因。
                 sess.audio_started_at = time.monotonic()
@@ -533,7 +551,16 @@ async def rtc_loop(ws, sess, emit, R):
                     _turn_tasks.add(_wt)
                     _wt.add_done_callback(_turn_tasks.discard)
                     await emit({"type": "turn", "state": "start"})
-                    await eng.trigger()
+                    now = time.monotonic()
+                    recent = bool(sess.trigger_at and now - sess.trigger_at < 3.0)
+                    if sess.engine_responding or recent:
+                        # 本地 VAD 已经发过 finish_audio（或引擎已在回答）：
+                        # 再发一次只会换回 input.ignored{response_in_progress}。
+                        log("已在响应中，跳过重复 trigger（finish_text）", kind=KIND_STREAM)
+                        sess.trigger_at = 0.0
+                    else:
+                        await eng.trigger()
+                        sess.trigger_at = now
             elif name == "llm.delta":
                 if is_muted(sess):
                     continue
@@ -573,6 +600,8 @@ async def rtc_loop(ws, sess, emit, R):
                 _turn_first_audio = 0.0
                 sess.cut = True
                 sess.play_end(force=True)   # canceled 是终止事件：立刻重开麦克风
+                sess.engine_responding = False
+                sess.trigger_at = 0.0
                 sess.audio_started_at = 0.0
                 sess.audio_end_ms = int(ev.get("audio_end_ms") or 0)
                 sess.dropped_input_ms = int(ev.get("dropped_input_ms") or 0)
@@ -597,6 +626,8 @@ async def rtc_loop(ws, sess, emit, R):
                 # 服务端收尾可能是 response.done，也可能补一个 done；都算这轮结束。
                 was = answering
                 answering = False
+                sess.engine_responding = False
+                sess.trigger_at = 0.0
                 sess.audio_started_at = 0.0
                 sess.audio_end_ms = int(ev.get("audio_end_ms") or 0)
                 sess.dropped_input_ms = int(ev.get("dropped_input_ms") or 0)

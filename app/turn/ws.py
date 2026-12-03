@@ -401,15 +401,23 @@ async def ws_handler(request):
                     if len(sess.tr_pre) > 90:
                         sess.tr_pre.pop(0)
                     continue
-                if getattr(sess, "rtc_q", None) is not None and not sess.gated():
+                # 半双工：她正在说（speaking）或引擎已确认回答中
+                # （response.created）。后者也丢在本地 —— 引擎在回答期间
+                # 本来就不收音，发过去只会换回 dropped_input_ms。
+                now = time.monotonic()
+                trigger_recent = bool(getattr(sess, "trigger_at", 0)
+                                      and now - sess.trigger_at < 3.0)
+                engine_busy = getattr(sess, "engine_responding", False) or trigger_recent
+                if getattr(sess, "rtc_q", None) is not None \
+                        and not sess.gated() and not engine_busy:
                     try:
                         sess.rtc_q.put_nowait(pcm)
                     except asyncio.QueueFull:
                         sess.up_drops += 1     # 静默丢帧：一定要记账
                     continue
-                if getattr(sess, "speaking", False):
-                    # 闭麦：她正在说，这一帧按设计丢掉。单独记一笔，
-                    # 免得看 uplink.pushed 不动时误以为链路断了。
+                if sess.gated() or engine_busy:
+                    # 按设计丢掉。单独记一笔，免得看 uplink.pushed 不动时
+                    # 误以为链路断了；engine_busy 的部分过去会变成服务端 dropped。
                     sess.up_gated = getattr(sess, "up_gated", 0) + 1
                     continue
                 if ENGINE is not None and ENGINE.caps.supports("full"):
@@ -593,6 +601,8 @@ async def ws_handler(request):
                     reason = "barge_in" if why == "barge" else "client_cancel"
                     # 打断：扬声器已经停了，只留 100ms 防尾音
                     sess.play_end(force=True)
+                    sess.engine_responding = False
+                    sess.trigger_at = 0.0
                     # 还要让引擎停 —— 否则它继续生成、继续推音频，
                     # 你插的话会被它的下一段盖住。
                     try:

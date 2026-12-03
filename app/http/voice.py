@@ -71,6 +71,8 @@ async def phase_endpoint(request):
                 played = sess.played_ms()      # 先算再清零
                 sess.play_end(force=True)
                 sess.speaking = False
+                sess.engine_responding = False
+                sess.trigger_at = 0.0
                 sess.cut = True
                 eng = getattr(sess, "engine", None)
                 if eng is not None:
@@ -114,6 +116,8 @@ async def interrupt_endpoint(request):
     try:
         sess.play_end(force=True)          # 开门
         sess.speaking = False
+        sess.engine_responding = False
+        sess.trigger_at = 0.0
         sess.cut = True                    # 这一轮剩下的音频全丢
         try:
             ACT.setdefault("interrupted_partial", "")
@@ -188,6 +192,9 @@ async def health_endpoint(request):
             "last_push_age": (round(time.monotonic() - sess.up_last_push, 1)
                               if getattr(sess, "up_last_push", 0) else None),
             "engine_events": getattr(sess, "eng_events", 0),
+            "engine_responding": bool(getattr(sess, "engine_responding", False)),
+            "last_trigger_age": (round(time.monotonic() - sess.trigger_at, 1)
+                                 if getattr(sess, "trigger_at", 0) else None),
             "last_event": getattr(sess, "eng_last_name", "") or None,
             "last_event_age": (round(time.monotonic() - sess.eng_last_at, 1)
                                if getattr(sess, "eng_last_at", 0) else None),

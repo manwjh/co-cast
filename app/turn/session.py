@@ -32,6 +32,12 @@ class Session:
         # play_started_at = 本轮第一次出声；play_deadline = 客户端报的队尾。
         self.play_started_at = 0.0
         self.play_deadline = 0.0
+        # protocol v2：引擎已确认 response.created（回答中）。这期间上行
+        # 不送引擎（服务端半双工会丢），本地计入 up_gated，避免"发出去再被丢"。
+        self.engine_responding = False
+        # 本地 VAD 最近一次 finish_audio 的时刻：和云端 finish_text 的
+        # 重复 trigger 做去抖（两条路径只该扣一次扳机）。
+        self.trigger_at = 0.0
         # protocol v2 答案生命周期（/__health 和日志用）
         self.audio_started_at = 0.0
         self.audio_end_ms = 0
