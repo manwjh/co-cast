@@ -404,6 +404,21 @@ async def rtc_loop(ws, sess, emit, R):
         _ans.clear()
         sess.end_turn()
 
+    async def _release_waiting(reason: str) -> bool:
+        """等待中的回合没有回答（语气词/空转写）：不要占着麦克风等 20s。"""
+        nonlocal answering, _turn_id, _turn_t0, _turn_first_audio
+        if not answering or sess.turn_state != "waiting":
+            return False
+        answering = False
+        _turn_id = 0
+        _turn_t0 = _turn_first_audio = 0.0
+        _ans.clear()
+        sess.end_turn()
+        sess.cut = False
+        log("等待中的回合作废（%s），重开麦克风", reason, kind=KIND_STREAM)
+        await emit({"type": "ai_done", "empty": True})
+        return True
+
     async def _start_text(text: str) -> bool:
         """文字轮：input=text + text + finish_text，复用同一套回合状态。"""
         nonlocal _text_turn, _text_pending, _ignore_asr_until, answering
@@ -618,6 +633,9 @@ async def rtc_loop(ws, sess, emit, R):
                     said = apply_fixes(said, _hots())
                 except Exception:
                     pass
+                if not said:
+                    await _release_waiting("空转写")
+                    continue
                 filler = is_filler(said)
                 _attr = _attribution_now()
                 await _emit_asr(emit, said, True, _attr, filler)
@@ -628,6 +646,7 @@ async def rtc_loop(ws, sess, emit, R):
                     log("语气词：%r%s", said[:12],
                         "（VAD 已扣，云端静默）" if answering else "", kind=KIND_HEARD)
                     R.emit("user.filler", text=said)      # 单独记，别混进"说过的话"
+                    await _release_waiting("语气词")
                     if not answering:
                         await emit({"type": "ai_done", "empty": True})
                     continue
