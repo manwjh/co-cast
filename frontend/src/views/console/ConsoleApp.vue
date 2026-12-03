@@ -325,10 +325,10 @@ const rtcCfgError = ref('')
 const rtcRows = computed(() => {
   const c = rtcCfg.value
   if (!c) return [] as [string, string][]
-  const src = (c.applied && Object.keys(c.applied).length ? c.applied : c.configure) || {}
+  const src = Object.assign({}, c.configure || {}, c.applied || {})
   return Object.entries(src)
-    .filter(([k]) => k !== 'prompt')
-    .map(([k, v]) => [k, typeof v === 'object' ? JSON.stringify(v) : String(v)] as [string, string])
+    .filter(([k]) => !['prompt', 'prompt_head', 'prompt_chars'].includes(k))
+    .map(([k, v]) => [k, v == null ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v)] as [string, string])
 })
 const rtcPrompt = computed(() => String((rtcCfg.value && (rtcCfg.value.configure || {}).prompt_head) || ''))
 const rtcPromptChars = computed(() => Number((rtcCfg.value && (rtcCfg.value.configure || {}).prompt_chars) || 0))
