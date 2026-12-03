@@ -130,7 +130,7 @@ async def main():
                     logtxt = Path("/tmp/e2e_srv.log").read_text("utf-8", errors="replace")
                 except Exception:
                     logtxt = ""
-                (ok if "跳过重复 trigger" in logtxt else bad)("重复 trigger 已去抖")
+                (ok if "已扣过扳机" in logtxt else bad)("finish_text 不再重复 trigger")
                 (ok if "引擎忽略了输入" not in logtxt else bad)("没有 input.ignored")
                 (ok if "回答期间丢弃" not in logtxt else bad)("回答期间没有服务端丢弃")
     finally:

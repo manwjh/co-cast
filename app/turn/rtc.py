@@ -340,9 +340,8 @@ async def rtc_loop(ws, sess, emit, R):
             _turn_t0 = _turn_first_audio = 0.0
             _ans.clear()
             sess.cut = True
-            sess.engine_responding = False
-            sess.trigger_at = 0.0
             played = sess.played_ms()
+            sess.end_turn()
             try:
                 await eng.cancel(played_ms=played, reason="client_cancel")
             except Exception:
@@ -354,6 +353,34 @@ async def rtc_loop(ws, sess, emit, R):
             await emit({"type": "ai_done", "timeout": True})
             return
 
+    async def begin_turn(said: str = "") -> bool:
+        """一轮的唯一入口：本地 VAD 与云端 finish_text 都走这里。
+
+        状态机保证只有第一个到达的调用能扣扳机；后到的看到
+        answering/sess.busy() 就返回 False。这样不存在第二条 trigger。
+        """
+        nonlocal answering, _turn_first_audio, _turn_seq, _turn_id, _turn_t0
+        if answering or sess.busy() or sess.gated():
+            return False
+        if is_muted(sess) or is_watching():
+            return False
+        if _floor() == "human" or _hold():
+            return False
+        answering = True
+        sess.begin_turn()
+        if said:
+            ACT["last_trigger_text"] = said
+            ACT["last_trigger_at"] = time.monotonic()
+        _turn_first_audio = 0.0
+        _turn_seq += 1
+        _turn_id = _turn_seq
+        _turn_t0 = time.monotonic()
+        _wt = asyncio.create_task(_watch_turn(_turn_id))
+        _turn_tasks.add(_wt)
+        _wt.add_done_callback(_turn_tasks.discard)
+        await emit({"type": "turn", "state": "start"})
+        return True
+
     async def pump():
         while True:
             data = await q.get()
@@ -363,20 +390,18 @@ async def rtc_loop(ws, sess, emit, R):
                 sess.up_last_push = time.monotonic()
             except Exception:
                 return
-            # 本地 VAD 只做「提前 flush」：让云端早点出 finish_text。
-            # 这一轮该不该答由云端 finish_text 决定；本地不再碰 answering/turn。
+            # 本地 VAD 是「提前 flush」的触发者：speech_stopped 走 begin_turn。
+            # 云端 finish_text 也走同一个入口；谁先到谁扣扳机，后到的返回 False。
             for ev_name in vad.feed(data) if vad is not None else ():
-                if ev_name == "speech_stopped":
-                    if getattr(sess, "engine_responding", False):
-                        # 引擎已经在回答：本地 VAD 再扣一次只会换回
-                        # input.ignored{response_in_progress}，不发。
-                        continue
-                    try:
-                        await eng.trigger()
-                        # 记下本地已扣扳机：finish_text 回来时不要再扣一次。
-                        sess.trigger_at = time.monotonic()
-                    except Exception:
-                        pass
+                if ev_name == "speech_started":
+                    # 新一句开始：上一轮打断留下的 cut 清掉。
+                    sess.cut = False
+                elif ev_name == "speech_stopped":
+                    if await begin_turn():
+                        try:
+                            await eng.trigger()
+                        except Exception:
+                            pass
 
     pump_task = asyncio.create_task(pump())
     try:
@@ -413,8 +438,7 @@ async def rtc_loop(ws, sess, emit, R):
                 # 只听不说：她要说什么都丢掉，并让她停下别浪费算力
                 if not _mute_cut:
                     _mute_cut = True
-                    sess.engine_responding = False
-                    sess.trigger_at = 0.0
+                    sess.end_turn()
                     try:
                         await eng.cancel(played_ms=0, reason="client_cancel")
                     except Exception:
@@ -431,8 +455,7 @@ async def rtc_loop(ws, sess, emit, R):
                     if ACT["unsolicited"] <= 3:
                         log("未经请求的音频（第 %d 次）—— 引擎自己开口了，已掐断", ACT["unsolicited"],
                             kind=KIND_ALERT, warn=True)
-                    sess.engine_responding = False
-                    sess.trigger_at = 0.0
+                    sess.end_turn()
                     try:
                         await eng.cancel(played_ms=0, reason="client_cancel")
                     except Exception:
@@ -460,12 +483,11 @@ async def rtc_loop(ws, sess, emit, R):
 
             name = ev.get("event", "")
             if name == "response.created":
-                # 引擎已确认进入回答：从这一刻起收麦（本地丢弃，不发过去被丢）。
-                sess.engine_responding = True
-                sess.trigger_at = 0.0
+                # 引擎已确认进入回答：状态 waiting → responding。
+                sess.mark_responding()
                 continue
             if name == "response.audio_started":
-                sess.engine_responding = True
+                sess.mark_responding()
                 # protocol v2：第一片 PCM 前的标记。真正的 played_ms 以
                 # 浏览器上报为准；这里只记服务端时间，供日志/健康归因。
                 sess.audio_started_at = time.monotonic()
@@ -534,33 +556,16 @@ async def rtc_loop(ws, sess, emit, R):
                        and time.monotonic() - ACT.get("last_trigger_at", 0) < 4.0)
                 if dup:
                     log("重复端点，忽略：%r", said[:16], kind=KIND_HEARD)
-                if not answering and not dup and not is_watching() and not is_muted(sess):
-                    if _floor() == "human":
-                        continue          # 人拿话权：等「说完了」
-                    if _hold():
-                        log("这一轮别接：跳过（finish_text）", kind=KIND_SESSION)
-                        continue
-                    ACT["last_trigger_text"] = said
-                    ACT["last_trigger_at"] = time.monotonic()
-                    _turn_first_audio = 0.0
-                    _turn_seq += 1
-                    _turn_id = _turn_seq
-                    answering = True
-                    _turn_t0 = time.monotonic()
-                    _wt = asyncio.create_task(_watch_turn(_turn_id))
-                    _turn_tasks.add(_wt)
-                    _wt.add_done_callback(_turn_tasks.discard)
-                    await emit({"type": "turn", "state": "start"})
-                    now = time.monotonic()
-                    recent = bool(sess.trigger_at and now - sess.trigger_at < 3.0)
-                    if sess.engine_responding or recent:
-                        # 本地 VAD 已经发过 finish_audio（或引擎已在回答）：
-                        # 再发一次只会换回 input.ignored{response_in_progress}。
-                        log("已在响应中，跳过重复 trigger（finish_text）", kind=KIND_STREAM)
-                        sess.trigger_at = 0.0
-                    else:
-                        await eng.trigger()
-                        sess.trigger_at = now
+                if answering and not dup:
+                    # 本地 VAD 已经扣过扳机；finish_text 只补转写，不再触发。
+                    log("本轮已扣过扳机，finish_text 只记转写", kind=KIND_STREAM)
+                if not answering and not dup:
+                    # 本地 VAD 没先扣（VAD 关闭/漏判）时，finish_text 是 owner。
+                    if await begin_turn(said):
+                        try:
+                            await eng.trigger()
+                        except Exception:
+                            pass
             elif name == "llm.delta":
                 if is_muted(sess):
                     continue
@@ -600,8 +605,7 @@ async def rtc_loop(ws, sess, emit, R):
                 _turn_first_audio = 0.0
                 sess.cut = True
                 sess.play_end(force=True)   # canceled 是终止事件：立刻重开麦克风
-                sess.engine_responding = False
-                sess.trigger_at = 0.0
+                sess.end_turn()
                 sess.audio_started_at = 0.0
                 sess.audio_end_ms = int(ev.get("audio_end_ms") or 0)
                 sess.dropped_input_ms = int(ev.get("dropped_input_ms") or 0)
@@ -626,8 +630,7 @@ async def rtc_loop(ws, sess, emit, R):
                 # 服务端收尾可能是 response.done，也可能补一个 done；都算这轮结束。
                 was = answering
                 answering = False
-                sess.engine_responding = False
-                sess.trigger_at = 0.0
+                sess.end_turn()
                 sess.audio_started_at = 0.0
                 sess.audio_end_ms = int(ev.get("audio_end_ms") or 0)
                 sess.dropped_input_ms = int(ev.get("dropped_input_ms") or 0)

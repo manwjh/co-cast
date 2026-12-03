@@ -32,12 +32,10 @@ class Session:
         # play_started_at = 本轮第一次出声；play_deadline = 客户端报的队尾。
         self.play_started_at = 0.0
         self.play_deadline = 0.0
-        # protocol v2：引擎已确认 response.created（回答中）。这期间上行
-        # 不送引擎（服务端半双工会丢），本地计入 up_gated，避免"发出去再被丢"。
-        self.engine_responding = False
-        # 本地 VAD 最近一次 finish_audio 的时刻：和云端 finish_text 的
-        # 重复 trigger 做去抖（两条路径只该扣一次扳机）。
-        self.trigger_at = 0.0
+        # 一轮的显式状态：listening → waiting（已发 finish_audio）→
+        # responding（response.created/音频）→ listening。
+        # 麦克风只在 listening 收；trigger 的 owner 也由这个状态机保证唯一。
+        self.turn_state = "listening"
         # protocol v2 答案生命周期（/__health 和日志用）
         self.audio_started_at = 0.0
         self.audio_end_ms = 0
@@ -98,6 +96,26 @@ class Session:
     #   在说 → 麦克风不听（所以不需要回声消除）
     #   不在说 → 麦克风直接进引擎
     # 主播想插话就按「打断」，这一下立刻把 speaking 置 false。
+    def begin_turn(self):
+        """本地 VAD 或云端 finish_text 扣了扳机：进入 waiting。"""
+        self.turn_state = "waiting"
+        self.speaking = False
+
+    def mark_responding(self):
+        """引擎确认 response.created / 开始出音频。"""
+        self.turn_state = "responding"
+
+    def end_turn(self):
+        """响应终止（done/canceled/超时/打断）：回到 listening。"""
+        self.turn_state = "listening"
+        self.speaking = False
+        self.play_started_at = 0.0
+        self.play_deadline = 0.0
+
+    def busy(self):
+        """引擎侧是否还占着这一轮（waiting/responding）。"""
+        return self.turn_state != "listening"
+
     def play_start(self, ms=None):
         now = time.monotonic()
         if not self.speaking:
