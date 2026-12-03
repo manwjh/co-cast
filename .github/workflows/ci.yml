@@ -59,6 +59,9 @@ jobs:
       - name: 推送环（来源标记 / WAV / JSONL）
         run: python tests/test_pushtap.py
 
+      - name: 直播文字输入 / 抢占
+        run: python tests/test_text_barge.py
+
       - name: 探针客户端环境声口径（纯 node）
         run: node tests/test_ambient.js
 

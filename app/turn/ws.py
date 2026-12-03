@@ -555,10 +555,29 @@ async def ws_handler(request):
                         from app.director.orchestrate import _director_reply
                         ACT["director_task"] = asyncio.create_task(_director_reply())
                     else:
-                        # 直播里打字不送引擎 —— 那会另开一条会话，把语音踢断。
-                        await emit({"type": "directive", "name": "note",
-                                    "state": "on", "label": "已交给导演"})
-                        log("直播阶段打字：只给导演，不送引擎", kind=KIND_STREAM)
+                        # 直播阶段文字输入 = 主会话的一种输入形式：
+                        # 空闲直接进；回答/ASR 中由 rtc_loop 先 cancel 再切
+                        # input=text，走文本轮，结束后切回 audio。
+                        q = getattr(sess, "text_q", None)
+                        # 引擎已配置、但常开流还在握手/重连时也要排队，
+                        # 不能因为 rtc_q 还没建好就把字丢给导演。
+                        if q is not None and ENGINE is not None \
+                                and ENGINE.caps.supports("full"):
+                            q.put_nowait(text)
+                            ready = getattr(sess, "rtc_q", None) is not None
+                            await emit({"type": "directive", "name": "note",
+                                        "state": "on",
+                                        "label": "已发给半拍" if ready
+                                                 else "已排队，连上后发给半拍"})
+                            log("直播阶段文字输入：进主会话%s",
+                                "" if ready else "（引擎连接中，已排队）",
+                                kind=KIND_STREAM)
+                        else:
+                            # 引擎没就绪（重连/未连上）：先交给导演，别丢字。
+                            await emit({"type": "directive", "name": "note",
+                                        "state": "on", "label": "引擎未就绪，已交给导演"})
+                            log("直播阶段文字输入：引擎未就绪，交给导演",
+                                kind=KIND_STREAM, warn=True)
 
                 elif t == "frame":
                     try:

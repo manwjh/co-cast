@@ -316,10 +316,15 @@ async def rtc_loop(ws, sess, emit, R):
     _turn_seq = 0
     _turn_id = 0
     _turn_tasks = set()
+    # 直播文字输入：抢占中的 cancel、文本轮、旧 ASR 屏蔽窗口。
+    _text_turn = False
+    _text_pending = None
+    _text_cancel_at = 0.0
+    _ignore_asr_until = 0.0
 
     async def _watch_turn(tid):
         """这一轮卡住就强制收尾：不让 answering 把后面的轮次全吞掉。"""
-        nonlocal answering, _turn_t0, _turn_first_audio, _turn_id
+        nonlocal answering, _turn_t0, _turn_first_audio, _turn_id, _text_turn
         while True:
             await asyncio.sleep(2.0)
             if not answering or _turn_id != tid:
@@ -350,6 +355,13 @@ async def rtc_loop(ws, sess, emit, R):
                 sess.play_end(force=True)
             except Exception:
                 pass
+            if _text_turn:
+                _text_turn = False
+                try:
+                    await eng._send({"event": "session.config",
+                                     "input": "audio", "output": "audio+text"})
+                except Exception:
+                    pass
             await emit({"type": "ai_done", "timeout": True})
             return
 
@@ -381,6 +393,64 @@ async def rtc_loop(ws, sess, emit, R):
         await emit({"type": "turn", "state": "start"})
         return True
 
+    def _abort_turn_for_text():
+        """ASR 在途/没有 response 的轮次：取消 ack 后直接作废，进入文本轮。"""
+        nonlocal answering, _turn_id, _turn_t0, _turn_first_audio
+        answering = False
+        _turn_id = 0
+        _turn_t0 = _turn_first_audio = 0.0
+        _ans.clear()
+        sess.end_turn()
+
+    async def _start_text(text: str) -> bool:
+        """文字轮：input=text + text + finish_text，复用同一套回合状态。"""
+        nonlocal _text_turn, _text_pending, _ignore_asr_until, answering
+        _text_pending = None
+        sess.cut = False
+        if not await begin_turn(text):
+            log("文字输入未进主会话（当前阶段/策略不可打断）", kind=KIND_STREAM, warn=True)
+            await emit({"type": "directive", "name": "note",
+                        "state": "off", "label": "文字未送达"})
+            return False
+        _text_turn = True
+        _ignore_asr_until = time.monotonic() + 2.0
+        try:
+            await eng._send({"event": "session.config",
+                             "input": "text", "output": "audio+text"})
+            await eng._send({"event": "text", "text": text})
+            await eng._send({"event": "finish_text"})
+        except Exception as e:
+            log("文字输入发送失败：%s", e, kind=KIND_ALERT, warn=True)
+            answering = False
+            _text_turn = False
+            sess.end_turn()
+            return False
+        log("文字输入 → 主会话：%r", text[:30], kind=KIND_HEARD)
+        return True
+
+    async def _barge_text(text: str) -> None:
+        """文字抢占：空闲直接进；回答/ASR 中先 cancel，等终止再进。"""
+        nonlocal _text_pending, _text_cancel_at, _ignore_asr_until
+        if _text_pending:
+            # 已经有一次文字在等取消：新的覆盖旧的，只保留最后一次输入。
+            _text_pending = text
+            return
+        if not (answering or sess.busy() or sess.gated()):
+            await _start_text(text)
+            return
+        _text_pending = text
+        _text_cancel_at = time.monotonic()
+        _ignore_asr_until = _text_cancel_at + 3.0
+        sess.cut = True
+        played = sess.played_ms()
+        try:
+            await eng.cancel(played_ms=played, reason="text_barge")
+            log("文字抢占：已请求取消当前轮（played=%sms）", played, kind=KIND_STREAM)
+        except Exception as e:
+            log("文字抢占 cancel 失败：%s，直接进文本轮", e, kind=KIND_ALERT, warn=True)
+            _abort_turn_for_text()
+            await _start_text(text)
+
     async def pump():
         while True:
             data = await q.get()
@@ -404,10 +474,30 @@ async def rtc_loop(ws, sess, emit, R):
                             pass
 
     pump_task = asyncio.create_task(pump())
+    _last_idle_check = 0.0
     try:
         while True:
-            ev = await eng.recv_event(1.0)
+            # 文字输入优先于普通事件：入队后由本循环串行执行，
+            # 不另开 recv 任务，避免和音频事件抢同一条 WS。
+            try:
+                _t = sess.text_q.get_nowait()
+            except asyncio.QueueEmpty:
+                _t = None
+            if _t:
+                await _barge_text(_t)
+            if _text_pending and time.monotonic() - _text_cancel_at > 1.5:
+                log("文字抢占：等待取消超时，直接切文本轮",
+                    kind=KIND_ALERT, warn=True)
+                _abort_turn_for_text()
+                await _start_text(_text_pending)
+            # 50ms 轮询：文字输入要能抢在短回答结束前 cancel；
+            # 100ms 以上会让「刚出第一个字就打字」变成下一轮。
+            ev = await eng.recv_event(0.05)
             if ev is None:
+                now = time.monotonic()
+                if now - _last_idle_check < 1.0:
+                    continue
+                _last_idle_check = now
                 try:
                     from show.recorder import current_session
                     if current_session()["id"] != sid or \
@@ -501,6 +591,15 @@ async def rtc_loop(ws, sess, emit, R):
                 log("cancel.ack active=%s state=%s already=%s",
                     ev.get("active"), ev.get("state"),
                     ev.get("already_canceled"), kind=KIND_STREAM)
+                if _text_pending and ev.get("active") is False:
+                    # ASR 在途/空闲时 cancel 只回 ack；作废旧轮，进入文本轮。
+                    _abort_turn_for_text()
+                    await _start_text(_text_pending)
+                continue
+            if name in ("text", "finish_text") and (
+                    _text_turn or time.monotonic() < _ignore_asr_until):
+                # 文字抢占后，旧音频的 ASR 还会迟到；不能让它再形成一轮。
+                log("文字抢占中，忽略旧 ASR：%s", name, kind=KIND_STREAM)
                 continue
             if name == "text":
                 ACT["last_asr"] = time.monotonic()
@@ -626,6 +725,17 @@ async def rtc_loop(ws, sess, emit, R):
                     ev.get("truncated_approximate"), len(spoken),
                     ev.get("dropped_input_ms"), kind=KIND_SESSION)
                 await emit({"type": "ai_done", "canceled": True})
+                if _text_pending:
+                    await _start_text(_text_pending)
+                elif _text_turn:
+                    # 不是文字抢占，而是手动打断/超时：恢复语音模式。
+                    _text_turn = False
+                    _ignore_asr_until = time.monotonic() + 0.5
+                    try:
+                        await eng._send({"event": "session.config",
+                                         "input": "audio", "output": "audio+text"})
+                    except Exception:
+                        pass
             elif name in ("response.done", "done"):
                 # 服务端收尾可能是 response.done，也可能补一个 done；都算这轮结束。
                 was = answering
@@ -659,6 +769,17 @@ async def rtc_loop(ws, sess, emit, R):
                     _director_kick("ai_said", "半拍刚说完一轮，王哥该接话")
                 else:
                     _ans.clear()
+                if _text_turn:
+                    _text_turn = False
+                    _ignore_asr_until = time.monotonic() + 0.5
+                    try:
+                        await eng._send({"event": "session.config",
+                                         "input": "audio", "output": "audio+text"})
+                    except Exception:
+                        pass
+                    log("文字轮结束，恢复语音", kind=KIND_STREAM)
+                if _text_pending:
+                    await _start_text(_text_pending)
     except Exception as e:
         # protocol v2 finish.retry_after_ms：交给 supervisor 做退避。
         hint = getattr(e, "retry_after_ms", None)
