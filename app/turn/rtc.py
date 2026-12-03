@@ -268,8 +268,10 @@ async def rtc_loop(ws, sess, emit, R):
     sess.last_voice = time.monotonic()
     # 流（重）建了，就没有"她正在说话"这回事 —— 重新开门。
     # 否则引擎在她说话时断线，speaking 卡 True，主播的麦就永远进不去。
+    # turn_state 也必须归位：上一轮 service_error 可能把 responding 留在这里。
     sess.speaking = False
     sess.cut = False
+    sess.end_turn()
     # 建流期间攒下的那几帧，先补进去 —— 否则"刚连上说的第一句"永远丢
     pre = list(getattr(sess, "rtc_pre", []) or [])
     sess.rtc_pre = []
@@ -792,6 +794,17 @@ async def rtc_loop(ws, sess, emit, R):
         else:
             log("rtc_loop: %s", e, kind=KIND_ALERT, error=True)
     finally:
+        # 任何退出路径（正常续期、service_error、连接中断）都必须把
+        # turn_state 归位；否则 busy=True 会永久闭上麦克风，
+        # 现象就是观测台「上行 0 帧/秒、闭麦丢弃很高」。
+        answering = False
+        _turn_t0 = _turn_first_audio = 0.0
+        _ans.clear()
+        try:
+            sess.end_turn()
+            sess.cut = False
+        except Exception:
+            pass
         pump_task.cancel()
         for _t in list(_turn_tasks):
             _t.cancel()

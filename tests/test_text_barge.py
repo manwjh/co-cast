@@ -133,6 +133,17 @@ async def main():
                 (ok if done2 else bad)("抢占后第二轮完成", str(done2))
                 (ok if "文字抢占" in open("/tmp/text_barge_srv.log", errors="replace").read()
                  else bad)("日志有文字抢占")
+
+                # 引擎中途死掉（service_error/断线）也必须把回合归位，
+                # 否则 busy=True 会永久闭麦，观测台表现为“上行 0 帧/秒”。
+                mock.terminate()
+                await asyncio.sleep(2.2)
+                h = json.loads(urllib.request.urlopen(
+                    f"http://127.0.0.1:{SRV}/__health", timeout=3).read())
+                u = h.get("uplink") or {}
+                (ok if u.get("turn_state") == "listening" else bad)(
+                    "引擎断开后回合归位", str(u.get("turn_state")))
+                (ok if not u.get("busy") else bad)("引擎断开后 busy=False")
     finally:
         for p in (srv, mock):
             p.terminate()
