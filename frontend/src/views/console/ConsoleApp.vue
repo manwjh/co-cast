@@ -513,22 +513,6 @@ onUnmounted(() => {
     <div class="media-hint">试听立即；音色下一场生效（本场不换声，免得清掉上下文）；语速是播放速度，音高会略变。</div>
   </div>
 
-  <div class="block" id="rtcBlock" data-order="10">
-    <div class="sec-h"><span>RTC 配置</span><span>{{ rtcTitle }}</span></div>
-    <div class="cfg-list">
-      <div v-for="row in rtcRows" :key="row[0]" class="cfg-row">
-        <span>{{ row[0] }}</span><b>{{ row[1] }}</b>
-      </div>
-      <div v-if="!rtcRows.length" class="cfg-row"><span>—</span><b>{{ rtcCfgError || '未 configure' }}</b></div>
-    </div>
-    <div v-if="rtcLimits" class="media-hint">{{ rtcLimits }}</div>
-    <div v-if="rtcUnsupported" class="media-hint">unsupported: {{ rtcUnsupported }}</div>
-    <details v-if="rtcPrompt" class="cfg-prompt">
-      <summary>prompt · {{ rtcPromptChars }} 字</summary>
-      <pre>{{ rtcPrompt }}</pre>
-    </details>
-  </div>
-
   </div>
 
   <div class="col col-c">
@@ -560,6 +544,23 @@ onUnmounted(() => {
       </div>
     </div>
   </div>
+
+  <div class="block" id="rtcBlock" data-order="10">
+    <div class="sec-h"><span>RTC 配置</span><span>{{ rtcTitle }}</span></div>
+    <div class="cfg-list">
+      <div v-for="row in rtcRows" :key="row[0]" class="cfg-row">
+        <span>{{ row[0] }}</span><b>{{ row[1] }}</b>
+      </div>
+      <div v-if="!rtcRows.length" class="cfg-row"><span>—</span><b>{{ rtcCfgError || '未 configure' }}</b></div>
+    </div>
+    <div v-if="rtcLimits" class="media-hint">{{ rtcLimits }}</div>
+    <div v-if="rtcUnsupported" class="media-hint">unsupported: {{ rtcUnsupported }}</div>
+    <details v-if="rtcPrompt" class="cfg-prompt">
+      <summary>prompt · {{ rtcPromptChars }} 字</summary>
+      <pre>{{ rtcPrompt }}</pre>
+    </details>
+  </div>
+
   </div>
   </div>
 
@@ -1233,6 +1234,7 @@ h1::after {
 [data-order="7"] { order: 7; }
 [data-order="8"] { order: 8; }
 [data-order="9"] { order: 9; }
+[data-order="10"] { order: 10; }
 
 @media (min-width: 980px) {
   #app {
