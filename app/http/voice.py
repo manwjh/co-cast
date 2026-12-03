@@ -250,6 +250,9 @@ async def health_endpoint(request):
                        if sess is not None and getattr(sess, "noise_gate", None) is not None
                        else None),
         # 下行播放电平（dBFS）：客户端报「喇叭当前播的这帧 RMS」，观测台看响没响。
+        "push_tap": (getattr(sess.push_tap, "stats", None)
+                     if sess is not None and getattr(sess, "push_tap", None) is not None
+                     else None),
         "downlink": ({
             "spk_dbfs": getattr(sess, "spk_dbfs", None),
             # protocol v2：cancel 的 played_ms 与服务端 audio_end_ms
@@ -340,6 +343,31 @@ async def mic_wav_endpoint(request):
         w.setframerate(SR_IN)
         w.writeframes(pcm)
     return web.Response(body=buf.getvalue(), content_type="audio/wav",
+                        headers={"Cache-Control": "no-store"})
+
+
+async def push_wav_endpoint(request):
+    """GET /__push.wav —— 最近 30 秒**真正入队送给引擎**的 PCM。
+
+    和 __mic.wav 的区别：那个是麦克风收到的原始帧；这个是过完前处理和
+    静音门、即将推给引擎的字节。配合 __push.jsonl 的 kind 字段，能分清
+    哪一帧是本地填的静音（gate_zero）。
+    """
+    sess = ACT.get("sess")
+    tap = getattr(sess, "push_tap", None) if sess is not None else None
+    if tap is None or not tap.frames:
+        return web.Response(status=404, text="还没有推送帧")
+    return web.Response(body=tap.wav(), content_type="audio/wav",
+                        headers={"Cache-Control": "no-store"})
+
+
+async def push_jsonl_endpoint(request):
+    """GET /__push.jsonl —— __push.wav 的逐帧元数据（kind/raw_db/out_db）。"""
+    sess = ACT.get("sess")
+    tap = getattr(sess, "push_tap", None) if sess is not None else None
+    if tap is None or not tap.frames:
+        return web.Response(status=404, text="还没有推送帧")
+    return web.Response(text=tap.jsonl(), content_type="application/x-ndjson",
                         headers={"Cache-Control": "no-store"})
 
 

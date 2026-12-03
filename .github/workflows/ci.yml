@@ -56,6 +56,9 @@ jobs:
       - name: 帧级静音门（回滞 / 拖尾）
         run: python tests/test_gate.py
 
+      - name: 推送环（来源标记 / WAV / JSONL）
+        run: python tests/test_pushtap.py
+
       - name: 探针客户端环境声口径（纯 node）
         run: node tests/test_ambient.js
 

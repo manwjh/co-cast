@@ -13,6 +13,7 @@ import time
 
 from voice.mic import MicIngest
 from voice.peaks import PeakRing
+from voice.pushtap import PushTap
 
 
 class Session:
@@ -57,6 +58,8 @@ class Session:
         # 下行波形环：每发出去一块音频就记 20ms 峰值，观测台画「她在说什么」。
         # 和上行分开存 —— 两条流同时有声音才是异常（回声），混在一起就看不出来。
         self.down_peaks = PeakRing(12.0)
+        # 最近 30 秒真正入队送给引擎的 PCM + 逐帧来源（gate_zero 等）。
+        self.push_tap = PushTap(30.0)
         self.mic_device = ""          # 浏览器报上来的麦克风设备名（查虚拟声卡用）
         self.mic_gain_db = None       # 客户端增益级当前倍率（dB），诊断电平问题用
         # 客户端电平链路观测（dBFS）：raw=采集（48k，已过浏览器 AEC/NS）、

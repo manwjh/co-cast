@@ -24,7 +24,7 @@ try:
 except Exception:                     # 没装 opencv：视觉降级，服务照跑
     vision = None
 
-from app.audio.dsp import NoiseGate, resample
+from app.audio.dsp import NoiseGate, frame_dbfs, resample
 from app.config import cfg
 from app.turn.core import (
     ACT, ENGINE, KIND_ALERT, KIND_SESSION, KIND_STREAM, KIND_VISION, SHOW, SR_OUT,
@@ -359,6 +359,8 @@ async def ws_handler(request):
                     _mic_event(sess, ev)
                 if pcm is None:
                     continue
+                raw_db = frame_dbfs(pcm) if pcm else None
+                raw_zero = bool(pcm) and not any(pcm)
                 # 上行前处理（谱减+门控，默认开；AUDIO_ENHANCE=off 只关这一层，
                 # 下面的静音门仍会跑）。只在「正好一帧 640 字节」时过链：
                 # 链固定延迟一帧、按整帧吐字节，长度对不上就是对不齐，
@@ -378,6 +380,7 @@ async def ws_handler(request):
                 # 乱码（幽灵）。填零（而非丢帧）保住了本地 VAD 的静音检测和协议时序。
                 # 它和上面的谱域门控是两层：谱域压稳态噪声（连续增益），这里只做
                 # 帧级静音判决（带 3dB 回滞 + 100ms 拖尾，避免门槛抖动切碎尾音）。
+                gated = False
                 if sess.noise_gate is not None and pcm:
                     pcm, gated = sess.noise_gate.process(pcm)
                     if gated:
@@ -386,11 +389,21 @@ async def ws_handler(request):
                         # 有效声音（≥ 门控阈值，或在拖尾窗口内）：刷新「最后有人声」
                         # 时刻。主动续期拿它判断「是不是安静期」，有人声绝不重连。
                         sess.last_voice = time.monotonic()
+                # 逐帧标注：哪一帧是本地填的静音，哪一帧是客户端静音/真音频。
+                out_db = frame_dbfs(pcm) if pcm else None
+                out_zero = bool(pcm) and not any(pcm)
+                # 客户端本来就是零的，优先标 client_zero（不是我们填的）；
+                # 只有客户端非零、被静音门填零，才标 gate_zero（我们填的）。
+                kind = ("client_zero" if raw_zero else
+                        "gate_zero" if gated else
+                        "enhancer_zero" if out_zero else "audio")
                 # 聆听：只进专职会话；对话：进主会话
                 _m = _mode_now()
                 if _m == "listen":
                     if getattr(sess, "tr_q", None) is not None:
                         try:
+                            sess.push_tap.add(pcm, "tr_" + kind, raw_db, out_db,
+                                              seq=getattr(sess.mic, "last_seq", None))
                             sess.tr_q.put_nowait(pcm)
                         except asyncio.QueueFull:
                             sess.up_drops += 1     # 静默丢帧：一定要记账
@@ -408,6 +421,8 @@ async def ws_handler(request):
                 if getattr(sess, "rtc_q", None) is not None \
                         and not sess.gated() and not engine_busy:
                     try:
+                        sess.push_tap.add(pcm, kind, raw_db, out_db,
+                                          seq=getattr(sess.mic, "last_seq", None))
                         sess.rtc_q.put_nowait(pcm)
                     except asyncio.QueueFull:
                         sess.up_drops += 1     # 静默丢帧：一定要记账
