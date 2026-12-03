@@ -330,7 +330,8 @@ const rtcRows = computed(() => {
     .filter(([k]) => k !== 'prompt')
     .map(([k, v]) => [k, typeof v === 'object' ? JSON.stringify(v) : String(v)] as [string, string])
 })
-const rtcPrompt = computed(() => String((rtcCfg.value && (rtcCfg.value.configure || {}).prompt) || ''))
+const rtcPrompt = computed(() => String((rtcCfg.value && (rtcCfg.value.configure || {}).prompt_head) || ''))
+const rtcPromptChars = computed(() => Number((rtcCfg.value && (rtcCfg.value.configure || {}).prompt_chars) || 0))
 const rtcTitle = computed(() => {
   const c = rtcCfg.value
   if (!c) return rtcCfgError.value || '未连接'
@@ -523,7 +524,7 @@ onUnmounted(() => {
     <div v-if="rtcLimits" class="media-hint">{{ rtcLimits }}</div>
     <div v-if="rtcUnsupported" class="media-hint">unsupported: {{ rtcUnsupported }}</div>
     <details v-if="rtcPrompt" class="cfg-prompt">
-      <summary>prompt · {{ rtcPrompt.length }} 字</summary>
+      <summary>prompt · {{ rtcPromptChars }} 字</summary>
       <pre>{{ rtcPrompt }}</pre>
     </details>
   </div>

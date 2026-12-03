@@ -152,6 +152,11 @@ async def health_endpoint(request):
     sess = ACT.get("sess")
     leader = ACT.get("leader")
     _eng = SHOW.get("eng") or ENGINE
+    _cfg = dict(getattr(_eng, "configure_payload", {}) or {}) if _eng is not None else {}
+    _prompt = str(_cfg.pop("prompt", "") or "")
+    if _prompt:
+        _cfg["prompt_chars"] = len(_prompt)
+        _cfg["prompt_head"] = _prompt[:120]
     st = {
         "leader": leader is not None,
         "clients": len(ACT.get("clients") or {}),
@@ -165,7 +170,7 @@ async def health_endpoint(request):
             "limits": dict(getattr(_eng, "limits", {}) or {}),
             "configure_required": bool(getattr(_eng, "configure_required", False)),
             "configured": bool(getattr(_eng, "configured", False)),
-            "configure": dict(getattr(_eng, "configure_payload", {}) or {}),
+            "configure": _cfg,
             "applied": dict(getattr(_eng, "config_applied", {}) or {}),
             "session_request_id": getattr(_eng, "session_request_id", "") or None,
             "unsupported": list(getattr(_eng, "unsupported", []) or []),
