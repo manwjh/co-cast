@@ -15,7 +15,7 @@ from aiohttp import web
 
 from app.config import cfg
 from app.turn.core import (
-    ACT, ENGINE, KIND_ALERT, KIND_SESSION, SR_IN, VR_MIC_RE, _VERSION,
+    ACT, ENGINE, SHOW, KIND_ALERT, KIND_SESSION, SR_IN, VR_MIC_RE, _VERSION,
     _SafeLock, _broadcast, current_phase, log, tts_lock,
 )
 from app.turn.rtc import nudge, set_phase
@@ -151,25 +151,25 @@ async def health_endpoint(request):
     """一眼看清语音通道死活。直播时排查用。"""
     sess = ACT.get("sess")
     leader = ACT.get("leader")
+    _eng = SHOW.get("eng") or ENGINE
     st = {
         "leader": leader is not None,
         "clients": len(ACT.get("clients") or {}),
         "stream": bool(sess is not None and getattr(sess, "rtc_q", None) is not None),
         "stream_age": (round(time.monotonic() - ACT.get("rtc_ready_at", 0), 1)
                        if ACT.get("rtc_ready_at") else None),
-        "engine": (ENGINE.name if ENGINE is not None else None),
-        # protocol v2 握手/能力对账：客户端看到的 features 必须和服务端一致。
+        "engine": (_eng.name if _eng is not None else None),
         "engine_protocol": ({
-            "version": getattr(ENGINE, "protocol_version", None),
-            "features": sorted(getattr(ENGINE, "features", set()) or []),
-            "limits": dict(getattr(ENGINE, "limits", {}) or {}),
-            "configure_required": bool(getattr(ENGINE, "configure_required", False)),
-            "configured": bool(getattr(ENGINE, "configured", False)),
-            "configure": dict(getattr(ENGINE, "configure_payload", {}) or {}),
-            "applied": dict(getattr(ENGINE, "config_applied", {}) or {}),
-            "session_request_id": getattr(ENGINE, "session_request_id", "") or None,
-            "unsupported": list(getattr(ENGINE, "unsupported", []) or []),
-        } if ENGINE is not None else None),
+            "version": getattr(_eng, "protocol_version", None),
+            "features": sorted(getattr(_eng, "features", set()) or []),
+            "limits": dict(getattr(_eng, "limits", {}) or {}),
+            "configure_required": bool(getattr(_eng, "configure_required", False)),
+            "configured": bool(getattr(_eng, "configured", False)),
+            "configure": dict(getattr(_eng, "configure_payload", {}) or {}),
+            "applied": dict(getattr(_eng, "config_applied", {}) or {}),
+            "session_request_id": getattr(_eng, "session_request_id", "") or None,
+            "unsupported": list(getattr(_eng, "unsupported", []) or []),
+        } if _eng is not None else None),
         "phase": current_phase(),
         "version": _VERSION,
         "config": cfg.dump(),
