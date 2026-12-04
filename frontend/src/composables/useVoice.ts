@@ -82,6 +82,9 @@ export function useVoice(isControl: boolean): VoiceState {
 
   let hostCaptionTimer: ReturnType<typeof setTimeout> | null = null
   let chipTimer: ReturnType<typeof setTimeout> | null = null
+  let decideTimer: ReturnType<typeof setTimeout> | null = null
+  let interruptTimer: ReturnType<typeof setTimeout> | null = null
+  let proactiveTimer: ReturnType<typeof setTimeout> | null = null
 
   function showHostCaption(text: string, final: boolean) {
     hostCaption.value = text
@@ -139,9 +142,47 @@ export function useVoice(isControl: boolean): VoiceState {
       if (!m || m.state !== 'start') return
       aiText.value = ''
       thinking.value = true
-      waveMode.value = 'think'
+      // 主动递话/自述：先闪一下 proactive，再进入 think。应答则直接 think。
+      if (m.reason === 'proactive') {
+        waveMode.value = 'proactive'
+        if (proactiveTimer) clearTimeout(proactiveTimer)
+        proactiveTimer = setTimeout(() => {
+          if (waveMode.value === 'proactive') waveMode.value = 'think'
+        }, 900)
+      } else {
+        waveMode.value = 'think'
+      }
       // 同台：AI 开始接话，收起主播字幕（识别过程文本已完成使命）
       if (scene() === 'dual') hostCaptionOn.value = false
+    },
+    onInterrupted: () => {
+      if (studio() === 'listen') return
+      // 王哥打断了她：一记短促的「呛了一下」，再回到聆听。
+      waveMode.value = 'interrupted'
+      if (interruptTimer) clearTimeout(interruptTimer)
+      interruptTimer = setTimeout(() => {
+        if (waveMode.value === 'interrupted') waveMode.value = 'listen'
+      }, 800)
+    },
+    onPhase: (m) => {
+      if (studio() === 'listen') return
+      // 引擎语义相位直接驱动头像：awaiting=求助导演查资料，
+      // listening=回到聆听（同时兜底「开了轮但判 none」时 think 卡住的情况）。
+      // responding 已由 turn(start)→think 覆盖，这里不重复抢。
+      if (m.phase === 'awaiting') {
+        waveMode.value = 'delegate'
+      } else if (m.phase === 'listening') {
+        waveMode.value = 'listen'
+      }
+    },
+    onDecide: (m) => {
+      if (studio() === 'listen' || m.state !== 'none') return
+      // 「听了、想了、决定不接话」：闪一下 decide，再回到聆听。
+      waveMode.value = 'decide'
+      if (decideTimer) clearTimeout(decideTimer)
+      decideTimer = setTimeout(() => {
+        if (waveMode.value === 'decide') waveMode.value = 'listen'
+      }, 1400)
     },
     onTranslation: (m) => {
       const line = transcript.value[transcript.value.length - 1]

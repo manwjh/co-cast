@@ -117,6 +117,25 @@ export interface AiDoneEvent {
 export interface TurnEvent {
   type: 'turn'
   state: string
+  /** 'proactive' = 主动递话/自述（不是应答王哥）。 */
+  reason?: string
+}
+
+/** 引擎语义相位（session.state.phase）：listening / responding / awaiting。 */
+export interface PhaseEvent {
+  type: 'phase'
+  phase: string
+}
+
+/** RTC 决策层的一瞬：她听了、想了、决定不接话（none）。 */
+export interface DecideEvent {
+  type: 'decide'
+  state: string
+}
+
+/** 王哥打断了她的话（response.canceled）。 */
+export interface InterruptedEvent {
+  type: 'interrupted'
 }
 
 export interface TranslationEvent {
@@ -180,6 +199,9 @@ export type StageEvent =
   | AiCutEvent
   | AiDoneEvent
   | TurnEvent
+  | PhaseEvent
+  | DecideEvent
+  | InterruptedEvent
   | TranslationEvent
   | RoleEvent
   | DirectiveEvent

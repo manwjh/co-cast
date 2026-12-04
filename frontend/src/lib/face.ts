@@ -2,7 +2,15 @@
 // 从 face.js 一比一迁移。不读全局状态、不碰别人的 DOM，自己跑自己的帧。
 // 颜色、光晕、呼吸全在 CSS 里按 .face[data-state] 走。
 
-export type FaceState = 'idle' | 'listen' | 'think' | 'speak'
+export type FaceState =
+  | 'idle'
+  | 'listen'
+  | 'think'
+  | 'speak'
+  | 'delegate'
+  | 'decide'
+  | 'interrupted'
+  | 'proactive'
 
 export interface FaceOptions {
   name?: string
@@ -110,6 +118,26 @@ export function mount(host: HTMLElement | null, opts: FaceOptions = {}): FaceHan
         const b = 0.5 + 0.5 * Math.sin(t * 1.9)
         h = 4 + b * 9
         op = 0.28 + b * 0.22
+      } else if (state === 'delegate') {
+        // 求助导演查资料：慢而稳的「等待」脉动，不像 think 那样急着转。
+        const w = 0.5 + 0.5 * Math.sin(t * 0.7 + a * 0.5)
+        h = 4 + w * 11
+        op = 0.28 + w * 0.3
+      } else if (state === 'decide') {
+        // 决定不接话：一瞬，轻轻一颤就回到聆听。留给 CSS 上色，这里只给一点起伏。
+        const b = 0.5 + 0.5 * Math.sin(t * 3.2)
+        h = 4 + b * 6
+        op = 0.28 + b * 0.2
+      } else if (state === 'interrupted') {
+        // 被打断：刻度向外炸一下再收回来，一记短促的「呛了一下」。
+        const b = Math.max(0, 1 - t * 3.2)
+        h = 4 + b * 22
+        op = 0.28 + b * 0.6
+      } else if (state === 'proactive') {
+        // 主动递话/自述：跃跃欲试，亮而快，像马上要开口。
+        const w = 0.5 + 0.5 * Math.sin(t * 2.6)
+        h = 4 + w * 14
+        op = 0.3 + w * 0.5
       } else {
         h = 4 + 1.2 * Math.sin(t * 0.9 + i * 0.35)
         op = 0.28

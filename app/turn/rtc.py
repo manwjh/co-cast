@@ -705,6 +705,9 @@ async def rtc_loop(ws, sess, emit, R):
                     log("服务端未应答（none/空转）：%.1fs 内没有 created，保持聆听",
                         now - _pending_decision, kind=KIND_STREAM)
                     _pending_decision = 0.0
+                    # 「听了、想了、决定不接话」—— 这是只有 RTC 决策层知道的一瞬，
+                    # 头像闪一下 decide，观众才知道她不是没听见，是选择沉默。
+                    await emit({"type": "decide", "state": "none"})
                 # 文本轮同理：patch 到 text 之后若判定 none，没有 done 可等，
                 # 到点必须自己把配置切回语音，否则后续上行全被忽略。
                 if (_text_turn and not answering and _text_sent_at
@@ -829,6 +832,10 @@ async def rtc_loop(ws, sess, emit, R):
                 phase = str(ev.get("phase") or "")
                 sess.session_phase = phase
                 sess.pending_tools = int(ev.get("pending_tools") or 0)
+                # 把引擎的语义相位透传给头像：awaiting=求助导演查资料、
+                # responding=思考/说话、listening=回到聆听。这是头像区别于
+                # 音量计的关键 —— 音频波形表达不了的「心思」，只有这里知道。
+                await emit({"type": "phase", "phase": phase})
                 if phase == PHASE_RESPONDING:
                     _pending_decision = 0.0
                     if not answering:
@@ -1021,6 +1028,9 @@ async def rtc_loop(ws, sess, emit, R):
                     ev.get("audio_end_ms"), ev.get("audio_end_ms_source"),
                     ev.get("truncated_approximate"), len(spoken),
                     ev.get("dropped_input_ms"), kind=KIND_SESSION)
+                # 被打断：独立于 ai_done 的一瞬，头像闪一下「被打断」，
+                # 别让它和「正常说完」混成一个表情。
+                await emit({"type": "interrupted"})
                 await emit({"type": "ai_done", "canceled": True})
                 if _text_pending:
                     await _start_text(_text_pending)
@@ -1367,7 +1377,7 @@ async def nudge(ws, sess, emit, reason="idle"):
         req = TurnRequest(mode=Mode.CHAT, text=hint,
                           prompt=build_prompt(sess, persona_prompt()))
         R = recorder_get()
-        await emit({"type": "turn", "state": "start"})
+        await emit({"type": "turn", "state": "start", "reason": "proactive"})
         try:
             _, ans = await _pump(ws, req, emit, sess, R, "递话")
             if ans.strip():
@@ -1383,7 +1393,7 @@ async def nudge(ws, sess, emit, reason="idle"):
     req = TurnRequest(mode=Mode.CHAT, text=hint,
                       prompt=build_prompt(sess, persona_prompt()))
     R = recorder_get()
-    await emit({"type": "turn", "state": "start"})
+    await emit({"type": "turn", "state": "start", "reason": "proactive"})
     try:
         _, ans = await _pump(ws, req, emit, sess, R, "自述")
         if len(ans.strip(" 。.！!，,~～无")) < 2:

@@ -178,11 +178,35 @@ body[data-who="host"]{--is-host:1}
 .face[data-state="think"]{
   box-shadow:0 0 0 2.5px rgba(217,255,67,.62), 0 0 14px rgba(217,255,67,.12);
 }
+/* 求助导演查资料：换成冷青，慢而稳的等待感，一眼就认出「她在查东西」 */
+.face[data-state="delegate"]{
+  box-shadow:0 0 0 2.5px rgba(120,200,255,.72), 0 0 16px rgba(120,200,255,.18);
+}
+.face[data-state="delegate"] .face-ring{color:#7FC8FF}
+/* 决定不接话：一瞬，只弱化光环，不给重颜色 —— 她是选择沉默，不是故障 */
+.face[data-state="decide"]{
+  box-shadow:0 0 0 2px rgba(217,255,67,.34), 0 0 8px rgba(217,255,67,.08);
+}
+/* 被打断：暖橙红一记短促的「呛」，收手快，别和故障的持续红混为一谈 */
+.face[data-state="interrupted"]{
+  box-shadow:0 0 0 2.5px rgba(255,150,120,.88), 0 0 20px rgba(255,120,90,.26);
+}
+.face[data-state="interrupted"] .face-ring{color:#FF9A78}
+.face[data-state="interrupted"]{animation:face-interrupted .32s ease-out}
+@keyframes face-interrupted{0%{transform:scale(1)}28%{transform:scale(1.05)}100%{transform:scale(1)}}
+/* 主动递话/自述：跃跃欲试，亮而快，像马上要开口 */
+.face[data-state="proactive"]{
+  box-shadow:0 0 0 2.5px rgba(217,255,67,.95), 0 0 24px rgba(217,255,67,.32);
+}
+.face[data-state="proactive"]{animation:face-proactive .7s ease-in-out infinite}
+@keyframes face-proactive{0%,100%{transform:scale(1)}50%{transform:scale(1.022)}}
 /* 呼吸：听往里收，想微微涨 */
 .face[data-state="listen"]{animation:face-listen 3.6s ease-in-out infinite}
 .face[data-state="think"]{animation:face-think 2.6s ease-in-out infinite}
+.face[data-state="delegate"]{animation:face-delegate 2.8s ease-in-out infinite}
 @keyframes face-listen{0%,100%{transform:scale(1)}50%{transform:scale(.988)}}
 @keyframes face-think{0%,100%{transform:scale(1)}50%{transform:scale(1.01)}}
+@keyframes face-delegate{0%,100%{transform:scale(1)}50%{transform:scale(1.016)}}
 
 .face-ring{position:absolute;inset:0;width:100%;height:100%;overflow:visible;color:var(--accent)}
 .face-ring line{stroke:currentColor;stroke-width:2.4;stroke-linecap:round}

@@ -7,7 +7,15 @@
 import type { FaceHandle } from './face'
 import type { VoiceClient } from './voice-client'
 
-export type WaveMode = 'idle' | 'listen' | 'think' | 'speak'
+export type WaveMode =
+  | 'idle'
+  | 'listen'
+  | 'think'
+  | 'speak'
+  | 'delegate'
+  | 'decide'
+  | 'interrupted'
+  | 'proactive'
 
 export interface WaveHandle {
   setMode: (m: WaveMode) => void
@@ -166,6 +174,32 @@ export function createWave(
       updateHalo(0.3 + 0.2 * b)
       who('')
       face?.setState('think')
+      return
+    }
+    if (mode === 'delegate') {
+      const b = 0.5 + 0.5 * Math.sin((now - t0) / 1400)
+      updateHalo(0.22 + 0.14 * b)
+      who('')
+      face?.setState('delegate')
+      return
+    }
+    if (mode === 'decide') {
+      updateHalo(0.16)
+      who('')
+      face?.setState('decide')
+      return
+    }
+    if (mode === 'interrupted') {
+      updateHalo(0.5)
+      who('')
+      face?.setState('interrupted')
+      return
+    }
+    if (mode === 'proactive') {
+      const b = 0.5 + 0.5 * Math.sin((now - t0) / 700)
+      updateHalo(0.4 + 0.2 * b)
+      who('')
+      face?.setState('proactive')
       return
     }
     updateHalo(0.1)

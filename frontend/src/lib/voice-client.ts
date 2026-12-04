@@ -16,8 +16,11 @@ import type {
   AiTextEvent,
   AsrEvent,
   BusyEvent,
+  DecideEvent,
   DirectiveEvent,
+  InterruptedEvent,
   MutedEvent,
+  PhaseEvent,
   SubtitleEvent,
   TranslationEvent,
   TurnEvent,
@@ -94,6 +97,9 @@ export interface VoiceClientOptions {
   onAiDone?: (m: AiDoneEvent) => void
   onAsr?: (m: AsrEvent) => void
   onTurn?: (m: TurnEvent) => void
+  onPhase?: (m: PhaseEvent) => void
+  onDecide?: (m: DecideEvent) => void
+  onInterrupted?: (m: InterruptedEvent) => void
   onTranslation?: (m: TranslationEvent) => void
   onDirective?: (m: DirectiveEvent) => void
   onSubtitle?: (m: SubtitleEvent) => void
@@ -454,6 +460,10 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         else if (t === 'mic') setMic(!!m.on)
         else if (t === 'muted' && o.onMuted) o.onMuted(m as unknown as MutedEvent)
         else if (t === 'turn' && o.onTurn) o.onTurn(m as unknown as TurnEvent)
+        else if (t === 'phase' && o.onPhase) o.onPhase(m as unknown as PhaseEvent)
+        else if (t === 'decide' && o.onDecide) o.onDecide(m as unknown as DecideEvent)
+        else if (t === 'interrupted' && o.onInterrupted)
+          o.onInterrupted(m as unknown as InterruptedEvent)
         else if (t === 'log') log(String(m.msg))
         return
       }

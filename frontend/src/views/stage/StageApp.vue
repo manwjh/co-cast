@@ -74,6 +74,16 @@ const studio = computed(() => S.studio || 'talk')
 const phase = computed(() => S.phase || 'prep')
 const scene = computed(() => S.scene || 'blank')
 const listening = computed(() => studio.value === 'listen')
+// 头像名签：把语义状态说成一句人话，方便观测台一眼看出「她现在在干嘛」。
+const faceLabel = computed(() => {
+  if (listening.value) return '半拍 · 聆听'
+  const m = voice.waveMode.value
+  if (m === 'delegate') return '半拍 · 查资料'
+  if (m === 'decide') return '半拍 · 不接话'
+  if (m === 'interrupted') return '半拍 · 被打断'
+  if (m === 'proactive') return '半拍 · 主动'
+  return '半拍'
+})
 
 // prep 状态
 const prepMeta = reactive({ sid: '', title: '', subtitle: '', category: '', topics: [] as string[], total: 0, last: 0 })
@@ -818,7 +828,7 @@ const orientText = computed(() => document.body.dataset.orient || '')
     <section class="ai-panel" :class="{ thinking: voice.thinking.value }" :hidden="!(S.aiVisible && ['dual', 'ai', 'media', 'solo'].includes(scene))">
       <span ref="haloEl" class="halo"></span>
       <div ref="faceEl" class="face" title="点我打字" @click="onFaceClick"></div>
-      <span class="nameplate">{{ listening ? '半拍 · 聆听' : '半拍' }}</span>
+      <span class="nameplate">{{ faceLabel }}</span>
       <div ref="waveEl" class="wave"></div>
       <div ref="aiBodyEl" class="ai-body" :class="{ transcript: listening, empty: !listening && !voice.aiText.value, 'idle-ph': !listening && !voice.aiText.value && !voice.thinking.value }">
         <template v-if="!listening">{{ voice.aiText.value }}</template>
