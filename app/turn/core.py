@@ -494,6 +494,18 @@ def _research_block() -> str:
         return ""
 
 
+def persona_prompt():
+    """本场人设 prompt：按本场 meta.json 选的 persona 拼 persona + host。
+
+    这是「base」的唯一来源。比 ENGINE.prompt（启动时固定）多一层：每场可选人设。
+    """
+    try:
+        from show.compose import current_roles
+        return current_roles()
+    except Exception:
+        return ENGINE.prompt or ""
+
+
 def build_prompt(sess, base):
     """本场 prompt 只放本场的东西：本场简报 / 本场素材 / 本场专名 / 镜头。
 

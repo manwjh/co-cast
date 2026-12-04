@@ -389,17 +389,23 @@ async def post_newshow(request):
         data = {}
     title = (data.get("title") or "").strip()
     subtitle = (data.get("subtitle") or "").strip()
+    persona = (data.get("persona") or "").strip()
     if title in PLACEHOLDER_TITLES:
         return web.json_response({"ok": False, "why": "标题不能为空或占位词"}, status=400)
     if not subtitle:
         return web.json_response({"ok": False, "why": "副标题要填：一句话说明这期聊什么"}, status=400)
+    if persona and not re.fullmatch(r"[A-Za-z0-9_-]+", persona):
+        return web.json_response({"ok": False, "why": "AI 主播 id 不合法"}, status=400)
+    from show.compose import list_personas as _lp
+    if persona and not any(p["id"] == persona for p in _lp()):
+        return web.json_response({"ok": False, "why": "未知 AI 主播：%s" % persona}, status=400)
     if current_phase() in ("live", "pause"):
         return web.json_response({"ok": False, "why": "正在直播/暂停，先结束这一场再开新场"}, status=409)
     from show.recorder import current_session as _cur
     old_id = (_cur() or {}).get("id")
     try:
-        meta = start_session(title)
-        meta = set_identity(title, subtitle)
+        meta = start_session(title, persona)
+        meta = set_identity(title, subtitle, persona)
     except Exception as e:
         return web.json_response({"ok": False, "why": "建场失败：%s" % e}, status=500)
     # 新的一场：日志清空 + 一行分界。
@@ -452,6 +458,7 @@ async def post_restart(request):
         try:
             m = json.loads((src / "meta.json").read_text("utf-8"))
             title, subtitle = m.get("title", ""), m.get("subtitle", "")
+            persona = m.get("persona", "")
         except Exception as e:
             return web.json_response({"ok": False, "why": "找不到这一场：%s" % e}, status=404)
     else:
@@ -462,11 +469,12 @@ async def post_restart(request):
         from_sid = old["id"]
         src = SESSIONS / from_sid
         title, subtitle = old.get("title", ""), old.get("subtitle", "")
+        persona = old.get("persona", "")
 
     was_live = current_phase() in ("live", "pause")
     try:
-        meta = start_session(title or "重开")
-        meta = set_identity(title, subtitle)
+        meta = start_session(title or "重开", persona)
+        meta = set_identity(title, subtitle, persona)
         nid = meta["id"]
         dst = SESSIONS / nid
         # 复用准备：brief.md 直接带走。**不再现场重新提炼** —— 那是 10–60s
@@ -650,10 +658,52 @@ async def get_meta(request):
     try:
         m = current_session()
         out.update({"title": m.get("title", ""), "subtitle": m.get("subtitle", ""),
-                    "topics": m.get("topics") or [], "category": m.get("category", "")})
+                    "topics": m.get("topics") or [], "category": m.get("category", ""),
+                    "persona": m.get("persona", "")})
     except Exception:
         pass
     return web.json_response(out)
+
+
+# ---------------------------------------------------------------- 人设预设
+async def get_personas(request):
+    """人设预设列表 + 本场当前选中的 id（给导演台「新的一场」下拉 + 编辑器）。"""
+    from show.compose import list_personas
+    from show.recorder import current_session
+    try:
+        cur = (current_session().get("persona") or "").strip()
+    except Exception:
+        cur = ""
+    return web.json_response({"personas": list_personas(), "current": cur})
+
+
+async def post_persona(request):
+    """保存/新建一个人设预设。{id, content}。"""
+    from show.compose import save_persona
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    pid = (data.get("id") or "").strip()
+    content = data.get("content") or ""
+    try:
+        pid = save_persona(pid, content)
+    except ValueError as e:
+        return web.json_response({"ok": False, "why": str(e)}, status=400)
+    return web.json_response({"ok": True, "id": pid})
+
+
+async def delete_persona(request):
+    """删除一个人设预设（默认「半拍」不许删）。"""
+    from show.compose import delete_persona
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    pid = (data.get("id") or "").strip()
+    if not delete_persona(pid):
+        return web.json_response({"ok": False, "why": "不能删这个人设"}, status=400)
+    return web.json_response({"ok": True})
 
 
 async def get_sessions(request):

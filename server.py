@@ -23,12 +23,12 @@ from aiohttp import web
 
 from app.config import cfg
 from app.http.stage import (
-    MEDIA_MAX, console_page, events, get_cards, get_meta, get_prep, get_sessions,
-    get_state, get_summary, get_work, media_file, observe_page, post_link,
-    post_media_file, post_newshow, post_prep, post_reply, post_restart,
-    post_rundown, post_stage, post_state, post_touch, post_upload,
-    post_voice_preview, post_work, post_yield, stage_index, static_file,
-    tail_log, _watch_loop,
+    MEDIA_MAX, console_page, delete_persona, events, get_cards, get_meta,
+    get_personas, get_prep, get_sessions, get_state, get_summary, get_work,
+    media_file, observe_page, post_link, post_media_file, post_newshow,
+    post_persona, post_prep, post_reply, post_restart, post_rundown, post_stage,
+    post_state, post_touch, post_upload, post_voice_preview, post_work,
+    post_yield, stage_index, static_file, tail_log, _watch_loop,
 )
 from app.http.voice import (
     busy_endpoint, health_endpoint, hold_endpoint,
@@ -89,6 +89,9 @@ def make_app():
     app.router.add_get("/__cards", get_cards)
     app.router.add_get("/__meta", get_meta)
     app.router.add_get("/__sessions", get_sessions)
+    app.router.add_get("/__personas", get_personas)
+    app.router.add_post("/__personas", post_persona)
+    app.router.add_post("/__personas/delete", delete_persona)
     app.router.add_post("/__upload", post_upload)
     app.router.add_post("/__media", post_media_file)
     app.router.add_post("/__voice/preview", post_voice_preview)
@@ -108,7 +111,8 @@ def _selfcheck():
     # 舞台 handler（直接 import 进本模块，逐名确认没漏绑路由）
     need = ("stage_index", "console_page", "get_state", "post_state", "get_work",
             "post_work", "get_prep", "post_prep", "post_reply", "get_cards",
-            "get_meta", "get_sessions", "post_upload", "post_link", "post_touch",
+            "get_meta", "get_sessions", "get_personas", "post_persona", "delete_persona",
+            "post_upload", "post_link", "post_touch",
             "post_media_file", "media_file", "post_rundown", "post_newshow", "post_restart",
             "post_yield",
             "post_voice_preview",

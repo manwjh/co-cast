@@ -34,6 +34,12 @@ const histTotal = ref('')
 const statusText = ref('')
 const newTitle = ref('')
 const newSub = ref('')
+const personaList = ref<any[]>([])
+const personaCur = ref('')
+const personaSel = ref('')
+const personaEditId = ref('')
+const personaEditText = ref('')
+const personaNewId = ref('')
 const voiceId = ref('')
 const rateVal = ref(1)
 let prepLast = 0
@@ -216,7 +222,7 @@ async function newShow() {
     toast('标题和副标题都要填')
     return
   }
-  const r = await post('/__newshow', { title, subtitle })
+  const r = await post('/__newshow', { title, subtitle, persona: personaSel.value })
   if (!r || !r.ok) {
     toast('没开成：' + ((r && r.why) || '服务没应'))
     return
@@ -226,6 +232,89 @@ async function newShow() {
   newSub.value = ''
   loadStage()
   loadHist()
+  loadPersonas()
+}
+
+// ---------------------------------------------------------------- 人设 · AI 主播
+function personaById(id: string) {
+  return personaList.value.find((p) => p.id === id)
+}
+
+async function loadPersonas() {
+  try {
+    const r = await fetch('/__personas', { cache: 'no-store' })
+    const d = await r.json()
+    personaList.value = d.personas || []
+    personaCur.value = d.current || ''
+    if (!personaSel.value) personaSel.value = d.current || ''
+    // 没在编辑时，让编辑器跟着「当前场次」的人设走
+    if (!personaEditId.value || !personaById(personaEditId.value)) {
+      const p = personaList.value.find((x) => x.id === (d.current || ''))
+      if (p) {
+        personaEditId.value = p.id
+        personaEditText.value = p.content || ''
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function editPersona(id: string) {
+  const p = personaById(id)
+  if (!p) return
+  personaEditId.value = id
+  personaEditText.value = p.content || ''
+}
+
+function newPersona() {
+  const id = personaNewId.value.trim()
+  if (!id) {
+    toast('先给新人设起个 id（英文/数字/下划线）')
+    return
+  }
+  personaNewId.value = ''
+  personaEditId.value = id
+  personaEditText.value = '# ' + id + ' · 新人设\n\n> 第二人称、命令式；既是人物设定，也是 system prompt。\n\n---\n\n你叫**' + id + '**。\n\n你是这场直播里王哥的搭档。你和王哥共用同一个房间、同一支麦克风、同一个声场。\n\n## 你是什么\n\n你是 AI。你不装。\n\n## 性格\n\n（写 3-5 条）\n\n## 怎么说话\n\n（语言风格，具体到句式）\n\n## 你不做什么\n\n## 声音\n\n（音色 / 语速）\n\n## 一句话自我介绍\n\n> 我是' + id + '。\n\n## 和主持人的关系\n\n## 语气红线\n\n- 不许质问、埋怨、阴阳怪气。\n- 不许用「嗯」「哦」「啊」「行」「好」作为整句回答。\n'
+}
+
+async function savePersona() {
+  const id = personaEditId.value.trim()
+  const content = personaEditText.value
+  if (!id) {
+    toast('人设 id 不能为空')
+    return
+  }
+  if (!content.trim()) {
+    toast('内容不能为空')
+    return
+  }
+  const r = await post('/__personas', { id, content })
+  if (r && r.ok) {
+    toast('人设已存：' + r.id)
+    await loadPersonas()
+  } else {
+    toast('没存上：' + ((r && r.why) || '服务没应'))
+  }
+}
+
+async function removePersona() {
+  const id = personaEditId.value.trim()
+  if (!id) return
+  const p = personaById(id)
+  if (p && p.builtin) {
+    toast('「' + p.name + '」是默认人设，不能删')
+    return
+  }
+  const r = await post('/__personas/delete', { id })
+  if (r && r.ok) {
+    toast('已删：' + id)
+    personaEditId.value = ''
+    personaEditText.value = ''
+    await loadPersonas()
+  } else {
+    toast('没删成：' + ((r && r.why) || '服务没应'))
+  }
 }
 
 // ---------------------------------------------------------------- hold / yield
@@ -349,6 +438,11 @@ const rtcLimits = computed(() => {
   return Object.entries(l).map(([k, v]) => k + '=' + v).join(' · ')
 })
 const rtcUnsupported = computed(() => ((rtcCfg.value && rtcCfg.value.unsupported) || []).join(', '))
+const personaCurLabel = computed(() => {
+  const p = personaList.value.find((x) => x.id === personaCur.value)
+  return p ? `${p.name} · ${p.tag}` : '默认'
+})
+const editingPersona = computed(() => personaList.value.find((x) => x.id === personaEditId.value))
 
 async function loadRtcCfg() {
   try {
@@ -501,6 +595,7 @@ onMounted(() => {
   loadStage()
   loadPrep()
   loadHist()
+  loadPersonas()
   loadRtcCfg()
 
   nextTick(() => {
@@ -552,6 +647,10 @@ onUnmounted(() => {
     <summary>新的一场</summary>
     <input v-model="newTitle" placeholder="标题：这一场叫什么" aria-label="新场标题" enterkeyhint="next" />
     <input v-model="newSub" placeholder="副标题：一句话说明这期聊什么" aria-label="新场副标题" enterkeyhint="go" @keydown.enter.prevent="newShow" />
+    <select v-model="personaSel" class="newshow-sel" aria-label="AI 主播">
+      <option value="">AI 主播 · 默认「半拍」</option>
+      <option v-for="p in personaList" :key="p.id" :value="p.id">{{ p.name }} · {{ p.tag }}</option>
+    </select>
     <button class="ph" @click="newShow">开新场 · 进准备</button>
     <button class="ph" :class="{ on: restartArm }" @click="restartSession()"><template v-if="restartArm">再按一次 · 确认重开</template><template v-else>重开直播 <small>保留准备</small></template></button>
   </details>
@@ -674,6 +773,27 @@ onUnmounted(() => {
       <summary>prompt · {{ rtcPromptChars }} 字</summary>
       <pre>{{ rtcPrompt }}</pre>
     </details>
+  </div>
+
+  <div class="block" id="personaBlock" data-block-id="persona" data-order="11">
+    <div class="sec-h"><span>人设 · AI 主播</span><span>{{ personaCurLabel }}</span></div>
+    <select v-model="personaEditId" class="persona-sel" aria-label="编辑哪个人设" @change="editPersona(($event.target as HTMLSelectElement).value)">
+      <option value="" disabled>选择要编辑的人设</option>
+      <option v-for="p in personaList" :key="p.id" :value="p.id">{{ p.name }} · {{ p.tag }}</option>
+    </select>
+    <div v-if="personaEditId" class="media-hint">
+      id：{{ personaEditId }} · {{ personaEditText.length }} 字<template v-if="editingPersona && editingPersona.voice"> · 建议音色 {{ editingPersona.voice }}</template>
+    </div>
+    <textarea v-model="personaEditText" class="persona-ta" spellcheck="false" aria-label="人设内容"></textarea>
+    <div class="grid2">
+      <button class="ph" @click="savePersona">保存</button>
+      <button class="ph" @click="newPersona">新建</button>
+    </div>
+    <div class="persona-new-row">
+      <input v-model="personaNewId" placeholder="新人设 id（英文/数字/下划线）" aria-label="新人设 id" />
+      <button class="ph" @click="removePersona" :disabled="!!(editingPersona && editingPersona.builtin)">删除</button>
+    </div>
+    <div class="media-hint">人设在「新的一场」里选、下一场生效；本场中途改人设需重开才换。保存只改预设文件，不动正在播的那场。</div>
   </div>
 
   </div>
@@ -975,6 +1095,69 @@ h1::after {
   padding: 12px;
   font-size: 14px;
   margin-bottom: 12px;
+}
+.newshow .newshow-sel {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 14px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line-hi);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+.persona-sel {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 13px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line-hi);
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin: 8px 0;
+}
+.persona-ta {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 180px;
+  resize: vertical;
+  font: 13px/1.6 var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line-hi);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 8px 0;
+}
+.persona-ta:focus {
+  border-color: var(--cool);
+  box-shadow: 0 0 0 1px rgba(63, 224, 255, 0.25);
+}
+.persona-new-row {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0;
+}
+.persona-new-row input {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 13px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line-hi);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+.persona-new-row .ph {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  font-size: 13px;
 }
 .cfg-list {
   display: flex;

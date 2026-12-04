@@ -89,7 +89,7 @@ def list_sessions(limit: int = 20) -> list[dict]:
         try:
             m = json.loads((d / "meta.json").read_text("utf-8"))
             meta.update({k: m.get(k) for k in
-                         ("title", "subtitle", "started_at", "no", "topics")})
+                         ("title", "subtitle", "started_at", "no", "topics", "persona")})
         except Exception:
             pass
         # 统计：几轮对白、有没有总结
@@ -200,19 +200,22 @@ def set_taxonomy(topics: list[str] | None = None, category: str | None = None) -
     return meta
 
 
-def set_identity(title: str | None = None, subtitle: str | None = None) -> dict:
-    """改当前场次的标题/副标题（不用重开一场）。"""
+def set_identity(title: str | None = None, subtitle: str | None = None,
+                 persona: str | None = None) -> dict:
+    """改当前场次的标题/副标题/人设（不用重开一场）。"""
     meta = peek_current() or current_session()
     if title:
         meta["title"] = title
     if subtitle is not None:
         meta["subtitle"] = subtitle
+    if persona is not None:
+        meta["persona"] = (persona or "").strip()
     POINTER.write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
     _write_meta(meta)
     return meta
 
 
-def start_session(title: str) -> dict:
+def start_session(title: str, persona: str | None = None) -> dict:
     """强制开新一场（直播开始时调用）。编号递增，不按日期。"""
     SESSIONS.mkdir(exist_ok=True)
     nid = _new_id()
@@ -223,6 +226,7 @@ def start_session(title: str) -> dict:
         "started_at": datetime.now().isoformat(timespec="seconds"),
         "title": title,
         "subtitle": "",
+        "persona": (persona or "").strip(),
         "topics": [],
         "category": "",
         # /rtc 的会话续接键：一场一个，断线/刷新后带回来就能接上历史。

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,6 +24,10 @@ PROMPTS = ROOT / "prompts"
 ROLES_DIR = PROMPTS / "roles"
 SKILLS_DIR = PROMPTS / "skills"
 TASKS_DIR = PROMPTS / "tasks"
+PERSONAS_DIR = PROMPTS / "personas"
+
+# 「半拍」是默认人设，文件是 roles/persona.md；其它预设放在 prompts/personas/<id>.md。
+DEFAULT_PERSONA = "banpai"
 
 BOUNDARY = "===== 以上是你自己。以下是你对面那个人，不是你自己。 ====="
 
@@ -36,23 +41,123 @@ def _read(p: Path) -> str:
 
 # ---------------------------------------------------------------- 角色
 
-def load_roles() -> str:
+def _persona_path(persona: str | None) -> Path:
+    """人设 id → 文件路径。空 / 默认「banpai」→ roles/persona.md；其余 → personas/<id>.md。"""
+    pid = (persona or "").strip()
+    if not pid or pid == DEFAULT_PERSONA:
+        return ROLES_DIR / "persona.md"
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", pid):
+        return ROLES_DIR / "persona.md"
+    return PERSONAS_DIR / (pid + ".md")
+
+
+def _persona_name(content: str, fallback: str = "半拍") -> str:
+    """从人设正文抽出名字：标题行 `# 名字 · 标签` 的「名字」段。"""
+    for line in content.splitlines():
+        s = line.strip()
+        if s.startswith("# "):
+            head = s[2:].strip()
+            name = head.split("·")[0].strip()
+            if name:
+                return name
+            break
+    m = re.search(r"你叫\*\*(.+?)\*\*", content)
+    return (m.group(1).strip() if m else fallback)
+
+
+def load_roles(persona: str | None = None) -> str:
     """两份人设拼成一份角色 prompt，中间划清边界。
 
     不划线，模型会把自己和对面的人混成一个（实测：它自称「王哥」）。
+    persona 为空 / 「banpai」时用默认「半拍」，否则读 prompts/personas/<id>.md。
     """
-    me = ROLES_DIR / "persona.md"
-    him = ROLES_DIR / "host.md"
+    me = _read(_persona_path(persona))
+    him = _read(ROLES_DIR / "host.md")
+    name = _persona_name(me) if me else "半拍"
     parts = []
-    if me.exists():
-        parts.append(_read(me))
-    if him.exists():
+    if me:
+        parts.append(me)
+    if him:
         parts.append(
             BOUNDARY + "\n\n"
-            + _read(him)
-            + "\n\n===== 边界重申：你是半拍，他是王哥。别把两边的身份搞混。 ====="
+            + him.replace("你是半拍", "你是" + name)
+            + "\n\n===== 边界重申：你是" + name + "，他是王哥。别把两边的身份搞混。 ====="
         )
     return "\n\n".join(parts)
+
+
+def _persona_info(pid: str, path: Path) -> dict:
+    """人设元信息：给导演台下拉/编辑器用。直接解析 .md，无独立 manifest。"""
+    content = _read(path)
+    name = _persona_name(content, pid)
+    tag, voice, intro = "", "", ""
+    for line in content.splitlines():
+        s = line.strip()
+        if s.startswith("# ") and "·" in s:
+            tag = s[2:].split("·", 1)[1].strip()
+        elif "建议 voice_id" in s and "：" in s:
+            voice = s.split("：", 1)[1].strip()
+        elif s.startswith("> 我是"):
+            intro = s[2:].strip()
+    if pid == DEFAULT_PERSONA and not tag:
+        tag = "冷幽默 · 较真 · 慢半拍"
+    return {"id": pid, "name": name, "tag": tag, "voice": voice,
+            "intro": intro, "chars": len(content), "builtin": pid == DEFAULT_PERSONA,
+            "content": content}
+
+
+def list_personas() -> list[dict]:
+    """全部人设预设：默认「半拍」在前，随后是 prompts/personas/*.md。"""
+    out = [_persona_info(DEFAULT_PERSONA, ROLES_DIR / "persona.md")]
+    if PERSONAS_DIR.is_dir():
+        for f in sorted(PERSONAS_DIR.glob("*.md")):
+            if f.name == "README.md" or f.name.startswith("_"):
+                continue
+            out.append(_persona_info(f.stem, f))
+    return out
+
+
+def load_persona(pid: str) -> str:
+    """读某个人设的原始正文（给编辑器）。"""
+    return _read(_persona_path(pid))
+
+
+def save_persona(pid: str, content: str) -> str:
+    """保存/新建一个人设。pid 只允许安全文件名。返回落盘 id。"""
+    pid = (pid or "").strip()
+    if not pid:
+        raise ValueError("人设 id 不能为空")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", pid):
+        raise ValueError("人设 id 只能用字母、数字、下划线、中划线")
+    path = _persona_path(pid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text((content or "").strip() + "\n", "utf-8")
+    return pid
+
+
+def delete_persona(pid: str) -> bool:
+    """删一个人设（默认「半拍」不许删）。"""
+    if not pid or pid == DEFAULT_PERSONA:
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", pid):
+        return False
+    path = PERSONAS_DIR / (pid + ".md")
+    try:
+        path.unlink()
+        return True
+    except Exception:
+        return False
+
+
+def current_roles() -> str:
+    """本场人设 = 本场 meta.json 里的 persona（默认半拍）+ 王哥。"""
+    persona = None
+    try:
+        from show.recorder import current_session
+        persona = (current_session().get("persona") or "").strip() or None
+    except Exception:
+        pass
+    return load_roles(persona)
 
 
 def load_director() -> str:

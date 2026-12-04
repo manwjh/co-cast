@@ -22,7 +22,7 @@ from app.turn.core import (
     _attribution_now, _broadcast, _emit_asr, _floor, _hold, _memory, _mic_dump,
     _record_said, _studio, _translate_langs, _translate_on, _translate_prompt,
     _warn_dir_mismatch, build_prompt, current_phase, is_echo, is_filler,
-    is_listen_mode, is_muted, is_watching, log, tts_lock,
+    is_listen_mode, is_muted, is_watching, log, persona_prompt, tts_lock,
 )
 from app.turn.engine import get_show_engine
 from app.turn.hub import HUB
@@ -284,7 +284,7 @@ async def rtc_loop(ws, sess, emit, R):
         # v5 §9.7：先按基础 prompt 握手，再看服务端有没有把历史续上。
         #  - resumed=true：history 已经在服务端，prompt 里再补一遍就是重复；
         #  - resumed=false：历史过期/换场，补最近几轮，别失忆。
-        base = build_prompt(sess, ENGINE.prompt or "")
+        base = build_prompt(sess, persona_prompt())
         recent = _recent_block()
         await eng.open_stream(prompt=base)
         if getattr(eng, "resumed", False) and getattr(eng, "history_turns", 0) > 0:
@@ -423,7 +423,7 @@ async def rtc_loop(ws, sess, emit, R):
     async def _refresh_prompt():
         """把新落盘的资料拼进系统提示；下一轮起生效，不新开一轮。"""
         try:
-            base = build_prompt(sess, ENGINE.prompt or "")
+            base = build_prompt(sess, persona_prompt())
             await eng._send({"event": EV_SESSION_CONFIG_PATCH, "prompt": base})
             log("本场资料已补进提示（%d 字）", len(base), kind=KIND_SESSION)
         except Exception as e:
@@ -1364,7 +1364,7 @@ async def nudge(ws, sess, emit, reason="idle"):
                 "禁止问「你是不是卡了」「你还在吗」「你在忙吗」——直播里问这个最伤。"
                 "也不要把同一句话再说一遍。）" + recent)
         req = TurnRequest(mode=Mode.CHAT, text=hint,
-                          prompt=build_prompt(sess, ENGINE.prompt or ""))
+                          prompt=build_prompt(sess, persona_prompt()))
         R = recorder_get()
         await emit({"type": "turn", "state": "start"})
         try:
@@ -1380,7 +1380,7 @@ async def nudge(ws, sess, emit, reason="idle"):
             "挑一个刚才提到的具体点，说一句你自己的判断，一句话。"
             "如果确实没有可说的，只回一个「无」字。")
     req = TurnRequest(mode=Mode.CHAT, text=hint,
-                      prompt=build_prompt(sess, ENGINE.prompt or ""))
+                      prompt=build_prompt(sess, persona_prompt()))
     R = recorder_get()
     await emit({"type": "turn", "state": "start"})
     try:
