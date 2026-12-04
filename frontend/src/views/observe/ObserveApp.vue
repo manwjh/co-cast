@@ -4,7 +4,7 @@
 //   GET /__health（1s，徽章/帧率/metric 慢信号）
 //   GET /__events（SSE，其中 `levels` 100ms 推电平，快信号不走轮询）
 //   GET /__tail（2s）
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { connectSse } from '@/api/sse'
 
 // x 轴时间窗口（毫秒）：图表只显示最近这么长的时间，按真实时间戳滚动，
@@ -461,6 +461,33 @@ function appendSignal(tag: string, text: string, cls: string) {
   scrollBottom(sigEl.value)
 }
 
+// 导演/委托（DSH）实时活动 → 事件流。观测台要服务「整个系统」，第二脑
+// 不能只在日志里翻：开始/完成/超时/取消一眼看到，慢不慢有 ms 佐证。
+function appendDirector(d: { purpose?: string; state?: string; ms?: number; chars?: number; msg?: string }) {
+  const label = DIR_PURPOSE[d.purpose || ''] || d.purpose || '导演'
+  const cost = d.ms != null ? (d.ms >= 1000 ? (d.ms / 1000).toFixed(1) + 's' : d.ms + 'ms') : ''
+  switch (d.state) {
+    case 'start':
+      appendSignal('导演', label + ' · 开始', 'sig')
+      break
+    case 'ok':
+      appendSignal('导演', label + ' · ' + cost + ' · ' + (d.chars ?? 0) + '字', 'sig')
+      break
+    case 'timeout':
+      appendSignal('导演', label + ' · 超时 ' + cost, 'warn')
+      break
+    case 'cancelled':
+      appendSignal('导演', label + ' · 已取消', 'sig')
+      break
+    case 'empty':
+      appendSignal('导演', label + ' · 空回答 ' + cost, 'warn')
+      break
+    case 'failed':
+      appendSignal('导演', label + ' · 失败' + (d.msg ? ' ' + d.msg : ''), 'err')
+      break
+  }
+}
+
 // 流式转写/回答：非 final 只更新「当前这行」，final 才落进历史，避免刷屏。
 const liveAsr = ref('')
 const liveAnswer = ref('')
@@ -468,9 +495,40 @@ const liveTranslation = ref('')
 let answerBuf = ''
 
 // ---------------------------------------------------------------- 日志流
-interface LogRow { t: string; tag: string; cls: string; text: string; dim?: boolean }
+// 日志按「子系统」归类（cat），观测台据此过滤：不再一锅炖，可只看某一类。
+//   voice     语音引擎（听/话/流）
+//   director  导演/委托（导/委）
+//   session   会话/引擎生命周期（会）
+//   alert     告警（警 或无 kind 的 ERROR/WARNING）
+//   plain     其它（无 kind 的普通 INFO）
+type LogCat = 'voice' | 'director' | 'session' | 'alert' | 'plain'
+interface LogRow { t: string; tag: string; cls: string; text: string; dim?: boolean; cat: LogCat }
 const logs = ref<LogRow[]>([])
 const LOG_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3})\s+(\w+)\s+(\S+)\s+(\S+)\s+(.*)$/
+// kind 明确的优先按 kind 归子系统（导演超时 kind=导 归 director，不是 alert），
+// 无 kind 的 ERROR/WARNING 才兜底进 alert。
+function logCat(kind: string, lvl: string): LogCat {
+  if (kind === '警') return 'alert'
+  if (kind === '听' || kind === '话' || kind === '流') return 'voice'
+  if (kind === '导' || kind === '委') return 'director'
+  if (kind === '会') return 'session'
+  if (lvl === 'ERROR' || lvl === 'WARNING') return 'alert'
+  return 'plain'
+}
+// 子系统过滤：null = 全部。tab 就是这几个 cat + 全部。
+const LOG_TABS: { id: LogCat | 'all'; label: string }[] = [
+  { id: 'all', label: '全部' },
+  { id: 'voice', label: '语音' },
+  { id: 'director', label: '导演' },
+  { id: 'session', label: '会话' },
+  { id: 'alert', label: '告警' },
+]
+const logFilter = ref<LogCat | 'all'>('all')
+const filteredLogs = computed(() =>
+  logFilter.value === 'all'
+    ? logs.value
+    : logs.value.filter((l) => l.cat === logFilter.value),
+)
 // kind → 标签/配色。kind 由后端 log(kind=...) 结构化给出，前端不再猜文本。
 const KIND_META: Record<string, { label: string; cls: string }> = {
   '听': { label: '听到', cls: 'heard' },
@@ -480,6 +538,15 @@ const KIND_META: Record<string, { label: string; cls: string }> = {
   '委': { label: '委托', cls: 'state' },
   '流': { label: '流', cls: '' },
   '警': { label: '告警', cls: 'warn' },
+}
+
+// 导演/委托（DSH 第二脑）purpose → 中文标签。purpose 由 dsh.ask() 的调用方给出。
+const DIR_PURPOSE: Record<string, string> = {
+  prep: '准备',
+  vision: '视觉',
+  delegate: '委托',
+  ask: '查询',
+  test: '测试',
 }
 let logAnchor: string | null = null
 function appendLog(line: string) {
@@ -502,9 +569,9 @@ function appendLog(line: string) {
       tag = meta.label
       cls = meta.cls
     }
-    logs.value.push({ t, tag, cls, text: msg })
+    logs.value.push({ t, tag, cls, text: msg, cat: logCat(kind, lvl) })
   } else {
-    logs.value.push({ t: '', tag: '', cls: '', text: line, dim: true })
+    logs.value.push({ t: '', tag: '', cls: '', text: line, dim: true, cat: 'plain' })
   }
   if (logs.value.length > 500) logs.value.shift()
   scrollBottom(logEl.value)
@@ -709,6 +776,10 @@ onMounted(() => {
     role: (e) => {
       appendSignal('角色', e && e.leader ? '接管 leader' : '让出 leader', 'sig')
     },
+    // 导演/委托（DSH 第二脑）实时活动：开始/完成/超时/取消一眼看到
+    director: (e) => {
+      appendDirector(e)
+    },
     // ---- 导演台 / 控制信号 ----
     state: (d) => {
       const text = ['phase', 'scene', 'studio', 'muted']
@@ -775,7 +846,7 @@ onUnmounted(() => {
       <div class="body"><div class="chart-wrap"><canvas ref="cLevel"></canvas></div></div>
     </div>
     <div class="card">
-      <h2>语音链路 · 事件流</h2>
+      <h2>系统事件流</h2>
       <!-- 固定一行：听到 / 回答 / 翻译三路实时信号同排常驻，标签永远在、只有活跃的那路撑开。
            以前每路各自 v-if，高度在 0/1/2/3 行之间切，下面的列表会整体上下跳。 -->
       <div class="live">
@@ -796,9 +867,19 @@ onUnmounted(() => {
       </div></div>
     </div>
     <div class="card">
-      <h2>实时日志（agentic-rtc.log）</h2>
+      <h2>实时日志（agentic-rtc.log）
+        <span class="log-tabs">
+          <button
+            v-for="tb in LOG_TABS"
+            :key="tb.id"
+            class="log-tab"
+            :class="{ on: logFilter === tb.id }"
+            @click="logFilter = tb.id"
+          >{{ tb.label }}</button>
+        </span>
+      </h2>
       <div class="body"><div ref="logEl" class="stream">
-        <div v-for="(l, i) in logs" :key="i" class="row">
+        <div v-for="(l, i) in filteredLogs" :key="i" class="row">
           <template v-if="!l.dim">
             <span class="t">{{ l.t }}</span><span class="tag" :class="l.cls">{{ l.tag }}</span><span class="msg">{{ l.text }}</span>
           </template>
@@ -978,6 +1059,32 @@ main {
   letter-spacing: 0.8px;
   border-bottom: 1px solid var(--line);
   flex: 0 0 auto;
+}
+/* 实时日志卡片的子系统过滤 tab：标题右侧一排小按钮，按 cat 只看某一类 */
+.card h2 .log-tabs {
+  float: right;
+  display: flex;
+  gap: 4px;
+}
+.card h2 .log-tab {
+  font-size: 11px;
+  padding: 1px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  font-family: inherit;
+  letter-spacing: 0;
+  line-height: 1.6;
+}
+.card h2 .log-tab:hover {
+  color: var(--ink);
+}
+.card h2 .log-tab.on {
+  color: var(--ink);
+  border-color: var(--accent);
+  background: rgba(217, 255, 67, 0.1);
 }
 .card .body {
   flex: 1;

@@ -107,6 +107,20 @@ def _log(msg: str, warn: bool = False) -> None:
         pass
 
 
+async def _pub(ev: dict) -> None:
+    """导演活动推给 SSE `director` 事件（观测台实时看，不用等日志轮询）。
+
+    观测台现在是「整个系统运行状态」的看板，导演/委托这条第二脑链
+    必须有实时事件，不能只有 STATS 账本 + 日志。失败绝不影响主流程：
+    查资料比观测台重要。
+    """
+    try:
+        from app.bus import publish
+        await publish("director", ev)
+    except Exception:
+        pass
+
+
 async def _kill(proc) -> None:
     try:
         if proc.returncode is None:
@@ -133,6 +147,7 @@ async def ask(task: str, *, deadline: float | None = None,
     t0 = time.monotonic()
     STATS["calls"] += 1
     STATS["last_purpose"] = purpose
+    await _pub({"purpose": purpose, "state": "start"})
 
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -143,6 +158,7 @@ async def ask(task: str, *, deadline: float | None = None,
     except Exception as e:
         STATS["failed"] += 1
         _log("DSH[%s] 起不来：%s" % (purpose, e), warn=True)
+        await _pub({"purpose": purpose, "state": "failed", "msg": str(e)[:120]})
         raise DshError("DSH 起不来：%s" % e) from e
 
     try:
@@ -158,11 +174,14 @@ async def ask(task: str, *, deadline: float | None = None,
         STATS["last_ms"] = int(dt * 1000)
         _log("DSH[%s] 超时 %.1fs（预算 %.1fs），已杀掉" % (purpose, dt, deadline),
              warn=True)
+        await _pub({"purpose": purpose, "state": "timeout",
+                    "ms": int(dt * 1000)})
         raise DshTimeout("DSH[%s] 超时 %.1fs" % (purpose, dt)) from None
     except asyncio.CancelledError:
         await _kill(proc)
         STATS["cancelled"] += 1
         _log("DSH[%s] 被取消，进程已杀" % purpose, warn=True)
+        await _pub({"purpose": purpose, "state": "cancelled"})
         raise
 
     dt = time.monotonic() - t0
@@ -173,14 +192,20 @@ async def ask(task: str, *, deadline: float | None = None,
     if proc.returncode != 0 and not out:
         STATS["failed"] += 1
         _log("DSH[%s] 退出码 %s：%s" % (purpose, proc.returncode, err[-200:]), warn=True)
+        await _pub({"purpose": purpose, "state": "failed",
+                    "msg": "退出码 %s" % proc.returncode})
         return ""
 
     text = _parse_json_events(out) or (out if not out.startswith("{") else "")
     if text:
         STATS["ok"] += 1
         _log("DSH[%s] %.1fs %d字" % (purpose, dt, len(text)))
+        await _pub({"purpose": purpose, "state": "ok",
+                    "ms": int(dt * 1000), "chars": len(text)})
     else:
         STATS["empty"] += 1
         _log("DSH[%s] %.1fs 空回答（退出码 %s）" % (purpose, dt, proc.returncode),
              warn=True)
+        await _pub({"purpose": purpose, "state": "empty",
+                    "ms": int(dt * 1000)})
     return text.strip()

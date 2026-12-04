@@ -52,7 +52,7 @@ export interface StageState {
 export type SseEventName =
   | 'state' | 'prep' | 'busy' | 'stop_play' | 'directive' | 'mic'
   | 'asr' | 'ai_text' | 'ai_done' | 'turn' | 'translation'
-  | 'say' | 'log' | 'role'
+  | 'say' | 'log' | 'role' | 'director'
 
 export interface SseBusyPayload {
   on: boolean
@@ -164,6 +164,16 @@ export interface LogEvent {
   msg: string
 }
 
+/** 导演/委托（DSH 第二脑）活动事件（SSE `director`）。 */
+export interface DirectorEvent {
+  type: 'director'
+  purpose: string // prep / vision / delegate / ask / ...
+  state: 'start' | 'ok' | 'timeout' | 'cancelled' | 'empty' | 'failed'
+  ms?: number
+  chars?: number
+  msg?: string
+}
+
 export type StageEvent =
   | AsrEvent
   | AiTextEvent
@@ -178,6 +188,7 @@ export type StageEvent =
   | MicEvent
   | MutedEvent
   | LogEvent
+  | DirectorEvent
   | { type: 'say'; text: string; [k: string]: unknown }
   | { type: 'config_ack'; mic: number; [k: string]: unknown }
   | { type: 'stop_play' }

@@ -12,6 +12,7 @@ import type {
   SseLevelsPayload,
   SseMicPayload,
   StageState,
+  DirectorEvent,
 } from './types'
 
 export interface SseHandlers {
@@ -31,6 +32,7 @@ export interface SseHandlers {
   say?: (e: { text?: string; [k: string]: unknown }) => void
   log?: (e: { level?: string; msg?: string }) => void
   role?: (e: { leader?: boolean }) => void
+  director?: (e: DirectorEvent) => void
   onopen?: () => void
 }
 
@@ -69,6 +71,7 @@ export function connectSse(h: SseHandlers): () => void {
   if (h.say) on('say', (d) => h.say?.(d as { text?: string; [k: string]: unknown }))
   if (h.log) on('log', (d) => h.log?.(d as { level?: string; msg?: string }))
   if (h.role) on('role', (d) => h.role?.(d as { leader?: boolean }))
+  if (h.director) on('director', (d) => h.director?.(d as DirectorEvent))
   if (h.onopen) es.onopen = () => h.onopen?.()
 
   return () => es.close()
