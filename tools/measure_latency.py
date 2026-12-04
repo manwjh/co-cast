@@ -14,8 +14,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from voice import registry
-from voice.ports import AudioChunk
+from agentic_rtc import registry
+from agentic_rtc.ports import AudioChunk
 
 QUESTIONS = [
     "说一句话介绍一下你自己",

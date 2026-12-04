@@ -9,7 +9,7 @@ xknot_rtc 适配器。
   ASR  : input=audio, output=text, bypass_llm
   TTS  : input=text,  output=audio, bypass_llm
 
-应用层看不到这些，只看到 voice.ports 里的 TurnRequest / 事件流。
+应用层看不到这些，只看到 agentic_rtc.ports 里的 TurnRequest / 事件流。
 
 依赖只有 websockets。没有厂商 SDK。
 """
@@ -27,6 +27,17 @@ from ..ports import (
     AsrFinal, AsrPartial, AssistCanceled, AssistRequest, AudioChunk, AudioStarted,
     Capabilities, EngineError, Event, Mode, ResponseCanceled, ResponseDone,
     SessionOpened, SessionState, TextDelta, Thinking, TurnRequest, VoiceEngine,
+)
+from ..protocol import (
+    EV_AGENT_THINKING, EV_ASSIST_CANCELED, EV_ASSIST_REQUEST, EV_ASSIST_RESULT,
+    EV_CANCEL, EV_CANCEL_ACK, EV_DONE, EV_FINISH, EV_FINISH_AUDIO,
+    EV_FINISH_TEXT, EV_INPUT_IGNORED, EV_LLM_DELTA, EV_RESPONSE_AUDIO_STARTED,
+    EV_RESPONSE_CANCELED, EV_RESPONSE_CREATED, EV_RESPONSE_DONE, EV_SESSION_CONFIG,
+    EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCH, EV_SESSION_CONFIG_PATCHED,
+    EV_SESSION_CONFIGURE, EV_SESSION_CREATED, EV_SESSION_READY, EV_SESSION_STATE,
+    EV_TEXT, FEATURE_AUDIO_STARTED, FINISH_BUSY, FINISH_CONFIG_REQUIRED,
+    FINISH_INVALID_INPUT, FINISH_NORMAL, FINISH_RATE_LIMITED, FINISH_REPLACED,
+    FINISH_SERVICE_ERROR,
 )
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -207,8 +218,8 @@ class XknotRTC(VoiceEngine):
             if isinstance(raw, bytes):
                 raise EngineError("session.created 不是 JSON，服务端协议可能变了")
             m = json.loads(raw)
-            if m.get("event") != "session.created":
-                raise EngineError(f"期望 session.created，收到 {m.get('event')}")
+            if m.get("event") != EV_SESSION_CREATED:
+                raise EngineError(f"期望 {EV_SESSION_CREATED}，收到 {m.get('event')}")
         except asyncio.TimeoutError as e:
             await self._drop_ws()
             raise EngineError("没有收到 session.created") from e
@@ -261,7 +272,7 @@ class XknotRTC(VoiceEngine):
                 self.protocol_version)
     async def _configure(self, prompt: str | None, cfg: dict,
                          *, wait_ready: bool = True) -> None:
-        event = "session.configure" if self.configure_required else "session.config"
+        event = EV_SESSION_CONFIGURE if self.configure_required else EV_SESSION_CONFIG
         payload = {"event": event, "language": self.language, **self._cfg_base(), **cfg}
         if prompt:
             payload["prompt"] = prompt
@@ -277,17 +288,17 @@ class XknotRTC(VoiceEngine):
                 continue
             m = json.loads(raw)
             ev = m.get("event")
-            if ev == "session.ready":
+            if ev == EV_SESSION_READY:
                 self.config_applied = dict(m.get("applied") or {})
                 self.unsupported = list(m.get("unsupported") or [])
                 self._track_seq(m)   # 这里也占一个 seq，别让它断档报警
                 if not m.get("ready", True):
-                    raise EngineError("session.ready false: %s" % m.get("reason"))
+                    raise EngineError(f"{EV_SESSION_READY} false: %s" % m.get("reason"))
                 self.configured = True
                 return
-            if ev == "finish":
+            if ev == EV_FINISH:
                 await self._on_finish(m)
-        raise EngineError("等待 session.ready 超时")
+        raise EngineError(f"等待 {EV_SESSION_READY} 超时")
 
     def _cfg_base(self) -> dict:
         # v5 配置面：深想降级为 enable_thinking，token 上限统一为 max_tokens。
@@ -313,7 +324,7 @@ class XknotRTC(VoiceEngine):
             return
         try:
             if _ws_open(ws):
-                await ws.send(json.dumps({"event": "finish"}, ensure_ascii=False))
+                await ws.send(json.dumps({"event": EV_FINISH}, ensure_ascii=False))
         except Exception:
             pass
         try:
@@ -328,7 +339,7 @@ class XknotRTC(VoiceEngine):
         played_ms 是客户端实际播放位置；不带的话服务端只能按已发送量估算，
         且不会返回 truncated_text（见 rtc-client-api.md §4.4/§7）。
         """
-        obj = {"event": "cancel", "reason": reason or "client_cancel"}
+        obj = {"event": EV_CANCEL, "reason": reason or "client_cancel"}
         if played_ms is not None:
             try:
                 obj["played_ms"] = max(0, int(round(float(played_ms))))
@@ -376,17 +387,17 @@ class XknotRTC(VoiceEngine):
         # v5 新增：busy（同 token 已有别的会话）、config_required（10s 内没 configure）、
         # rate_limited。给一句能看懂的说明，别只留一个 code。
         hint = {
-            "busy": "同一 token 已有别的会话（或并发上限），本次被拒",
-            "config_required": "session.configure 超时/缺 prompt",
-            "rate_limited": "触发限流",
-            "invalid_input": "输入不合法",
-            "service_error": "LLM/TTS/ASR 内部失败",
-            "replaced": "另一条连接用同一个 conversation_id 接管了本会话"
-                        "（不要自动重连，否则两个实例会互相抢）",
+            FINISH_BUSY: "同一 token 已有别的会话（或并发上限），本次被拒",
+            FINISH_CONFIG_REQUIRED: "session.configure 超时/缺 prompt",
+            FINISH_RATE_LIMITED: "触发限流",
+            FINISH_INVALID_INPUT: "输入不合法",
+            FINISH_SERVICE_ERROR: "LLM/TTS/ASR 内部失败",
+            FINISH_REPLACED: "另一条连接用同一个 conversation_id 接管了本会话"
+                             "（不要自动重连，否则两个实例会互相抢）",
         }.get(code)
         if hint:
             _adapter_log().warning("RTC 会话结束 code=%s：%s", code, hint)
-        normal = code in ("success", "input_timeout")
+        normal = code in FINISH_NORMAL
         try:
             retry = int(m.get("retry_after_ms") or 0)
         except (TypeError, ValueError):
@@ -409,7 +420,7 @@ class XknotRTC(VoiceEngine):
         终止/控制事件一律放行 —— 否则新轮的 ASR 草稿可能被旧 turn_id 卡掉。
         v5 已删 tool_call/tool_waiting。
         """
-        if m.get("event") not in ("llm.delta", "agent.thinking"):
+        if m.get("event") not in (EV_LLM_DELTA, EV_AGENT_THINKING):
             return False
         tid = m.get("turn_id")
         return bool(tid and self.current_turn_id and str(tid) != self.current_turn_id)
@@ -424,7 +435,7 @@ class XknotRTC(VoiceEngine):
 
     def _audio_gate_required(self) -> bool:
         # v1 没有 response.audio_started；只有 v2 明确声明了才按它丢迟到音频。
-        return self.protocol_version >= 2 and "audio_started" in self.features
+        return self.protocol_version >= 2 and FEATURE_AUDIO_STARTED in self.features
 
     async def _send(self, obj: dict) -> None:
         if self._ws is None:
@@ -461,7 +472,7 @@ class XknotRTC(VoiceEngine):
 
     async def trigger(self) -> None:
         """扣扳机：让它开始回答。"""
-        await self._send({"event": "finish_audio"})
+        await self._send({"event": EV_FINISH_AUDIO})
 
     def _http_base(self) -> str:
         p = urlsplit(self.uri)
@@ -476,7 +487,7 @@ class XknotRTC(VoiceEngine):
         if not call_id:
             return False
         try:
-            await self._send({"event": "assist.result", "id": call_id,
+            await self._send({"event": EV_ASSIST_RESULT, "id": call_id,
                               "content": content})
             return True
         except Exception as e:
@@ -528,21 +539,21 @@ class XknotRTC(VoiceEngine):
             except json.JSONDecodeError:
                 continue
             ev = m.get("event", "")
-            if ev in ("session.config.applied", "session.config.patched"):
+            if ev in (EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCHED):
                 self._on_config_applied(m)
                 self._track_seq(m)
                 continue
-            if ev == "finish":
+            if ev == EV_FINISH:
                 await self._on_finish(m)
-            if ev == "session.created":
+            if ev == EV_SESSION_CREATED:
                 self._track_seq(m)
                 continue
             self._track_seq(m)
-            if ev in ("response.created", "response.audio_started", "finish_text"):
+            if ev in (EV_RESPONSE_CREATED, EV_RESPONSE_AUDIO_STARTED, EV_FINISH_TEXT):
                 self._note_turn(m)
-            if ev in ("response.created", "response.done", "response.canceled"):
+            if ev in (EV_RESPONSE_CREATED, EV_RESPONSE_DONE, EV_RESPONSE_CANCELED):
                 self.audio_active = False
-            elif ev == "response.audio_started":
+            elif ev == EV_RESPONSE_AUDIO_STARTED:
                 self.audio_active = True
             if self._stale(m):
                 continue
@@ -554,7 +565,7 @@ class XknotRTC(VoiceEngine):
         if self._ws is None:
             await self.open()
 
-        cfg = {"event": "session.config", "language": req.language or self.language}
+        cfg = {"event": EV_SESSION_CONFIG, "language": req.language or self.language}
         cfg.update(self._cfg_base())
         if req.prompt:
             cfg["prompt"] = req.prompt
@@ -577,7 +588,7 @@ class XknotRTC(VoiceEngine):
                 await self._configure(req.prompt or "你是实时语音助手。",
                                       {k: v for k, v in cfg.items() if k != "event"})
             else:
-                cfg["event"] = "session.config.patch"
+                cfg["event"] = EV_SESSION_CONFIG_PATCH
                 await self._send(cfg)
         else:
             await self._send(cfg)
@@ -587,13 +598,13 @@ class XknotRTC(VoiceEngine):
                 raise EngineError("%s 模式需要 text" % req.mode.value)
             # 注意：RTC 协议没有 image 事件，发了会挂到超时。
             # 视觉接入需要服务端支持，先不用这里。
-            await self._send({"event": "text", "text": req.text})
-            await self._send({"event": "finish_text"})
+            await self._send({"event": EV_TEXT, "text": req.text})
+            await self._send({"event": EV_FINISH_TEXT})
         else:
             if not req.pcm:
                 raise EngineError("ASR/FULL 模式需要 pcm")
             await self._push_audio(req.pcm, req.sr)
-            await self._send({"event": "finish_audio"})
+            await self._send({"event": EV_FINISH_AUDIO})
 
         async for ev in self._drain(req.mode):
             yield ev
@@ -645,19 +656,19 @@ class XknotRTC(VoiceEngine):
                 continue
 
             ev = m.get("event", "")
-            if ev in ("session.config.applied", "session.config.patched"):
+            if ev in (EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCHED):
                 self._on_config_applied(m)
                 self._track_seq(m)
                 continue
-            if ev == "finish":
+            if ev == EV_FINISH:
                 await self._on_finish(m)
             self._track_seq(m)
-            if ev in ("response.created", "response.audio_started", "finish_text"):
+            if ev in (EV_RESPONSE_CREATED, EV_RESPONSE_AUDIO_STARTED, EV_FINISH_TEXT):
                 self._note_turn(m)
 
-            if ev == "text":
+            if ev == EV_TEXT:
                 yield AsrPartial(text=m.get("text", ""))
-            elif ev == "finish_text":
+            elif ev == EV_FINISH_TEXT:
                 yield AsrFinal(text=m.get("text", ""))
                 if mode is Mode.ASR:
                     # 纯转写在 finish_text 就该结束，但**必须把后面的帧扫干净**：
@@ -671,37 +682,37 @@ class XknotRTC(VoiceEngine):
                                 continue
                             m2 = json.loads(raw2)
                             e2 = m2.get("event")
-                            if e2 == "finish":
+                            if e2 == EV_FINISH:
                                 await self._on_finish(m2)
-                            if e2 in ("session.config.applied", "session.config.patched"):
+                            if e2 in (EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCHED):
                                 self._on_config_applied(m2)
                                 continue
                             self._track_seq(m2)
-                            if e2 in ("response.done", "response.canceled", "done"):
+                            if e2 in (EV_RESPONSE_DONE, EV_RESPONSE_CANCELED, EV_DONE):
                                 break
                     except Exception:
                         pass
                     return
-            elif ev == "response.audio_started":
+            elif ev == EV_RESPONSE_AUDIO_STARTED:
                 self.audio_active = True
                 yield AudioStarted(turn_id=str(m.get("turn_id") or ""),
                                    content_index=int(m.get("content_index") or 0))
-            elif ev == "response.created":
+            elif ev == EV_RESPONSE_CREATED:
                 self.audio_active = False
-            elif ev == "agent.thinking":
+            elif ev == EV_AGENT_THINKING:
                 if not self._stale(m):
                     yield Thinking(stage=m.get("stage") or m.get("phase") or "")
-            elif ev == "llm.delta":
+            elif ev == EV_LLM_DELTA:
                 if not self._stale(m):
                     yield TextDelta(text=m.get("text") or m.get("delta") or "")
-            elif ev in ("response.done", "done"):
+            elif ev in (EV_RESPONSE_DONE, EV_DONE):
                 self.audio_active = False
                 yield ResponseDone(status=str(m.get("status") or "completed"),
                                    audio_end_ms=int(m.get("audio_end_ms") or 0),
                                    dropped_input_ms=int(m.get("dropped_input_ms") or 0),
                                    canceled=bool(m.get("canceled")))
                 return
-            elif ev == "response.canceled":
+            elif ev == EV_RESPONSE_CANCELED:
                 self.audio_active = False
                 yield ResponseCanceled(
                     reason=str(m.get("reason") or ""),
@@ -717,25 +728,25 @@ class XknotRTC(VoiceEngine):
                     dropped_input_ms=int(m.get("dropped_input_ms") or 0),
                 )
                 return
-            elif ev == "cancel.ack":
+            elif ev == EV_CANCEL_ACK:
                 # 空闲/重复 cancel：不是终止事件，不能当 ResponseCanceled。
                 _adapter_log().info("cancel.ack active=%s state=%s already=%s",
                                     m.get("active"), m.get("state"),
                                     m.get("already_canceled"))
-            elif ev == "input.ignored":
+            elif ev == EV_INPUT_IGNORED:
                 _adapter_log().warning("input.ignored reason=%s dropped_ms=%s",
                                        m.get("reason"), m.get("dropped_ms"))
-            elif ev == "session.created":
+            elif ev == EV_SESSION_CREATED:
                 yield SessionOpened(session_id=m.get("session_id", ""),
                                     features=tuple(m.get("features") or ()),
                                     limits=dict(m.get("limits") or {}))
-            elif ev == "assist.request":
+            elif ev == EV_ASSIST_REQUEST:
                 yield AssistRequest(call_id=str(m.get("id") or ""),
                                     task=str(m.get("task") or ""),
                                     deadline_ms=int(m.get("deadline_ms") or 0))
-            elif ev == "assist.canceled":
+            elif ev == EV_ASSIST_CANCELED:
                 yield AssistCanceled(call_id=str(m.get("id") or ""))
-            elif ev == "session.state":
+            elif ev == EV_SESSION_STATE:
                 yield SessionState(phase=str(m.get("phase") or ""),
                                    turn_id=str(m.get("turn_id") or ""),
                                    pending_tools=int(m.get("pending_tools") or 0))

@@ -11,9 +11,9 @@ from __future__ import annotations
 import asyncio
 import time
 
-from voice.mic import MicIngest
-from voice.peaks import PeakRing
-from voice.pushtap import PushTap
+from app.audio.mic import MicIngest
+from app.audio.peaks import PeakRing
+from app.audio.pushtap import PushTap
 
 
 class Session:

@@ -19,7 +19,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import audio_server as A  # noqa: E402
+from app.turn import core as A  # noqa: E402
+from app.turn import engine, rtc  # noqa: E402
+from app.turn.session import Session  # noqa: E402
 from show import distill, hotwords  # noqa: E402
 
 OK = []
@@ -96,7 +98,7 @@ def test_session_gate():
     """门控只剩一个语义：她说话时麦克风不听；打断一下立刻开门。"""
     print("门控")
     print("-" * 54)
-    s = A.Session()
+    s = Session()
     case("默认不闭麦", not s.gated())
     s.play_start(6000)
     case("她开口 → 闭麦", s.gated())
@@ -172,7 +174,7 @@ def test_phase_scene():
         ):
             rec.clear()
             _st.read = lambda cur=cur: dict(cur)
-            asyncio.run(A.set_phase("live"))
+            asyncio.run(rtc.set_phase("live"))
             case(name, rec.get("scene") == want, str(rec.get("scene")))
     finally:
         _st.read, _st.update = old_read, old_update
@@ -281,7 +283,7 @@ def test_reset_context():
         A._MEM.update(ts=1.0, text="旧记忆")
         A.ACT["last_ai_said"] = "上一句"
         A.ACT["hold_once"] = True
-        await A.reset_context()
+        await rtc.reset_context()
         case("简报缓存清空", A._SHOW["text"] == "")
         case("记忆缓存清空", A._MEM["text"] == "")
         case("对白痕迹清空", "last_ai_said" not in A.ACT)
@@ -376,12 +378,11 @@ def test_surface():
     """关键入口必须在 —— 少一个就是半条命。"""
     print("关键入口")
     print("-" * 54)
-    # 准备引擎已删除（准备阶段不再送引擎），所以这里不再要求它
-    for n in ("set_phase", "handle_delegate", "rtc_loop",
-              "_pump", "get_show_engine",
-              "is_filler", "is_muted", "build_prompt",
-              "build_secondary"):
-        case("A.%s 存在" % n, hasattr(A, n))
+    # 准备引擎已删除（准备阶段不再送引擎），所以这里不再要求它。
+    # 清单唯一真源在 app/selfcheck.py，和 server 启动自检 / audit.py 同一份。
+    from app.selfcheck import missing as _missing_critical
+    miss = _missing_critical()
+    case("关键入口都在", not miss, ", ".join(miss) if miss else "")
 
 
 def test_guard():
@@ -399,14 +400,14 @@ def test_guard():
     try:
         A.ACT["sess"] = FakeSess()
         try:
-            A.build_secondary("测试")
+            engine.build_secondary("测试")
             case("直播中拒绝开第二条会话", False)
         except RuntimeError:
             case("直播中拒绝开第二条会话", True)
 
         A.ACT["sess"] = IdleSess()
         try:
-            A.build_secondary("测试").close if False else None
+            engine.build_secondary("测试").close if False else None
             case("非直播时闸门放行", True)
         except Exception as e:
             case("非直播时闸门放行", False, str(e)[:40])
@@ -490,15 +491,15 @@ def test_translate_lang():
 
     # ASR 语言不能钉成翻译源语言（auto 才听得出中文）
     import inspect
-    src = inspect.getsource(A.translate_loop)
+    src = inspect.getsource(rtc.translate_loop)
     code = "\n".join(ln for ln in src.splitlines()
                      if ln.strip() and not ln.strip().startswith("#"))
     case("ASR 语言用 auto 配置", "language=cfg.language" in code)
     case("ASR 语言不钉源语言", "language=src" not in code)
 
     # 不符时要告警一次，而且只一次
-    # 注意：_warn_dir_mismatch 函数体在 app/turn/core.py，内部调用的是 core.log；
-    # 所以这里 patch 的是 core.log，不是 audio_server 的 re-export 名字（A.log）。
+    # 注意：_warn_dir_mismatch 函数体在 app/turn/core.py，内部调用的是模块级 core.log；
+    # 所以 patch 的是 core.log 本身（A 就是 core，A.log 是同一个对象）。
     class S:
         _dir_warned = False
     s = S()

@@ -24,7 +24,7 @@ from pathlib import Path
 
 from app.config import cfg
 from app.runtime import CTX as _CTX
-from voice import registry
+from agentic_rtc import registry
 
 HERE = Path(__file__).resolve().parent.parent.parent
 SR_IN, SR_OUT = 16000, 48000

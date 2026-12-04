@@ -87,7 +87,7 @@ async def main():
         "VOICE_ENGINE": f"xknot://ws://127.0.0.1:{MOCK}/v1/tools/rtc",
         "VAD_BACKEND": "energy", "LIVE_ECHO": "0", "LIVE_HANDOFF": "0",
     })
-    mock = subprocess.Popen([sys.executable, "-m", "voice.mock_server", str(MOCK)],
+    mock = subprocess.Popen([sys.executable, "-m", "agentic_rtc.mock_server", str(MOCK)],
                             cwd=str(ROOT), stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
     log = open("/tmp/text_barge_srv.log", "w")

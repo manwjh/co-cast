@@ -59,7 +59,7 @@ watch(
 )
 
 // 闭环：控制台「语速」写进 state.json 并经 SSE 推到这边，显式落到语音链路。
-// 「自动增益」已移到服务端（voice/enhance.py 的 Agc），服务端直接读 state.agc，
+// 「自动增益」已移到服务端（app/audio/enhance.py 的 Agc），服务端直接读 state.agc，
 // 舞台页不再碰 AGC —— 这里只落地语速。
 watch(
   () => S.rate,

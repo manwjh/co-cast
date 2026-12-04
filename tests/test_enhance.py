@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from voice.enhance import EnhanceConfig, VoiceChain
+from app.audio.enhance import EnhanceConfig, VoiceChain
 
 HOP = 320
 FRAME_BYTES = HOP * 2
@@ -138,7 +138,7 @@ def main():
     ok &= check("满幅输入不越界", peak <= 32767, "峰值 %d" % peak)
 
     # 8 AGC：只在人声段抬增益，静音段回落（VAD 放 AGC 前的核心语义）
-    from voice.enhance import Agc
+    from app.audio.enhance import Agc
     agc = Agc()
     # 静音帧（底噪量级）不给增益：gain 应保持 1，且回落不放大
     quiet = (np.random.default_rng(1).standard_normal(HOP) * 20).astype(np.float32)

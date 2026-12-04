@@ -67,7 +67,7 @@ async def main():
     mock_env = dict(os.environ)
     mock_env["MOCK_NONE"] = "1"
     mock = subprocess.Popen(
-        [sys.executable, "-m", "voice.mock_server", str(MOCK_PORT)],
+        [sys.executable, "-m", "agentic_rtc.mock_server", str(MOCK_PORT)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         cwd=str(ROOT), env=mock_env)
     if not wait_port(MOCK_PORT):

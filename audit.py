@@ -39,7 +39,7 @@ def section(t):
 def pyfiles():
     return list(ROOT.glob("*.py")) + list((ROOT / "app").rglob("*.py")) + \
            list((ROOT / "show").glob("*.py")) + \
-           list((ROOT / "voice").rglob("*.py")) + \
+           list((ROOT / "agentic_rtc").rglob("*.py")) + \
            list((ROOT / "tests").glob("*.py")) + \
            list((ROOT / "tools").glob("*.py"))
 
@@ -86,7 +86,7 @@ def main():
                 miss.setdefault(n.func.id, n.lineno)
         if miss:
             bad("%s" % f.name, str(miss))
-    if not any(b.startswith(("audio", "serve", "live", "show/", "voice/")) or True for b in BAD):
+    if not any(b.startswith(("audio", "serve", "live", "show/", "agentic_rtc/")) or True for b in BAD):
         ok("没有未定义调用")
 
     # 3 死代码 / 未用 import
@@ -103,12 +103,8 @@ def main():
                     dead.append("%s:%s" % (f.name, n.name))
     (ok if not dead else bad)("死函数", ", ".join(dead) if dead else "")
 
-    # re-export 兼容壳：import 的都是给外部 re-export 用的，不算未用
-    REEXPORT = {"audio_server.py"}
     unused = []
     for f in pyfiles():
-        if f.name in REEXPORT:
-            continue
         src = f.read_text("utf-8")
         tree = ast.parse(src)
         imported = {}
@@ -132,17 +128,13 @@ def main():
     sys.path.insert(0, str(ROOT))
     import os
     os.environ.setdefault("VOICE_ENGINE", "xknot://wss://example.invalid/rtc?token=x")
-    import audio_server as A
-    need = ("SHOW", "ACT", "ENGINE", "Session", "current_phase", "set_phase",
-            "is_filler", "is_muted", "rtc_loop", "ws_handler", "build_prompt",
-            "handle_delegate", "get_show_engine", "_pump", "_broadcast",
-            "_selfcheck")
-    miss = [n for n in need if not hasattr(A, n)]
-    (ok if not miss else bad)("audio_server 关键入口", ", ".join(miss) if miss else "")
+    from app.selfcheck import missing as _missing_critical
+    miss = _missing_critical()
+    (ok if not miss else bad)("关键入口", ", ".join(miss) if miss else "")
 
     # 5 重复分支
     section("5 重复分支")
-    for f in (ROOT / "audio_server.py",):
+    for f in (ROOT / "app" / "turn" / "ws.py",):
         src = f.read_text("utf-8")
         i = src.find("async def ws_handler")
         if i > 0:

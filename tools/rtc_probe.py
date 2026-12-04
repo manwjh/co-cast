@@ -25,17 +25,15 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app.config import cfg                      # noqa: E402
-from voice.adapters.xknot_rtc import ws_connect  # noqa: E402
+from agentic_rtc.adapters.xknot_rtc import ws_connect  # noqa: E402
+from agentic_rtc.protocol import (                     # noqa: E402
+    ERROR_ALIASES, EV_DONE, EV_FINISH, EV_FINISH_TEXT, EV_RESPONSE_CANCELED,
+    EV_RESPONSE_DONE, EV_SESSION_CONFIG, EV_SESSION_CONFIGURE,
+    EV_SESSION_CREATED, EV_SESSION_READY, EV_TEXT, KNOWN_EVENTS,
+)
 
 # 适配器目前认识的事件。出现不在表里的 = 新协议线索。
-KNOWN = {
-    "session.created", "session.ready",
-    "session.config.applied", "session.config.patched",
-    "session.state", "response.created", "response.audio_started",
-    "response.done", "response.canceled", "done", "text", "finish_text",
-    "llm.delta", "agent.thinking", "assist.request", "assist.canceled",
-    "cancel.ack", "input.ignored", "finish", "error", "failed", "exception",
-}
+KNOWN = KNOWN_EVENTS | ERROR_ALIASES
 SKIP_KEYS = {"seq", "request_id", "turn_id", "item_id", "content_index"}
 
 
@@ -75,8 +73,8 @@ async def probe(seconds: float, prompt: str) -> tuple[list[dict], dict]:
         raw = await asyncio.wait_for(ws.recv(), 10)
         m = json.loads(raw) if isinstance(raw, str) else {}
         rec("in", event=m.get("event"), raw=m)
-        if m.get("event") != "session.created":
-            print("⚠ 第一条不是 session.created，而是 %r" % m.get("event"))
+        if m.get("event") != EV_SESSION_CREATED:
+            print("⚠ 第一条不是 %s，而是 %r" % (EV_SESSION_CREATED, m.get("event")))
         handshake = {k: m.get(k) for k in
                      ("event", "protocol_version", "features", "limits",
                       "configure_required", "session_id")}
@@ -84,7 +82,7 @@ async def probe(seconds: float, prompt: str) -> tuple[list[dict], dict]:
 
         configure_required = bool(m.get("configure_required"))
         payload = {
-            "event": "session.configure" if configure_required else "session.config",
+            "event": EV_SESSION_CONFIGURE if configure_required else EV_SESSION_CONFIG,
             "language": "zh",
             "input": "text",
             "output": "audio+text",
@@ -107,15 +105,15 @@ async def probe(seconds: float, prompt: str) -> tuple[list[dict], dict]:
                 continue
             m = json.loads(raw)
             rec("in", event=m.get("event"), raw=m)
-            if m.get("event") == "session.ready":
+            if m.get("event") == EV_SESSION_READY:
                 ready = True
-            elif m.get("event") == "finish":
+            elif m.get("event") == EV_FINISH:
                 break
 
         if ready:
-            await ws.send(json.dumps({"event": "text", "text": "只回两个字：收到"},
+            await ws.send(json.dumps({"event": EV_TEXT, "text": "只回两个字：收到"},
                                      ensure_ascii=False))
-            await ws.send(json.dumps({"event": "finish_text"}))
+            await ws.send(json.dumps({"event": EV_FINISH_TEXT}))
             rec("out", event="text+finish_text")
 
         # 收这一轮，直到终止帧或超时
@@ -131,7 +129,7 @@ async def probe(seconds: float, prompt: str) -> tuple[list[dict], dict]:
                 continue
             m = json.loads(raw)
             rec("in", event=m.get("event"), raw=m)
-            if m.get("event") in ("response.done", "response.canceled", "done", "finish"):
+            if m.get("event") in (EV_RESPONSE_DONE, EV_RESPONSE_CANCELED, EV_DONE, EV_FINISH):
                 done = True
     finally:
         try:

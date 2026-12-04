@@ -26,9 +26,17 @@ from app.turn.core import (
 )
 from app.turn.engine import get_show_engine
 from app.turn.hub import HUB
-from voice.ports import (AsrFinal, AsrPartial, AudioChunk, AudioStarted, Mode,
+from agentic_rtc.ports import (AsrFinal, AsrPartial, AudioChunk, AudioStarted, Mode,
                          ResponseCanceled, ResponseDone, TextDelta, TurnRequest)
-from voice.vad import VadConfig, build_detector
+from agentic_rtc.protocol import (
+    ERROR_ALIASES, EV_AGENT_THINKING, EV_ASSIST_CANCELED, EV_ASSIST_REQUEST,
+    EV_CANCEL_ACK, EV_DONE, EV_FINISH_TEXT, EV_INPUT_IGNORED, EV_LLM_DELTA,
+    EV_RESPONSE_AUDIO_STARTED, EV_RESPONSE_CANCELED, EV_RESPONSE_CREATED,
+    EV_RESPONSE_DONE, EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCH,
+    EV_SESSION_CONFIG_PATCHED, EV_SESSION_CREATED, EV_SESSION_READY,
+    EV_SESSION_STATE, EV_TEXT, PHASE_AWAITING, PHASE_LISTENING, PHASE_RESPONDING,
+)
+from app.audio.vad import VadConfig, build_detector
 
 # 引擎 WS 下发事件分三类，聆听/翻译循环（bypass_llm）只处理第一类：
 #   1. 处理：text / finish_text / llm.delta / response.done / response.canceled / done
@@ -37,11 +45,11 @@ from voice.vad import VadConfig, build_detector
 #      agent.thinking = 仅 FULL（带 LLM）模式出现
 #   3. 其它 = 没见过的新事件，走兜底日志报警，当协议升级的唯一线索。
 _KNOWN_IGNORED_EVENTS = frozenset({
-    "response.created", "session.created",
-    "agent.thinking",
+    EV_RESPONSE_CREATED, EV_SESSION_CREATED,
+    EV_AGENT_THINKING,
     # 握手/回执与控制帧：已在 rtc_loop 显式处理，这里只为聆听循环免报警
-    "session.ready", "session.config.applied", "session.config.patched",
-    "response.audio_started", "cancel.ack", "input.ignored",
+    EV_SESSION_READY, EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCHED,
+    EV_RESPONSE_AUDIO_STARTED, EV_CANCEL_ACK, EV_INPUT_IGNORED,
 })
 
 
@@ -287,7 +295,7 @@ async def rtc_loop(ws, sess, emit, R):
                 getattr(eng, "history_turns", 0), kind=KIND_SESSION)
         elif recent:
             try:
-                await eng._send({"event": "session.config.patch",
+                await eng._send({"event": EV_SESSION_CONFIG_PATCH,
                                  "prompt": base + "\n\n【本场对话 · 最近几轮（重连补回）】\n" + recent})
                 log("服务端没有可续历史，补最近几轮（%d 字）", len(recent),
                     kind=KIND_SESSION)
@@ -417,7 +425,7 @@ async def rtc_loop(ws, sess, emit, R):
         """把新落盘的资料拼进系统提示；下一轮起生效，不新开一轮。"""
         try:
             base = build_prompt(sess, ENGINE.prompt or "")
-            await eng._send({"event": "session.config.patch", "prompt": base})
+            await eng._send({"event": EV_SESSION_CONFIG_PATCH, "prompt": base})
             log("本场资料已补进提示（%d 字）", len(base), kind=KIND_SESSION)
         except Exception as e:
             log("补提示失败：%s", e, kind=KIND_SESSION, warn=True)
@@ -509,7 +517,7 @@ async def rtc_loop(ws, sess, emit, R):
             if _text_turn:
                 _text_turn = False
                 try:
-                    await eng._send({"event": "session.config.patch",
+                    await eng._send({"event": EV_SESSION_CONFIG_PATCH,
                                      "input": "audio", "output": "audio+text"})
                 except Exception:
                     pass
@@ -587,10 +595,10 @@ async def rtc_loop(ws, sess, emit, R):
         _text_sent_at = time.monotonic()
         _ignore_asr_until = _text_sent_at + 2.0
         try:
-            await eng._send({"event": "session.config.patch",
+            await eng._send({"event": EV_SESSION_CONFIG_PATCH,
                              "input": "text", "output": "audio+text"})
-            await eng._send({"event": "text", "text": text})
-            await eng._send({"event": "finish_text"})
+            await eng._send({"event": EV_TEXT, "text": text})
+            await eng._send({"event": EV_FINISH_TEXT})
         except Exception as e:
             log("文字输入发送失败：%s", e, kind=KIND_ALERT, warn=True)
             _text_turn = False
@@ -704,7 +712,7 @@ async def rtc_loop(ws, sess, emit, R):
                     _text_turn = False
                     _ignore_asr_until = time.monotonic() + 0.5
                     try:
-                        await eng._send({"event": "session.config.patch",
+                        await eng._send({"event": EV_SESSION_CONFIG_PATCH,
                                          "input": "audio", "output": "audio+text"})
                     except Exception:
                         pass
@@ -817,11 +825,11 @@ async def rtc_loop(ws, sess, emit, R):
                 continue
 
             name = ev.get("event", "")
-            if name == "session.state":
+            if name == EV_SESSION_STATE:
                 phase = str(ev.get("phase") or "")
                 sess.session_phase = phase
                 sess.pending_tools = int(ev.get("pending_tools") or 0)
-                if phase == "responding":
+                if phase == PHASE_RESPONDING:
                     _pending_decision = 0.0
                     if not answering:
                         # v5：服务端开一轮 = 这一句不是 none。轮次从这里开始。
@@ -829,11 +837,11 @@ async def rtc_loop(ws, sess, emit, R):
                         # 反过来会把这一轮挡在门外。
                         await begin_turn("")
                     sess.mark_responding()
-                elif phase == "awaiting":
+                elif phase == PHASE_AWAITING:
                     # 委托等待期：这一轮还活着，只是停在等 assist.result。
                     if answering:
                         sess.turn_state = "awaiting"
-                elif phase == "listening":
+                elif phase == PHASE_LISTENING:
                     _pending_decision = 0.0
                     if answering:
                         answering = False
@@ -841,7 +849,7 @@ async def rtc_loop(ws, sess, emit, R):
                         sess.end_turn()
                     sess.cut = False
                 continue
-            if name == "response.created":
+            if name == EV_RESPONSE_CREATED:
                 # 引擎已确认进入回答：状态 waiting → responding。
                 _pending_decision = 0.0
                 if not answering:
@@ -850,18 +858,18 @@ async def rtc_loop(ws, sess, emit, R):
                     await begin_turn("")
                 sess.mark_responding()
                 continue
-            if name == "response.audio_started":
+            if name == EV_RESPONSE_AUDIO_STARTED:
                 sess.mark_responding()
                 # protocol v2：第一片 PCM 前的标记。真正的 played_ms 以
                 # 浏览器上报为准；这里只记服务端时间，供日志/健康归因。
                 sess.audio_started_at = time.monotonic()
                 continue
-            if name == "input.ignored":
+            if name == EV_INPUT_IGNORED:
                 log("引擎忽略了输入：reason=%s dropped=%sms/%s字",
                     ev.get("reason"), ev.get("dropped_ms"),
                     ev.get("dropped_text_chars"), kind=KIND_STREAM, warn=True)
                 continue
-            if name == "cancel.ack":
+            if name == EV_CANCEL_ACK:
                 log("cancel.ack active=%s state=%s already=%s",
                     ev.get("active"), ev.get("state"),
                     ev.get("already_canceled"), kind=KIND_STREAM)
@@ -870,15 +878,15 @@ async def rtc_loop(ws, sess, emit, R):
                     _abort_turn_for_text()
                     await _start_text(_text_pending)
                 continue
-            if name in ("text", "finish_text") and (
+            if name in (EV_TEXT, EV_FINISH_TEXT) and (
                     _text_turn or time.monotonic() < _ignore_asr_until):
                 # 文字抢占后，旧音频的 ASR 还会迟到；不能让它再形成一轮。
                 log("文字抢占中，忽略旧 ASR：%s", name, kind=KIND_STREAM)
                 continue
-            if name == "text":
+            if name == EV_TEXT:
                 ACT["last_asr"] = time.monotonic()
                 await _emit_asr(emit, ev.get("text", ""), False, _attribution_now())
-            elif name == "finish_text":
+            elif name == EV_FINISH_TEXT:
                 sess.cut = False          # 新的一轮，恢复播放
                 if _HANDOFF["task"] is not None:
                     _HANDOFF["task"].cancel()
@@ -948,14 +956,14 @@ async def rtc_loop(ws, sess, emit, R):
                     ACT["last_trigger_at"] = time.monotonic()
                     _pending_decision = time.monotonic()
                     log("转写已交服务端，等应答（none 则静默）", kind=KIND_STREAM)
-            elif name == "llm.delta":
+            elif name == EV_LLM_DELTA:
                 if is_muted(sess):
                     continue
                 _awaiting_engine = False
                 piece = ev.get("text") or ev.get("delta") or ""
                 _ans.append(piece)
                 await emit({"type": "ai_text", "text": piece})
-            elif name == "assist.request":
+            elif name == EV_ASSIST_REQUEST:
                 # v5：delegate 委托单。task 直接在本帧里。
                 # 关键：这里**不能 await**——一次委托 10–30 秒，堵住 recv 循环
                 # 会让 cancel.ack / response.done / 音频全部排队，最后被看门狗误杀。
@@ -974,7 +982,7 @@ async def rtc_loop(ws, sess, emit, R):
                 _research_jobs.add(_t)
                 _t.add_done_callback(_research_jobs.discard)
 
-            elif name == "assist.canceled":
+            elif name == EV_ASSIST_CANCELED:
                 # 引擎放弃这个委托（超时/打断/断线）：**不杀 DSH 进程**。
                 # 它是查资料，不是这一轮的附属品 —— 查到的东西下一句还用得上。
                 # 只是把它从「这一轮」摘下来，完成后再落盘（_run_assist）。
@@ -985,7 +993,7 @@ async def rtc_loop(ws, sess, emit, R):
                     _turn_t0 = time.monotonic()
                     log("委托转后台（引擎取消）：%s", cid[:8] or "?", kind=KIND_TOOL)
 
-            elif name == "response.canceled":
+            elif name == EV_RESPONSE_CANCELED:
                 # 被打断：protocol v2 的 truncated_text 是「已播前缀」，
                 # 比我们自己攒的 _ans（可能包含没播出的文字）更准。
                 _interrupted = True
@@ -1021,11 +1029,11 @@ async def rtc_loop(ws, sess, emit, R):
                     _text_turn = False
                     _ignore_asr_until = time.monotonic() + 0.5
                     try:
-                        await eng._send({"event": "session.config.patch",
+                        await eng._send({"event": EV_SESSION_CONFIG_PATCH,
                                          "input": "audio", "output": "audio+text"})
                     except Exception:
                         pass
-            elif name in ("response.done", "done"):
+            elif name in (EV_RESPONSE_DONE, EV_DONE):
                 # 服务端收尾可能是 response.done，也可能补一个 done；都算这轮结束。
                 was = answering
                 answering = False
@@ -1062,14 +1070,14 @@ async def rtc_loop(ws, sess, emit, R):
                     _text_turn = False
                     _ignore_asr_until = time.monotonic() + 0.5
                     try:
-                        await eng._send({"event": "session.config.patch",
+                        await eng._send({"event": EV_SESSION_CONFIG_PATCH,
                                          "input": "audio", "output": "audio+text"})
                     except Exception:
                         pass
                     log("文字轮结束，恢复语音", kind=KIND_STREAM)
                 if _text_pending:
                     await _start_text(_text_pending)
-            elif name == "agent.thinking":
+            elif name == EV_AGENT_THINKING:
                 # v5 只剩 deep 相位；观测台不需要，静默放过。
                 continue
             else:
@@ -1143,7 +1151,7 @@ async def translate_loop(ws, sess, emit, R):
         eng = None
         pump_task = None
         try:
-            from voice.adapters.xknot_rtc import XknotRTC
+            from agentic_rtc.adapters.xknot_rtc import XknotRTC
             uri = getattr(ENGINE, "uri", "") if ENGINE is not None else ""
             tok = getattr(ENGINE, "token", "") if ENGINE is not None else ""
             if not uri:
@@ -1217,17 +1225,17 @@ async def translate_loop(ws, sess, emit, R):
                     sess.eng_events += 1
                     sess.eng_last_name = name or "?"
                     sess.eng_last_at = time.monotonic()
-                    if name in ("error", "failed", "exception") or ev.get("error"):
+                    if name in ERROR_ALIASES or ev.get("error"):
                         log("引擎报错：%s", ev, kind=KIND_ALERT, warn=True)
-                    elif name not in ("text", "finish_text", "llm.delta",
-                                      "response.done", "response.canceled", "done") \
+                    elif name not in (EV_TEXT, EV_FINISH_TEXT, EV_LLM_DELTA,
+                                      EV_RESPONSE_DONE, EV_RESPONSE_CANCELED, EV_DONE) \
                             and name not in _KNOWN_IGNORED_EVENTS:
                         # 没转写的时候，不认识的引擎事件是唯一的线索。
                         log("引擎事件（未识别）：%s", ev, kind=KIND_SESSION, warn=True)
-                    if name == "text":
+                    if name == EV_TEXT:
                         await _emit_asr(emit, ev.get("text", ""), False,
                                         _attribution_now())
-                    elif name == "finish_text":
+                    elif name == EV_FINISH_TEXT:
                         said = (ev.get("text") or "").strip()
                         # 服务端要留一行：聆听模式以前只往页面发，
                         # 出了问题时日志里查不到"她到底听成了什么"。
@@ -1241,11 +1249,11 @@ async def translate_loop(ws, sess, emit, R):
                         await _emit_asr(emit, said, True, _attr)
                         if said:
                             _record_said(said, R, _attr)
-                    elif name == "llm.delta":
+                    elif name == EV_LLM_DELTA:
                         piece = ev.get("text") or ev.get("delta") or ""
                         if piece:
                             await emit({"type": "translation", "text": piece})
-                    elif name in ("response.done", "response.canceled", "done"):
+                    elif name in (EV_RESPONSE_DONE, EV_RESPONSE_CANCELED, EV_DONE):
                         answering = False
                         await emit({"type": "translation", "final": True})
                 if current_phase() != "live" or \

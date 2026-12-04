@@ -32,7 +32,7 @@ def wait_port(port, timeout=15):
 async def main(n):
     import aiohttp
     sandbox = tempfile.mkdtemp(prefix="soak-")
-    mock = subprocess.Popen([sys.executable, "-m", "voice.mock_server", str(MOCK)],
+    mock = subprocess.Popen([sys.executable, "-m", "agentic_rtc.mock_server", str(MOCK)],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             cwd=str(ROOT))
     wait_port(MOCK)

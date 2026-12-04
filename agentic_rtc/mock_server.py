@@ -16,7 +16,7 @@ xknot_rtc 协议的**替身服务**（mock，protocol v5）。
   cancel → 有活动响应回 response.canceled（带 played_ms/truncated_text），
            空闲/重复只回 cancel.ack
 
-  python3 -m voice.mock_server 8099
+  python3 -m agentic_rtc.mock_server 8099
 """
 
 from __future__ import annotations
@@ -33,6 +33,16 @@ import numpy as np
 from aiohttp import WSMsgType, web
 
 from app.config import cfg as _cfg
+from agentic_rtc.protocol import (
+    EV_AGENT_THINKING, EV_ASSIST_REQUEST, EV_ASSIST_RESULT, EV_CANCEL,
+    EV_CANCEL_ACK, EV_FINISH, EV_FINISH_AUDIO, EV_FINISH_TEXT, EV_INPUT_IGNORED,
+    EV_LLM_DELTA, EV_RESPONSE_AUDIO_STARTED, EV_RESPONSE_CANCELED,
+    EV_RESPONSE_CREATED, EV_RESPONSE_DONE, EV_SESSION_CONFIG_PATCH,
+    EV_SESSION_CONFIG_PATCHED, EV_SESSION_CONFIGURE, EV_SESSION_CREATED,
+    EV_SESSION_READY, EV_TEXT, FEATURE_ASSIST, FEATURE_AUDIO_STARTED,
+    FEATURE_CANCEL_ACK, FEATURE_INPUT_IGNORED, FEATURE_PLAYED_MS_TRUNCATE,
+    FEATURE_SEQ, FEATURE_TURN_ID, FINISH_REPLACED, FINISH_SUCCESS,
+)
 
 TOKEN = _cfg.mock_api_key   # 只从环境变量来
 SR_OUT = 24000
@@ -43,8 +53,9 @@ _CFG_FIELDS = {
     "send_reasoning", "enable_thinking", "history", "agent",
     "max_tokens", "top_p", "bypass_llm",
 }
-_FEATURES = ["turn_id", "seq", "cancel_ack", "played_ms_truncate",
-             "input_ignored", "audio_started", "assist"]
+_FEATURES = [FEATURE_TURN_ID, FEATURE_SEQ, FEATURE_CANCEL_ACK,
+             FEATURE_PLAYED_MS_TRUNCATE, FEATURE_INPUT_IGNORED,
+             FEATURE_AUDIO_STARTED, FEATURE_ASSIST]
 
 # 测试用：每轮先发一次 assist.request，等 assist.result 再继续。
 # 走编排层的委托分支（异步、预算、回传），默认关。
@@ -124,7 +135,7 @@ async def rtc(request):
         await ws.send_str(json.dumps(obj, ensure_ascii=False))
         return obj
 
-    await send("session.created", session_id=sid, session_request_id=sid,
+    await send(EV_SESSION_CREATED, session_id=sid, session_request_id=sid,
                request_id=sid, protocol_version=5, configure_required=True,
                features=_FEATURES,
                conversation_id=conv or sid, resumed=resumed,
@@ -152,17 +163,17 @@ async def rtc(request):
 
         # 真实引擎在音频送完后会先回 ASR 定稿；编排层靠它把 answering 置真。
         if cfg.get("input") == "audio" and not cfg.get("bypass_llm"):
-            await send("finish_text", text="（替身转写 %d）" % turn_no,
+            await send(EV_FINISH_TEXT, text="（替身转写 %d）" % turn_no,
                        turn_id=tid, request_id=tid)
         if NONE and not cfg.get("bypass_llm"):
             # v5：none 决策不发任何事件。客户端必须保持聆听、不能自造回合。
             return
 
-        await send("response.created", status="in_progress",
+        await send(EV_RESPONSE_CREATED, status="in_progress",
                    turn_id=tid, item_id=tid, request_id=tid)
 
         if not cfg.get("bypass_llm") and cfg.get("enable_thinking"):
-            await send("agent.thinking", phase="deep",
+            await send(EV_AGENT_THINKING, phase="deep",
                        turn_id=tid, item_id=tid, request_id=tid)
 
         if DELAY_MS > 0:
@@ -174,7 +185,7 @@ async def rtc(request):
             cid = "call-" + uuid.uuid4().hex[:8]
             fut = asyncio.get_running_loop().create_future()
             pending[cid] = fut
-            await send("assist.request", id=cid, task="替身委托：查一下天气",
+            await send(EV_ASSIST_REQUEST, id=cid, task="替身委托：查一下天气",
                        deadline_ms=15000, turn_id=tid, request_id=tid)
             try:
                 got = await asyncio.wait_for(fut, 8.0)
@@ -185,17 +196,17 @@ async def rtc(request):
             cur["answer"] = answer
         if not cfg.get("bypass_llm"):
             for piece in [answer[:6], answer[6:12], answer[12:]]:
-                await send("llm.delta", text=piece,
+                await send(EV_LLM_DELTA, text=piece,
                            turn_id=tid, item_id=tid, request_id=tid)
                 await asyncio.sleep(0.02)
 
         # ASR-only：text/finish_text 才是本轮产出（回答不走这两个事件）。
         if mode_text_out and cfg.get("bypass_llm"):
-            await send("text", text=answer[:8], turn_id=tid, request_id=tid)
-            await send("finish_text", text=answer, turn_id=tid, request_id=tid)
+            await send(EV_TEXT, text=answer[:8], turn_id=tid, request_id=tid)
+            await send(EV_FINISH_TEXT, text=answer, turn_id=tid, request_id=tid)
 
         if mode_audio_out:
-            await send("response.audio_started", content_index=0,
+            await send(EV_RESPONSE_AUDIO_STARTED, content_index=0,
                        turn_id=tid, item_id=tid, request_id=tid)
             dur = max(0.3, min(6.0, len(answer) * 0.06))
             tone = pcm_tone(dur)
@@ -208,7 +219,7 @@ async def rtc(request):
                 cur["sent_ms"] += (len(chunk) / 2) / SR_OUT * 1000.0
                 await asyncio.sleep(0.02)
 
-        await send("response.done", status="completed", canceled=False,
+        await send(EV_RESPONSE_DONE, status="completed", canceled=False,
                    content_index=0, audio_end_ms=int(cur["sent_ms"]),
                    dropped_input_ms=int(dropped_ms),
                    turn_id=tid, item_id=tid, request_id=tid)
@@ -228,13 +239,13 @@ async def rtc(request):
             continue
 
         ev = m.get("event", "")
-        if ev == "session.configure":
+        if ev == EV_SESSION_CONFIGURE:
             for k in _CFG_FIELDS:
                 if k in m:
                     cfg[k] = m[k]
             applied = {k: cfg[k] for k in _CFG_FIELDS if k in m}
             unsupported = [k for k in m if k not in _CFG_FIELDS and k != "event"]
-            await send("session.ready", ready=True, applied=applied,
+            await send(EV_SESSION_READY, ready=True, applied=applied,
                        unsupported=unsupported, effective_at="now",
                        request_id="cfg-%d" % (seq + 1))
             if DROP_AFTER_MS > 0 and replaced_task is None:
@@ -249,42 +260,42 @@ async def rtc(request):
                 async def _takeover():
                     await asyncio.sleep(REPLACED_AFTER_MS / 1000.0)
                     try:
-                        await send("finish", no_seq=True, code="replaced",
+                        await send(EV_FINISH, no_seq=True, code=FINISH_REPLACED,
                                    message="Conversation resumed by a newer connection.",
                                    request_id=sid)
                         await ws.close(code=4001, message=b"replaced")
                     except Exception:
                         pass
                 replaced_task = asyncio.create_task(_takeover())
-        elif ev == "session.config.patch":
+        elif ev == EV_SESSION_CONFIG_PATCH:
             for k in _CFG_FIELDS:
                 if k in m:
                     cfg[k] = m[k]
             applied = {k: cfg[k] for k in _CFG_FIELDS if k in m}
             unsupported = [k for k in m if k not in _CFG_FIELDS and k != "event"]
-            await send("session.config.patched", applied=applied,
+            await send(EV_SESSION_CONFIG_PATCHED, applied=applied,
                        unsupported=unsupported, effective_at="next_turn",
                        request_id="cfg-%d" % (seq + 1))
-        elif ev == "assist.result":
+        elif ev == EV_ASSIST_RESULT:
             fut = pending.get(m.get("id") or "")
             if fut is not None and not fut.done():
                 fut.set_result(m.get("content") or "")
-        elif ev == "text":
+        elif ev == EV_TEXT:
             text_in.append(m.get("text", ""))
-        elif ev in ("finish_text", "finish_audio"):
+        elif ev in (EV_FINISH_TEXT, EV_FINISH_AUDIO):
             if current is not None and not current.done():
                 # 回答期间：按 §4.6 回 input.ignored，不排队到下一轮。
-                if ev == "finish_audio":
-                    await send("input.ignored", reason="response_in_progress",
+                if ev == EV_FINISH_AUDIO:
+                    await send(EV_INPUT_IGNORED, reason="response_in_progress",
                                dropped_ms=int(dropped_ms),
                                turn_id=cur["turn_id"], request_id=cur["turn_id"])
                 else:
-                    await send("input.ignored", reason="response_in_progress",
+                    await send(EV_INPUT_IGNORED, reason="response_in_progress",
                                dropped_text_chars=len(m.get("text") or ""),
                                turn_id=cur["turn_id"], request_id=cur["turn_id"])
                 continue
             current = asyncio.create_task(reply())
-        elif ev == "cancel":
+        elif ev == EV_CANCEL:
             played = m.get("played_ms")
             try:
                 played = None if played is None else float(played)
@@ -309,7 +320,7 @@ async def rtc(request):
                     elif end > 0 and sent > 0:
                         ratio = max(0.0, min(1.0, end / sent))
                         cut = cur["answer"][:max(1, int(len(cur["answer"]) * ratio))]
-                await send("response.canceled", turn_id=tid, item_id=tid,
+                await send(EV_RESPONSE_CANCELED, turn_id=tid, item_id=tid,
                            content_index=0, status="cancelled", canceled=True,
                            reason=str(m.get("reason") or "client_cancel"),
                            audio_end_ms=int(end), audio_end_ms_source=source,
@@ -319,14 +330,14 @@ async def rtc(request):
                 last_canceled = tid
                 dropped_ms = 0
             else:
-                await send("cancel.ack", active=False,
+                await send(EV_CANCEL_ACK, active=False,
                            state="canceled" if last_canceled else "idle",
                            turn_id=None, already_canceled=bool(last_canceled),
                            cancel_ms=1, request_id="ack-%d" % (seq + 1))
-        elif ev == "finish":
+        elif ev == EV_FINISH:
             # sid 是 "mock-xxxx" 字符串，不能按 %d 格式化 —— 否则客户端一
             # 主动收会话（刷新/续期/收场都会发 finish），替身就抛异常掉线。
-            await send("finish", no_seq=True, code="success", message="bye",
+            await send(EV_FINISH, no_seq=True, code=FINISH_SUCCESS, message="bye",
                        request_id="finish-%s" % sid)
             break
 

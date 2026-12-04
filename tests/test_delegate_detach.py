@@ -84,7 +84,7 @@ async def run_case(name, mock_port, srv_port, interrupt):
     mock_env = dict(os.environ)
     mock_env["MOCK_ASSIST"] = "1"
     mock = subprocess.Popen(
-        [sys.executable, "-m", "voice.mock_server", str(mock_port)],
+        [sys.executable, "-m", "agentic_rtc.mock_server", str(mock_port)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         cwd=str(ROOT), env=mock_env)
     if not wait_port(mock_port):

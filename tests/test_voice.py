@@ -29,9 +29,9 @@ import aiohttp
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from voice.adapters.local_say import LocalSay
-from voice.adapters.xknot_rtc import XknotRTC
-from voice.ports import (AsrFinal, AudioChunk, EngineError, Mode,
+from agentic_rtc.adapters.local_say import LocalSay
+from agentic_rtc.adapters.xknot_rtc import XknotRTC
+from agentic_rtc.ports import (AsrFinal, AudioChunk, EngineError, Mode,
                          ResponseCanceled, ResponseDone, TextDelta,
                          TurnRequest)
 

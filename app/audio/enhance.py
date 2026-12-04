@@ -5,7 +5,7 @@
 一条链、两件事，逐 20ms 帧流式跑，**完整帧进出严格等长**（不足一帧的
 尾巴留在内部 buffer，下一次调用补齐；不是任意字节数立刻等长）：
 
-    人声检测（voice.vad 的 TurnDetector）  决定「这会儿该不该让人声过去」
+    人声检测（app.audio.vad 的 TurnDetector）  决定「这会儿该不该让人声过去」
     人声剥离（谱域 Wiener 抑制）            把稳态噪声/持续背景音压下去
 
 为什么不是 Demucs / MDX 那类分离模型：ASR 这条链路是实时透传的 ——
@@ -30,7 +30,7 @@
 
 离线跑一遍同一套算法（拿 .private/last-mic.wav 做 A/B）：
 
-    python3 -m voice.enhance --in .private/last-mic.wav --out /tmp/clean.wav
+    python3 -m app.audio.enhance --in .private/last-mic.wav --out /tmp/clean.wav
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from typing import Optional
 
 import numpy as np
 
-from voice.vad import FRAME_MS, SR, build_detector, rms
+from app.audio.vad import FRAME_MS, SR, build_detector, rms
 
 HOP = SR * FRAME_MS // 1000        # 320 样本 = 20ms，和上行帧严格对齐
 HOP_BYTES = HOP * 2
@@ -215,7 +215,7 @@ class VoiceChain:
     def __init__(self, config: Optional[EnhanceConfig] = None,
                  backend: Optional[str] = None) -> None:
         self._cfg = config or EnhanceConfig()
-        from voice.vad import VadConfig
+        from app.audio.vad import VadConfig
         vc = VadConfig(min_speech_ms=self._cfg.min_speech_ms,
                        min_silence_ms=self._cfg.min_silence_ms)
         self._det = build_detector(vc, backend=backend)
@@ -380,7 +380,7 @@ def _resample(a: np.ndarray, src: int, dst: int) -> np.ndarray:
 def main(argv: Optional[list] = None) -> int:
     import argparse
     ap = argparse.ArgumentParser(
-        prog="voice.enhance",
+        prog="app.audio.enhance",
         description="离线跑一遍麦克风前处理（人声检测 + 人声剥离），用来做 A/B")
     ap.add_argument("--in", dest="src", required=True, help="输入 wav（任意采样率）")
     ap.add_argument("--out", dest="dst", required=True, help="输出 wav（16k 单声道）")

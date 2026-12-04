@@ -2,7 +2,7 @@
 """
 上行音频的 DSP 工具 + 按连接持有的帧级噪声门。
 
-  rms        复用 voice.vad 的实现，不在 app 层重复造轮子
+  rms        复用 app.audio.vad 的实现，不在别处重复造轮子
   resample   非整数倍重采样（scipy resample_poly 优先，numpy 线性插值兜底）
   frame_dbfs 一帧 PCM 的电平（dBFS）
   NoiseGate  带迟滞/拖尾的帧级静音门：低于阈值填零（防「幽灵」转写）
@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from voice.vad import rms  # noqa: F401  归一化 RMS 的唯一实现
+from app.audio.vad import rms  # noqa: F401  归一化 RMS 的唯一实现
 
 __all__ = ["rms", "resample", "frame_dbfs", "NoiseGate", "noise_gate"]
 

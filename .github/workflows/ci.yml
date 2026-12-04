@@ -36,7 +36,7 @@ jobs:
 
       - name: 语音协议一致性（模拟引擎）
         run: |
-          python -m voice.mock_server 8099 &
+          python -m agentic_rtc.mock_server 8099 &
           sleep 2
           python tests/test_voice.py --base http://127.0.0.1:8099 \
             --uri ws://127.0.0.1:8099/v1/tools/rtc --token x

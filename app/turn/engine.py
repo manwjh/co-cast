@@ -10,7 +10,7 @@ from __future__ import annotations
 from app.runtime import CTX as _CTX
 from app.turn.core import ACT, KIND_ALERT, KIND_SESSION, SHOW, log
 from app.turn.hub import HUB
-from voice import registry
+from agentic_rtc import registry
 
 
 async def get_show_engine():

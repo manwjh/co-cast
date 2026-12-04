@@ -35,9 +35,9 @@ from app.turn.hub import HUB
 from app.turn.rtc import rtc_loop, translate_loop
 from app.turn.session import Session
 from show import recorder
-from voice.mic import FRAME_BYTES
-from voice.ports import AudioChunk, Mode, TurnRequest
-from voice.vad import resolve_backend
+from app.audio.mic import FRAME_BYTES
+from agentic_rtc.ports import AudioChunk, Mode, TurnRequest
+from app.audio.vad import resolve_backend
 
 
 async def stream_engine_tts(ws, text):
@@ -71,7 +71,7 @@ async def preview_voice(text: str, voice: str = "") -> bytes:
     """试听：单独开一条短会话合成，别碰她正在用的那条。"""
     import io
     import wave
-    from voice.adapters.xknot_rtc import XknotRTC
+    from agentic_rtc.adapters.xknot_rtc import XknotRTC
     uri = getattr(ENGINE, "uri", "") if ENGINE is not None else ""
     tok = getattr(ENGINE, "token", "") if ENGINE is not None else ""
     if not uri:
@@ -145,7 +145,7 @@ async def ws_handler(request):
             kind=KIND_ALERT, warn=True)
     if cfg.audio_enhance != "off":
         try:
-            from voice.enhance import EnhanceConfig, VoiceChain
+            from app.audio.enhance import EnhanceConfig, VoiceChain
             sess.enhancer = VoiceChain(EnhanceConfig(), backend=sess.vad_actual)
             log("上行前处理：AGC + 谱减 + 门控（VAD=%s，延迟 +20ms）",
                 sess.vad_actual, kind=KIND_STREAM)

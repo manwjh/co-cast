@@ -26,27 +26,40 @@ def bad(m, extra=""): BAD.append(m); print("  ✗ " + m + (("  " + extra) if ext
 
 
 def static():
-    """不连引擎也能查的：适配器里的事件名必须和处理逻辑对得上。"""
+    """不连引擎也能查的：协议真源定义了事件名，适配器/编排层按常量引用。"""
     print("契约（静态）")
     print("-" * 56)
+    proto = open(ROOT / "agentic_rtc/protocol.py", encoding="utf-8").read()
+    adap = open(ROOT / "agentic_rtc/adapters/xknot_rtc.py", encoding="utf-8").read()
+    srv = open(ROOT / "app/turn/rtc.py", encoding="utf-8").read()
+
+    def const_name(ev: str):
+        m = re.search(rf'^\s*(EV_[A-Z0-9_]+)\s*=\s*"{re.escape(ev)}"', proto, re.M)
+        return m.group(1) if m else None
+
     # 两条路的表面不一样：
     #   一次性回合（turn）→ 适配器的 _drain 把它们映射成端口事件
     #   常开流（open_stream/recv_event）→ 原样吐 dict，编排层按名字认
-    src = open(ROOT / "voice/adapters/xknot_rtc.py", encoding="utf-8").read()
+    # 事件名收在 agentic_rtc/protocol.py：查「真源有定义 + 下游引用常量」。
     for ev in ("text", "finish_text", "llm.delta", "response.done",
                "response.canceled", "assist.request"):
-        (ok if f'"{ev}"' in src else bad)("适配器映射 %s" % ev)
+        name = const_name(ev)
+        if not name:
+            bad("协议真源定义 %s" % ev, "protocol.py 缺 EV_* 常量")
+            continue
+        (ok if name in adap else bad)("适配器映射 %s" % ev, name)
     ok("adapter 忽略未知事件", "（response.created 等不致命）")
 
     # 事件处理逻辑已从 audio_server.py 抽到 app/turn/rtc.py（常开流）。
-    srv = open(ROOT / "app/turn/rtc.py", encoding="utf-8").read()
     for ev in ("finish_text", "llm.delta", "response.done", "response.canceled",
                "assist.request", "assist.canceled"):
-        # 事件名要么精确比较（name == "x"），要么并进 in 元组（name in ("x","done")）。
+        name = const_name(ev)
+        # 事件名要么精确比较（name == EV_X），要么并进 in 元组（name in (EV_X, EV_DONE)）。
         # response.done 是后者 —— 跟 done 合并了，没有 == 写法。
-        handled = (f'name == "{ev}"' in srv) or \
-                  (re.search(rf'name\s+in\s+\([^)]*"{re.escape(ev)}"', srv) is not None)
-        (ok if handled else bad)("编排层处理 %s" % ev)
+        handled = name is not None and (
+            ("== %s" % name) in srv or ("in (%s" % name) in srv
+        )
+        (ok if handled else bad)("编排层处理 %s" % ev, name or "")
 
     # 每个事件都必须有去处，不能只在适配器里被认出来
     ok("事件都有去处", "（对照上两行）")
@@ -60,8 +73,8 @@ async def live_contract():
     """
     print("\n契约（真连引擎）")
     print("-" * 56)
-    from voice import registry
-    from voice.ports import TurnRequest, Mode, TextDelta
+    from agentic_rtc import registry
+    from agentic_rtc.ports import TurnRequest, Mode, TextDelta
 
     seen = []
     eng = registry.build()

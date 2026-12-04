@@ -17,10 +17,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 
 from aiohttp import web
 
-import audio_server as A          # 兼容壳：re-export + 启动自检（保留 ACT/ENGINE/…）
 from app.config import cfg
 from app.http.stage import (
     MEDIA_MAX, console_page, events, get_cards, get_meta, get_prep, get_sessions,
@@ -106,6 +106,7 @@ def make_app():
 
 
 def _selfcheck():
+    # 舞台 handler（直接 import 进本模块，逐名确认没漏绑路由）
     need = ("stage_index", "console_page", "get_state", "post_state", "get_work",
             "post_work", "get_prep", "post_prep", "post_reply", "get_cards",
             "get_meta", "get_sessions", "post_upload", "post_link", "post_touch",
@@ -114,14 +115,20 @@ def _selfcheck():
             "post_voice_preview",
             "events", "_watch_loop")
     missing = [n for n in need if n not in globals()]
+
+    # 语音引擎入口（跨层）：core 是基层、不反向 import 上层，所以按模块 hasattr 查。
+    # 清单唯一真源在 app/selfcheck.py，宁可起不来也不要带着半条命上线。
+    from app.selfcheck import missing as _missing_critical
+    missing += _missing_critical()
+
     if missing:
-        print("✗ 服务自检失败，缺：%s" % ", ".join(missing))
+        print("✗ 启动自检失败，缺这些：%s" % ", ".join(missing), file=sys.stderr)
+        print("  这些名字通常是重构时被误删的。先修好再启动。", file=sys.stderr)
         raise SystemExit(1)
 
 
 async def main():
     _selfcheck()
-    A._selfcheck()
     _core._TTS_LOCK = asyncio.Lock()
 
     asyncio.create_task(_watch_loop())

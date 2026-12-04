@@ -2,7 +2,7 @@
 """
 RTC PLAN 模式的文本提炼：只出文字，不出声、不打扰现场。
 
-地址 / token 一律从 voice.registry / app.config 拿，**不硬编码 wss:// 地址，
+地址 / token 一律从 agentic_rtc.registry / app.config 拿，**不硬编码 wss:// 地址，
 不反向 import live（CLI）**。这就是 P3 要拔掉的那根刺：之前这里硬写
 `wss://llmworld.net/v1/tools/rtc` 并 `from live import _creds`，换引擎配了也白配。
 """
@@ -12,14 +12,14 @@ from __future__ import annotations
 import asyncio
 
 from app.turn.hub import HUB
-from voice import registry
-from voice.ports import Mode, TextDelta, TurnRequest
+from agentic_rtc import registry
+from agentic_rtc.ports import Mode, TextDelta, TurnRequest
 
 
 def _plan_engine():
     """拿一个能做 PLAN（文本进、文本出）的引擎。
 
-    优先 voice.registry（配置决定地址 / token）；registry 给的是 local 之类
+    优先 agentic_rtc.registry（配置决定地址 / token）；registry 给的是 local 之类
     不能 PLAN 的实现时，退回 config 里的 uri/token 直接建 XknotRTC。
     """
     from app.config import cfg
@@ -44,7 +44,7 @@ def _plan_engine():
         raise RuntimeError("没有引擎凭据")
     if not uri:
         raise RuntimeError("没有引擎地址")
-    from voice.adapters.xknot_rtc import XknotRTC
+    from agentic_rtc.adapters.xknot_rtc import XknotRTC
     return XknotRTC(uri, tok)
 
 

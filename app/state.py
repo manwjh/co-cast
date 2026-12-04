@@ -68,7 +68,7 @@ DEFAULT = {
     "voice": "",
     "rate": 1.0,
     # 上行自动增益（AGC）：把说话音量拉到 -20 dBFS。关掉 = 原样送。
-    # 现在在服务端 voice/enhance.py 里做，放在 silero VAD 之后 ——
+    # 现在在服务端 app/audio/enhance.py 里做，放在 silero VAD 之后 ——
     # VAD 先判原始信号再 gate 增益，底噪不会被放大成「有人在说话」（幽灵）。
     "agc": True,
     # 三个硬件硬开关（不联动）：关一个只关它自己，绝不影响另外两个。

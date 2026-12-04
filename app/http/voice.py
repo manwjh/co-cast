@@ -21,7 +21,7 @@ from app.turn.core import (
 from app.turn.hub import HUB
 from app.turn.rtc import nudge, set_phase
 from show import recorder
-from voice.peaks import WaveCursor
+from app.audio.peaks import WaveCursor
 
 
 async def phase_endpoint(request):
@@ -295,7 +295,7 @@ async def health_endpoint(request):
 
 
 # 波形增量游标（上/下行各一个）：只推「上次之后」的新峰值。
-# 逻辑在 voice/peaks.py 里，这里只持有实例，方便单测不 import 整个服务端。
+# 逻辑在 app/audio/peaks.py 里，这里只持有实例，方便单测不 import 整个服务端。
 _WAVE_CURSOR = {"up": WaveCursor(), "down": WaveCursor()}
 
 

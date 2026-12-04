@@ -25,7 +25,7 @@ import type {
 
 const SR = 48000
 const N_DOWN = 3
-// 帧头常量必须和服务端 voice/mic.py 一致：magic / seq / flags。
+// 帧头常量必须和服务端 app/audio/mic.py 一致：magic / seq / flags。
 const MIC_MAGIC = 0xa7
 const MIC_FLAG_ZERO = 0x01
 
@@ -70,7 +70,7 @@ const rmsF = (a: Float32Array | Int16Array): number => {
 }
 
 // ---------------------------------------------------------------- 上行增益说明
-// 软件 AGC 已从浏览器移到服务端 voice/enhance.py（Agc 类），并放在 silero
+// 软件 AGC 已从浏览器移到服务端 app/audio/enhance.py（Agc 类），并放在 silero
 // VAD 之后、谱减之前 —— 「VAD 放 AGC 前」：silero 在原始信号上判人声，
 // 再 gate 增益，底噪不会被放大成人声。
 //

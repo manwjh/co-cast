@@ -104,7 +104,7 @@ async def main():
     import aiohttp
 
     mock = subprocess.Popen(
-        [sys.executable, "-m", "voice.mock_server", str(MOCK_PORT)],
+        [sys.executable, "-m", "agentic_rtc.mock_server", str(MOCK_PORT)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=str(ROOT))
     if not wait_port(MOCK_PORT):
         bad("模拟引擎起来了")

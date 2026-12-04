@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-上行入口自测（voice/mic.py）。
+上行入口自测（app/audio/mic.py）。
 
 这个模块的底线只有一条：**观测可以少，音频不能少。**
 所以每个用例都在验证"输出该等于输入"，而不是"统计对不对"。
@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from voice.mic import (FLAG_CLIENT_ZERO, FRAME_BYTES, HEADER, MAGIC, MicIngest,
+from app.audio.mic import (FLAG_CLIENT_ZERO, FRAME_BYTES, HEADER, MAGIC, MicIngest,
                        analyze_pcm)
 
 SR = 16000

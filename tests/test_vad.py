@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from voice.vad import (SR, EnergyVad, TurnDetector, VadConfig, build_detector,
+from app.audio.vad import (SR, EnergyVad, TurnDetector, VadConfig, build_detector,
                        rms)
 
 
@@ -84,7 +84,7 @@ def main():
     check("实际后端可读", d2.backend == "energy", f"backend={d2.backend}")
 
     # 7 后端解析：非 silero 一律 energy；配置 off 也不会去碰 silero 下载
-    from voice.vad import resolve_backend
+    from app.audio.vad import resolve_backend
     check("resolve energy", resolve_backend("energy") == "energy")
     check("resolve off → energy", resolve_backend("off") == "energy")
 
@@ -134,7 +134,7 @@ def main():
     # 10 装了 onnxruntime 才验 silero 的真实 cadence：512 样本 = 32ms
     try:
         import onnxruntime  # noqa: F401
-        from voice.vad import SileroVad, ensure_silero_model
+        from app.audio.vad import SileroVad, ensure_silero_model
         model = ensure_silero_model()
         if model and resolve_backend("silero") == "silero":
             sv = SileroVad(model)

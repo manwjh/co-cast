@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-波形环自测（voice/peaks.py + 上行接线）。
+波形环自测（app/audio/peaks.py + 上行接线）。
 
 图上的波形要能当证据用，底线是三条：
   1 时间戳是真的（20ms 一格，贴在该段音频的结尾，不是全压在"现在"）
@@ -19,8 +19,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from voice.mic import MicIngest
-from voice.peaks import HOP_MS, PeakRing, WaveCursor
+from app.audio.mic import MicIngest
+from app.audio.peaks import HOP_MS, PeakRing, WaveCursor
 
 SR = 16000
 OK = []

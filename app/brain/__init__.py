@@ -2,11 +2,11 @@
 """
 主 agent（大脑）的端口与实现。
 
-对齐 voice/ports.py：应用层只 import 这里，不认识任何厂商。
+对齐 agentic_rtc/ports.py：应用层只 import 这里，不认识任何厂商。
 实现链（优先级从高到低，和旧的三层一致）：
 
   dsh.py      DSH headless（deepseek-flash，自带搜索/抓取）—— 主
-  rtc_plan.py RTC PLAN 模式（从 voice.registry 拿地址/token）—— 兜底
+  rtc_plan.py RTC PLAN 模式（从 agentic_rtc.registry 拿地址/token）—— 兜底
   local.py    纯本地（材料/笔记/记忆/时间/画面）—— 最后一道
 
 依赖方向单向：app.brain → (voice, show)。不 import server / live / turn / http。

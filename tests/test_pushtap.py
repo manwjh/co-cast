@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from voice.pushtap import PushTap
+from app.audio.pushtap import PushTap
 
 
 def check(name, ok, detail=""):

@@ -13,7 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from voice.enhance import EnhanceConfig, VoiceChain
+from app.audio.enhance import EnhanceConfig, VoiceChain
 
 WAV = "/tmp/after.wav"
 HOP = 320

@@ -21,7 +21,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from voice.vad import SR, VadConfig, build_detector, rms
+from app.audio.vad import SR, VadConfig, build_detector, rms
 
 
 def load(path: Path) -> bytes:

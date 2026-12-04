@@ -20,7 +20,7 @@ window.VoiceClient = (function () {
 
   const SR = 48000;
   const N_DOWN = 3;
-  // 帧头常量必须和服务端 voice/mic.py 一致：magic / seq / flags。
+  // 帧头常量必须和服务端 app/audio/mic.py 一致：magic / seq / flags。
   const MIC_MAGIC = 0xA7;
   const MIC_FLAG_ZERO = 0x01;
 

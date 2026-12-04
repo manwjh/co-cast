@@ -16,7 +16,7 @@
 关键的诚实之处：**这里的帧头只是观测，不是协议**。没协商的老客户端发裸 PCM，
 照原样透传；拆帧失败也退化成原样透传，绝不吞音频。宁可少一次观测，不能少一帧声音。
 
-    python3 -m voice.mic --in .private/last-mic.wav     # 体检一段录音
+    python3 -m app.audio.mic --in .private/last-mic.wav     # 体检一段录音
 """
 
 from __future__ import annotations
@@ -314,7 +314,7 @@ def analyze_pcm(pcm: bytes, window_frames: int = WINDOW_FRAMES) -> dict:
 def _main(argv=None) -> int:
     import argparse
     import wave
-    ap = argparse.ArgumentParser(prog="voice.mic",
+    ap = argparse.ArgumentParser(prog="app.audio.mic",
                                  description="体检一段麦克风录音（16k 单声道 wav）")
     ap.add_argument("--in", dest="src", required=True)
     a = ap.parse_args(argv)
