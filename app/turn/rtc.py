@@ -31,7 +31,7 @@ from agentic_rtc.ports import (AsrFinal, AsrPartial, AudioChunk, AudioStarted, M
 from agentic_rtc.protocol import (
     ERROR_ALIASES, EV_AGENT_THINKING, EV_ASSIST_CANCELED, EV_ASSIST_REQUEST,
     EV_CANCEL_ACK, EV_DONE, EV_FINISH_TEXT, EV_INPUT_IGNORED, EV_LLM_DELTA,
-    EV_RESPONSE_AUDIO_STARTED, EV_RESPONSE_CANCELED, EV_RESPONSE_CREATED,
+    EV_LLM_REASONING, EV_RESPONSE_AUDIO_STARTED, EV_RESPONSE_CANCELED, EV_RESPONSE_CREATED,
     EV_RESPONSE_DONE, EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCH,
     EV_SESSION_CONFIG_PATCHED, EV_SESSION_CREATED, EV_SESSION_READY,
     EV_SESSION_STATE, EV_TEXT, PHASE_AWAITING, PHASE_LISTENING, PHASE_RESPONDING,
@@ -42,11 +42,11 @@ from app.audio.vad import VadConfig, build_detector
 #   1. 处理：text / finish_text / llm.delta / response.done / response.canceled / done
 #   2. 已知但忽略——不是「不支持」，是协议帧或 FULL 专属帧，此循环收不到也用不上：
 #      response.created / session.created = Realtime 回合/会话开场帧，无业务内容
-#      agent.thinking = 仅 FULL（带 LLM）模式出现
+#      agent.thinking / llm.reasoning = 仅 FULL（带 LLM）模式出现
 #   3. 其它 = 没见过的新事件，走兜底日志报警，当协议升级的唯一线索。
 _KNOWN_IGNORED_EVENTS = frozenset({
     EV_RESPONSE_CREATED, EV_SESSION_CREATED,
-    EV_AGENT_THINKING,
+    EV_AGENT_THINKING, EV_LLM_REASONING,
     # 握手/回执与控制帧：已在 rtc_loop 显式处理，这里只为聆听循环免报警
     EV_SESSION_READY, EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCHED,
     EV_RESPONSE_AUDIO_STARTED, EV_CANCEL_ACK, EV_INPUT_IGNORED,
@@ -1077,6 +1077,9 @@ async def rtc_loop(ws, sess, emit, R):
                     log("文字轮结束，恢复语音", kind=KIND_STREAM)
                 if _text_pending:
                     await _start_text(_text_pending)
+            elif name == EV_LLM_REASONING:
+                # 推理过程文本（仅 send_reasoning=true 下发）；观测台不需要，静默放过。
+                continue
             elif name == EV_AGENT_THINKING:
                 # v5 只剩 deep 相位；观测台不需要，静默放过。
                 continue
