@@ -411,7 +411,7 @@ async def post_newshow(request):
     # 新的一场：日志清空 + 一行分界。
     try:
         from show.logging_setup import clear as _clear_log
-        _clear_log("audio")
+        _clear_log("agentic-rtc")
     except Exception:
         pass
     log("=== 新场次 %s（%s）· 新开 ===", meta.get("id"), title, kind=KIND_SESSION)
@@ -444,7 +444,7 @@ async def post_restart(request):
     """重开直播：复用指定场次（默认当前场）的准备/文件/简报，新建场次直接开播。
 
     直播中也能按：场次一换，旧常开流会自己退出，supervisor 用新场次重建流。
-    audio.log 在这里清空并写一行分界 —— 观测台从新的一场开始看。
+    agentic-rtc.log 在这里清空并写一行分界 —— 观测台从新的一场开始看。
     """
     from app import state as _st
     from show.recorder import SESSIONS, current_session, start_session, set_identity
@@ -489,7 +489,7 @@ async def post_restart(request):
 
     try:
         from show.logging_setup import clear as _clear_log
-        _clear_log("audio")
+        _clear_log("agentic-rtc")
     except Exception:
         pass
     log("=== 新场次 %s（%s）· 重开%s ===", nid, title or "未命名",
@@ -1012,7 +1012,7 @@ async def events(request):
 
 
 async def tail_log(request):
-    """GET /__tail?n=200 —— audio.log 尾部 N 行（观测台专用，只读）。
+    """GET /__tail?n=200 —— agentic-rtc.log 尾部 N 行（观测台专用，只读）。
 
     日志行带毫秒时间戳 + 级别，前端按「内容」去重即可。
     不读其它服务日志，也不做任何写操作 —— 纯观测，零副作用。
@@ -1022,7 +1022,7 @@ async def tail_log(request):
     except ValueError:
         n = 200
     n = max(1, min(2000, n))
-    path = cfg.state_file.parent / "audio.log"
+    path = cfg.state_file.parent / "agentic-rtc.log"
     try:
         data = path.read_text("utf-8", errors="replace")
     except Exception:

@@ -4,8 +4,8 @@
 
 统一成可解析的 5 列：
 
-    2026-11-29T16:45:12.345 INFO  audio  -      msg
-    2026-11-29T16:45:12.345 WARN  audio  警     msg
+    2026-11-29T16:45:12.345 INFO  agentic-rtc  -  msg
+    2026-11-29T16:45:12.345 WARN  agentic-rtc  警  msg
 
 列：时间 / 级别(INFO|WARN|ERROR) / 服务 / 类别(kind) / 消息。
 
@@ -49,7 +49,7 @@ def setup(service: str) -> logging.Logger:
 
     try:
         # 日志跟 state_file 走：沙盒测试（LIVE_STATE_FILE 指到临时目录）
-        # 就不会把"连接失败"这类预期日志写进真实服务的 .private/audio.log。
+        # 就不会把"连接失败"这类预期日志写进真实服务的 .private/agentic-rtc.log。
         from app.config import cfg
         d = cfg.state_file.parent
         d.mkdir(parents=True, exist_ok=True)
@@ -73,7 +73,7 @@ class _Svc(logging.LoggerAdapter):
         return msg, kwargs
 
 
-def clear(service: str = "audio") -> None:
+def clear(service: str = "agentic-rtc") -> None:
     """清空某个服务的日志文件（新场次用）。
 
     直接截断当前打开的文件，不换 inode —— RotatingFileHandler 的句柄继续写，

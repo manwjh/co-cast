@@ -147,7 +147,7 @@ async def main():
                      else bad)("场次 meta 存了同一个 id",
                                repr(meta.get("conversation_id")))
 
-        txt = (Path(sandbox) / "audio.log").read_text("utf-8", errors="replace")
+        txt = (Path(sandbox) / "agentic-rtc.log").read_text("utf-8", errors="replace")
         (ok if "会话续接" in txt else bad)(
             "日志确认走了续接", "没有「会话续接」")
         (ok if "重连补上刚才的对话" not in txt else bad)(

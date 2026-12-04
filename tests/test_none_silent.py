@@ -141,7 +141,7 @@ async def main():
         ok("没有开假回合") if not turns else bad("没有开假回合", "%d 次" % len(turns))
         ok("没有超时收尾") if not timeouts else bad("没有超时收尾", "%d 次" % len(timeouts))
 
-        log = Path(sandbox) / "audio.log"
+        log = Path(sandbox) / "agentic-rtc.log"
         text = log.read_text("utf-8", errors="replace") if log.exists() else ""
         ok("日志确认走了 none 宽限") if "服务端未应答（none/空转）" in text \
             else bad("日志确认走了 none 宽限", "没有对应日志")

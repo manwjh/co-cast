@@ -183,7 +183,7 @@ async def main():
                 "%s → %s" % (sid_before, sid_after))
             (ok if h2.get("stream") and h2.get("phase") == "live" else bad)(
                 "重开后新流已建立", str({k: h2.get(k) for k in ("stream", "phase")}))
-            txt = (Path(sandbox) / "audio.log").read_text("utf-8", errors="replace")
+            txt = (Path(sandbox) / "agentic-rtc.log").read_text("utf-8", errors="replace")
             (ok if "=== 新场次" in txt and "上行前处理" not in txt else bad)(
                 "重开清空了日志", "剩余 %d 行" % len(txt.splitlines()))
     finally:

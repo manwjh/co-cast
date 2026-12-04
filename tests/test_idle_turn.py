@@ -147,7 +147,7 @@ async def main():
             "慢回合仍然收到了完整回答", repr(joined[:50]))
         (ok if audio[0] > 0 else bad)("慢回合仍然收到了音频", "%d 字节" % audio[0])
 
-        log = Path(sandbox) / "audio.log"
+        log = Path(sandbox) / "agentic-rtc.log"
         txt = log.read_text("utf-8", errors="replace") if log.exists() else ""
         # 只允许在回合开始之前续期；回合开始后不许再续期。
         idx = txt.find("转写已交服务端")

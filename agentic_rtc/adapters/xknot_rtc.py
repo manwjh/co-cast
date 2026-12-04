@@ -83,14 +83,14 @@ def _ws_open(ws) -> bool:
 
 _adapter_logger = None
 def _adapter_log():
-    """适配器日志：复用 app 的 audio 输出（进 audio.log，观测台可见）。"""
+    """适配器日志：复用 app 的 agentic-rtc 输出（进 agentic-rtc.log，观测台可见）。"""
     global _adapter_logger
     if _adapter_logger is None:
         try:
             from show.logging_setup import get as _get_logger
-            _adapter_logger = _get_logger("audio")
+            _adapter_logger = _get_logger("agentic-rtc")
         except Exception:
-            _adapter_logger = logging.getLogger("co-cast.audio")
+            _adapter_logger = logging.getLogger("co-cast.agentic-rtc")
     return _adapter_logger
 
 from app.config import cfg as _cfg

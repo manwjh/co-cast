@@ -796,7 +796,7 @@ onUnmounted(() => {
       </div></div>
     </div>
     <div class="card">
-      <h2>实时日志（audio.log）</h2>
+      <h2>实时日志（agentic-rtc.log）</h2>
       <div class="body"><div ref="logEl" class="stream">
         <div v-for="(l, i) in logs" :key="i" class="row">
           <template v-if="!l.dim">

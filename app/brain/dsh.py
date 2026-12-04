@@ -98,10 +98,10 @@ def _parse_json_events(out: str) -> str:
 
 
 def _log(msg: str, warn: bool = False) -> None:
-    """写进 audio.log（观测台能看见），不 import turn，避免反向依赖。"""
+    """写进 agentic-rtc.log（观测台能看见），不 import turn，避免反向依赖。"""
     try:
         from show.logging_setup import get
-        lg = get("audio")
+        lg = get("agentic-rtc")
         (lg.warning if warn else lg.info)(msg, extra={"kind": "导"})
     except Exception:
         pass
@@ -126,7 +126,7 @@ async def ask(task: str, *, deadline: float | None = None,
     · **默认不设超时**：直播里最贵的是「查到一半被杀」，不是多等几十秒。
       真要收口，由调用方显式传 deadline（会杀进程并抛 DshTimeout）；
     · 调用方 cancel 时杀进程，不留下继续烧 token 的孤儿；
-    · 成败都记一笔（STATS + 一条 audio.log），观测台能回答「这次为什么慢」。
+    · 成败都记一笔（STATS + 一条 agentic-rtc.log），观测台能回答「这次为什么慢」。
     """
     if not (task or "").strip():
         return ""

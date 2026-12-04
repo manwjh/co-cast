@@ -36,10 +36,10 @@ except Exception:
 
 try:
     from show.logging_setup import get as _get_logger
-    _lg = _get_logger("audio")
+    _lg = _get_logger("agentic-rtc")
 except Exception:
     import logging as _logging
-    _lg = _logging.getLogger("co-cast.audio")
+    _lg = _logging.getLogger("co-cast.agentic-rtc")
 
 VOICE = cfg.say_voice
 

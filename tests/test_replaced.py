@@ -113,7 +113,7 @@ async def main():
                 (ok if not health.get("stream") else bad)(
                     "常开流已停（不是半死重连）", str(health.get("stream")))
 
-        txt = (Path(sandbox) / "audio.log").read_text("utf-8", errors="replace")
+        txt = (Path(sandbox) / "agentic-rtc.log").read_text("utf-8", errors="replace")
         (ok if "停止自动重连" in txt else bad)(
             "日志说明是 replaced 停止", "没有「停止自动重连」")
         (ok if "本页停止重连" in txt else bad)(

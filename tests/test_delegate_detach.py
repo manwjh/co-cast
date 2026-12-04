@@ -183,7 +183,7 @@ async def run_case(name, mock_port, srv_port, interrupt):
             bad("%s：补查结果落盘 research.jsonl" % name,
                 "没有写进 %s" % rp)
 
-        log = Path(sandbox) / "audio.log"
+        log = Path(sandbox) / "agentic-rtc.log"
         txt = log.read_text("utf-8", errors="replace") if log.exists() else ""
         if interrupt:
             # 打断后结果属于「晚到」：入库 + 补提示，不进被打断的那一轮。

@@ -174,7 +174,7 @@ async def main():
             (ok if lane.get("conversation_id") == first else bad)(
                 "/__health.lanes 能看见这条 lane", str(lane)[:120])
 
-        txt = (Path(sandbox) / "audio.log").read_text("utf-8", errors="replace")
+        txt = (Path(sandbox) / "agentic-rtc.log").read_text("utf-8", errors="replace")
         (ok if "聆听会话已开" in txt else bad)("日志确认聆听会话确实开了")
     finally:
         for p in (srv, mock):

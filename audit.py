@@ -182,7 +182,7 @@ def main():
 
     # 7 日志异常
     section("7 运行时日志")
-    log = ROOT / ".private" / "audio.log"
+    log = ROOT / ".private" / "agentic-rtc.log"
     if log.exists():
         txt = log.read_text("utf-8", errors="replace").replace("\x00", "")
         # 只看最近一次启动之后
