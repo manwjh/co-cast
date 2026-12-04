@@ -1,0 +1,175 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1780" height="1040" viewBox="0 0 1780 1040">
+<defs>
+<marker id="mFF7A45" viewBox="0 0 10 10" refX="9.2" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#FF7A45"/></marker>
+<marker id="m3FE0FF" viewBox="0 0 10 10" refX="9.2" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3FE0FF"/></marker>
+<marker id="mD9FF43" viewBox="0 0 10 10" refX="9.2" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#D9FF43"/></marker>
+<marker id="m8A857A" viewBox="0 0 10 10" refX="9.2" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8A857A"/></marker>
+<marker id="mFF4D3D" viewBox="0 0 10 10" refX="9.2" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#FF4D3D"/></marker>
+<marker id="mE3DACB" viewBox="0 0 10 10" refX="9.2" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#E3DACB"/></marker>
+</defs>
+<rect width="1780" height="1040" fill="#0B0B0C"/>
+<text x="36" y="52" fill="#E3DACB" font-size="25" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">co-cast · 系统架构</text>
+<text x="36" y="78" fill="#8A857A" font-size="13" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">浏览器 → 单进程 aiohttp → 云端引擎 / 导演。状态只有一个真源：磁盘。</text>
+<text x="1700" y="52" fill="#8A857A" font-size="12" text-anchor="end" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">v0.34.19</text>
+<text x="36" y="122" fill="#8A857A" font-size="11" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">浏览器</text>
+<line x1="36" y1="130" x2="77.0" y2="130" stroke="rgba(227,218,203,.14)"/>
+<text x="526" y="122" fill="#8A857A" font-size="11" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">本机 · 单进程</text>
+<line x1="526" y1="130" x2="608.8" y2="130" stroke="rgba(227,218,203,.14)"/>
+<text x="1396" y="122" fill="#8A857A" font-size="11" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">外部</text>
+<line x1="1396" y1="130" x2="1426.0" y2="130" stroke="rgba(227,218,203,.14)"/>
+<rect x="36" y="140" width="380" height="210" rx="10" fill="#131314" stroke="#FF7A45" stroke-opacity=".42"/>
+<rect x="36" y="140" width="4" height="210" rx="2" fill="#FF7A45"/>
+<text x="54" y="166" fill="#FF7A45" font-size="15.5" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">舞台页</text>
+<text x="54" y="184" fill="#8A857A" font-size="11.5" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">直播前台：被捕获的那一页</text>
+<text x="54" y="204" fill="#E3DACB" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">Vue 3 · StageApp.vue（frontend/dist）</text>
+<text x="54" y="221.6" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">voice-client.ts  麦克风 48k→16k / 播放</text>
+<text x="54" y="239.2" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">canvas 摄像头帧，2.5s 一帧 → WS</text>
+<text x="54" y="256.8" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">播放队列 AudioContext 48k · play 心跳 300ms</text>
+<text x="54" y="274.40000000000003" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">SSE /__events · /__state 400ms 兜底</text>
+<text x="54" y="292.00000000000006" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">快捷键 · 字幕 · 素材 · 卡片 · 波形</text>
+<text x="54" y="309.6000000000001" fill="#FF7A45" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">被直播工具（OBS / 录屏）捕获的就是这一页</text>
+<rect x="36" y="366" width="380" height="154" rx="10" fill="#131314" stroke="#3FE0FF" stroke-opacity=".42"/>
+<rect x="36" y="366" width="4" height="154" rx="2" fill="#3FE0FF"/>
+<text x="54" y="392" fill="#3FE0FF" font-size="15.5" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">控制台</text>
+<text x="54" y="410" fill="#8A857A" font-size="11.5" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">主播的手机 / 第二屏</text>
+<text x="54" y="430" fill="#E3DACB" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">ConsoleApp.vue</text>
+<text x="54" y="447.6" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">阶段 · 打断 · 只听不说 · 话语权</text>
+<text x="54" y="465.20000000000005" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">版面 · 素材带 · 声音 · 翻译</text>
+<text x="54" y="482.80000000000007" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">场次历史（点开看总结）</text>
+<text x="54" y="500.4000000000001" fill="#FF7A45" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">同源请求，全走 :8765</text>
+<rect x="36" y="536" width="380" height="154" rx="10" fill="#131314" stroke="#8A857A" stroke-opacity=".42"/>
+<rect x="36" y="536" width="4" height="154" rx="2" fill="#8A857A"/>
+<text x="54" y="562" fill="#8A857A" font-size="15.5" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">观测台</text>
+<text x="54" y="580" fill="#8A857A" font-size="11.5" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">排障用：不碰主系统</text>
+<text x="54" y="600" fill="#E3DACB" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">ObserveApp.vue（只读）</text>
+<text x="54" y="617.6" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">/__health 1s：leader / stream / uplink</text>
+<text x="54" y="635.2" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">/__tail 2s：audio.log 末 200 行</text>
+<text x="54" y="652.8000000000001" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">SSE levels 100ms：波形 / 帧率 / 电平</text>
+<text x="54" y="670.4000000000001" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">/__mic.wav 最近 10s 上行留证</text>
+<rect x="36" y="706" width="380" height="120" rx="10" fill="#131314" stroke="#8A857A" stroke-opacity=".42"/>
+<rect x="36" y="706" width="4" height="120" rx="2" fill="#8A857A"/>
+<text x="54" y="732" fill="#8A857A" font-size="15.5" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">live.py CLI</text>
+<text x="54" y="750" fill="#8A857A" font-size="11.5" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">导演 / 运维的命令行</text>
+<text x="54" y="770" fill="#E3DACB" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">start · phase · scene · media · reply</text>
+<text x="54" y="787.6" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">tell · hush · nudge · prep · brief</text>
+<text x="54" y="805.2" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">全部走 HTTP，不直连引擎</text>
+<rect x="526" y="132" width="770" height="724" rx="14" fill="#101011" stroke="#8A857A" stroke-opacity=".35" stroke-dasharray="8 6"/>
+<text x="544" y="158" fill="#E3DACB" font-size="15.5" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">server.py · aiohttp :8765</text>
+<text x="544" y="176" fill="#8A857A" font-size="11.5" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">单进程：页面 + 耳朵 + 嘴。没有跨进程代理，也没有第二条会话。</text>
+<rect x="542" y="190" width="738" height="124" rx="10" fill="#131314" stroke="#8A857A" stroke-opacity=".42"/>
+<rect x="542" y="190" width="4" height="124" rx="2" fill="#8A857A"/>
+<text x="560" y="216" fill="#8A857A" font-size="15.5" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">接入层 · app/http/</text>
+<text x="560" y="238" fill="#E3DACB" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">HTTP   /__state /__prep /__cards /__sessions /__upload …</text>
+<text x="560" y="255.6" fill="#E3DACB" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">WS     /ws → ws_handler（app/turn/ws.py）</text>
+<text x="560" y="273.2" fill="#E3DACB" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">SSE    /__events（状态推送）· /__health · /__tail</text>
+<text x="560" y="290.8" fill="#E3DACB" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">静态   frontend/dist（页面唯一源）</text>
+<rect x="542" y="330" width="738" height="190" rx="10" fill="#131314" stroke="#3FE0FF" stroke-opacity=".42"/>
+<rect x="542" y="330" width="4" height="190" rx="2" fill="#3FE0FF"/>
+<text x="560" y="356" fill="#3FE0FF" font-size="15.5" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">编排层 · app/turn/</text>
+<text x="560" y="384" fill="#3FE0FF" font-size="12" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">ws.py · 接入与上下行</text>
+<text x="910" y="384" fill="#3FE0FF" font-size="12" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">rtc.py · 回合与委托</text>
+<line x1="900" y1="374" x2="900" y2="500" stroke="rgba(227,218,203,.14)"/>
+<text x="560" y="410.0" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">leader 选举（同 cid 直接接管）</text>
+<text x="910" y="410.0" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">rtc_loop：一条常开流</text>
+<text x="560" y="427.6" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">MicIngest 拆帧 / 体检</text>
+<text x="910" y="427.6" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">pump：silero VAD 分段推流</text>
+<text x="560" y="445.2" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">AGC + 谱减 + 静音门 −42dB</text>
+<text x="910" y="445.2" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">finish_audio 去重 / finish_text 判定</text>
+<text x="560" y="462.8" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">rtc_q 入队（满则记 drops）</text>
+<text x="910" y="462.8" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">看门狗 12s / 20s 强制收尾</text>
+<text x="560" y="480.4" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">视觉帧 → vision.observe</text>
+<text x="910" y="480.4" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">assist.request → 后台委托</text>
+<text x="560" y="498.0" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">play / interrupt / speak</text>
+<text x="910" y="498.0" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">translate_loop：聆听 / 翻译</text>
+<rect x="542" y="536" width="738" height="160" rx="10" fill="#131314" stroke="#D9FF43" stroke-opacity=".42"/>
+<rect x="542" y="536" width="4" height="160" rx="2" fill="#D9FF43"/>
+<text x="560" y="562" fill="#D9FF43" font-size="15.5" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">能力层</text>
+<text x="560" y="590" fill="#D9FF43" font-size="12" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">voice/ · 引擎适配</text>
+<text x="910" y="590" fill="#D9FF43" font-size="12" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">app/brain + vision · 大脑</text>
+<line x1="900" y1="580" x2="900" y2="686" stroke="rgba(227,218,203,.14)"/>
+<text x="560" y="616.0" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">ports / registry：换引擎不动上层</text>
+<text x="910" y="616.0" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">dsh → rtc_plan → local（三级兜底）</text>
+<text x="560" y="633.6" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">adapters/xknot_rtc：protocol v5</text>
+<text x="910" y="633.6" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">vision：Haar + 去抖状态机</text>
+<text x="560" y="651.2" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">vad silero · enhance · mic · peaks</text>
+<text x="910" y="651.2" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">show/distill · hotwords · compose</text>
+<text x="560" y="668.8" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">peaks / pushtap：波形与逐帧留证</text>
+<text x="910" y="668.8" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">show/prep · memory：本场材料 / 跨场记忆</text>
+<rect x="542" y="712" width="738" height="132" rx="10" fill="#131314" stroke="#FF7A45" stroke-opacity=".42"/>
+<rect x="542" y="712" width="4" height="132" rx="2" fill="#FF7A45"/>
+<text x="560" y="738" fill="#FF7A45" font-size="15.5" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">状态 · 记录 · 调度</text>
+<text x="560" y="760" fill="#E3DACB" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">app/state.py  .private/state.json（rev 单调，文件锁）</text>
+<text x="560" y="777.6" fill="#E3DACB" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">app/bus.py    SSE 订阅者队列（落后丢帧，不阻塞）</text>
+<text x="560" y="795.2" fill="#E3DACB" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">show/recorder  每场 JSONL：audio / prep / stage / notes</text>
+<text x="560" y="812.8000000000001" fill="#E3DACB" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">app/director/orchestrate  _director_kick / director_watch</text>
+<rect x="1396" y="140" width="348" height="260" rx="10" fill="#131314" stroke="#D9FF43" stroke-opacity=".42"/>
+<rect x="1396" y="140" width="4" height="260" rx="2" fill="#D9FF43"/>
+<text x="1414" y="166" fill="#D9FF43" font-size="15.5" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">RTC 引擎</text>
+<text x="1414" y="184" fill="#8A857A" font-size="11.5" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">云端 · 半拍</text>
+<text x="1414" y="204" fill="#D9FF43" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">wss://…/v1/tools/rtc?features=assist</text>
+<text x="1414" y="221.6" fill="#D9FF43" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">ASR → LLM → TTS（半拍）</text>
+<text x="1414" y="239.2" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">收：session.config / 音频帧 / finish_audio</text>
+<text x="1414" y="256.8" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">收：cancel(played_ms) / assist.result</text>
+<text x="1414" y="274.40000000000003" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">发：text · llm.delta · AudioChunk</text>
+<text x="1414" y="292.00000000000006" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">发：response.done · assist.request</text>
+<text x="1414" y="309.6000000000001" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">发：session.state · cancel.ack · finish</text>
+<text x="1414" y="327.2000000000001" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">protocol v5：turn_id / seq / assist</text>
+<text x="1414" y="344.8000000000001" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">同一 token 只允许一条会话</text>
+<text x="1414" y="362.40000000000015" fill="#FF7A45" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">实测 TTFB 3–4s；委托等 5–30s</text>
+<rect x="1396" y="416" width="348" height="154" rx="10" fill="#131314" stroke="#FF4D3D" stroke-opacity=".42"/>
+<rect x="1396" y="416" width="4" height="154" rx="2" fill="#FF4D3D"/>
+<text x="1414" y="442" fill="#FF4D3D" font-size="15.5" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">DSH 导演</text>
+<text x="1414" y="460" fill="#8A857A" font-size="11.5" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">deepseek-flash · 三个人里的第三个</text>
+<text x="1414" y="480" fill="#FF7A45" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">headless CLI：每次冷启动，有预算</text>
+<text x="1414" y="497.6" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">自带网页搜索 / 抓取</text>
+<text x="1414" y="515.2" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">直播委托：15s 预算（可超时降级）</text>
+<text x="1414" y="532.8000000000001" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">准备阶段：回复 / 简报（120s）</text>
+<text x="1414" y="550.4000000000001" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">答不了 → 回落本地 brain</text>
+<rect x="1396" y="586" width="348" height="244" rx="10" fill="#131314" stroke="#8A857A" stroke-opacity=".42"/>
+<rect x="1396" y="586" width="4" height="244" rx="2" fill="#8A857A"/>
+<text x="1414" y="612" fill="#8A857A" font-size="15.5" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">四条硬约束</text>
+<text x="1414" y="634" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">1  同一 token 只允许一条 RTC 会话</text>
+<text x="1414" y="651.6" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace"></text>
+<text x="1414" y="669.2" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">2  本地 VAD 判「说完」</text>
+<text x="1414" y="686.8000000000001" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">    云端 finish_text 判「答不答」</text>
+<text x="1414" y="704.4000000000001" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace"></text>
+<text x="1414" y="722.0000000000001" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">3  assist 期间引擎静音等结果，</text>
+<text x="1414" y="739.6000000000001" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">    等多久由 deadline_ms 说</text>
+<text x="1414" y="757.2000000000002" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace"></text>
+<text x="1414" y="774.8000000000002" fill="#8A857A" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">4  录音 / 状态写盘失败不影响直播</text>
+<text x="36" y="878" fill="#8A857A" font-size="11" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">磁盘 · 唯一真源</text>
+<rect x="36" y="886" width="1708" height="115" rx="10" fill="#131314" stroke="#FF7A45" stroke-opacity=".42"/>
+<rect x="36" y="886" width="4" height="115" rx="2" fill="#FF7A45"/>
+<text x="54" y="912" fill="#FF7A45" font-size="15.5" font-weight="600" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">文件（append-only，写盘失败不影响直播）</text>
+<text x="54" y="934" fill="#E3DACB" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">.private/   state.json（阶段/画面/静音，rev 单调）· audio.log · audio-quality.jsonl · last-mic.wav · rtc.json</text>
+<text x="54" y="951.6" fill="#E3DACB" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">sessions/&lt;id&gt;/   meta.json · prep.jsonl · audio.jsonl · notes.jsonl · stage.jsonl · cards.json · hotwords.json · brief.md · summary.md</text>
+<text x="54" y="969.2" fill="#E3DACB" font-size="11.6" text-anchor="start" font-family="SF Mono, Menlo, PingFang SC, monospace">frontend/dist  页面产物（唯一页面源）· .private/media/ 拖进来的素材</text>
+<path d="M416,250 L522,250 " fill="none" stroke="#3FE0FF" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#m3FE0FF)"/>
+<rect x="431.1" y="231" width="75.8" height="16" rx="4" fill="#0B0B0C"/>
+<text x="469" y="243" fill="#3FE0FF" font-size="11" text-anchor="middle" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">WS 音频上行</text>
+<path d="M522,300 L420,300 " fill="none" stroke="#D9FF43" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#mD9FF43)"/>
+<rect x="432.2" y="281" width="73.60000000000001" height="16" rx="4" fill="#0B0B0C"/>
+<text x="469" y="293" fill="#D9FF43" font-size="11" text-anchor="middle" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">事件 / PCM</text>
+<path d="M416,440 L522,440 " fill="none" stroke="#3FE0FF" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#m3FE0FF)"/>
+<rect x="449.8" y="421" width="38.4" height="16" rx="4" fill="#0B0B0C"/>
+<text x="469" y="433" fill="#3FE0FF" font-size="11" text-anchor="middle" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">POST</text>
+<path d="M416,610 L522,610 " fill="none" stroke="#8A857A" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#m8A857A)" stroke-dasharray="6 5"/>
+<rect x="433.3" y="591" width="71.4" height="16" rx="4" fill="#0B0B0C"/>
+<text x="469" y="603" fill="#8A857A" font-size="11" text-anchor="middle" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">GET · SSE</text>
+<path d="M416,760 L522,760 " fill="none" stroke="#8A857A" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#m8A857A)" stroke-dasharray="6 5"/>
+<rect x="449.8" y="741" width="38.4" height="16" rx="4" fill="#0B0B0C"/>
+<text x="469" y="753" fill="#8A857A" font-size="11" text-anchor="middle" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">HTTP</text>
+<path d="M1296,360 L1392,360 " fill="none" stroke="#3FE0FF" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#m3FE0FF)"/>
+<rect x="1313.8" y="341" width="60.4" height="16" rx="4" fill="#0B0B0C"/>
+<text x="1344" y="353" fill="#3FE0FF" font-size="11" text-anchor="middle" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">wss 上行</text>
+<path d="M1392,392 L1300,392 " fill="none" stroke="#D9FF43" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#mD9FF43)"/>
+<rect x="1316.0" y="373" width="56.0" height="16" rx="4" fill="#0B0B0C"/>
+<text x="1344" y="385" fill="#D9FF43" font-size="11" text-anchor="middle" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">事件下行</text>
+<path d="M1296,545 L1392,545 " fill="none" stroke="#FF4D3D" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#mFF4D3D)"/>
+<rect x="1328.1" y="526" width="31.799999999999997" height="16" rx="4" fill="#0B0B0C"/>
+<text x="1344" y="538" fill="#FF4D3D" font-size="11" text-anchor="middle" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">CLI</text>
+<path d="M900,844 L900,882 " fill="none" stroke="#FF7A45" stroke-width="1.7" stroke-linejoin="round" marker-end="url(#mFF7A45)"/>
+<rect x="912" y="853" width="75.80000000000001" height="16" rx="4" fill="#0B0B0C"/>
+<text x="912" y="865" fill="#FF7A45" font-size="11" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">落盘 / 回读</text>
+<text x="36" y="1026" fill="#8A857A" font-size="10.5" opacity="0.6" text-anchor="start" font-family="PingFang SC, Helvetica Neue, Helvetica, Arial, sans-serif">生成：docs/mk_maps.py</text>
+</svg>

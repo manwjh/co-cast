@@ -719,7 +719,7 @@ onMounted(() => {
     },
     // ---- 导演台 / 控制信号 ----
     state: (d) => {
-      const text = ['phase', 'scene', 'studio', 'muted', 'director']
+      const text = ['phase', 'scene', 'studio', 'muted']
         .filter((k) => (d as any)[k] != null)
         .map((k) => k + '=' + (d as any)[k])
         .join(' ')

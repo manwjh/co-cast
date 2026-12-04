@@ -24,7 +24,9 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import sys
+import time
 import uuid
 
 import numpy as np
@@ -43,6 +45,25 @@ _CFG_FIELDS = {
 }
 _FEATURES = ["turn_id", "seq", "cancel_ack", "played_ms_truncate",
              "input_ignored", "audio_started", "assist"]
+
+# 测试用：每轮先发一次 assist.request，等 assist.result 再继续。
+# 走编排层的委托分支（异步、预算、回传），默认关。
+ASSIST = os.environ.get("MOCK_ASSIST") == "1"
+# 测试用：模拟 v5 的 reply_mode=none —— 只回 ASR 定稿，然后什么都不发。
+NONE = os.environ.get("MOCK_NONE") == "1"
+# 测试用：response.created 之后空等这么久再出字/出声，模拟 LLM 慢。
+# 用来验证「长回合期间客户端不能主动续期把回答掐掉」。
+DELAY_MS = int(os.environ.get("MOCK_REPLY_DELAY_MS") or 0)
+# 测试用：protocol v5 §9.7。同一个 conversation_id 第二次连上来就回
+# resumed=true，模拟服务端把 config/history 接上。
+_CONVS: dict[str, int] = {}
+_HANDSHAKES: list[dict] = []
+# 测试用：configure 完过这么久，用 finish{code:"replaced"} + 4001 关掉，
+# 模拟「另一条连接用同一个 conversation_id 接管」。
+REPLACED_AFTER_MS = int(os.environ.get("MOCK_REPLACED_AFTER_MS") or 0)
+# 测试用：configure 完过这么久直接断链（模拟网络掉线），验证客户端带着
+# 同一个 conversation_id 重连、服务端回 resumed=true。
+DROP_AFTER_MS = int(os.environ.get("MOCK_DROP_AFTER_MS") or 0)
 
 
 def pcm_tone(seconds=0.3, freq=440, sr=SR_OUT) -> bytes:
@@ -74,11 +95,20 @@ async def rtc(request):
     await ws.prepare(request)
 
     sid = "mock-" + uuid.uuid4().hex[:8]
+    # §9.7：conversation 跨连接；session 只是这条连接。
+    conv = (request.query.get("conversation_id") or "").strip()
+    resumed = bool(conv) and conv in _CONVS
+    if conv:
+        _CONVS[conv] = _CONVS.get(conv, 0) + 1
+    _HANDSHAKES.append({"conversation_id": conv or sid, "resumed": resumed,
+                        "session_id": sid, "at": time.time()})
     cfg = {"input": "audio", "output": "audio", "bypass_llm": False}
+    replaced_task = None
     audio_bytes = 0
     text_in = []
     seq = 0
     current = None
+    pending: dict[str, asyncio.Future] = {}
     turn_no = 0
     dropped_ms = 0
     last_canceled = ""
@@ -96,7 +126,9 @@ async def rtc(request):
 
     await send("session.created", session_id=sid, session_request_id=sid,
                request_id=sid, protocol_version=5, configure_required=True,
-               features=_FEATURES)
+               features=_FEATURES,
+               conversation_id=conv or sid, resumed=resumed,
+               history_turns=(2 if resumed else 0))
     print(f"[mock] + {sid}", flush=True)
 
     async def reply():
@@ -115,12 +147,16 @@ async def rtc(request):
             answer = "这是一段替身转写，用来验证 ASR 通道。"
         else:
             answer = "这是替身回答，服务端此刻不在线。"
+
         cur["answer"] = answer
 
         # 真实引擎在音频送完后会先回 ASR 定稿；编排层靠它把 answering 置真。
         if cfg.get("input") == "audio" and not cfg.get("bypass_llm"):
             await send("finish_text", text="（替身转写 %d）" % turn_no,
                        turn_id=tid, request_id=tid)
+        if NONE and not cfg.get("bypass_llm"):
+            # v5：none 决策不发任何事件。客户端必须保持聆听、不能自造回合。
+            return
 
         await send("response.created", status="in_progress",
                    turn_id=tid, item_id=tid, request_id=tid)
@@ -128,6 +164,25 @@ async def rtc(request):
         if not cfg.get("bypass_llm") and cfg.get("enable_thinking"):
             await send("agent.thinking", phase="deep",
                        turn_id=tid, item_id=tid, request_id=tid)
+
+        if DELAY_MS > 0:
+            await asyncio.sleep(DELAY_MS / 1000.0)
+
+        # 委托分支：真实引擎在 response 进行中发 assist.request。
+        # 这里必须放在 response.created 之后 —— 编排层要靠它认这一轮。
+        if ASSIST and not cfg.get("bypass_llm"):
+            cid = "call-" + uuid.uuid4().hex[:8]
+            fut = asyncio.get_running_loop().create_future()
+            pending[cid] = fut
+            await send("assist.request", id=cid, task="替身委托：查一下天气",
+                       deadline_ms=15000, turn_id=tid, request_id=tid)
+            try:
+                got = await asyncio.wait_for(fut, 8.0)
+            except Exception:
+                got = "（委托没回来）"
+            pending.pop(cid, None)
+            answer = answer + "｜委托：" + str(got)[:60]
+            cur["answer"] = answer
         if not cfg.get("bypass_llm"):
             for piece in [answer[:6], answer[6:12], answer[12:]]:
                 await send("llm.delta", text=piece,
@@ -182,6 +237,25 @@ async def rtc(request):
             await send("session.ready", ready=True, applied=applied,
                        unsupported=unsupported, effective_at="now",
                        request_id="cfg-%d" % (seq + 1))
+            if DROP_AFTER_MS > 0 and replaced_task is None:
+                async def _drop():
+                    await asyncio.sleep(DROP_AFTER_MS / 1000.0)
+                    try:
+                        await ws.close()
+                    except Exception:
+                        pass
+                replaced_task = asyncio.create_task(_drop())
+            if REPLACED_AFTER_MS > 0 and replaced_task is None:
+                async def _takeover():
+                    await asyncio.sleep(REPLACED_AFTER_MS / 1000.0)
+                    try:
+                        await send("finish", no_seq=True, code="replaced",
+                                   message="Conversation resumed by a newer connection.",
+                                   request_id=sid)
+                        await ws.close(code=4001, message=b"replaced")
+                    except Exception:
+                        pass
+                replaced_task = asyncio.create_task(_takeover())
         elif ev == "session.config.patch":
             for k in _CFG_FIELDS:
                 if k in m:
@@ -191,6 +265,10 @@ async def rtc(request):
             await send("session.config.patched", applied=applied,
                        unsupported=unsupported, effective_at="next_turn",
                        request_id="cfg-%d" % (seq + 1))
+        elif ev == "assist.result":
+            fut = pending.get(m.get("id") or "")
+            if fut is not None and not fut.done():
+                fut.set_result(m.get("content") or "")
         elif ev == "text":
             text_in.append(m.get("text", ""))
         elif ev in ("finish_text", "finish_audio"):
@@ -246,8 +324,10 @@ async def rtc(request):
                            turn_id=None, already_canceled=bool(last_canceled),
                            cancel_ms=1, request_id="ack-%d" % (seq + 1))
         elif ev == "finish":
+            # sid 是 "mock-xxxx" 字符串，不能按 %d 格式化 —— 否则客户端一
+            # 主动收会话（刷新/续期/收场都会发 finish），替身就抛异常掉线。
             await send("finish", no_seq=True, code="success", message="bye",
-                       request_id="finish-%d" % sid)
+                       request_id="finish-%s" % sid)
             break
 
     if current is not None and not current.done():
@@ -261,9 +341,16 @@ async def healthz(request):
                               "protocol_version": 5})
 
 
+async def handshakes(request):
+    """测试用：看每次连接的 conversation_id / resumed（§9.7）。"""
+    return web.json_response({"handshakes": _HANDSHAKES,
+                              "conversations": _CONVS})
+
+
 def make_app():
     app = web.Application()
     app.router.add_get("/healthz", healthz)
+    app.router.add_get("/__handshakes", handshakes)
     app.router.add_get("/v1/tools/rtc", rtc)
     return app
 

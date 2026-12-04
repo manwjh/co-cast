@@ -108,10 +108,6 @@ def main():
     st, d = req(STAGE + "/__stage", "POST", {"translateDir": "nope"})
     (ok if st == 400 else bad)("未知翻译方向被拒", str(st))
     for on in (True, False):
-        st, d = req(STAGE + "/__stage", "POST", {"director": on})
-        (ok if st == 200 and state().get("director") is on else bad)(
-            "导演 %s" % ("开" if on else "关"), str(st))
-    for on in (True, False):
         st, d = req(STAGE + "/__stage", "POST", {"agc": on})
         (ok if st == 200 and state().get("agc") is on else bad)(
             "自动增益 %s" % ("开" if on else "关"), str(st))

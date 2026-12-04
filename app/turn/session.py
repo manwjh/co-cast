@@ -42,6 +42,7 @@ class Session:
         self.audio_end_ms = 0
         self.dropped_input_ms = 0
         self.rtc_q = None            # 常开流的送音队列
+        self.rtc_stop = False        # 被 replaced 接管：本页不再自动重连
         self.tr_q = None             # 翻译会话的送音队列（转录/翻译模式）
         self.tr_engine = None        # 翻译会话
         self.send_lock = asyncio.Lock()   # 常开流和别的写手共用同一个 socket

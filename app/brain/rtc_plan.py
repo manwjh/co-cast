@@ -9,6 +9,9 @@ RTC PLAN 模式的文本提炼：只出文字，不出声、不打扰现场。
 
 from __future__ import annotations
 
+import asyncio
+
+from app.turn.hub import HUB
 from voice import registry
 from voice.ports import Mode, TextDelta, TurnRequest
 
@@ -55,17 +58,28 @@ async def plan(prompt: str, image_b64: str | None = None,
         # 这是「语音莫名断掉」的一个漏网入口 —— 宁可慢活失败，也不许踢断直播。
         raise RuntimeError("直播常开流活跃，禁止另开引擎会话")
 
-    eng = _plan_engine()
-    out = []
-    try:
-        async for ev in eng.turn(TurnRequest(mode=Mode.PLAN, text=prompt,
-                                             image_b64=image_b64,
-                                             image_mime=image_mime)):
-            if isinstance(ev, TextDelta):
-                out.append(ev.text)
-    finally:
+    # 中台身份：计划也是一条 lane（<本场>-plan），刷新/重试不会每次新建会话。
+    # 同一个 id 只允许一条活连接，所以并发调用要串行 —— 串行只是慢一点，
+    # 并发会让后一条把前一条 replaced 掉，两边都拿不到完整结果。
+    async with _plan_lock():
+        eng = HUB.spawn("plan", _plan_engine)
+        out = []
         try:
-            await eng.close()
-        except Exception:
-            pass
+            async for ev in eng.turn(TurnRequest(mode=Mode.PLAN, text=prompt,
+                                                 image_b64=image_b64,
+                                                 image_mime=image_mime)):
+                if isinstance(ev, TextDelta):
+                    out.append(ev.text)
+        finally:
+            await HUB.release("plan", eng)
     return "".join(out).strip()
+
+
+_LOCK: asyncio.Lock | None = None
+
+
+def _plan_lock() -> asyncio.Lock:
+    global _LOCK
+    if _LOCK is None:
+        _LOCK = asyncio.Lock()
+    return _LOCK

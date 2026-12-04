@@ -39,9 +39,11 @@ def wait_port(port, timeout=12):
 async def main():
     import aiohttp
 
+    mock_env = dict(os.environ)
+    mock_env["MOCK_ASSIST"] = "1"      # 每轮先发 assist.request，验证委托分支
     mock = subprocess.Popen([sys.executable, "-m", "voice.mock_server", str(MOCK_PORT)],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            cwd=str(ROOT))
+                            cwd=str(ROOT), env=mock_env)
     if not wait_port(MOCK_PORT):
         bad("模拟引擎起来了")
         mock.terminate()
@@ -58,6 +60,15 @@ async def main():
                 "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc" % MOCK_PORT,
                 "LIVE_ECHO": "0", "VAD_BACKEND": "energy",
                 "LIVE_HANDOFF": "0"})
+
+    # 假 DSH：一行 JSON，立刻返回。验证 assist 的结果能回到引擎，
+    # 不走真模型、不花钱。
+    dsh_dir = Path(sandbox) / "dsh"
+    (dsh_dir / "lib").mkdir(parents=True, exist_ok=True)
+    (dsh_dir / "lib" / "bin.js").write_text(
+        "print('{\"final_response\": \"替身委托结果\"}')", "utf-8")
+    env["DSH_NODE_EXECUTABLE"] = sys.executable
+    env["DSH_INSTALL_DIR"] = str(dsh_dir)
     logf = open("/tmp/e2e_srv.log", "w")
     srv = subprocess.Popen([sys.executable, "server.py"], env=env,
                            stdout=logf, stderr=subprocess.STDOUT, cwd=str(ROOT))
@@ -124,8 +135,57 @@ async def main():
                 ok("收到了她的文字", repr("".join(text)[:40]) if text else "（空）") \
                     if text else bad("收到了她的文字")
                 (ok if audio[0] > 0 else bad)("收到了她的音频", "%d 字节" % audio[0])
-                # v4 全双工下回答期间推流是合法的；旧 v2 mock 不模拟 barge，
-                # 这里只验证一条语音轮能产出文字和音频。
+                joined = "".join(text)
+                ok("委托结果回到了引擎") if "替身委托结果" in joined \
+                    else bad("委托结果回到了引擎", repr(joined[:60]))
+
+                with urllib.request.urlopen(
+                        "http://127.0.0.1:%d/__health" % SRV_PORT, timeout=5) as r:
+                    health = json.loads(r.read().decode() or "{}")
+                d = health.get("director")
+                (ok if isinstance(d, dict) and d.get("calls") else bad)(
+                    "health 暴露导演账本", repr(d)[:70])
+                sid_before = ((health.get("engine_protocol") or {})
+                              .get("session_request_id"))
+
+            # 刷新页面：断开再用同一页连回来，**不能**换一条云端会话。
+            # 回归：websockets 13 起没有 .closed，stream_ready() 恒为 false，
+            # 于是每刷一次就新拨一条，旧的那条谁也不关 —— 面板上一串
+            # 「listening」僵尸会话，正是这次报的现象。
+            await asyncio.sleep(0.8)
+            async with s.ws_connect("http://127.0.0.1:%d/ws?role=stage" % SRV_PORT) as ws2:
+                async def drain2():
+                    try:
+                        async for _ in ws2:
+                            pass
+                    except Exception:
+                        pass
+                t2 = asyncio.create_task(drain2())
+                await asyncio.sleep(1.5)
+                with urllib.request.urlopen(
+                        "http://127.0.0.1:%d/__health" % SRV_PORT, timeout=5) as r:
+                    health2 = json.loads(r.read().decode() or "{}")
+                sid_after = ((health2.get("engine_protocol") or {})
+                             .get("session_request_id"))
+                t2.cancel()
+
+                # 直播中重开：换场次、日志清空、新流重建。
+                # 必须**有页面连着**才重开：没人连就没有常开流可重建。
+                st2, d2 = post("/__restart", {})
+                (ok if st2 == 200 and d2.get("ok") else bad)(
+                    "直播中重开", str(d2)[:80])
+                await asyncio.sleep(3)
+                with urllib.request.urlopen(
+                        "http://127.0.0.1:%d/__health" % SRV_PORT, timeout=5) as r:
+                    h2 = json.loads(r.read().decode() or "{}")
+            (ok if sid_before and sid_before == sid_after else bad)(
+                "刷新页面复用同一条引擎会话",
+                "%s → %s" % (sid_before, sid_after))
+            (ok if h2.get("stream") and h2.get("phase") == "live" else bad)(
+                "重开后新流已建立", str({k: h2.get(k) for k in ("stream", "phase")}))
+            txt = (Path(sandbox) / "audio.log").read_text("utf-8", errors="replace")
+            (ok if "=== 新场次" in txt and "上行前处理" not in txt else bad)(
+                "重开清空了日志", "剩余 %d 行" % len(txt.splitlines()))
     finally:
         for p in (srv, mock):
             p.terminate()

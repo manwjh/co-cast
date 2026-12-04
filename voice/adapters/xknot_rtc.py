@@ -35,6 +35,11 @@ try:                                   # websockets >= 13
 except ImportError:                    # 旧版兜底
     from websockets.client import connect as ws_connect
 
+try:                                   # websockets >= 10
+    from websockets.protocol import State as _WsState
+except ImportError:                    # 更老的版本只有 .closed
+    _WsState = None
+
 FRAME = 0.02
 
 
@@ -43,6 +48,26 @@ def _opt_int(v):
         return int(v) if v is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _ws_open(ws) -> bool:
+    """这条 WS 还活着吗。
+
+    别用 `ws.closed`：websockets 13 起的 asyncio 实现把它删了，
+    `getattr(ws, "closed", True)` 于是把**活着的连接当成死的**。后果不是
+    「多连一次」那么轻：`open()` 会另拨一条，旧的那条既不关也不再读，
+    云端那条会话就成了没人认领的僵尸——页面刷新几次，服务端面板上就
+    多几条 `listening` 会话，一直挂到平台空闲超时才回收。
+    """
+    if ws is None:
+        return False
+    state = getattr(ws, "state", None)
+    if state is not None and _WsState is not None:
+        return state is _WsState.OPEN
+    closed = getattr(ws, "closed", None)
+    if closed is not None:             # 老版本兜底
+        return not closed
+    return True
 
 
 _adapter_logger = None
@@ -92,8 +117,13 @@ class XknotRTC(VoiceEngine):
 
     def __init__(self, uri: str, token: str, *, language: str = "zh",
                  prompt: str | None = None, voice: str | None = None,
-                 timeout: float = 20.0):
+                 timeout: float = 20.0, conversation_id: str = ""):
         self.uri = _with_features(uri)
+        # /rtc v5 §9.7：conversation_id 是「对话」的身份，session_id 只是连接。
+        # 一场直播一个 id，重连时带回来，服务端就能把 config/history 接上。
+        self.conversation_id = conversation_id
+        self.resumed = False
+        self.history_turns = 0
         self.token = token
         self.language = language
         self.prompt = prompt
@@ -117,41 +147,74 @@ class XknotRTC(VoiceEngine):
         self.last_seq = 0
         self.current_turn_id = ""
         self.audio_active = False
+        self.dropped_audio_frames = 0   # audio_started 之前被丢的二进制帧（可观测）
         self.finish_code = ""
 
     # ---------------- 连接 ----------------
 
+    async def _drop_ws(self) -> None:
+        """把当前连接**关掉**再丢引用——不是只把 `_ws` 置空。
+
+        只置空的话，服务端那条会话还挂在旧连接上，只能等平台空闲超时
+        回收；刷新一次就多一条僵尸会话。
+        """
+        ws, self._ws = self._ws, None
+        self._streamed = False
+        if ws is None:
+            return
+        try:
+            await ws.close()
+        except Exception:
+            pass
+
+    def _connect_url(self) -> str:
+        """连接 URL：features 已在构造时拼好，这里补 conversation_id。"""
+        if not self.conversation_id:
+            return self.uri
+        parts = urlsplit(self.uri)
+        q = dict(parse_qsl(parts.query))
+        q["conversation_id"] = self.conversation_id
+        return urlunsplit((parts.scheme, parts.netloc, parts.path,
+                           urlencode(q), parts.fragment))
+
     async def open(self) -> None:
         # 幂等，但要判断连接是否还活着。只看 is None 的话，
         # 一旦掉线就永远不会重连 —— 之后每次请求都静默降级。
-        if self._ws is not None and not getattr(self._ws, "closed", True):
+        if _ws_open(self._ws):
             return
-        self._ws = None
+        # 死了/半死的连接先明确关掉再重建，别把旧会话留在云端。
+        await self._drop_ws()
+        url = self._connect_url()
         headers = {"Authorization": "Bearer " + self.token}
         try:
             self._ws = await ws_connect(
-                self.uri, additional_headers=headers,
+                url, additional_headers=headers,
                 max_size=None, open_timeout=self.timeout,
             )
         except TypeError:              # 旧版 websockets 用 extra_headers
             self._ws = await ws_connect(
-                self.uri, extra_headers=headers,
+                url, extra_headers=headers,
                 max_size=None, open_timeout=self.timeout,
             )
         except Exception as e:
-            raise EngineError(f"连接失败 {self.uri}: {e}") from e
+            raise EngineError(f"连接失败 {url}: {e}") from e
 
-        # 第一条一定是 session.created
+        # 第一条一定是 session.created。握手失败就把这条连接关掉 ——
+        # 留着的话 `_ws_open()` 会说「活着」，下一次 open() 直接复用一条
+        # 从来没握过手的连接。
         try:
             raw = await asyncio.wait_for(self._ws.recv(), self.timeout)
+            if isinstance(raw, bytes):
+                raise EngineError("session.created 不是 JSON，服务端协议可能变了")
+            m = json.loads(raw)
+            if m.get("event") != "session.created":
+                raise EngineError(f"期望 session.created，收到 {m.get('event')}")
         except asyncio.TimeoutError as e:
+            await self._drop_ws()
             raise EngineError("没有收到 session.created") from e
-
-        if isinstance(raw, bytes):
-            raise EngineError("session.created 不是 JSON，服务端协议可能变了")
-        m = json.loads(raw)
-        if m.get("event") != "session.created":
-            raise EngineError(f"期望 session.created，收到 {m.get('event')}")
+        except Exception:
+            await self._drop_ws()
+            raise
         self.session_id = m.get("session_id") or m.get("id") or ""
         self.session_request_id = m.get("session_request_id") or ""
         try:
@@ -160,8 +223,35 @@ class XknotRTC(VoiceEngine):
             self.protocol_version = 1
         self.features = set(m.get("features") or [])
         self.limits = dict(m.get("limits") or {})
+        # v5 §9.7：服务端回声 conversation_id / resumed / history_turns。
+        # 不传 id 的旧客户端拿到的 conversation_id 就是本次 session_id。
+        self.conversation_id = str(m.get("conversation_id") or self.conversation_id)
+        self.resumed = bool(m.get("resumed"))
+        try:
+            self.history_turns = int(m.get("history_turns") or 0)
+        except (TypeError, ValueError):
+            self.history_turns = 0
+        if self.resumed:
+            _adapter_log().info(
+                "RTC 会话续接：conversation=%s 恢复 %d 轮历史",
+                self.conversation_id, self.history_turns)
+        elif self.conversation_id:
+            _adapter_log().info(
+                "RTC 新会话：conversation=%s（服务端没有可续历史）",
+                self.conversation_id)
         self.configure_required = bool(m.get("configure_required"))
         self.last_seq = int(m.get("seq") or 0)
+        # 新连接 = 新会话：上一条会话的回执/配置不能带过来，否则 turn()
+        # 会以为「已经 configure 过」，对一条没配过的新会话发 patch，
+        # 服务端等不到 configure 就按 config_required 收掉。
+        self.configured = False
+        self.config_applied = {}
+        self.unsupported = []
+        self.configure_payload = {}
+        self.audio_active = False
+        self.current_turn_id = ""
+        self.dropped_audio_frames = 0
+        self.finish_code = ""
         if self.protocol_version >= 5:
             _adapter_log().info("RTC protocol v%d features=%s",
                                 self.protocol_version, sorted(self.features))
@@ -212,13 +302,24 @@ class XknotRTC(VoiceEngine):
         return cfg
 
     async def close(self) -> None:
-        if self._ws is not None:
-            try:
-                await self._send({"event": "finish"})
-            except Exception:
-                pass
-            await self._ws.close()
-            self._ws = None
+        """收掉这条会话：先跟服务端道别，再关连接。
+
+        顺序不能省：只 close 不 finish，服务端按「异常断开」记，会话要等
+        空闲超时才清；发了 finish，它当场收尾。
+        """
+        ws, self._ws = self._ws, None
+        self._streamed = False
+        if ws is None:
+            return
+        try:
+            if _ws_open(ws):
+                await ws.send(json.dumps({"event": "finish"}, ensure_ascii=False))
+        except Exception:
+            pass
+        try:
+            await ws.close()
+        except Exception:
+            pass
 
     async def cancel(self, played_ms: float | None = None,
                      reason: str = "client_cancel") -> None:
@@ -265,20 +366,36 @@ class XknotRTC(VoiceEngine):
         msg = str(m.get("message") or "")
         self.finish_code = code
         ws, self._ws = self._ws, None
+        self._streamed = False        # 会话没了，stream_ready 必须如实说 false
         try:
             if ws is not None:
                 await ws.close()
         except Exception:
             pass
         # success / input_timeout 是平台例行收尾，按 1000 降级；其余算故障。
+        # v5 新增：busy（同 token 已有别的会话）、config_required（10s 内没 configure）、
+        # rate_limited。给一句能看懂的说明，别只留一个 code。
+        hint = {
+            "busy": "同一 token 已有别的会话（或并发上限），本次被拒",
+            "config_required": "session.configure 超时/缺 prompt",
+            "rate_limited": "触发限流",
+            "invalid_input": "输入不合法",
+            "service_error": "LLM/TTS/ASR 内部失败",
+            "replaced": "另一条连接用同一个 conversation_id 接管了本会话"
+                        "（不要自动重连，否则两个实例会互相抢）",
+        }.get(code)
+        if hint:
+            _adapter_log().warning("RTC 会话结束 code=%s：%s", code, hint)
         normal = code in ("success", "input_timeout")
         try:
             retry = int(m.get("retry_after_ms") or 0)
         except (TypeError, ValueError):
             retry = 0
-        raise EngineError(f"会话结束 code={code or '?'}: {msg}",
+        err = EngineError(f"会话结束 code={code or '?'}: {msg}",
                           code=1000 if normal else None,
                           retry_after_ms=retry or None)
+        err.finish_code = code          # 上层据此区分 replaced（不能重连）
+        raise err
 
     def _note_turn(self, m: dict) -> None:
         tid = m.get("turn_id") or m.get("request_id") or ""
@@ -297,6 +414,14 @@ class XknotRTC(VoiceEngine):
         tid = m.get("turn_id")
         return bool(tid and self.current_turn_id and str(tid) != self.current_turn_id)
 
+    def _drop_late_audio(self, n: int) -> None:
+        """audio_started 之前的二进制帧：协议要求丢弃，但不能静默。"""
+        self.dropped_audio_frames += 1
+        if self.dropped_audio_frames <= 3:
+            _adapter_log().warning(
+                "丢弃未标记 audio_started 的音频帧：%d 字节（第 %d 次）",
+                n, self.dropped_audio_frames)
+
     def _audio_gate_required(self) -> bool:
         # v1 没有 response.audio_started；只有 v2 明确声明了才按它丢迟到音频。
         return self.protocol_version >= 2 and "audio_started" in self.features
@@ -310,12 +435,12 @@ class XknotRTC(VoiceEngine):
     # 端点判定分层：本地 VAD（若开）提前 flush 扣 trigger()，服务端 finish_text 决定答不答。
 
     def stream_ready(self) -> bool:
-        """流还活着吗。活着就别再发 session.config —— 那会把上下文清掉。"""
-        try:
-            ws = self._ws
-            return bool(self._streamed and ws is not None and not ws.closed)
-        except Exception:
-            return False
+        """流还活着吗。活着就别再发 session.config —— 那会把上下文清掉。
+
+        刷新页面 / 断线重连都靠它决定「接着用」还是「重拨」。判活着要用
+        `_ws_open()`，别用 `ws.closed`（websockets 13 起没有这个属性）。
+        """
+        return bool(self._streamed and _ws_open(self._ws))
 
     async def open_stream(self, prompt: str | None = None,
                           output: str = "audio+text",
@@ -358,24 +483,6 @@ class XknotRTC(VoiceEngine):
             _adapter_log().warning("assist.result 发送失败 %s", e)
             return False
 
-    async def inject(self, text: str, role: str = "user") -> bool:
-        if not (text or "").strip():
-            return False
-        try:
-            await self._send({"event": "session.inject", "text": text, "role": role})
-            return True
-        except Exception as e:
-            _adapter_log().warning("session.inject 失败 %s", e)
-            return False
-
-    async def session_interrupt(self) -> bool:
-        try:
-            await self._send({"event": "session.interrupt"})
-            return True
-        except Exception as e:
-            _adapter_log().warning("session.interrupt 失败 %s", e)
-            return False
-
     async def sessions(self) -> list[str]:
         data = await self._http_get("/sessions") or {}
         return list(data.get("session_ids") or [])
@@ -413,6 +520,7 @@ class XknotRTC(VoiceEngine):
                 raise EngineError(f"连接中断: {e}", code=getattr(e, "code", None)) from e
             if isinstance(raw, bytes):
                 if self._audio_gate_required() and not self.audio_active:
+                    self._drop_late_audio(len(raw))
                     continue          # 终止后的迟到音频：按 §5/§6 丢弃
                 return AudioChunk(pcm=raw, sr=self.caps.sr_out)
             try:
@@ -526,6 +634,7 @@ class XknotRTC(VoiceEngine):
             first = False
             if isinstance(raw, bytes):
                 if self._audio_gate_required() and not self.audio_active:
+                    self._drop_late_audio(len(raw))
                     continue
                 yield AudioChunk(pcm=raw, sr=self.caps.sr_out)
                 continue

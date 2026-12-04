@@ -22,9 +22,9 @@ MAX_INPUT = 6000        # 准备记录太长会挤爆上下文，截断
 
 
 async def _brain(prompt: str) -> str:
-    """慢活统一入口：DSH → RTC PLAN。实现迁到 app.brain.run。"""
-    from app.brain import run
-    return await run(prompt)
+    """慢活统一入口：DSH → RTC PLAN。准备阶段，预算给足。"""
+    from app.brain import ask
+    return await ask(prompt, purpose="prep")
 
 
 def prep_rows(sid: str) -> list[dict]:

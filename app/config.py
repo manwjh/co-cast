@@ -174,33 +174,33 @@ class Config:
         return _bool("LIVE_HANDOFF", False)
 
     @property
-    def director(self) -> bool:
-        # 导演自主化的初始默认值（env LIVE_DIRECTOR）。控制台开关切的是
-        # state.json 里的 director 字段，这里只决定第一次启动时的默认。
-        return _bool("LIVE_DIRECTOR", False)
+    def turn_timeout(self) -> float:
+        # 扣了扳机一直没出声，多久算卡住（秒）。e2e 用短值验证 none。
+        return _float("LIVE_TURN_TIMEOUT", 20.0)
 
     @property
-    def director_cooldown(self) -> float:
-        # 冷场多久才让导演观察一次（秒）。太小会频繁调 DSH、太大会显得木。
-        return _float("LIVE_DIRECTOR_COOLDOWN", 8.0)
+    def turn_stall(self) -> float:
+        # 出声之后音频停多久算卡住（秒）。
+        return _float("LIVE_TURN_STALL", 12.0)
 
     @property
-    def director_tick(self) -> float:
-        # 导演观察周期（秒）。
-        return _float("LIVE_DIRECTOR_TICK", 4.0)
+    def decision_grace(self) -> float:
+        # v5：交完转写后等服务端“开一轮”的宽限（秒）。none 决策不发任何事件，
+        # 过了这个点就认为这一句是空转，保持聆听，不开轮次。
+        return _float("LIVE_DECISION_GRACE", 2.5)
 
     @property
-    def director_hush(self) -> bool:
-        # 纠偏打断：她开口后持续太久（可能跑题/卡壳），让导演判断是否
-        # 打断 + 注入纠偏。风险高（可能误伤正常长回答），单独开关，默认关。
-        return _bool("LIVE_DIRECTOR_HUSH", False)
+    def idle_refresh(self) -> float:
+        # 常开流多久没有动静就主动续期（秒）。平台按「收到上行」计空闲，
+        # ~60s 会踢线；留 10s 余量。只在真正安静（无回合/无委托）时触发。
+        return _float("LIVE_IDLE_REFRESH", 50.0)
 
     @property
-    def director_hush_after(self) -> float:
-        # 她持续说多久（秒）才让导演考虑打断纠偏。设长一点，别误伤。
-        return _float("LIVE_DIRECTOR_HUSH_AFTER", 30.0)
+    def keepalive(self) -> float:
+        # 回合/委托在跑时的静音保活间隔（秒）。委托可能查几十秒，
+        # 不往引擎顶帧的话，平台 60s「没收到上行」就把会话踢了。
+        return _float("LIVE_KEEPALIVE", 20.0)
 
-    # ---- 存储 ----
     @property
     def state_file(self) -> Path:
         return Path(os.environ.get("LIVE_STATE_FILE")

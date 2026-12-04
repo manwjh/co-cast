@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from app.runtime import CTX as _CTX
 from app.turn.core import ACT, KIND_ALERT, KIND_SESSION, SHOW, log
+from app.turn.hub import HUB
 from voice import registry
 
 
@@ -27,16 +28,18 @@ async def get_show_engine():
     if SHOW["sid"] != sid:
         if SHOW["eng"] is not None:
             try:
-                await SHOW["eng"].close()
+                await HUB.release("talk", SHOW["eng"])
             except Exception:
                 pass
             log("直播会话已关闭（换场次）", kind=KIND_SESSION)
         SHOW["eng"] = None
         SHOW["sid"] = sid
     if SHOW["eng"] is None:
-        _CTX.install_engine(sid, registry.build())
+        # /rtc v5 §9.7 的身份由中台统一发：一场直播一个 conversation_id，
+        # 断线/刷新/NAT 超时后带着它重连，服务端会把 config/history 接上。
+        _CTX.install_engine(sid, HUB.spawn("talk", registry.build))
         log("直播会话已建立（场次 %s）", sid, kind=KIND_SESSION)
-    eng = SHOW["eng"]
+    eng = HUB.adopt("talk", SHOW["eng"])
     try:
         from app import state as _st
         st = _st.read()

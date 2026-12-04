@@ -27,14 +27,15 @@ async def reply(rows: list[dict]) -> str:
     """读准备记录，分节问导演，避开单次 300 字上限。"""
     from .distill import render
     from .compose import director_task
-    from app.brain import run as _brain
+    from app.brain import ask as _brain
     content = render(rows)[-MAX_INPUT:]
     if not content.strip():
         return ""
     out = []
     for key in ("主线", "段落", "补料", "疑问"):
         try:
-            t = await _brain(director_task(_TASKS[key]).replace("{content}", content))
+            t = await _brain(director_task(_TASKS[key]).replace("{content}", content),
+                             purpose="prep")
             if t.strip():
                 out.append(t.strip())
         except Exception:
@@ -44,34 +45,24 @@ async def reply(rows: list[dict]) -> str:
 
 async def describe_image(path: str, context: str = "") -> str:
     """把一张图交给主 agent 的视觉，**带着本场上下文**说清楚它是什么。"""
-    from app.brain import run as _brain
+    from app.brain import ask as _brain
     from .compose import director_task
     raw = Path(path).read_bytes()
     prompt = (director_task("director_describe_image")
               .replace("{name}", Path(path).name)
               .replace("{kb}", str(max(1, len(raw) // 1024)))
               .replace("{context}", context[-2000:] or "（暂无）"))
-    return await _brain(prompt)
+    return await _brain(prompt, purpose="vision")
 
 
 async def answer(task: str, context: str = "") -> str:
-    """RTC 决策时的暗线：它在直播里问一个外部问题，导演给一段可直接转述的答复。"""
-    from app.brain import run as _brain
+    """RTC 决策时的暗线：它在直播里问一个外部问题，导演给一段可直接转述的答复。
+
+    不设 deadline：查到为止。要收口由调用方取消，或在 prompt 里要求它尽快。
+    """
+    from app.brain import ask as _brain
     from .compose import director_task
     prompt = (director_task("director_answer")
               .replace("{task}", task or "")
               .replace("{context}", context[-1500:] or "（暂无）"))
-    return await _brain(prompt)
-
-
-async def decide(context: str) -> str:
-    """导演观察一次直播，决定是否带外介入。
-
-    返回给搭档的指令；空串或「无」= 不介入。调用方据此走带外 inject 通道。
-    """
-    if not (context or "").strip():
-        return ""
-    from .compose import director_task
-    from app.brain import run as _brain
-    text = await _brain(director_task("director_decide").replace("{context}", context))
-    return (text or "").strip()
+    return await _brain(prompt, purpose="delegate")

@@ -23,7 +23,7 @@ from app.bus import SUBSCRIBERS, publish
 from app.config import cfg
 from app.director.orchestrate import _director_reply
 from app.state import FLOORS, PHASES, SCENES, STUDIOS, TRANSLATE_DIRS, clean_media
-from app.turn.core import ACT, HERE, KIND_ALERT, current_phase, log
+from app.turn.core import ACT, HERE, KIND_ALERT, KIND_SESSION, current_phase, log
 from app.turn.rtc import reset_context, yield_floor
 from app.turn.ws import preview_voice
 from show import recorder
@@ -101,7 +101,7 @@ def _snapshot() -> dict:
         # 现在都只有 show.state 一个真源，这里统一覆盖，重启也不丢。
         for k in ("phase", "muted", "work", "title", "subtitle", "scene",
                   "studio", "translate", "translateDir", "subtitle_ext", "floor",
-                  "voice", "rate", "director", "agc",
+                  "voice", "rate", "agc",
                   "media", "rundown", "rundownIndex", "live_at"):
             if k in ss:
                 body[k] = ss[k]
@@ -200,7 +200,6 @@ async def get_state(request):
         body["state"]["floor"] = ss.get("floor") or "auto"
         body["state"]["voice"] = ss.get("voice") or ""
         body["state"]["rate"] = float(ss.get("rate") or 1.0)
-        body["state"]["director"] = bool(ss.get("director", False))
         body["state"]["agc"] = bool(ss.get("agc", True))
         body["state"]["muted"] = ss["muted"]
         body["state"]["work"] = ss["work"]
@@ -343,9 +342,6 @@ async def post_stage(request):
             rate = max(0.75, min(1.4, rate))
             s["rate"] = rate
             persist["rate"] = rate
-        if "director" in data:
-            s["director"] = bool(data["director"])
-            persist["director"] = s["director"]
         if "agc" in data:
             s["agc"] = bool(data["agc"])
             persist["agc"] = s["agc"]
@@ -406,6 +402,13 @@ async def post_newshow(request):
         meta = set_identity(title, subtitle)
     except Exception as e:
         return web.json_response({"ok": False, "why": "建场失败：%s" % e}, status=500)
+    # 新的一场：日志清空 + 一行分界。
+    try:
+        from show.logging_setup import clear as _clear_log
+        _clear_log("audio")
+    except Exception:
+        pass
+    log("=== 新场次 %s（%s）· 新开 ===", meta.get("id"), title, kind=KIND_SESSION)
     # 兜底：如果上一场没走 end 的归档，这里补上
     if old_id and old_id != meta.get("id"):
         try:
@@ -432,19 +435,21 @@ async def post_newshow(request):
 
 
 async def post_restart(request):
-    """重开直播：复用指定场次（默认当前场）的准备/文件/简报，新建场次直接开播。"""
+    """重开直播：复用指定场次（默认当前场）的准备/文件/简报，新建场次直接开播。
+
+    直播中也能按：场次一换，旧常开流会自己退出，supervisor 用新场次重建流。
+    audio.log 在这里清空并写一行分界 —— 观测台从新的一场开始看。
+    """
     from app import state as _st
     from show.recorder import SESSIONS, current_session, start_session, set_identity
     try:
         data = await request.json()
     except Exception:
         data = {}
-    if current_phase() in ("live", "pause"):
-        return web.json_response({"ok": False, "why": "正在直播/暂停，先结束这一场再重开"}, status=409)
     from_sid = (data.get("from") or "").strip()
     if from_sid:
+        src = SESSIONS / from_sid
         try:
-            src = SESSIONS / from_sid
             m = json.loads((src / "meta.json").read_text("utf-8"))
             title, subtitle = m.get("title", ""), m.get("subtitle", "")
         except Exception as e:
@@ -455,25 +460,36 @@ async def post_restart(request):
         except Exception as e:
             return web.json_response({"ok": False, "why": "没有当前场次：%s" % e}, status=400)
         from_sid = old["id"]
+        src = SESSIONS / from_sid
         title, subtitle = old.get("title", ""), old.get("subtitle", "")
+
+    was_live = current_phase() in ("live", "pause")
     try:
         meta = start_session(title or "重开")
         meta = set_identity(title, subtitle)
         nid = meta["id"]
         dst = SESSIONS / nid
+        # 复用准备：brief.md 直接带走。**不再现场重新提炼** —— 那是 10–60s
+        # 的 DSH 慢活，按钮按下去会像死了一样。
         for name in ("prep.jsonl", "brief.md", "cards.json", "hotwords.json"):
             if (src / name).exists():
                 shutil.copy2(src / name, dst / name)
         if (src / "files").is_dir():
             shutil.copytree(src / "files", dst / "files", dirs_exist_ok=True)
-        # 这是一场完整的新场次：把复用的准备压成它自己的简报/卡片
-        try:
-            from show.distill import distill
-            await distill(nid)
-        except Exception as e:
-            log("重开时提炼简报失败（继续开播）：%s", e, kind=KIND_ALERT, warn=True)
     except Exception as e:
         return web.json_response({"ok": False, "why": "重开失败：%s" % e}, status=500)
+
+    try:
+        from show.logging_setup import clear as _clear_log
+        _clear_log("audio")
+    except Exception:
+        pass
+    log("=== 新场次 %s（%s）· 重开%s ===", nid, title or "未命名",
+        "（直播中换场）" if was_live else "", kind=KIND_SESSION)
+    if not (dst / "brief.md").exists():
+        log("重开：没有可复用的 brief.md，这一场的 prompt 不带简报",
+            kind=KIND_SESSION, warn=True)
+
     _st.update(phase="live", scene="dual", muted=False,
                work={"label": "", "started": 0.0, "steps": []},
                rundown=[], rundownIndex=-1, live_at=time.time(),

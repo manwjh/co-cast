@@ -73,6 +73,27 @@ class _Svc(logging.LoggerAdapter):
         return msg, kwargs
 
 
+def clear(service: str = "audio") -> None:
+    """清空某个服务的日志文件（新场次用）。
+
+    直接截断当前打开的文件，不换 inode —— RotatingFileHandler 的句柄继续写，
+    不会出现空洞或丢行。写盘失败静默：清理日志不能影响直播。
+    """
+    lg = logging.getLogger("co-cast." + service)
+    for h in list(lg.handlers):
+        if isinstance(h, logging.handlers.RotatingFileHandler):
+            try:
+                h.acquire()
+                try:
+                    h.stream.seek(0)
+                    h.stream.truncate(0)
+                    h.stream.flush()
+                finally:
+                    h.release()
+            except Exception:
+                pass
+
+
 def get(service: str) -> logging.Logger:
     base = setup(service)
     return _Svc(base, {"service": service})

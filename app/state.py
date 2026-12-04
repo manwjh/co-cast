@@ -67,9 +67,6 @@ DEFAULT = {
     # 声音：音色 ID（空 = 服务默认）+ 语速
     "voice": "",
     "rate": 1.0,
-    # 导演自主化：冷场/跑题时让 DSH 决定是否带外递话。
-    # env LIVE_DIRECTOR 只作初始默认值，控制台开关切的是这个字段（唯一真源）。
-    "director": cfg.director,
     # 上行自动增益（AGC）：把说话音量拉到 -20 dBFS。关掉 = 原样送。
     # 现在在服务端 voice/enhance.py 里做，放在 silero VAD 之后 ——
     # VAD 先判原始信号再 gate 增益，底噪不会被放大成「有人在说话」（幽灵）。

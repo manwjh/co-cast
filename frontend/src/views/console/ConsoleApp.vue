@@ -18,7 +18,6 @@ const S = reactive<Partial<StageState>>({
   voice: '',
   rate: 1,
   agc: true,
-  director: false,
   hold: false,
   live_at: 0,
   rundown: [],
@@ -168,8 +167,22 @@ async function loadHist() {
   }
 }
 
+// 重开直播：WKWebView 没实现 runJavaScriptConfirmPanel，window.confirm() 直接返回
+// false —— 点了等于没点。改成页内两段确认，任何环境都能用。
+const restartArm = ref(false)
+let restartArmTimer: ReturnType<typeof setTimeout> | null = null
+
 async function restartSession(from?: string) {
-  if (!confirm(from ? '重开「' + from + '」？复用它的准备，新建一场并直接开播。' : '重开直播？保留本场准备，新建场次并直接开播。')) return
+  if (!restartArm.value) {
+    restartArm.value = true
+    toast(from ? '再按一次确认：复用「' + from + '」的准备，立刻开新场'
+               : '再按一次确认：结束当前这场，复用准备立刻开新场')
+    if (restartArmTimer) clearTimeout(restartArmTimer)
+    restartArmTimer = setTimeout(() => { restartArm.value = false }, 5000)
+    return
+  }
+  if (restartArmTimer) { clearTimeout(restartArmTimer); restartArmTimer = null }
+  restartArm.value = false
   toast('重开中…')
   try {
     const r = await post('/__restart', from ? { from } : {})
@@ -546,7 +559,7 @@ onUnmounted(() => {
     <input v-model="newTitle" placeholder="标题：这一场叫什么" aria-label="新场标题" enterkeyhint="next" />
     <input v-model="newSub" placeholder="副标题：一句话说明这期聊什么" aria-label="新场副标题" enterkeyhint="go" @keydown.enter.prevent="newShow" />
     <button class="ph" @click="newShow">开新场 · 进准备</button>
-    <button class="ph" @click="restartSession()">重开直播 <small>保留准备</small></button>
+    <button class="ph" :class="{ on: restartArm }" @click="restartSession()"><template v-if="restartArm">再按一次 · 确认重开</template><template v-else>重开直播 <small>保留准备</small></template></button>
   </details>
 
   <div class="block" data-block-id="work" data-order="3">
@@ -597,10 +610,8 @@ onUnmounted(() => {
       <button class="ph" :class="{ on: S.floor === 'human' }" :disabled="!talkOn" @click="setStage({ floor: 'human' }, '话语权：人')">人</button>
     </div>
     <button id="yield" class="ph" :disabled="!talkOn || S.floor !== 'human'" @click="doYield">说完了 <small>让 AI 接</small></button>
-    <button id="director" class="ph tog" :class="{ on: !!S.director }" :disabled="!phaseLive" @click="setStage({ director: !S.director }, S.director ? '导演自主关' : '导演自主开')">导演 <small>冷场/跑题时带外递话</small></button>
     <button id="stop" :disabled="!talkOn" @click="doStop">打断 <small>停了让她听</small></button>
     <button id="hold" class="ph" :class="{ on: S.hold }" :disabled="!talkOn || S.floor !== 'auto'" @click="toggleHold">这一轮别接 <small>下次停顿不接话</small></button>
-    <div class="media-hint">导演：开 = 冷场/跑题时她（DSH）自动带外递话或纠偏。直播中才动。</div>
   </div>
 
   <div class="block" id="voiceBlock" data-block-id="voice" data-order="6">

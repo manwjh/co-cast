@@ -18,6 +18,7 @@ from app.turn.core import (
     ACT, ENGINE, SHOW, KIND_ALERT, KIND_SESSION, SR_IN, VR_MIC_RE, _VERSION,
     _SafeLock, _broadcast, current_phase, log, tts_lock,
 )
+from app.turn.hub import HUB
 from app.turn.rtc import nudge, set_phase
 from show import recorder
 from voice.peaks import WaveCursor
@@ -157,6 +158,11 @@ async def health_endpoint(request):
     if _prompt:
         _cfg["prompt_chars"] = len(_prompt)
         _cfg["prompt_head"] = _prompt[:120]
+    try:
+        from app.brain import stats as _brain_stats
+        _dir_stats = _brain_stats()
+    except Exception:
+        _dir_stats = None
     st = {
         "leader": leader is not None,
         "clients": len(ACT.get("clients") or {}),
@@ -174,11 +180,19 @@ async def health_endpoint(request):
             "applied": dict(getattr(_eng, "config_applied", {}) or {}),
             "session_request_id": getattr(_eng, "session_request_id", "") or None,
             "unsupported": list(getattr(_eng, "unsupported", []) or []),
+            # audio_started 之前被丢的二进制帧：非 0 说明音频归属/时序有问题。
+            "dropped_audio_frames": int(getattr(_eng, "dropped_audio_frames", 0) or 0),
         } if _eng is not None else None),
+        # 中台当前开着的每条会话（lane → conversation_id / ready / resumed）。
+        # 看板上一排「可续」卡片时，先看这里是不是同一场开了多条裸连。
+        "lanes": HUB.snapshot(),
         "phase": current_phase(),
         "version": _VERSION,
         "config": cfg.dump(),
         "reconnects": ACT.get("rtc_reconnects", 0),
+        # 导演（DSH）调用账本：成功/超时/取消/最近耗时。观测台据此判断
+        # 「答得慢」是导演慢、还是我们自己超时降级了。
+        "director": _dir_stats,
         "last_asr_age": (round(time.monotonic() - ACT.get("last_asr", 0), 1)
                          if ACT.get("last_asr") else None),
         "last_ai_done_age": (round(time.monotonic() - ACT.get("last_ai_done", 0), 1)
@@ -497,7 +511,7 @@ async def session_info(request):
     base = ""
     if uri:
         # 保留完整路径：wss://host/v1/tools/rtc → https://host/v1/tools/rtc。
-        # 切掉路径会让 inject 打到 404。
+        # 切掉路径会让 /sessions 调用打到 404。
         base = uri.replace("wss://", "https://").replace("ws://", "http://")
     return web.json_response({"session_id": sid, "base": base,
                               "engine": ENGINE.name if ENGINE else None})

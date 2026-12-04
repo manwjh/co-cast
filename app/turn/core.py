@@ -110,7 +110,6 @@ MAX_KICKS = cfg.max_kicks
 
 _MEM = {"ts": 0.0, "text": ""}
 _SHOW = {"ts": 0.0, "text": ""}
-_BRIEF_MAIN = {"ts": 0.0, "text": ""}
 _HANDOFF = {"task": None}
 
 _QUALITY_LOG = HERE / ".private" / "audio-quality.jsonl"
@@ -483,6 +482,19 @@ def _notes_block(limit: int = 15) -> str:
         return ""
 
 
+def _research_block() -> str:
+    """本场查到的资料：委托结果（可能比那一轮对话晚几十秒才回来）。
+
+    单独一块，不和「聆听笔记」混：笔记是听到的（来源可能不确定），
+    资料是查实的（可以当事实引用）。
+    """
+    try:
+        from show.research import block
+        return block()
+    except Exception:
+        return ""
+
+
 def build_prompt(sess, base):
     """本场 prompt 只放本场的东西：本场简报 / 本场素材 / 本场专名 / 镜头。
 
@@ -523,6 +535,10 @@ def build_prompt(sess, base):
     notes = _notes_block()
     if notes:
         parts.append(notes)
+
+    research = _research_block()
+    if research:
+        parts.append(research)
 
     v = sess.vision
     if v and v.get("ok"):

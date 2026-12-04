@@ -1,0 +1,90 @@
+# -*- coding: utf-8 -*-
+"""本场查到的资料：委托结果落盘，后面的对话还能接着用。
+
+和 notes.jsonl 的区别：
+  notes     现场听到/记下的素材，来源可能不确定，只作参考；
+  research  主动查回来的结论（DSH 委托结果），可以当事实引用。
+
+为什么要单独落盘：直播里一次委托经常比引擎的等待窗口慢（实测 9–33s+）。
+旧实现里用户一打断、引擎一取消，就把 DSH 进程杀掉，查到一半的信息全丢；
+下一句再问同一件事，又得从头查。现在委托不取消：窗口内查到就回传，
+窗口外继续查，查完写在这里，`build_prompt` 会把它拼进系统提示，
+下一轮对话（以及下一次重连）就能用上。
+"""
+
+from __future__ import annotations
+
+import json
+
+from .recorder import SESSIONS, current_id, get as _rec
+
+MAX_KEEP = 20          # 每场最多留这么多条，老的先丢
+MAX_RESULT = 4000      # 单条结果上限，防止一次把 prompt 撑爆
+
+
+def append(task: str, result: str, *, elapsed: float | None = None,
+           source: str = "dsh", sid: str = "") -> None:
+    """记一条查到的资料。空结果不记。
+
+    sid 是**发起查询那一刻**的场次。委托可能跨场次才返回，落盘时写的是
+    当前目录；带上 sid 才能保证上一场的答案不会混进下一场的提示。
+    """
+    task = (task or "").strip()
+    result = (result or "").strip()
+    if not result:
+        return
+    try:
+        _rec("research", "audio_server").emit(
+            "research",
+            sid=sid or current_id(),
+            task=task[:300],
+            result=result[:MAX_RESULT],
+            elapsed=round(elapsed, 1) if elapsed is not None else None,
+            source=source,
+        )
+    except Exception:
+        pass
+
+
+def rows(limit: int = 10) -> list[dict]:
+    """本场最近的资料，旧 → 新。"""
+    sid = current_id()
+    if not sid:
+        return []
+    p = SESSIONS / sid / "research.jsonl"
+    if not p.exists():
+        return []
+    out = []
+    for line in p.read_text("utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except Exception:
+            continue
+        if r.get("type") != "research" or not (r.get("result") or "").strip():
+            continue
+        if r.get("sid") and r["sid"] != sid:
+            continue          # 上一场的查询结果，别混进这一场
+        out.append(r)
+    return out[-limit:]
+
+
+def block(limit: int = 5, max_chars: int = 1200) -> str:
+    """拼进系统提示的「本场资料」块。没有就返回空串。"""
+    rs = rows(limit)
+    if not rs:
+        return ""
+    lines = ["【本场查到的资料（可以当作事实引用，不必再查一遍）】"]
+    used = 0
+    for r in reversed(rs):           # 新的在前
+        task = (r.get("task") or "").strip()
+        result = (r.get("result") or "").strip()
+        if not result:
+            continue
+        item = "- 问：%s\n  答：%s" % (task[:80], result.replace("\n", " ")[:400])
+        if used + len(item) > max_chars and len(lines) > 1:
+            break
+        lines.append(item)
+        used += len(item)
+    return "\n".join(lines) if len(lines) > 1 else ""

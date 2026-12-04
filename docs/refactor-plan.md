@@ -42,7 +42,7 @@
    - 上行音频 DSP：`rms` / `resample` / 噪声门 / 前处理挂接
    - 半双工门控状态机：`Session`
    - 轮次编排：`rtc_loop` / `_pump` / `translate_loop` / `nudge` / `_schedule_handoff` / `idle_watch`
-   - 导演编排：`director_watch` / `_director_evaluate` / `_director_kick` / `_director_inject` / `_director_hush`
+   - 导演编排（准备阶段）：`_director_reply`
    - WS / HTTP 路由：`ws_handler` + 一堆 endpoint
 
 2. **「主 agent」没走 port**。大脑（DSH）散在四处，调用方式不统一：
@@ -94,10 +94,8 @@ Live/
 │   │   ├── handoff.py   # _schedule_handoff / nudge / idle_watch
 │   │   └── ws.py        # ws_handler（帧 / 文本 / 视觉 / 打断 / speak）
 │   │
-│   ├── director/        # 导演编排（建立在 brain 之上）
-│   │   ├── orchestrate.py  # director_watch / _director_evaluate / _director_kick
-│   │   ├── channel.py      # inject / interrupt / hush 带外通道
-│   │   └── context.py      # _director_context / _brief_mainline
+│   ├── director/        # 导演编排（准备阶段）
+│   │   └── orchestrate.py  # _director_reply（直播中的带外递话已删）
 │   │
 │   └── brain/           # 主 agent 抽象（本次新增，对齐 voice/ports.py）
 │       ├── ports.py     # Brain Protocol
@@ -125,7 +123,6 @@ class Brain(Protocol):
     caps: Capabilities          # owns_search / vision / plan ...
     async def plan(self, prompt: str) -> str: ...          # 提炼简报/总结（慢活）
     async def answer(self, task: str, ctx: str) -> str: ...# 暗线问答
-    async def decide(self, context: str) -> str: ...       # 导演判断（介入 or 无）
     async def describe_image(self, path: str, ctx: str) -> str: ...
 ```
 
@@ -149,8 +146,8 @@ dsh.py（主，DSH headless，自带搜索/抓取）
                  ┌───────────────────────────────────┼───────────────────────┐
                  ▼                                   ▼                       ▼
            turn/ 轮次编排                      director/ 导演编排          app/http 路由
-           （半拍该说啥、               （观察整场，决定要不要           （状态/素材/场次/上传）
-            何时打断/递话）                带外递话给半拍）
+           （半拍该说啥、               （准备阶段展开 / 暗线问答）      （状态/素材/场次/上传）
+            何时打断/递话）
                  │                                   │
                  ▼                                   ▼
             voice/ 引擎(RTC)                     brain/ 主agent(DSH)
@@ -163,9 +160,9 @@ dsh.py（主，DSH headless，自带搜索/抓取）
 ```
 
 - **半拍**（`voice`）：台上语音 agent，负责「听 → 说」，走 `/tools/rtc` 常开流。
-- **导演**（`brain`）：后台主 agent，负责「判断 / 调度 / 带外纠偏」，走 DSH。
+- **导演**（`brain`）：后台主 agent，负责「准备 / 暗线问答」，走 DSH。
 - **turn**：把前两者接起来的对话状态机（何时闭麦、何时扣扳机、何时递话）。
-- **director**：建立在 `brain` 之上的编排逻辑（事件触发 + 心跳兜底）。
+- **director**：准备阶段把 prep 交给 `brain` 展开（直播中已不主动插手）。
 
 ---
 

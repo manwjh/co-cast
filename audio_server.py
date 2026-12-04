@@ -9,7 +9,7 @@
   · app/turn/rtc.py         轮次编排（rtc_loop / translate_loop / _pump / nudge / …）
   · app/turn/ws.py          WS 通道（ws_handler / TTS / say）
   · app/turn/session.py     半双工门控 Session
-  · app/director/           导演编排（director_watch / _director_kick / …）
+  · app/director/           导演编排（准备阶段 _director_reply）
   · app/http/voice.py       语音控制端点
 
 这个文件只做 re-export，让 server.py / live.py / tests 里的 `audio_server as A`
@@ -21,7 +21,7 @@ import sys as _sys
 # ---------------------------------------------------------------- 共享状态 + 纯函数
 from app.turn.core import (  # noqa: F401
     ACT, ENGINE, HERE, IDLE_KICK, MAX_KICKS, SHOW, SR_IN, SR_OUT, VOICE,
-    _BRIEF_MAIN, _HANDOFF, _LANG_CN, _MEM, _QUALITY_LOG, _SHOW, _SafeLock,
+    _HANDOFF, _LANG_CN, _MEM, _QUALITY_LOG, _SHOW, _SafeLock,
     _TTS_LOCK, _VERSION, _null_lock,
     _attribution_now, _broadcast, _emit_asr, _file_cached, _floor, _hold,
     _hotwords_block, _load_prompt, _memory, _mic_dump, _mic_event,
@@ -47,12 +47,8 @@ from app.turn.ws import (  # noqa: F401
     preview_voice, render_say, stream_engine_tts, stream_pcm, ws_handler,
 )
 
-# ---------------------------------------------------------------- 导演编排
-from app.director.orchestrate import (  # noqa: F401
-    _brief_mainline, _director_context, _director_engine, _director_enabled,
-    _director_evaluate, _director_hush, _director_inject, _director_kick,
-    _director_reply, director_watch,
-)
+# ---------------------------------------------------------------- 导演（准备阶段）
+from app.director.orchestrate import _director_reply  # noqa: F401
 
 # ---------------------------------------------------------------- 语音端点
 from app.http.voice import (  # noqa: F401

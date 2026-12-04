@@ -31,6 +31,7 @@ from app.turn.core import (
     VOICE, VR_MIC_RE,
     _SafeLock, _mic_event, current_phase, log, tts_lock,
 )
+from app.turn.hub import HUB
 from app.turn.rtc import rtc_loop, translate_loop
 from app.turn.session import Session
 from show import recorder
@@ -47,6 +48,13 @@ async def stream_engine_tts(ws, text):
     """
     if ENGINE is None or not ENGINE.caps.supports("tts"):
         return False
+    # 中台身份：旁路 TTS 也算一条 lane，别再裸连（云端每次连接新建会话）。
+    try:
+        cid = HUB.conversation_id("say")
+        if cid and hasattr(ENGINE, "conversation_id"):
+            ENGINE.conversation_id = cid
+    except Exception:
+        pass
     await ENGINE.open()
     sent = 0
     async for ev in ENGINE.turn(TurnRequest(mode=Mode.TTS, text=text, sr=SR_OUT)):
@@ -71,7 +79,7 @@ async def preview_voice(text: str, voice: str = "") -> bytes:
         uri, tok = _cfg.uri, _cfg.token
     if not uri or not tok:
         raise RuntimeError("没有引擎凭据")
-    eng = XknotRTC(uri, tok, voice=voice or None)
+    eng = HUB.spawn("preview", lambda: XknotRTC(uri, tok, voice=voice or None))
     pcm = bytearray()
     try:
         await eng.open()
@@ -83,10 +91,7 @@ async def preview_voice(text: str, voice: str = "") -> bytes:
                     a = resample(a, SR_OUT, ev.sr)
                 pcm += a.tobytes()
     finally:
-        try:
-            await eng.close()
-        except Exception:
-            pass
+        await HUB.release("preview", eng)
     if not pcm:
         raise RuntimeError("没有合成出音频")
     buf = io.BytesIO()
@@ -182,8 +187,22 @@ async def ws_handler(request):
         try:
             while True:
                 # 准备/收场：不建流，等开播
+                released = False
                 while (current_phase() not in ("live", "pause")
                        and ACT.get("leader") is ws):
+                    # 离开直播阶段就把会话还回去。以前这里只是干等，旧会话
+                    # 一直被留在云端，靠平台空闲超时回收 —— 面板上多一条
+                    # 谁都不用的僵尸会话，换场次再建一条，越攒越多。
+                    if not released:
+                        eng = SHOW.get("eng")
+                        if eng is not None and getattr(eng, "stream_ready",
+                                                       lambda: False)():
+                            try:
+                                await HUB.release("talk", eng)
+                                log("已离开直播阶段，会话归还", kind=KIND_SESSION)
+                            except Exception:
+                                pass
+                        released = True
                     await asyncio.sleep(1.0)
                 if ACT.get("leader") is not ws:
                     return
@@ -213,10 +232,24 @@ async def ws_handler(request):
                 except asyncio.CancelledError:
                     pass
                 except Exception as e:
-                    log("常开流异常退出：%s", e, kind=KIND_ALERT, warn=True)
+                    if getattr(e, "finish_code", "") == "replaced":
+                        sess.rtc_stop = True
+                    else:
+                        log("常开流异常退出：%s", e, kind=KIND_ALERT, warn=True)
                 task = None
                 if ACT.get("leader") is not ws:
                     return
+                if getattr(sess, "rtc_stop", False):
+                    # /rtc v5 §9.7：同一个 conversation_id 只允许一条活连接。
+                    # 本页被另一条连接接管了，再重连会互相顶，永远在抢。
+                    log("本页停止重连：会话已被另一条连接接管", kind=KIND_SESSION,
+                        warn=True)
+                    return
+                # 换阶段（收场/回准备）不是掉线：会话在上面那个等待循环里
+                # 归还，这里别按重连记账、也别告警退避 —— 否则每次下播都
+                # 会在观测台上刷一条「常开流重连」的假告警。
+                if current_phase() not in ("live", "pause"):
+                    continue
                 # 退避只在「抖动」时才有意义。连接活过 30s 就说明链路健康，
                 # 退出是主动续期或平台例行到期——计数器归位，0.6s 快重连，
                 # 且不打告警（rtc_loop 已用 INFO 记了原因）。
@@ -277,11 +310,6 @@ async def ws_handler(request):
         ACT.update({"ws": ws, "sess": sess, "emit": emit})
         ACT["loop_task"] = asyncio.create_task(_rtc_supervisor())
         ACT["tr_task"] = asyncio.create_task(_tr_supervisor())
-        old_dw = ACT.get("dwatch_task")
-        if old_dw is not None and not old_dw.done():
-            old_dw.cancel()
-        from app.director.orchestrate import director_watch
-        ACT["dwatch_task"] = asyncio.create_task(director_watch())
         log("这一页接管引擎（leader）", kind=KIND_STREAM)
         try:
             await emit({"type": "role", "leader": True})
@@ -593,6 +621,9 @@ async def ws_handler(request):
 
                 elif t == "play":
                     # 客户端上报真实播放状态，比服务端估的准；只在状态翻转时打日志
+                    # last_play：主动续期用它判断「页面还在放音」——播放期间
+                    # 没有引擎事件，但重连一样会把尾巴掐掉。
+                    ACT["last_play"] = time.monotonic()
                     if cmd.get("state") == "start":
                         if not sess.speaking:
                             log("play start（她正在说话）", kind=KIND_STREAM)
@@ -620,7 +651,9 @@ async def ws_handler(request):
                         played = sess.played_ms()
                     why = str(cmd.get("why") or "console")
                     reason = "barge_in" if why == "barge" else "client_cancel"
-                    # 打断：扬声器已经停了，只留 100ms 防尾音
+                    # 打断：扬声器已经停了，只留 100ms 防尾音。
+                    # cut 立刻置位：canceled 回来之前飞到的音频块也不许再播。
+                    sess.cut = True
                     sess.play_end(force=True)
                     sess.end_turn()
                     # 还要让引擎停 —— 否则它继续生成、继续推音频，
@@ -643,11 +676,18 @@ async def ws_handler(request):
                                 "engine": ENGINE.name if ENGINE else "say"})
                     REC.emit("ai.say", text=text, engine=ENGINE.name if ENGINE else "say")
                     streamed = False
+                    # 直播中绝不另开第二条引擎会话（同一 token 只允许一条）：
+                    # 手动“说一句”退回本地 say，音色不同，但不踢断直播。
+                    live = getattr(sess, "rtc_q", None) is not None
+                    if live:
+                        log("直播中手动台词：不另开引擎会话，回退本地 say",
+                            kind=KIND_STREAM, warn=True)
                     try:
                         sess.play_start(1500)       # 先兜住开头，客户端会报真实时长
-                        # 两个标签同时说会把引擎连接打断，串行化
-                        async with _SafeLock(tts_lock(), "TTS"):
-                            streamed = await stream_engine_tts(ws, text)
+                        if not live:
+                            # 两个标签同时说会把引擎连接打断，串行化
+                            async with _SafeLock(tts_lock(), "TTS"):
+                                streamed = await stream_engine_tts(ws, text)
                     except Exception as e:
                         await emit({"type": "log", "level": "err",
                                     "msg": "引擎 TTS 失败，回退本地：%s" % e})
@@ -682,10 +722,6 @@ async def ws_handler(request):
             if tt is not None and not tt.done():
                 tt.cancel()
             ACT["tr_task"] = None
-            dw = ACT.get("dwatch_task")
-            if dw is not None and not dw.done():
-                dw.cancel()         # 导演观察跟着 leader 一起停
-            ACT["dwatch_task"] = None
             ACT["leader_cid"] = ""
             log("leader 页已断开（常开流已停）", kind=KIND_STREAM)
         if ACT.get("ws") is ws:

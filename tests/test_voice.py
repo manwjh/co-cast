@@ -86,6 +86,41 @@ async def usage(engine, req: TurnRequest):
     return events, audio, first
 
 
+async def session_reuse(uri: str, token: str, r: "Report") -> None:
+    """刷新页面 / 断线重连时的会话账：活着的复用，真断的关掉再重拨。
+
+    回归 websockets >= 13 删掉 `ws.closed` 之后的事故：适配器用
+    `getattr(ws, "closed", True)` 判断死活，活连接被当成死的 ——
+    `open()` 每刷一次就另拨一条，旧的那条既不发 finish 也不关，
+    云端面板上就是一串没人认领的 `listening` 会话。
+    """
+    eng = XknotRTC(uri, token, language="zh")
+    try:
+        await eng.open_stream(prompt="会话复用自测")
+        sid = eng.session_id
+        r.add("常开流的连接被判为活着", eng.stream_ready(), sid)
+        await eng.open()                     # 刷新页面走的就是这条路
+        r.add("还活着就复用同一条会话", eng.session_id == sid and eng.stream_ready(),
+              "%s → %s" % (sid, eng.session_id or "（新会话）"))
+        # 平台踢线 / 网络断：连接真的没了，重拨时必须先把旧的关掉
+        old_ws, old_sid = eng._ws, eng.session_id
+        await old_ws.close()
+        await asyncio.sleep(0.2)
+        r.add("真断了不再报活着", not eng.stream_ready())
+        await eng.open()
+        r.add("断线后换新会话",
+              bool(eng.session_id) and eng.session_id != old_sid,
+              "%s → %s" % (old_sid, eng.session_id))
+        r.add("旧连接已关闭",
+              getattr(old_ws, "state", None) is not None
+              and getattr(old_ws.state, "name", "") == "CLOSED")
+    except EngineError as e:
+        r.add("会话复用", False, str(e)[:70])
+    finally:
+        await eng.close()
+    r.add("close 之后不再报活着", not eng.stream_ready())
+
+
 async def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://127.0.0.1:8099")
@@ -189,6 +224,9 @@ async def main() -> int:
         r.add("xknot 主链路", False, str(e)[:70])
     finally:
         await eng.close()
+
+    # 5c 刷新/重连的会话账（见 session_reuse 的注释）
+    await session_reuse(args.uri, args.token, r)
 
     # 6 错误令牌
     if args.bad_token:

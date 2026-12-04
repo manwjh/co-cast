@@ -2,8 +2,7 @@
 """
 轮次编排：常开流 / 翻译会话 / 递话 / 阶段切换 / 空闲守望。
 
-从 audio_server.py 抽出。依赖方向：turn → (director[惰性], voice, brain)。
-director 通过函数内延迟 import 调用，避免 turn↔director 环。
+从 audio_server.py 抽出。依赖方向：turn → (voice, brain)，导演只在暗线问答时惰性调用。
 """
 
 from __future__ import annotations
@@ -26,6 +25,7 @@ from app.turn.core import (
     is_listen_mode, is_muted, is_watching, log, tts_lock,
 )
 from app.turn.engine import get_show_engine
+from app.turn.hub import HUB
 from voice.ports import (AsrFinal, AsrPartial, AudioChunk, AudioStarted, Mode,
                          ResponseCanceled, ResponseDone, TextDelta, TurnRequest)
 from voice.vad import VadConfig, build_detector
@@ -56,6 +56,15 @@ async def _pump(ws, req, emit, sess, R, tag, engine=None):
         log("%s 跳过：常开流在跑，不另开会话", tag, kind=KIND_SESSION)
         return "", ""
     ENGINE_ = engine or ENGINE
+    # 临时会话也是本场的一条 lane：给它一个稳定的 <场次>-say，别再裸连。
+    # 已有活连接时不动——改 id 不会影响已经握过手的那条，只会给下次用。
+    if ENGINE_ is ENGINE and hasattr(ENGINE_, "conversation_id"):
+        try:
+            cid = HUB.conversation_id("say")
+            if cid and not ENGINE_.stream_ready():
+                ENGINE_.conversation_id = cid
+        except Exception:
+            pass
     log("%s 开了一条临时会话", tag, kind=KIND_SESSION)
     said, answer, skip = "", [], False
     sess.engine = ENGINE_
@@ -110,14 +119,20 @@ async def _pump(ws, req, emit, sess, R, tag, engine=None):
     return said, "".join(answer)
 
 
-async def handle_delegate(task: str) -> str:
+async def handle_delegate(task: str) -> tuple[str, str]:
     """RTC 决策的暗线：先交给主 agent（导演），答不了再回本地兜底。
+
+    返回 ``(文本, 来源)``，来源是 ``"dsh"``（真查到）或 ``"local"``（本地兜底）。
+    只有 dsh 的结果值得当「本场资料」存下来；本地兜底的「没查到」存了没用。
+
+    不设 deadline：查到为止。直播里最贵的是「查到一半被杀」，不是多等几十秒。
 
     联网查实时信息由导演（DSH）原生完成 —— 它自带 DeepSeek 网页搜索/抓取
     工具，director_answer 的任务提示里已要求「实时类问题先用搜索工具查证」。
     这里不再自己外挂 HTTP 检索，避免和 DSH 的能力重复。
     """
     # ① 主 agent（导演）
+    t0 = time.monotonic()
     try:
         from show import director
         ctx = ""
@@ -130,7 +145,11 @@ async def handle_delegate(task: str) -> str:
         a = await director.answer(task, ctx)
         if (a or "").strip():
             log("导演代答：%s", a[:40].replace("\n", " "), kind=KIND_DIRECTOR)
-            return a.strip()
+            return a.strip(), "dsh"
+        # 导演超时/空回答时 brain 层会吞掉异常返回空串，这里补一条，
+        # 否则日志里只剩一条「DSH 超时」，看不出已经落到本地兜底。
+        log("导演无结果（%.1fs），回退本地", time.monotonic() - t0,
+            kind=KIND_DIRECTOR, warn=True)
     except Exception as e:
         log("导演代答失败（回退本地）：%s", e, kind=KIND_DIRECTOR, warn=True)
 
@@ -142,7 +161,7 @@ async def handle_delegate(task: str) -> str:
         mem = _memory()
     except Exception:
         mem = ""
-    return handle(task, vision=v, memory=mem)
+    return handle(task, vision=v, memory=mem), "local"
 
 
 async def yield_floor() -> bool:
@@ -255,12 +274,25 @@ async def rtc_loop(ws, sess, emit, R):
     if getattr(eng, "stream_ready", lambda: False)():
         log("复用现有流（不重发配置，保留上下文）", kind=KIND_SESSION)
     else:
+        # v5 §9.7：先按基础 prompt 握手，再看服务端有没有把历史续上。
+        #  - resumed=true：history 已经在服务端，prompt 里再补一遍就是重复；
+        #  - resumed=false：历史过期/换场，补最近几轮，别失忆。
         base = build_prompt(sess, ENGINE.prompt or "")
         recent = _recent_block()
-        if recent:
-            base = base + "\n\n【本场对话 · 最近几轮（重连补回）】\n" + recent
-            log("重连补上刚才的对话（%d 字）", len(recent), kind=KIND_SESSION)
         await eng.open_stream(prompt=base)
+        if getattr(eng, "resumed", False) and getattr(eng, "history_turns", 0) > 0:
+            # 只有服务端**真的有历史**才免补；resumed=true 但 0 轮（刚换过
+            # 服务端/重启）时，本机 audio.jsonl 里的最近几轮仍是唯一线索。
+            log("会话续接：服务端恢复了 %d 轮历史（不再补对话）",
+                getattr(eng, "history_turns", 0), kind=KIND_SESSION)
+        elif recent:
+            try:
+                await eng._send({"event": "session.config.patch",
+                                 "prompt": base + "\n\n【本场对话 · 最近几轮（重连补回）】\n" + recent})
+                log("服务端没有可续历史，补最近几轮（%d 字）", len(recent),
+                    kind=KIND_SESSION)
+            except Exception as e:
+                log("补最近几轮失败：%s", e, kind=KIND_SESSION, warn=True)
     q: asyncio.Queue = asyncio.Queue(maxsize=200)
     sess.rtc_q = q
     ACT["rtc_ready_at"] = time.monotonic()
@@ -307,15 +339,21 @@ async def rtc_loop(ws, sess, emit, R):
     _ans = []                 # 这一轮她说的话，落记录用
     _turn_t0 = 0.0            # 扣扳机时刻（量延迟用）
     _turn_first_audio = 0.0
+    # 委托结果刚交回去、引擎正在写回答：这时静音是正常的，看门狗别判卡死。
+    _awaiting_engine = False
     _interrupted = False      # 这一轮有没有被主播打断
     _mute_cut = False         # 本轮是否已因"只听不说"掐掉
 
-    TURN_TIMEOUT = 20.0       # 扣了扳机一直没出声
-    TURN_STALL = 12.0         # 出声后音频停太久
+    TURN_TIMEOUT = cfg.turn_timeout   # 扣了扳机一直没出声
+    TURN_STALL = cfg.turn_stall       # 出声后音频停太久
     # 主动续期：平台对空闲会话 ~60s 踢线（close 1000）。抢在它前面，
-    # 空闲满 50s 且无人声就自己重连——把断线时机控制在安静时，
+    # 空闲满 IDLE_REFRESH_S 且无人声就自己重连——把断线时机控制在安静时，
     # 用户一开口流一定是新鲜的，平台踢线永远赶不上。
-    IDLE_REFRESH_S = 50.0
+    IDLE_REFRESH_S = cfg.idle_refresh
+    # 回合/委托在跑时的静音保活间隔：平台按「收到上行」计 60s 空闲，
+    # 委托一查就是几十秒，不顶时钟会被 input_timeout 踢掉。
+    KEEPALIVE_S = cfg.keepalive
+    _keepalive_at = time.monotonic()
     _turn_seq = 0
     _turn_id = 0
     _turn_tasks = set()
@@ -325,7 +363,110 @@ async def rtc_loop(ws, sess, emit, R):
     _text_turn = False
     _text_pending = None
     _text_cancel_at = 0.0
+    _text_sent_at = 0.0
     _ignore_asr_until = 0.0
+    # v5：转写交出去之后，等服务端用 session.state/response.created 开一轮。
+    # none 决策不发任何事件 —— 到点就静默回到聆听，不能自己造一个回合。
+    _pending_decision = 0.0
+    # 在途委托：call_id -> {t0, turn}
+    _assist: dict[str, dict] = {}
+    _assist_lock = asyncio.Lock()
+
+    def _assist_oldest():
+        if not _assist:
+            return None
+        return min(_assist.values(), key=lambda a: a["t0"])
+
+    # 在跑的委托任务（强引用，别让协程在 GC 里消失）
+    _research_jobs: set = set()
+
+    def _drop_assist(reason: str = ""):
+        """把在途委托从「这一轮」摘下来 —— 但**不杀进程**。
+
+        委托是查资料，不是这一轮的附属品：用户打断、引擎取消、回合结束，
+        查到的东西照样有用（11:07:31 那次天气就是这么丢的）。任务继续跑，
+        完成后由 _run_assist 落盘，并补进下一轮的提示。
+        """
+        if not _assist:
+            return
+        for cid in list(_assist):
+            _assist.pop(cid, None)
+        if reason:
+            log("委托转后台（%s），查到照样存", reason, kind=KIND_TOOL)
+
+    async def _send_assist(call_id: str, content: str, t0: float):
+        """回传结果，并给引擎重新计一次「该出声了」的时间。
+
+        回传之前引擎一直在 awaiting，写回答 + TTS 是从现在才开始；
+        不重置的话，看门狗会拿「委托等了 N 秒」去判「没有出声」。
+        """
+        nonlocal _turn_t0, _turn_first_audio, _awaiting_engine
+        try:
+            async with _assist_lock:
+                ok = await eng.assist_result(call_id, content)
+        except Exception as e:
+            ok = False
+            log("assist.result 发送失败：%s", e, kind=KIND_TOOL, warn=True)
+        _turn_t0 = time.monotonic()
+        _turn_first_audio = 0.0
+        _awaiting_engine = True        # 引擎从这一刻才开始写回答
+        log("委托结果：%.1fs %d字%s", time.monotonic() - t0, len(content),
+            "" if ok else "（回传失败）", kind=KIND_TOOL)
+
+    async def _refresh_prompt():
+        """把新落盘的资料拼进系统提示；下一轮起生效，不新开一轮。"""
+        try:
+            base = build_prompt(sess, ENGINE.prompt or "")
+            await eng._send({"event": "session.config.patch", "prompt": base})
+            log("本场资料已补进提示（%d 字）", len(base), kind=KIND_SESSION)
+        except Exception as e:
+            log("补提示失败：%s", e, kind=KIND_SESSION, warn=True)
+
+    async def _run_assist(call_id: str, task_text: str):
+        """跑一次委托：一直等到 DSH 查完，查到就回传/落盘。
+
+        不设预算：查到一半被杀是最贵的（11:07 那次天气就是这么丢的）。
+        引擎自己会在 agent_timeout_s（默认 120s）放弃并发 assist.canceled；
+        那之后 DSH 还继续跑，结果照样写进本场资料（_refresh_prompt）。
+        """
+        t0 = time.monotonic()
+        try:
+            from show.recorder import current_id as _sid_now
+            sid0 = _sid_now()
+        except Exception:
+            sid0 = ""
+        job = asyncio.create_task(handle_delegate(task_text))
+        _research_jobs.add(job)
+        job.add_done_callback(_research_jobs.discard)
+        try:
+            # shield：即使这个协程被取消，DSH 也继续跑完（结果还能入库）。
+            content, source = await asyncio.shield(job)
+        except asyncio.CancelledError:
+            _assist.pop(call_id, None)
+            raise
+        except Exception as e:
+            log("委托处理失败：%s", e, kind=KIND_TOOL, warn=True)
+            content, source = "", ""
+
+        elapsed = time.monotonic() - t0
+        content = (content or "").strip()
+        from show import research as _research
+        if content and source == "dsh":
+            # 查到的都存一份：这一轮回传了，下一轮也不该重复查。
+            _research.append(task_text, content, elapsed=elapsed, sid=sid0)
+
+        cur = _assist.pop(call_id, None)
+        if not content:
+            log("委托无结果（%.1fs），不回传", elapsed, kind=KIND_TOOL, warn=True)
+            return
+        if cur is None or cur.get("turn") != _turn_id or not answering:
+            # 这一轮已经结束（被打断/引擎超时/换了轮次）：结果照样有用，
+            # 补进提示，下一句话就能用上，不用等下一次重连。
+            log("委托结果已存（轮次已结束）：%.1fs %d字", elapsed, len(content),
+                kind=KIND_TOOL)
+            await _refresh_prompt()
+            return
+        await _send_assist(call_id, content, t0)
 
     async def _watch_turn(tid):
         """这一轮卡住就强制收尾：不让 answering 把后面的轮次全吞掉。"""
@@ -335,6 +476,10 @@ async def rtc_loop(ws, sess, emit, R):
             if not answering or _turn_id != tid:
                 return
             now = time.monotonic()
+            if _assist_oldest() is not None or _awaiting_engine:
+                # 引擎在等 assist.result、或刚拿到结果正在写：静音是设计内的。
+                # 委托不设期限，引擎自己会在 agent_timeout_s 放弃（assist.canceled）。
+                continue
             if _turn_first_audio == 0:
                 if now - _turn_t0 <= TURN_TIMEOUT:
                     continue
@@ -345,6 +490,7 @@ async def rtc_loop(ws, sess, emit, R):
                     continue
                 why = "音频停了 %.1fs" % (now - last)
             log("这一轮卡住（%s），重开：%0.1fs", why, now - _turn_t0, kind=KIND_ALERT, warn=True)
+            _drop_assist("看门狗收尾")
             answering = False
             _turn_id = 0
             _turn_t0 = _turn_first_audio = 0.0
@@ -376,7 +522,7 @@ async def rtc_loop(ws, sess, emit, R):
         状态机保证只有第一个到达的调用能扣扳机；后到的看到
         answering/sess.busy() 就返回 False。这样不存在第二条 trigger。
         """
-        nonlocal answering, _turn_first_audio, _turn_seq, _turn_id, _turn_t0
+        nonlocal answering, _turn_first_audio, _turn_seq, _turn_id, _turn_t0, _awaiting_engine
         if answering or sess.busy() or sess.gated():
             return False
         if is_muted(sess) or is_watching():
@@ -384,6 +530,7 @@ async def rtc_loop(ws, sess, emit, R):
         if _floor() == "human" or _hold():
             return False
         answering = True
+        _awaiting_engine = False
         sess.begin_turn()
         if said:
             ACT["last_trigger_text"] = said
@@ -423,17 +570,22 @@ async def rtc_loop(ws, sess, emit, R):
         return True
 
     async def _start_text(text: str) -> bool:
-        """文字轮：input=text + text + finish_text，复用同一套回合状态。"""
-        nonlocal _text_turn, _text_pending, _ignore_asr_until, answering
+        """文字轮：input=text + text + finish_text。
+
+        v5：不在发送前 begin_turn —— 服务端可能判 none，那样不会有任何事件。
+        轮次等 session.state/response.created；宽限期过了就自己把配置切回语音。
+        """
+        nonlocal _text_turn, _text_pending, _ignore_asr_until, _text_sent_at
         _text_pending = None
         sess.cut = False
-        if not await begin_turn(text):
+        if is_muted(sess) or is_watching() or _floor() == "human" or _hold():
             log("文字输入未进主会话（当前阶段/策略不可打断）", kind=KIND_STREAM, warn=True)
             await emit({"type": "directive", "name": "note",
                         "state": "off", "label": "文字未送达"})
             return False
         _text_turn = True
-        _ignore_asr_until = time.monotonic() + 2.0
+        _text_sent_at = time.monotonic()
+        _ignore_asr_until = _text_sent_at + 2.0
         try:
             await eng._send({"event": "session.config.patch",
                              "input": "text", "output": "audio+text"})
@@ -441,7 +593,6 @@ async def rtc_loop(ws, sess, emit, R):
             await eng._send({"event": "finish_text"})
         except Exception as e:
             log("文字输入发送失败：%s", e, kind=KIND_ALERT, warn=True)
-            answering = False
             _text_turn = False
             sess.end_turn()
             return False
@@ -492,13 +643,10 @@ async def rtc_loop(ws, sess, emit, R):
                 if started:
                     _push = True
                     _finish_sent = False
-            if started:
-                if answering or sess.speaking:
-                    sess.cut = True
-                    sess.play_end(force=True)
-                    await emit({"type": "stop_play"})
-                else:
-                    sess.cut = False
+            if started and not (answering or sess.speaking):
+                # v5 语义 barge-in：她说话时用户开口，先当候选转写交给服务端判定，
+                # 本地不再按第一帧语音切流 —— 否则「嗯嗯」会把整段回答掐掉。
+                sess.cut = False
             if _push:
                 frames = list(_pre) if started else [data]
                 if started:
@@ -544,6 +692,23 @@ async def rtc_loop(ws, sess, emit, R):
                 if now - _last_idle_check < 1.0:
                     continue
                 _last_idle_check = now
+                # v5 静默决策：交完转写后迟迟没有 created/state，就当 none 收场。
+                if _pending_decision and now - _pending_decision > cfg.decision_grace:
+                    log("服务端未应答（none/空转）：%.1fs 内没有 created，保持聆听",
+                        now - _pending_decision, kind=KIND_STREAM)
+                    _pending_decision = 0.0
+                # 文本轮同理：patch 到 text 之后若判定 none，没有 done 可等，
+                # 到点必须自己把配置切回语音，否则后续上行全被忽略。
+                if (_text_turn and not answering and _text_sent_at
+                        and now - _text_sent_at > cfg.decision_grace + 1.0):
+                    _text_turn = False
+                    _ignore_asr_until = time.monotonic() + 0.5
+                    try:
+                        await eng._send({"event": "session.config.patch",
+                                         "input": "audio", "output": "audio+text"})
+                    except Exception:
+                        pass
+                    log("文字轮未触发应答（none），已恢复语音", kind=KIND_STREAM)
                 try:
                     from show.recorder import current_session
                     if current_session()["id"] != sid or \
@@ -552,11 +717,44 @@ async def rtc_loop(ws, sess, emit, R):
                         return
                 except Exception:
                     pass
-                # 主动续期：空闲满 IDLE_REFRESH_S 且这段时间没检测到人声，
-                # 自己退出（supervisor 会立刻重连）。退出时机只在「安静时」，
-                # 绝不打断正在说的话——平台 60s 踢线就永远赶不上我们。
-                if time.monotonic() - sess.last_voice > IDLE_REFRESH_S:
-                    log("空闲 %.0fs，主动续期（重连）", IDLE_REFRESH_S, kind=KIND_SESSION)
+                # 主动续期：只在**真正安静**时退出（supervisor 会立刻重连）。
+                #
+                # 「安静」不能只看人声：回答/委托期间麦克风是闭着的，
+                # last_voice 必然一直不动。之前只按 last_voice 计时，
+                # 任何超过 50s 的长回合都会被这里掐掉 —— 11:03:28 那次
+                # A 股回答刚出声就被重连，就是这么丢的。
+                if answering or sess.busy() or _assist:
+                    # 回合没结束：绝不重连（会把回答掐掉）。但一直静音的话
+                    # 服务端 60s 就 input_timeout —— 发一帧 20ms 静音顶一下
+                    # 它的 input 时钟。服务端此刻不在听，这帧会被丢掉。
+                    if now - max(sess.eng_last_at, ACT.get("last_audio", 0.0),
+                                 ACT.get("last_play", 0.0),
+                                 sess.last_voice, _keepalive_at) > KEEPALIVE_S:
+                        try:
+                            await eng.push_audio(b"\x00" * 640)
+                            _keepalive_at = now
+                            log("静音保活，顶住会话（%.0fs 没上行）",
+                                now - sess.last_voice, kind=KIND_SESSION)
+                        except Exception:
+                            pass
+                    continue
+                # 现在的口径：没人说话 + 没有在跑的回合 + 没有在等的委托
+                # + 引擎也没有新事件（含下行音频），四个都满足才算安静。
+                quiet_since = max(sess.last_voice, sess.eng_last_at,
+                                  ACT.get("last_audio", 0.0),
+                                  ACT.get("last_play", 0.0))
+                if (now - quiet_since > IDLE_REFRESH_S
+                        and not (answering or sess.busy() or _assist)):
+                    log("空闲 %.0fs，主动续期（换一条新会话）", now - quiet_since,
+                        kind=KIND_SESSION)
+                    # 退出去之前必须**把这条会话关掉**。supervisor 重连时看到
+                    # 连接还活着就会复用（刷新页面要的正是这个行为），平台照样
+                    # 按「60s 没收到上行」踢线；而如果只丢引用不关，云端那条
+                    # 会话会一直挂到空闲超时 —— 面板上就是一串僵尸会话。
+                    try:
+                        await eng.close()
+                    except Exception:
+                        pass
                     return
                 continue
             # 事件计数：不认识的、报错的、正常的一律算进来。
@@ -598,6 +796,7 @@ async def rtc_loop(ws, sess, emit, R):
                         pass
                     sess.cut = True
                     continue
+                _awaiting_engine = False
                 if not _turn_first_audio:
                     _turn_first_audio = time.monotonic()
                 sess.play_start()        # ← 闭麦：她出声，麦克风就不听
@@ -623,10 +822,19 @@ async def rtc_loop(ws, sess, emit, R):
                 sess.session_phase = phase
                 sess.pending_tools = int(ev.get("pending_tools") or 0)
                 if phase == "responding":
-                    sess.mark_responding()
+                    _pending_decision = 0.0
                     if not answering:
+                        # v5：服务端开一轮 = 这一句不是 none。轮次从这里开始。
+                        # 先 begin_turn 再 mark_responding —— begin_turn 会看 busy()，
+                        # 反过来会把这一轮挡在门外。
                         await begin_turn("")
+                    sess.mark_responding()
+                elif phase == "awaiting":
+                    # 委托等待期：这一轮还活着，只是停在等 assist.result。
+                    if answering:
+                        sess.turn_state = "awaiting"
                 elif phase == "listening":
+                    _pending_decision = 0.0
                     if answering:
                         answering = False
                         _turn_id = 0
@@ -635,6 +843,11 @@ async def rtc_loop(ws, sess, emit, R):
                 continue
             if name == "response.created":
                 # 引擎已确认进入回答：状态 waiting → responding。
+                _pending_decision = 0.0
+                if not answering:
+                    # 兜底：有的路径只发 created 不发 session.state。
+                    # 必须在 mark_responding 之前：begin_turn 会检查 busy()。
+                    await begin_turn("")
                 sess.mark_responding()
                 continue
             if name == "response.audio_started":
@@ -703,9 +916,6 @@ async def rtc_loop(ws, sess, emit, R):
                         pass
                     log("转写：%r（她当时%s说话）", said[:30],
                         "正在" if sess.speaking else "没在", kind=KIND_HEARD)
-                    # 话轮边界事件：王哥刚说完一句，导演立刻评估要不要带外递话。
-                    from app.director.orchestrate import _director_kick
-                    _director_kick("user_said", "王哥刚说完一句，半拍该接话")
 
                 # 回声防御：如果引擎把"她自己上一句回答"当成用户发言发回来，
                 # 就忽略 —— 这曾在模拟引擎上把编排层逼进无限自问自答。
@@ -724,49 +934,69 @@ async def rtc_loop(ws, sess, emit, R):
                     # 本地 VAD 已经扣过扳机；finish_text 只补转写，不再触发。
                     log("本轮已扣过扳机，finish_text 只记转写", kind=KIND_STREAM)
                 if not answering and not dup:
-                    if await begin_turn(said):
-                        if not _finish_sent:
-                            _finish_sent = True
-                            try:
-                                await eng.trigger()
-                            except Exception:
-                                pass
-                        else:
-                            log("finish_audio 已发，finish_text 只记转写", kind=KIND_STREAM)
+                    # v5：finish_text ≠ 开一轮。LLM 可能判 none（空转/垫话），
+                    # 服务端一个事件都不发 —— 绝不能在这里自己 begin_turn，
+                    # 否则 20 秒后会变成一条假的「没有出声」。
+                    if not _finish_sent:
+                        _finish_sent = True
+                        try:
+                            await eng.trigger()
+                        except Exception:
+                            pass
+                    # 记下“已交给服务端”的这句，重复上报时能认出来。
+                    ACT["last_trigger_text"] = said
+                    ACT["last_trigger_at"] = time.monotonic()
+                    _pending_decision = time.monotonic()
+                    log("转写已交服务端，等应答（none 则静默）", kind=KIND_STREAM)
             elif name == "llm.delta":
                 if is_muted(sess):
                     continue
+                _awaiting_engine = False
                 piece = ev.get("text") or ev.get("delta") or ""
                 _ans.append(piece)
                 await emit({"type": "ai_text", "text": piece})
             elif name == "assist.request":
-                # v5：delegate 委托单（取代 v4 的 agent.delegate tool_call）。
-                # task 直接在本帧里，不再是 tool_call arguments。
+                # v5：delegate 委托单。task 直接在本帧里。
+                # 关键：这里**不能 await**——一次委托 10–30 秒，堵住 recv 循环
+                # 会让 cancel.ack / response.done / 音频全部排队，最后被看门狗误杀。
                 call_id = ev.get("id") or ""
-                task = (ev.get("task") or "").strip()
-                log("委托求助：%s", (task or "?")[:40], kind=KIND_TOOL)
+                task_text = (ev.get("task") or "").strip()
+                # deadline_ms 只是引擎自己的等待上限，端侧不据此截断：
+                # 查到一半被杀比慢几十秒贵得多。
+                log("委托求助（%s）：%s", call_id[:8] or "-",
+                    (task_text or "?")[:40], kind=KIND_TOOL)
                 await emit({"type": "ai_text", "text": ""})   # 保活，不算回答
-                try:
-                    content = await handle_delegate(task)
-                    log("委托结果：%s", content[:40].replace("\n", " "), kind=KIND_TOOL)
-                    await eng.assist_result(call_id, content)
-                except Exception as e:
-                    log("委托处理失败：%s", e, kind=KIND_TOOL, warn=True)
+                if not call_id:
+                    call_id = "local-%d" % int(time.monotonic() * 1000)
+                _assist[call_id] = {"t0": time.monotonic(), "turn": _turn_id}
+                _t = asyncio.create_task(_run_assist(call_id, task_text))
+                # 强引用：_assist 可能在跑完前就被摘掉，任务不能在 GC 里消失。
+                _research_jobs.add(_t)
+                _t.add_done_callback(_research_jobs.discard)
 
             elif name == "assist.canceled":
-                # 主 Agent 放弃这个委托（超时/打断/断线）。handle_delegate 是
-                # 直接 await 的短任务，没有可取消的后台线程，只记日志即可。
-                log("委托已取消：%s", ev.get("id") or "?", kind=KIND_TOOL)
+                # 引擎放弃这个委托（超时/打断/断线）：**不杀 DSH 进程**。
+                # 它是查资料，不是这一轮的附属品 —— 查到的东西下一句还用得上。
+                # 只是把它从「这一轮」摘下来，完成后再落盘（_run_assist）。
+                cid = ev.get("id") or ""
+                if _assist.pop(cid, None) is not None:
+                    # 引擎自己等满了（默认 120s），接下来它会播一句「没查到」。
+                    # 看门狗从现在起重新计时，别把这句话当成「一直没出声」掐掉。
+                    _turn_t0 = time.monotonic()
+                    log("委托转后台（引擎取消）：%s", cid[:8] or "?", kind=KIND_TOOL)
 
             elif name == "response.canceled":
                 # 被打断：protocol v2 的 truncated_text 是「已播前缀」，
                 # 比我们自己攒的 _ans（可能包含没播出的文字）更准。
                 _interrupted = True
                 answering = False
+                _awaiting_engine = False
+                _pending_decision = 0.0
                 _turn_first_audio = 0.0
                 sess.cut = True
                 sess.play_end(force=True)   # canceled 是终止事件：立刻重开麦克风
                 sess.end_turn()
+                _drop_assist("被打断")
                 sess.audio_started_at = 0.0
                 sess.audio_end_ms = int(ev.get("audio_end_ms") or 0)
                 sess.dropped_input_ms = int(ev.get("dropped_input_ms") or 0)
@@ -779,9 +1009,6 @@ async def rtc_loop(ws, sess, emit, R):
                     if cut:
                         # 用已播前缀替换页面上「生成了但没播出去」的部分。
                         await emit({"type": "ai_cut", "text": cut})
-                    # 话轮边界事件：半拍被打断、话没收尾，导演判断要不要让它收个尾。
-                    from app.director.orchestrate import _director_kick
-                    _director_kick("ai_interrupted", "半拍被打断，话没收尾")
                 log("被打断：played=%sms source=%s approx=%s 保留 %d 字 dropped=%sms",
                     ev.get("audio_end_ms"), ev.get("audio_end_ms_source"),
                     ev.get("truncated_approximate"), len(spoken),
@@ -802,7 +1029,10 @@ async def rtc_loop(ws, sess, emit, R):
                 # 服务端收尾可能是 response.done，也可能补一个 done；都算这轮结束。
                 was = answering
                 answering = False
+                _awaiting_engine = False
+                _pending_decision = 0.0
                 sess.end_turn()
+                _drop_assist("本轮结束")
                 sess.audio_started_at = 0.0
                 sess.audio_end_ms = int(ev.get("audio_end_ms") or 0)
                 sess.dropped_input_ms = int(ev.get("dropped_input_ms") or 0)
@@ -826,9 +1056,6 @@ async def rtc_loop(ws, sess, emit, R):
                     await emit({"type": "ai_done"})
                     ACT["last_ai_done"] = time.monotonic()
                     _schedule_handoff(ws, sess, emit)
-                    # 话轮边界事件：半拍刚说完一轮，导演判断要不要补充或纠偏。
-                    from app.director.orchestrate import _director_kick
-                    _director_kick("ai_said", "半拍刚说完一轮，王哥该接话")
                 else:
                     _ans.clear()
                 if _text_turn:
@@ -842,14 +1069,37 @@ async def rtc_loop(ws, sess, emit, R):
                     log("文字轮结束，恢复语音", kind=KIND_STREAM)
                 if _text_pending:
                     await _start_text(_text_pending)
+            elif name == "agent.thinking":
+                # v5 只剩 deep 相位；观测台不需要，静默放过。
+                continue
+            else:
+                # 不认识的引擎事件：限流记下来。云端加事件时，这里是唯一线索。
+                _unknown = ACT.setdefault("unknown_events", {})
+                _n = int(_unknown.get(name or "?", 0)) + 1
+                _unknown[name or "?"] = _n
+                if _n <= 3:
+                    log("引擎事件（未识别）：%s %s", name or "?", str(ev)[:200],
+                        kind=KIND_ALERT, warn=True)
     except Exception as e:
         # protocol v2 finish.retry_after_ms：交给 supervisor 做退避。
         hint = getattr(e, "retry_after_ms", None)
         if hint:
             ACT["rtc_retry_after_ms"] = int(hint)
-        # code 1000 = 服务端「正常关闭」（会话到期/空闲踢线），是平台的例行
-        # 行为，不是故障。降级为 INFO，别让观测台满屏「错误」。
-        if getattr(e, "code", None) == 1000:
+        if getattr(e, "finish_code", "") == "replaced":
+            # 同一个 conversation_id 被另一条连接接管了（双开/旧连接没死透）。
+            # 这时**绝不能自动重连**：两个实例会互相顶，永远在抢。
+            sess.rtc_stop = True
+            log("会话被另一条连接接管（replaced）：本页停止自动重连",
+                kind=KIND_ALERT, warn=True)
+            try:
+                await emit({"type": "log", "level": "err",
+                            "msg": "会话被另一条连接接管（同 conversation_id），"
+                                   "本页已停止重连；刷新或关掉重复的页面后重试"})
+            except Exception:
+                pass
+        elif getattr(e, "code", None) == 1000:
+            # code 1000 = 服务端「正常关闭」（会话到期/空闲踢线），是平台的
+            # 例行行为，不是故障。降级为 INFO，别让观测台满屏「错误」。
             log("会话到期（服务端正常关闭），准备重连", kind=KIND_SESSION)
         else:
             log("rtc_loop: %s", e, kind=KIND_ALERT, error=True)
@@ -865,6 +1115,7 @@ async def rtc_loop(ws, sess, emit, R):
             sess.cut = False
         except Exception:
             pass
+        _drop_assist("会话退出")
         pump_task.cancel()
         for _t in list(_turn_tasks):
             _t.cancel()
@@ -906,7 +1157,11 @@ async def translate_loop(ws, sess, emit, R):
             # 之前写成 language=src（en2zh → "en"），代码和 README 说的"先听对再翻译"
             # 正好相反；说中文时会被当成英文去识别。实测平台自带自动语言模式，
             # 同一段录音在 en/zh/auto 三种设置下转写结果一字不差。
-            eng = XknotRTC(uri, tok, language=cfg.language)
+            # /rtc v5 §9.7：聆听/翻译也是「一场直播里的固定 lane」。
+            # 走中台 spawn 拿一个按场次稳定的 conversation_id ——
+            # 以前这里裸连（没有 id），刷新一次前台，云端就多一个会话。
+            eng = HUB.spawn(
+                "listen", lambda: XknotRTC(uri, tok, language=cfg.language))
             await eng.open_stream(prompt=prompt, output="text", bypass_llm=bypass)
             q = asyncio.Queue(maxsize=200)
             sess.tr_q = q
@@ -1006,10 +1261,7 @@ async def translate_loop(ws, sess, emit, R):
             sess.tr_q = None
             sess.tr_engine = None
             if eng is not None:
-                try:
-                    await eng.close()
-                except Exception:
-                    pass
+                await HUB.release("listen", eng)
         await asyncio.sleep(0.3)
 
 

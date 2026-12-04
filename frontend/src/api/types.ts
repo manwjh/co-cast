@@ -33,7 +33,6 @@ export interface StageState {
   floor: Floor
   voice: string
   rate: number
-  director: unknown
   agc: unknown
   media: MediaState
   rundown: unknown[]

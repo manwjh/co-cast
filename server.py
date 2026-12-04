@@ -145,14 +145,11 @@ async def main():
         print("[warn] 写不了带外凭据：%s" % e, flush=True)
 
     asyncio.create_task(idle_watch())
-    if _core.ENGINE is not None:
-        async def _eager():
-            try:
-                await _core.ENGINE.open()
-                print("    引擎会话：%s" % (getattr(_core.ENGINE, "session_id", "") or "?"), flush=True)
-            except Exception as e:
-                print("    [warn] 引擎预连失败：%s" % e, flush=True)
-        asyncio.create_task(_eager())
+    # 不预连引擎：预连的是 core.ENGINE（能力探测用），而直播跑的是
+    # get_show_engine() 按场次新建的会话。两个对象 = 同一个 token 两条 WS，
+    # 平台只留一条，预连那条纯属占坑，还会让「同场只能一条会话」变得不可信。
+    # 真正的会话在开播/接管时按需建立（rtc_loop → open_stream）。
+    print("    引擎：按需连接（不预连，避免同 token 双会话）", flush=True)
 
     runner = web.AppRunner(make_app(), access_log=None)
     await runner.setup()

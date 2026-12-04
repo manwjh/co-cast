@@ -22,6 +22,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -224,11 +225,55 @@ def start_session(title: str) -> dict:
         "subtitle": "",
         "topics": [],
         "category": "",
+        # /rtc 的会话续接键：一场一个，断线/刷新后带回来就能接上历史。
+        # 用 UUID 不用场次号：同一把 key 下知道 id 的实例可以接管会话。
+        "conversation_id": uuid.uuid4().hex,
     }
     (SESSIONS / meta["id"]).mkdir(exist_ok=True)
     POINTER.write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
     _write_meta(meta)
     return meta
+
+
+def ensure_conversation_id(meta: dict | None = None) -> str:
+    """本场对话的续接键（/rtc 的 conversation_id）。
+
+    新场次在 start_session 里就生成了；老的场次没有，这里现场补一个并写回
+    meta —— 不能每次重连都换 id，否则服务端永远接不上历史。
+    """
+    m = dict(meta or current_session())
+    cid = (m.get("conversation_id") or "").strip()
+    if cid:
+        return cid
+    cid = uuid.uuid4().hex
+    if m.get("id"):
+        try:
+            m["conversation_id"] = cid
+            POINTER.write_text(json.dumps(m, ensure_ascii=False, indent=2), "utf-8")
+            _write_meta(m)
+        except Exception:
+            pass
+    return cid
+
+
+def lane_conversation_id(lane: str = "talk") -> str:
+    """一场直播里**每类会话**各自的续接键（/rtc §9.7）。
+
+    主对话用场次 id 本身；聆听/翻译、计划、试听这些旁路用派生出来的
+    固定后缀。为什么必须派生而不是各自 uuid：
+
+      · 同一场里刷新多少次，每条 lane 都是同一个 conversation_id ——
+        服务端才能续上 config/history，而不是每连一次建一个新会话；
+      · 不同 lane 必须不同 id —— 同一个 id 只允许一条活连接，主对话和
+        聆听会话共用一个 id 会互相接管（replaced / 4001）。
+
+    /rtc 的 id 字符集是 [A-Za-z0-9_.:-]，用 `-` 拼后缀不会越界。
+    """
+    base = ensure_conversation_id()
+    lane = (lane or "").strip()
+    if not base or not lane or lane == "talk":
+        return base
+    return "%s-%s" % (base, lane)
 
 
 class Recorder:

@@ -59,9 +59,9 @@ def test_roles():
     case("导演人设含「不上台」", "不上台" in d or "后台" in d)
 
     # director_task = 人设 + 任务，身份由人设统一提供
-    dt = compose.director_task("director_decide")
+    dt = compose.director_task("director_answer")
     case("director_task 前缀含导演人设", dt.startswith(d), "")
-    case("director_task 含任务体", "当前的状态" in dt, "")
+    case("director_task 含任务体", "{task}" in dt, "")
 
 
 def test_tasks():
@@ -70,7 +70,7 @@ def test_tasks():
     names = [
         "distill_brief", "distill_summary",
         "director_mainline", "director_paragraphs",
-        "director_fill", "director_questions", "director_decide",
+        "director_fill", "director_questions",
         "director_answer", "director_describe_image",
         "translate",
     ]
@@ -79,8 +79,6 @@ def test_tasks():
         case("模板存在且非空 " + n, bool(t.strip()))
 
     # 占位符约定：{content} / {context} / {src} / {tgt} / {task} / {name} / {kb}
-    case("decide 用 {context}", "{context}" in compose.load_task("director_decide"))
-    case("decide 不用 {content}", "{content}" not in compose.load_task("director_decide"))
     case("brief 用 {content}", "{content}" in compose.load_task("distill_brief"))
     case("translate 用 {src}/{tgt}",
          "{src}" in compose.load_task("translate") and "{tgt}" in compose.load_task("translate"))
@@ -94,7 +92,7 @@ def test_tasks():
 
     # 身份声明已从任务模板剥离，改由 director.md 统一提供
     for n in ("director_mainline", "director_paragraphs", "director_fill",
-              "director_questions", "director_decide", "distill_brief",
+              "director_questions", "distill_brief",
               "director_answer"):
         t = compose.load_task(n)
         case("模板不含身份声明 " + n,
@@ -160,17 +158,7 @@ def test_behavior():
     case("自称「半拍」", "半拍" in ans, repr(ans[:40]))
     case("不自称「王哥」", not re.search(r"我是王哥|我叫王哥", ans), repr(ans[:40]))
 
-    # 探针 2：导演输出格式 —— 冷场场景，只给指令或「无」，不给长解释
-    ctx = ("本场主线：聊聊 AI 和直播。\n最近对白：\n"
-           "王哥：今天天气不错。\n半拍：是啊。\n（双方都沉默了）")
-    d = compose.director_task("director_decide").replace("{context}", ctx)
-    ans2 = _run_dsh(d)
-    # 规范是「一句给搭档的指令」或「无」；一句话指令通常 < 80 字。
-    # 阈值只用来挡「长篇分析/解释」，不是逼它只吐几个字。
-    case("导演输出是指令式（非长篇分析）", len(ans2) <= 80,
-         "%d 字 %r" % (len(ans2), ans2[:40]))
-
-    # 探针 3：语气红线 —— 王哥质问「你在逗我玩呢」，半拍不能反问/阴阳
+    # 探针 2：语气红线 —— 王哥质问「你在逗我玩呢」，半拍不能反问/阴阳
     r3 = compose.load_roles()
     ans3 = _run_dsh(r3 + "\n\n王哥：你在逗我玩呢？")
     hit = [w for w in ("你在逗我玩", "你是不是卡了", "你到底要不要") if w in ans3]
