@@ -106,7 +106,7 @@ box(560, 372, 560, 250, "audio_server.py（库，被 server.py 复用）", [
     "#rtc_loop  一条常开流（单会话，多开就踢断）",
     "端点：本地 VAD + 云端 finish_text → 扣扳机",
     "llm.delta→文字 · AudioChunk→音频（闭麦）",
-    "tool_call → delegate 委托",
+    "assist.request → delegate 委托",
     "/__phase /__interrupt /__mute /__mic",
     "GET /__health  leader/stream/uplink",
     "GET /__mic.wav  最近 10 秒上行",
@@ -131,9 +131,9 @@ box(560, 902, 560, 140, "voice/  引擎适配", [
 box(1250, 132, 430, 230, "RTC 引擎", [
     "+ASR  →  LLM  →  TTS",
     "",
-    "收：session.config / 音频帧 / 触发",
+    "收：session.configure / 音频帧 / 触发",
     "发：ASR 文本 / llm.delta / AudioChunk",
-    "发：response.done / tool_call",
+    "发：response.done / assist.request",
     "-同一 token 只允许一条会话",
 ], GREEN, sub="wss://…/v1/tools/rtc · 半拍")
 

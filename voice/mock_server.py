@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-xknot_rtc 协议的**替身服务**（mock，protocol v2）。
+xknot_rtc 协议的**替身服务**（mock，protocol v5）。
 
 为什么要有它：
   1. 真机连不上时也能把适配器写完、测完
   2. 以后换模型，拿它做回归基准
   3. 协议变了，改这里比改真服务便宜
 
-它按 doc/rtc-client-api.md（protocol v2）的事件名和字段走，不实现智能：
+它按 doc/rtc.md（protocol v5）的事件名和字段走，不实现智能：
   ASR   → 返回一段固定转写
   TTS   → 返回一段 24k 正弦
-  FULL  → finish_text → response.created → audio_started → 音频 → done
+  FULL  → session.configure → session.ready → finish_text
+          → response.created → audio_started → 音频 → done
   cancel → 有活动响应回 response.canceled（带 played_ms/truncated_text），
            空闲/重复只回 cancel.ack
 
@@ -34,15 +35,14 @@ from app.config import cfg as _cfg
 TOKEN = _cfg.mock_api_key   # 只从环境变量来
 SR_OUT = 24000
 
-# session.config 支持字段（见 rtc-client-api.md §3.2）
+# session.configure 支持字段（见 rtc.md §9.2）
 _CFG_FIELDS = {
     "input", "output", "voice_id", "speed", "language", "prompt",
-    "send_reasoning", "enable_thinking", "history", "memory", "agent",
-    "auto_deep", "fast_max_tokens", "deep_max_tokens",
-    "fast_temperature", "top_p", "bypass_llm",
+    "send_reasoning", "enable_thinking", "history", "agent",
+    "max_tokens", "top_p", "bypass_llm",
 }
 _FEATURES = ["turn_id", "seq", "cancel_ack", "played_ms_truncate",
-             "config_applied", "input_ignored", "audio_started"]
+             "input_ignored", "audio_started", "assist"]
 
 
 def pcm_tone(seconds=0.3, freq=440, sr=SR_OUT) -> bytes:
@@ -95,7 +95,8 @@ async def rtc(request):
         return obj
 
     await send("session.created", session_id=sid, session_request_id=sid,
-               request_id=sid, protocol_version=2, features=_FEATURES)
+               request_id=sid, protocol_version=5, configure_required=True,
+               features=_FEATURES)
     print(f"[mock] + {sid}", flush=True)
 
     async def reply():
@@ -124,9 +125,10 @@ async def rtc(request):
         await send("response.created", status="in_progress",
                    turn_id=tid, item_id=tid, request_id=tid)
 
-        if not cfg.get("bypass_llm"):
-            await send("agent.thinking", phase="fast",
+        if not cfg.get("bypass_llm") and cfg.get("enable_thinking"):
+            await send("agent.thinking", phase="deep",
                        turn_id=tid, item_id=tid, request_id=tid)
+        if not cfg.get("bypass_llm"):
             for piece in [answer[:6], answer[6:12], answer[12:]]:
                 await send("llm.delta", text=piece,
                            turn_id=tid, item_id=tid, request_id=tid)
@@ -171,13 +173,22 @@ async def rtc(request):
             continue
 
         ev = m.get("event", "")
-        if ev in ("session.config", "session.config.patch"):
+        if ev == "session.configure":
             for k in _CFG_FIELDS:
                 if k in m:
                     cfg[k] = m[k]
             applied = {k: cfg[k] for k in _CFG_FIELDS if k in m}
             unsupported = [k for k in m if k not in _CFG_FIELDS and k != "event"]
-            await send("session.config.applied", applied=applied,
+            await send("session.ready", ready=True, applied=applied,
+                       unsupported=unsupported, effective_at="now",
+                       request_id="cfg-%d" % (seq + 1))
+        elif ev == "session.config.patch":
+            for k in _CFG_FIELDS:
+                if k in m:
+                    cfg[k] = m[k]
+            applied = {k: cfg[k] for k in _CFG_FIELDS if k in m}
+            unsupported = [k for k in m if k not in _CFG_FIELDS and k != "event"]
+            await send("session.config.patched", applied=applied,
                        unsupported=unsupported, effective_at="next_turn",
                        request_id="cfg-%d" % (seq + 1))
         elif ev == "text":
@@ -247,7 +258,7 @@ async def rtc(request):
 
 async def healthz(request):
     return web.json_response({"status": "ok", "service": "xknot-rtc-mock",
-                              "protocol_version": 2})
+                              "protocol_version": 5})
 
 
 def make_app():

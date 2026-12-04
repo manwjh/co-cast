@@ -34,12 +34,13 @@ from voice.vad import VadConfig, build_detector
 #   1. 处理：text / finish_text / llm.delta / response.done / response.canceled / done
 #   2. 已知但忽略——不是「不支持」，是协议帧或 FULL 专属帧，此循环收不到也用不上：
 #      response.created / session.created = Realtime 回合/会话开场帧，无业务内容
-#      agent.thinking / response.tool_call = 仅 FULL（带 LLM）模式出现
+#      agent.thinking = 仅 FULL（带 LLM）模式出现
 #   3. 其它 = 没见过的新事件，走兜底日志报警，当协议升级的唯一线索。
 _KNOWN_IGNORED_EVENTS = frozenset({
     "response.created", "session.created",
-    "agent.thinking", "response.tool_call",
-    # protocol v2 控制帧：已在 rtc_loop 显式处理，这里只为聆听循环免报警
+    "agent.thinking",
+    # 握手/回执与控制帧：已在 rtc_loop 显式处理，这里只为聆听循环免报警
+    "session.ready", "session.config.applied", "session.config.patched",
     "response.audio_started", "cancel.ack", "input.ignored",
 })
 
@@ -249,7 +250,7 @@ async def rtc_loop(ws, sess, emit, R):
         log("rtc_loop 建引擎失败：%s", e, kind=KIND_ALERT, error=True)
         return
 
-    # 流还活着就**不要再发 session.config**：那会把服务端那条会话的上下文清掉。
+    # 流还活着就**不要再发 session.configure**：那会把服务端那条会话的上下文清掉。
     # 页面刷新时引擎会话本来是常驻的，重发一次就变成"失忆"。
     if getattr(eng, "stream_ready", lambda: False)():
         log("复用现有流（不重发配置，保留上下文）", kind=KIND_SESSION)
@@ -362,7 +363,7 @@ async def rtc_loop(ws, sess, emit, R):
             if _text_turn:
                 _text_turn = False
                 try:
-                    await eng._send({"event": "session.config",
+                    await eng._send({"event": "session.config.patch",
                                      "input": "audio", "output": "audio+text"})
                 except Exception:
                     pass
@@ -434,7 +435,7 @@ async def rtc_loop(ws, sess, emit, R):
         _text_turn = True
         _ignore_asr_until = time.monotonic() + 2.0
         try:
-            await eng._send({"event": "session.config",
+            await eng._send({"event": "session.config.patch",
                              "input": "text", "output": "audio+text"})
             await eng._send({"event": "text", "text": text})
             await eng._send({"event": "finish_text"})
@@ -471,6 +472,10 @@ async def rtc_loop(ws, sess, emit, R):
             await _start_text(text)
 
     async def pump():
+        # 注意：_finish_sent / _audio_finished_at 是 rtc_loop 的外层变量，
+        # 这里必须 nonlocal 声明，否则赋值会落进 pump 的局部作用域，
+        # 外层永远看不到 —— VAD 扣完扳机后 finish_text 会再 trigger 一次。
+        nonlocal _finish_sent, _audio_finished_at
         _push = vad is None
         _pre = []
         while True:
@@ -734,30 +739,24 @@ async def rtc_loop(ws, sess, emit, R):
                 piece = ev.get("text") or ev.get("delta") or ""
                 _ans.append(piece)
                 await emit({"type": "ai_text", "text": piece})
-            elif name == "response.tool_waiting":
-                call_id = ev.get("id") or ev.get("call_id") or ""
-                task = (sess.tool_tasks or {}).get(call_id, "")
-                log("委托等待中：%s", (task or "?")[:40], kind=KIND_TOOL)
+            elif name == "assist.request":
+                # v5：delegate 委托单（取代 v4 的 agent.delegate tool_call）。
+                # task 直接在本帧里，不再是 tool_call arguments。
+                call_id = ev.get("id") or ""
+                task = (ev.get("task") or "").strip()
+                log("委托求助：%s", (task or "?")[:40], kind=KIND_TOOL)
                 await emit({"type": "ai_text", "text": ""})   # 保活，不算回答
                 try:
                     content = await handle_delegate(task)
                     log("委托结果：%s", content[:40].replace("\n", " "), kind=KIND_TOOL)
-                    await eng.tool_result(call_id, content)
+                    await eng.assist_result(call_id, content)
                 except Exception as e:
                     log("委托处理失败：%s", e, kind=KIND_TOOL, warn=True)
 
-            elif name == "response.tool_call":
-                call_id = ev.get("id") or ""
-                args = ev.get("arguments") or "{}"
-                try:
-                    task = json.loads(args).get("task", "") if isinstance(args, str) else (args or {}).get("task", "")
-                except Exception:
-                    task = str(args)
-                if not hasattr(sess, "tool_tasks") or sess.tool_tasks is None:
-                    sess.tool_tasks = {}
-                sess.tool_tasks[call_id] = task
-                log("它想委托：id=%s task=%r args=%r", call_id[:18], task[:40], str(args)[:80],
-                    kind=KIND_TOOL)
+            elif name == "assist.canceled":
+                # 主 Agent 放弃这个委托（超时/打断/断线）。handle_delegate 是
+                # 直接 await 的短任务，没有可取消的后台线程，只记日志即可。
+                log("委托已取消：%s", ev.get("id") or "?", kind=KIND_TOOL)
 
             elif name == "response.canceled":
                 # 被打断：protocol v2 的 truncated_text 是「已播前缀」，
@@ -795,7 +794,7 @@ async def rtc_loop(ws, sess, emit, R):
                     _text_turn = False
                     _ignore_asr_until = time.monotonic() + 0.5
                     try:
-                        await eng._send({"event": "session.config",
+                        await eng._send({"event": "session.config.patch",
                                          "input": "audio", "output": "audio+text"})
                     except Exception:
                         pass
@@ -836,7 +835,7 @@ async def rtc_loop(ws, sess, emit, R):
                     _text_turn = False
                     _ignore_asr_until = time.monotonic() + 0.5
                     try:
-                        await eng._send({"event": "session.config",
+                        await eng._send({"event": "session.config.patch",
                                          "input": "audio", "output": "audio+text"})
                     except Exception:
                         pass

@@ -56,9 +56,10 @@
 <text x="578" y="458.5" fill="#E3DACB" font-size="12.5" font-family="ui-monospace,Menlo,monospace">rtc_loop  一条常开流（单会话，多开就踢断）</text>
 <text x="578" y="477.0" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">端点：本地 VAD + 云端 finish_text → 扣扳机</text>
 <text x="578" y="495.5" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">llm.delta→文字 · AudioChunk→音频（闭麦）</text>
-<text x="578" y="514.0" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">tool_call → delegate 委托</text>
+<text x="578" y="514.0" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">assist.request → delegate 委托</text>
 <text x="578" y="532.5" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">/__phase /__interrupt /__mute /__mic</text>
-<text x="578" y="551.0" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">GET /__health  leader/stream/player</text>
+<text x="578" y="551.0" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">GET /__health  leader/stream/uplink</text>
+<text x="578" y="569.5" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">GET /__mic.wav  最近 10 秒上行</text>
 <rect x="560" y="652" width="560" height="220" rx="10" fill="#131314" stroke="#FF7A45" stroke-opacity=".45"/>
 <rect x="560" y="652" width="4" height="220" rx="2" fill="#FF7A45"/>
 <text x="578" y="680" fill="#FF7A45" font-size="16" font-weight="600">show/  逻辑库</text>
@@ -82,9 +83,9 @@
 <text x="1268" y="179" fill="#8A857A" font-size="12">wss://…/v1/tools/rtc · 半拍</text>
 <text x="1268" y="200" fill="#D9FF43" font-size="12.5" font-family="ui-monospace,Menlo,monospace">ASR  →  LLM  →  TTS</text>
 <text x="1268" y="218.5" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace"></text>
-<text x="1268" y="237.0" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">收：session.config / 音频帧 / 触发</text>
+<text x="1268" y="237.0" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">收：session.configure / 音频帧 / 触发</text>
 <text x="1268" y="255.5" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">发：ASR 文本 / llm.delta / AudioChunk</text>
-<text x="1268" y="274.0" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">发：response.done / tool_call</text>
+<text x="1268" y="274.0" fill="#8A857A" font-size="12.5" font-family="ui-monospace,Menlo,monospace">发：response.done / assist.request</text>
 <text x="1268" y="292.5" fill="#FF7A45" font-size="12.5" font-family="ui-monospace,Menlo,monospace">同一 token 只允许一条会话</text>
 <rect x="1250" y="652" width="430" height="160" rx="10" fill="#131314" stroke="#FF4D3D" stroke-opacity=".45"/>
 <rect x="1250" y="652" width="4" height="160" rx="2" fill="#FF4D3D"/>

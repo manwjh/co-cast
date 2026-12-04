@@ -7,8 +7,8 @@
 
 事件流是一轮对话的全部产物，按到达顺序 yield：
 
-    AsrFinal / TextDelta / Thinking / ToolCall / AudioStarted / AudioChunk /
-    Done / Canceled
+    AsrFinal / TextDelta / Thinking / AudioStarted / AudioChunk /
+    AssistRequest / Done / Canceled
 """
 
 from __future__ import annotations
@@ -97,14 +97,8 @@ class AsrFinal(Event):          # 定稿转写
 
 
 @dataclass
-class Thinking(Event):          # 快慢路由/工具阶段
+class Thinking(Event):          # 深想阶段（v5 仅 phase:"deep"）
     stage: str = ""
-
-
-@dataclass
-class ToolCall(Event):
-    name: str = ""
-    arguments: dict = field(default_factory=dict)
 
 
 @dataclass

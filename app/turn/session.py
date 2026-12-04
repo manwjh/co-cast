@@ -46,7 +46,6 @@ class Session:
         self.tr_engine = None        # 翻译会话
         self.send_lock = asyncio.Lock()   # 常开流和别的写手共用同一个 socket
         self.engine = None           # 当前正在回答的引擎；打断时要 cancel 它
-        self.tool_tasks = {}         # 委托：call_id → 任务描述
         self.mode = "talk"           # talk / external / silent
         self.subtitle_ext = True     # 外部音源的字幕
         self.vision = None           # 最近一次观察

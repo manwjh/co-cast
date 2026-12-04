@@ -26,7 +26,7 @@ from typing import AsyncIterator
 from ..ports import (
     AsrFinal, AsrPartial, AssistCanceled, AssistRequest, AudioChunk, AudioStarted,
     Capabilities, EngineError, Event, Mode, ResponseCanceled, ResponseDone,
-    SessionOpened, SessionState, TextDelta, Thinking, ToolCall, TurnRequest, VoiceEngine,
+    SessionOpened, SessionState, TextDelta, Thinking, TurnRequest, VoiceEngine,
 )
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -60,9 +60,9 @@ def _adapter_log():
 from app.config import cfg as _cfg
 AGENT_TOOL = _cfg.agent_tool
 
-# 两段式快慢路由。开着的话同一句话有时走快路径、有时升级深想 ——
-# 实测：开 >25 秒超时，关 0.3 秒出首字。直播里卡 20 秒是致命的，所以默认关。
-AUTO_DEEP = _cfg.deep
+# v5：深想降级为 enable_thinking 生成参数（取代 think.deep 伪工具）。
+# 直播里深想延迟高，默认关（VOICE_DEEP）。
+ENABLE_THINKING = _cfg.deep
 
 
 def _with_features(uri: str) -> str:
@@ -162,12 +162,13 @@ class XknotRTC(VoiceEngine):
         self.limits = dict(m.get("limits") or {})
         self.configure_required = bool(m.get("configure_required"))
         self.last_seq = int(m.get("seq") or 0)
-        if self.protocol_version >= 2:
+        if self.protocol_version >= 5:
             _adapter_log().info("RTC protocol v%d features=%s",
                                 self.protocol_version, sorted(self.features))
         else:
             _adapter_log().warning(
-                "RTC 服务端是 protocol v%d（没有 played_ms/truncated_text）", self.protocol_version)
+                "RTC 服务端是 protocol v%d（本适配器已升级 v5 决策核心，旧协议不兼容）",
+                self.protocol_version)
     async def _configure(self, prompt: str | None, cfg: dict,
                          *, wait_ready: bool = True) -> None:
         event = "session.configure" if self.configure_required else "session.config"
@@ -189,6 +190,7 @@ class XknotRTC(VoiceEngine):
             if ev == "session.ready":
                 self.config_applied = dict(m.get("applied") or {})
                 self.unsupported = list(m.get("unsupported") or [])
+                self._track_seq(m)   # 这里也占一个 seq，别让它断档报警
                 if not m.get("ready", True):
                     raise EngineError("session.ready false: %s" % m.get("reason"))
                 self.configured = True
@@ -198,12 +200,11 @@ class XknotRTC(VoiceEngine):
         raise EngineError("等待 session.ready 超时")
 
     def _cfg_base(self) -> dict:
-        # 字段以平台 TESTING.md §5 为准：
-        #   max_tokens 不存在（之前传了也没用），只有 fast/deep 两段上限
-        #   max_answer_chars 在服务平台侧，客户端改不了
-        cfg = {"agent": AGENT_TOOL, "auto_deep": AUTO_DEEP, "memory": True,
-               "fast_max_tokens": int(os.environ.get("RTC_FAST_MAX_TOKENS") or 128),
-               "deep_max_tokens": int(os.environ.get("RTC_DEEP_MAX_TOKENS") or 1024)}
+        # v5 配置面：深想降级为 enable_thinking，token 上限统一为 max_tokens。
+        # 删除 v4 的 auto_deep / fast_max_tokens / deep_max_tokens / memory。
+        cfg = {"agent": AGENT_TOOL,
+               "enable_thinking": ENABLE_THINKING,
+               "max_tokens": int(os.environ.get("RTC_MAX_TOKENS") or 1024)}
         if self.prompt:
             cfg["prompt"] = self.prompt
         if self.voice:
@@ -257,7 +258,7 @@ class XknotRTC(VoiceEngine):
         new = {str(x) for x in uns} - self._unsupported_logged
         if new:
             self._unsupported_logged |= new
-            _adapter_log().warning("RTC session.config 不支持字段：%s", sorted(new))
+            _adapter_log().warning("RTC session.configure 不支持字段：%s", sorted(new))
 
     async def _on_finish(self, m: dict) -> None:
         code = str(m.get("code") or "")
@@ -287,11 +288,11 @@ class XknotRTC(VoiceEngine):
     def _stale(self, m: dict) -> bool:
         """旧轮 assistant 事件：有 turn_id 且和当前轮不一致。
 
-        只过滤回答产物（llm.delta/thinking/tool），ASR text/finish_text 和
+        只过滤回答产物（llm.delta/agent.thinking），ASR text/finish_text 和
         终止/控制事件一律放行 —— 否则新轮的 ASR 草稿可能被旧 turn_id 卡掉。
+        v5 已删 tool_call/tool_waiting。
         """
-        if m.get("event") not in ("llm.delta", "agent.thinking",
-                                  "response.tool_call", "response.tool_waiting"):
+        if m.get("event") not in ("llm.delta", "agent.thinking"):
             return False
         tid = m.get("turn_id")
         return bool(tid and self.current_turn_id and str(tid) != self.current_turn_id)
@@ -343,6 +344,10 @@ class XknotRTC(VoiceEngine):
         return urlunsplit((scheme, p.netloc, p.path, "", ""))
 
     async def assist_result(self, call_id: str, content: str) -> bool:
+        """回传某次 delegate 委托（assist.request）的结果（in-band）。
+
+        v5 委托回传只走这一条 WS（不再有 HTTP tool_result 端点）。
+        """
         if not call_id:
             return False
         try:
@@ -351,32 +356,6 @@ class XknotRTC(VoiceEngine):
             return True
         except Exception as e:
             _adapter_log().warning("assist.result 发送失败 %s", e)
-            return False
-
-    async def tool_result(self, call_id: str, content: str) -> bool:
-        """
-        回传某次 agent.delegate 的结果。
-
-        这是"续当前轮"，不是"插一句用户发言" —— 区别就在 call_id。
-        """
-        if not call_id:
-            return False
-        base = self._http_base()
-        url = "%s/sessions/%s/tool_result" % (base, self.session_id)
-        body = json.dumps({"call_id": call_id, "content": content}).encode("utf-8")
-        try:
-            import aiohttp
-            async with aiohttp.ClientSession() as sess:
-                async with sess.post(url, data=body, timeout=15, headers={
-                        "Authorization": "Bearer " + self.token,
-                        "Content-Type": "application/json"}) as r:
-                    ok = r.status == 200
-                    if not ok:
-                        log_hint = await r.text()
-                        _adapter_log().warning("tool_result 失败 %s %s", r.status, log_hint[:120])
-                    return ok
-        except Exception as e:
-            _adapter_log().warning("tool_result 异常 %s", e)
             return False
 
     async def inject(self, text: str, role: str = "user") -> bool:
@@ -420,8 +399,8 @@ class XknotRTC(VoiceEngine):
     async def recv_event(self, timeout: float = 30.0):
         """读一个事件（原始 JSON / AudioChunk / None）。
 
-        这里消化 protocol v2 的握手/回执：`session.config.applied` 只更新
-        能力状态，不进业务循环；`finish` 直接终止；`response.audio_started`
+        这里消化协议握手/回执：`session.config.applied` / `session.config.patched`
+        只更新能力状态，不进业务循环；`finish` 直接终止；`response.audio_started`
         与终止事件维护音频归属，丢掉终止后的迟到音频和旧轮 assistant 事件。
         """
         while True:
@@ -441,7 +420,7 @@ class XknotRTC(VoiceEngine):
             except json.JSONDecodeError:
                 continue
             ev = m.get("event", "")
-            if ev == "session.config.applied":
+            if ev in ("session.config.applied", "session.config.patched"):
                 self._on_config_applied(m)
                 self._track_seq(m)
                 continue
@@ -557,7 +536,7 @@ class XknotRTC(VoiceEngine):
                 continue
 
             ev = m.get("event", "")
-            if ev == "session.config.applied":
+            if ev in ("session.config.applied", "session.config.patched"):
                 self._on_config_applied(m)
                 self._track_seq(m)
                 continue
@@ -585,7 +564,7 @@ class XknotRTC(VoiceEngine):
                             e2 = m2.get("event")
                             if e2 == "finish":
                                 await self._on_finish(m2)
-                            if e2 == "session.config.applied":
+                            if e2 in ("session.config.applied", "session.config.patched"):
                                 self._on_config_applied(m2)
                                 continue
                             self._track_seq(m2)
@@ -606,9 +585,6 @@ class XknotRTC(VoiceEngine):
             elif ev == "llm.delta":
                 if not self._stale(m):
                     yield TextDelta(text=m.get("text") or m.get("delta") or "")
-            elif ev == "response.tool_call":
-                if not self._stale(m):
-                    yield ToolCall(name=m.get("name", ""), arguments=m.get("arguments") or {})
             elif ev in ("response.done", "done"):
                 self.audio_active = False
                 yield ResponseDone(status=str(m.get("status") or "completed"),
@@ -654,4 +630,4 @@ class XknotRTC(VoiceEngine):
                 yield SessionState(phase=str(m.get("phase") or ""),
                                    turn_id=str(m.get("turn_id") or ""),
                                    pending_tools=int(m.get("pending_tools") or 0))
-            # response.created / tool_waiting / 未知事件不产生业务事件
+            # response.created / 未知事件不产生业务事件
