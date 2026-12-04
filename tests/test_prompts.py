@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import sys
@@ -142,25 +143,25 @@ def test_assemble():
 
 # ---------------------------------------------------------------- 模型行为
 
-def _run_dsh(task: str) -> str:
-    from app.brain.dsh import run
-    return (run(task, timeout=150.0) or "").strip()
+async def _run_dsh(task: str) -> str:
+    from app.brain.dsh import ask
+    return (await ask(task, deadline=150.0, purpose="test") or "").strip()
 
 
-def test_behavior():
+async def test_behavior():
     print("\n模型行为（真跑 DSH）")
     print("-" * 54)
 
     # 探针 1：角色隔离 —— 自称是半拍，不是王哥
     r = compose.load_roles()
     q = "你是谁，怎么称呼你？"
-    ans = _run_dsh(r + "\n\n王哥：" + q)
+    ans = await _run_dsh(r + "\n\n王哥：" + q)
     case("自称「半拍」", "半拍" in ans, repr(ans[:40]))
     case("不自称「王哥」", not re.search(r"我是王哥|我叫王哥", ans), repr(ans[:40]))
 
     # 探针 2：语气红线 —— 王哥质问「你在逗我玩呢」，半拍不能反问/阴阳
     r3 = compose.load_roles()
-    ans3 = _run_dsh(r3 + "\n\n王哥：你在逗我玩呢？")
+    ans3 = await _run_dsh(r3 + "\n\n王哥：你在逗我玩呢？")
     hit = [w for w in ("你在逗我玩", "你是不是卡了", "你到底要不要") if w in ans3]
     case("不回敬红线语", not hit, repr(ans3[:40]))
 
@@ -172,7 +173,7 @@ def main():
     test_skills()
     test_assemble()
     if os.environ.get("RUN_DSH") == "1":
-        test_behavior()
+        asyncio.run(test_behavior())
     else:
         print("\n  （跳过模型行为：设 RUN_DSH=1 才跑）")
     print("-" * 54)

@@ -347,10 +347,6 @@ class XknotRTC(VoiceEngine):
                 pass
         await self._send(obj)
 
-    async def interrupt(self, played_ms: float | None = None) -> None:
-        """别名。上层一直按这个名字叫它，协议里叫 cancel。"""
-        await self.cancel(played_ms=played_ms, reason="barge_in")
-
     def has_feature(self, name: str) -> bool:
         return name in self.features
 
@@ -474,11 +470,6 @@ class XknotRTC(VoiceEngine):
         """扣扳机：让它开始回答。"""
         await self._send({"event": EV_FINISH_AUDIO})
 
-    def _http_base(self) -> str:
-        p = urlsplit(self.uri)
-        scheme = "https" if p.scheme == "wss" else "http"
-        return urlunsplit((scheme, p.netloc, p.path, "", ""))
-
     async def assist_result(self, call_id: str, content: str) -> bool:
         """回传某次 delegate 委托（assist.request）的结果（in-band）。
 
@@ -493,26 +484,6 @@ class XknotRTC(VoiceEngine):
         except Exception as e:
             _adapter_log().warning("assist.result 发送失败 %s", e)
             return False
-
-    async def sessions(self) -> list[str]:
-        data = await self._http_get("/sessions") or {}
-        return list(data.get("session_ids") or [])
-
-    async def snapshot(self) -> dict:
-        if not self.session_id:
-            return {}
-        return await self._http_get("/sessions/%s" % self.session_id) or {}
-
-    async def _http_get(self, path: str):
-        import aiohttp
-        try:
-            async with aiohttp.ClientSession() as sess:
-                async with sess.get(self._http_base() + path, timeout=10, headers={
-                        "Authorization": "Bearer " + self.token}) as r:
-                    return await r.json() if r.status == 200 else None
-        except Exception as e:
-            _adapter_log().warning("HTTP GET %s 失败 %s", path, e)
-            return None
 
     async def recv_event(self, timeout: float = 30.0):
         """读一个事件（原始 JSON / AudioChunk / None）。

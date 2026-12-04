@@ -7,7 +7,6 @@
 
 这里同时是**唯一**的 DSH 入口：
   · ask()   一次问答（可取消、有截止、统一记账）——上层只认这个
-  · run()   同步兼容壳（老脚本/测试用）
 
 CLI 传输是「冷启动」的一种；将来换成常驻 sidecar 时，只替换 ask() 的实现，
 调用方（app/brain/__init__.py）和契约（deadline / purpose / stats）都不用动。
@@ -185,11 +184,3 @@ async def ask(task: str, *, deadline: float | None = None,
         _log("DSH[%s] %.1fs 空回答（退出码 %s）" % (purpose, dt, proc.returncode),
              warn=True)
     return text.strip()
-
-
-def run(task: str, timeout: float | None = None) -> str:
-    """同步兼容壳：老脚本/测试用。新代码一律 await ask()。"""
-    try:
-        return asyncio.run(ask(task, deadline=timeout, purpose="compat"))
-    except Exception:
-        return ""

@@ -39,14 +39,9 @@ async def ask(prompt: str, *, purpose: str = "ask") -> str:
         return ""
 
 
-async def run(prompt: str) -> str:
-    """兼容旧调用点：不传 purpose 时按 ask 处理。"""
-    return await ask(prompt, purpose="ask")
-
-
 def stats() -> dict:
     """给 /__health 用：DSH 调用账本。"""
     return dsh.stats()
 
 
-__all__ = ["ask", "run", "stats", "dsh", "local", "rtc_plan"]
+__all__ = ["ask", "stats", "dsh", "local", "rtc_plan"]

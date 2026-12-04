@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from app.runtime import CTX as _CTX
-from app.turn.core import ACT, KIND_ALERT, KIND_SESSION, SHOW, log
+from app.turn.core import KIND_SESSION, SHOW, log
 from app.turn.hub import HUB
 from agentic_rtc import registry
 
@@ -49,19 +49,3 @@ async def get_show_engine():
     except Exception:
         pass
     return eng
-
-
-def build_secondary(what: str = ""):
-    """**直播中不许开第二条引擎会话。**
-
-    同一个 token 只允许一条。多开一条，服务端会把正在跑的那条 1000 断开，
-    表现就是语音莫名断掉。所以任何地方都不许绕过 get_show_engine() 自己建会话。
-
-    所以：从今往后所有"临时用一下引擎"的地方都走这里。
-    直播中调用会直接抛错——宁可功能不可用，也不许把语音踢断。
-    """
-    sess = ACT.get("sess")
-    if sess is not None and getattr(sess, "rtc_q", None) is not None:
-        log("拒绝开第二条会话（%s）：直播进行中", what or "未命名", kind=KIND_ALERT, warn=True)
-        raise RuntimeError("直播中不允许开第二条引擎会话：%s" % (what or "未命名"))
-    return registry.build()

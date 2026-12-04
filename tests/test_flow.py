@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app.turn import core as A  # noqa: E402
-from app.turn import engine, rtc  # noqa: E402
+from app.turn import rtc  # noqa: E402
 from app.turn.session import Session  # noqa: E402
 from show import distill, hotwords  # noqa: E402
 
@@ -384,36 +384,6 @@ def test_surface():
     case("关键入口都在", not miss, ", ".join(miss) if miss else "")
 
 
-def test_guard():
-    """直播中开第二条会话必须被拦 —— 这是"语音断掉"的唯一根因。"""
-    print("单会话闸门")
-    print("-" * 54)
-
-    class FakeSess:
-        rtc_q = object()          # 常开流在跑
-
-    class IdleSess:
-        rtc_q = None              # 没在跑
-
-    old = dict(A.AACT) if hasattr(A, "AACT") else None
-    try:
-        A.ACT["sess"] = FakeSess()
-        try:
-            engine.build_secondary("测试")
-            case("直播中拒绝开第二条会话", False)
-        except RuntimeError:
-            case("直播中拒绝开第二条会话", True)
-
-        A.ACT["sess"] = IdleSess()
-        try:
-            engine.build_secondary("测试").close if False else None
-            case("非直播时闸门放行", True)
-        except Exception as e:
-            case("非直播时闸门放行", False, str(e)[:40])
-    finally:
-        A.ACT["sess"] = None
-
-
 def test_schema():
     """一场直播必须有身份：标题 + 副标题。"""
     print("场次结构")
@@ -546,7 +516,6 @@ def main():
     test_leader_gate()
     test_runtime()
     test_echo()
-    test_guard()
     test_triage()
     test_hotwords()
     test_cards()

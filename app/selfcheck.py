@@ -20,7 +20,7 @@ CRITICAL: dict[str, tuple[str, ...]] = {
         "current_phase", "is_filler", "is_muted", "build_prompt", "_broadcast",
     ),
     "app.turn.engine": (
-        "get_show_engine", "build_secondary",
+        "get_show_engine",
     ),
     "app.turn.rtc": (
         "set_phase", "rtc_loop", "handle_delegate", "_pump",
