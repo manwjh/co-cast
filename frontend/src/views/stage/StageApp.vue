@@ -427,6 +427,7 @@ function submitCamInput() {
   voice.client.sayText(t)
   voice.hostCaption.value = t
   voice.hostCaptionOn.value = true
+  voice.hostCaptionPending.value = false
   if (camInputEl.value) camInputEl.value.value = ''
   closeTyping()
 }
@@ -811,7 +812,7 @@ const orientText = computed(() => document.body.dataset.orient || '')
         <div class="cp-sub"></div>
         <div class="cp-en">Preparing…</div>
       </div>
-      <div class="cam-caption" :class="{ on: voice.hostCaptionOn.value }">{{ voice.hostCaption.value }}</div>
+      <div class="cam-caption" :class="{ on: voice.hostCaptionOn.value, pending: voice.hostCaptionPending.value }">{{ voice.hostCaption.value }}</div>
     </div>
 
     <section class="ai-panel" :class="{ thinking: voice.thinking.value }" :hidden="!(S.aiVisible && ['dual', 'ai', 'media', 'solo'].includes(scene))">

@@ -37,6 +37,8 @@ export interface VoiceState {
   // talk 模式：主播说话的字幕（半拍的方框里是它自己的话，主播的话在他自己的方框）
   hostCaption: Ref<string>
   hostCaptionOn: Ref<boolean>
+  // 字幕是否处于「识别中」（ASR partial 草稿，还没定稿）
+  hostCaptionPending: Ref<boolean>
   // prep 阶段：导演流式回复（对词窗里逐字长出来）
   prepStream: Ref<string>
   prepStreamOn: Ref<boolean>
@@ -60,11 +62,13 @@ export function useVoice(isControl: boolean): VoiceState {
   const waveMode = ref<WaveMode>('idle')
   const hostCaption = ref('')
   const hostCaptionOn = ref(false)
+  const hostCaptionPending = ref(false)
   const prepStream = ref('')
   const prepStreamOn = ref(false)
 
   const studio = () => store.state?.studio ?? 'talk'
   const phase = () => store.state?.phase ?? 'prep'
+  const scene = () => store.state?.scene ?? 'blank'
   const translateDir = () => store.state?.translateDir ?? 'en2zh'
 
   // 闭环：muted 唯一真源是 state.json（服务端只在 /__mute 里写它，从不推
@@ -82,8 +86,11 @@ export function useVoice(isControl: boolean): VoiceState {
   function showHostCaption(text: string, final: boolean) {
     hostCaption.value = text
     hostCaptionOn.value = true
+    hostCaptionPending.value = !final
     if (hostCaptionTimer) clearTimeout(hostCaptionTimer)
-    if (final) {
+    // 同台（dual）：定稿后持续显示（由 onTurn 收起），完整呈现识别过程；
+    // 其他版面保持原行为——定稿 5 秒后淡出。
+    if (final && scene() !== 'dual') {
       hostCaptionTimer = setTimeout(() => {
         if (hostCaption.value === text) hostCaptionOn.value = false
       }, 5000)
@@ -133,6 +140,8 @@ export function useVoice(isControl: boolean): VoiceState {
       aiText.value = ''
       thinking.value = true
       waveMode.value = 'think'
+      // 同台：AI 开始接话，收起主播字幕（识别过程文本已完成使命）
+      if (scene() === 'dual') hostCaptionOn.value = false
     },
     onTranslation: (m) => {
       const line = transcript.value[transcript.value.length - 1]
@@ -179,9 +188,11 @@ export function useVoice(isControl: boolean): VoiceState {
         return
       }
       waveMode.value = 'listen'
-      // 主播的字幕框在她答完后再留 2.5 秒收掉
-      if (hostCaptionTimer) clearTimeout(hostCaptionTimer)
-      hostCaptionTimer = setTimeout(() => (hostCaptionOn.value = false), 2500)
+      // 主播的字幕框在她答完后再留 2.5 秒收掉（同台已在 onTurn 收起，这里不再重复）
+      if (scene() !== 'dual') {
+        if (hostCaptionTimer) clearTimeout(hostCaptionTimer)
+        hostCaptionTimer = setTimeout(() => (hostCaptionOn.value = false), 2500)
+      }
     },
     onBusy: (m) => {
       busy.value = !!m.on
@@ -233,6 +244,7 @@ export function useVoice(isControl: boolean): VoiceState {
     waveMode,
     hostCaption,
     hostCaptionOn,
+    hostCaptionPending,
     prepStream,
     prepStreamOn,
     start,

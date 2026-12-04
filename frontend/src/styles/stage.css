@@ -509,6 +509,9 @@ body.control .ctl{
 }
 .cam-caption.on{opacity:1;transform:none}
 .cam-caption em{font-style:normal;color:var(--dim)}
+/* 识别中（ASR partial 草稿）：字尾挂一个光标，示意「还在听、还在长」 */
+.cam-caption.pending::after{content:"";display:inline-block;width:.5em;height:1em;margin-left:.12em;
+  background:var(--accent);vertical-align:-.12em;animation:blink 1.05s steps(1) infinite}
 
 
 /* ---------- 打字输入：点 face 弹出，浮在画面底部的输入条 ----------
