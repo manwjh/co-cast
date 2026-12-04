@@ -128,10 +128,11 @@ async def _pump(ws, req, emit, sess, R, tag, engine=None):
 
 
 async def handle_delegate(task: str) -> tuple[str, str]:
-    """RTC 决策的暗线：先交给主 agent（导演），答不了再回本地兜底。
+    """RTC 决策的暗线：先交给主 agent（导演）查事实，查不到再回本地兜底。
 
     返回 ``(文本, 来源)``，来源是 ``"dsh"``（真查到）或 ``"local"``（本地兜底）。
     只有 dsh 的结果值得当「本场资料」存下来；本地兜底的「没查到」存了没用。
+    导演只反映客观事实/数据；把话说给观众是 RTC 引擎 Call 2 的职责（§1 红线 1）。
 
     不设 deadline：查到为止。直播里最贵的是「查到一半被杀」，不是多等几十秒。
 
@@ -152,14 +153,14 @@ async def handle_delegate(task: str) -> tuple[str, str]:
             pass
         a = await director.answer(task, ctx)
         if (a or "").strip():
-            log("导演代答：%s", a[:40].replace("\n", " "), kind=KIND_DIRECTOR)
+            log("导演查得：%s", a[:40].replace("\n", " "), kind=KIND_DIRECTOR)
             return a.strip(), "dsh"
         # 导演超时/空回答时 brain 层会吞掉异常返回空串，这里补一条，
         # 否则日志里只剩一条「DSH 超时」，看不出已经落到本地兜底。
         log("导演无结果（%.1fs），回退本地", time.monotonic() - t0,
             kind=KIND_DIRECTOR, warn=True)
     except Exception as e:
-        log("导演代答失败（回退本地）：%s", e, kind=KIND_DIRECTOR, warn=True)
+        log("导演查询失败（回退本地）：%s", e, kind=KIND_DIRECTOR, warn=True)
 
     # ② 本地兜底（材料/笔记/记忆/时间）
     from app.brain.local import handle

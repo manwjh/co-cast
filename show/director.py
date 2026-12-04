@@ -56,8 +56,9 @@ async def describe_image(path: str, context: str = "") -> str:
 
 
 async def answer(task: str, context: str = "") -> str:
-    """RTC 决策时的暗线：它在直播里问一个外部问题，导演给一段可直接转述的答复。
+    """RTC 决策时的暗线：它在直播里问一个外部问题，导演给一段客观事实/数据。
 
+    表达（说成对观众的话）归 RTC 的 Call 2，导演只反映情况，不组织话术。
     不设 deadline：查到为止。要收口由调用方取消，或在 prompt 里要求它尽快。
     """
     from app.brain import ask as _brain
