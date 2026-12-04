@@ -36,7 +36,7 @@ Live/
 ├── server.py              # 入口：aiohttp app 组装（薄壳，只绑路由、起生命周期）
 ├── live.py                # CLI（导演/运维命令行，全走 HTTP，不直连引擎）
 ├── monitor.py             # 监控脚本
-├── vision.py              # 视觉（摄像头 → 画面描述）
+├── vision.py              # 视觉（已停用：摄像头 → 画面描述链路拆除，模块保留）
 ├── audit.py               # 全量自检脚本
 │
 ├── agentic_rtc/           # ★ /rtc 智能对话引擎适配层（原 voice/，2026-12 更名+拆包）

@@ -3,7 +3,7 @@
 委托执行的本地兜底：27B 说「我需要外部能力」，我们这边真的去办。
 
 它的等待窗口是 60 秒（实测），所以这里只做**能秒回**的事：
-本场材料、上一场记忆、本场记录、时间、画面。
+本场材料、上一场记忆、本场记录、时间。
 
 实时信息（新闻/股价/天气…）由**导演（DSH）**在 handle_delegate 的第一层就
 原生接住了 —— DSH 自带 DeepSeek 网页搜索/抓取工具。本地兜底只在导演也没答上
@@ -26,7 +26,7 @@ def _prep_rows():
     return prep_rows(current_session()["id"])
 
 
-def handle(task: str, vision: dict | None = None, memory: str = "") -> str:
+def handle(task: str, memory: str = "") -> str:
     """
     返回要回传给模型的一段话。
 
@@ -82,15 +82,5 @@ def handle(task: str, vision: dict | None = None, memory: str = "") -> str:
     # ⑤ 时间
     if any(k in t for k in ("几点", "时间", "日期", "星期")):
         return time.strftime("%Y-%m-%d %H:%M")
-
-    # ⑥ 画面
-    if any(k in t for k in ("画面", "看见", "镜头")):
-        if vision:
-            try:
-                from vision import lines as _vlines
-                return "\n".join(_vlines(vision))
-            except Exception:
-                return vision.get("desc", "现在没有画面。")
-        return "现在没有画面。"
 
     return "这个我本地没有能力，查不了。"

@@ -46,7 +46,6 @@ VOICE = cfg.say_voice
 
 # 日志类别（kind）：观测台据此渲染标签。语义收敛在这里，不散落各文件。
 KIND_HEARD = "听"      # ASR 转写 / 听到
-KIND_VISION = "视"     # 视觉
 KIND_ALERT = "警"      # 告警（配 warn/error 级别）
 KIND_DIRECTOR = "导"   # 导演
 KIND_CUE = "话"        # 递话 / 自述
@@ -539,22 +538,6 @@ def build_prompt(sess, base):
     research = _research_block()
     if research:
         parts.append(research)
-
-    v = sess.vision
-    if v and v.get("ok"):
-        try:
-            from vision import lines as _vlines, render_delta as _vdelta
-            body = "\n".join("- " + s for s in _vlines(v))
-        except Exception:
-            body = v.get("desc", "")
-        line = "【此刻镜头】\n" + body
-        if sess.vision_change:
-            try:
-                ch = sess.vision_change
-                line += "\n变化：" + (_vdelta(ch) if isinstance(ch, dict) else str(ch))
-            except Exception:
-                line += "\n变化：" + str(sess.vision_change)
-        parts.append(line)
 
     return assemble(*parts)
 

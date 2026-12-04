@@ -161,15 +161,14 @@ async def handle_delegate(task: str) -> tuple[str, str]:
     except Exception as e:
         log("导演代答失败（回退本地）：%s", e, kind=KIND_DIRECTOR, warn=True)
 
-    # ② 本地兜底（材料/笔记/记忆/时间/画面）
+    # ② 本地兜底（材料/笔记/记忆/时间）
     from app.brain.local import handle
     sess = ACT.get("sess")
-    v = getattr(sess, "vision", None) if sess else None
     try:
         mem = _memory()
     except Exception:
         mem = ""
-    return handle(task, vision=v, memory=mem), "local"
+    return handle(task, memory=mem), "local"
 
 
 async def yield_floor() -> bool:
@@ -1347,10 +1346,6 @@ async def nudge(ws, sess, emit, reason="idle"):
     """它自己想说话。由长安静、或导演点一下触发。"""
     if ENGINE is None or not ENGINE.caps.supports("chat"):
         return False
-    v = sess.vision
-    scene = ""
-    if v and v.get("ok"):
-        scene = "镜头里：" + v.get("desc", "") + "。"
     # 给足上下文：没有话题它只能说"没什么可说的"。
     recent = ""
     try:
@@ -1367,7 +1362,7 @@ async def nudge(ws, sess, emit, reason="idle"):
                 "如果你有一个具体的东西想补充（一个数字、一个反例、一个判断），就补一句；"
                 "如果没有，只回一个「无」。\n"
                 "禁止问「你是不是卡了」「你还在吗」「你在忙吗」——直播里问这个最伤。"
-                "也不要把同一句话再说一遍。）" + scene + recent)
+                "也不要把同一句话再说一遍。）" + recent)
         req = TurnRequest(mode=Mode.CHAT, text=hint,
                           prompt=build_prompt(sess, ENGINE.prompt or ""))
         R = recorder_get()
@@ -1381,7 +1376,7 @@ async def nudge(ws, sess, emit, reason="idle"):
             log("递话失败：%s", e, kind=KIND_CUE, warn=True)
         return False
 
-    hint = (scene + recent + "王哥有一会儿没说话了。"
+    hint = (recent + "王哥有一会儿没说话了。"
             "挑一个刚才提到的具体点，说一句你自己的判断，一句话。"
             "如果确实没有可说的，只回一个「无」字。")
     req = TurnRequest(mode=Mode.CHAT, text=hint,
@@ -1408,7 +1403,7 @@ def recorder_get():
 
 
 async def idle_watch():
-    """安静太久且镜头前有人时，允许它自己开口一次。默认关闭。"""
+    """安静太久时，允许它自己开口一次。默认关闭。"""
     while True:
         await asyncio.sleep(5)
         try:
@@ -1420,9 +1415,6 @@ async def idle_watch():
                 continue
             if ACT["sess"].gated() or ACT["kicks"] >= MAX_KICKS:
                 continue
-            v = ACT["sess"].vision
-            if not v or not v.get("ok") or not v.get("faces"):
-                continue          # 镜头里没人，别自言自语
             ACT["kicks"] += 1
             ACT["last"] = time.monotonic()
             async with _SafeLock(tts_lock(), "TTS"):

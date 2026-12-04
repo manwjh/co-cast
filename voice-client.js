@@ -566,17 +566,6 @@ window.VoiceClient = (function () {
         return true;
       },
 
-      /** 送一帧给本地视觉。画面不出这台机器。 */
-      frame(blob) {
-        if (!ws || ws.readyState !== 1) return;
-        blob.arrayBuffer().then((buf) => {
-          const u8 = new Uint8Array(buf);
-          let bin = '';
-          for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
-          ws.send(JSON.stringify({ type: 'frame', data: btoa(bin) }));
-        }).catch(() => {});
-      },
-
       get frames() { return frames; },
       get state() { return ctx ? ctx.state : 'none'; },
       resume: () => { if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {}); },

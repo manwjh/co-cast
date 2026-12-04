@@ -75,7 +75,7 @@ DEFAULT = {
     # 用于观察「关掉某个硬件后系统怎么反应」—— 所以必须各自独立。
     "mic": True,      # 上行：麦克风采集（False = 浏览器停发音频）
     "speaker": True,  # 下行：喇叭输出（False = 静音，但引擎仍在推音频）
-    "cam": True,      # 摄像头采集（False = 停视频流，不再送 vision 帧）
+    "cam": True,      # 摄像头采集（False = 停视频流）
     "live_at": 0.0,
     "ts": 0.0,
 }

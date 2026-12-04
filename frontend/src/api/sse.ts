@@ -28,7 +28,6 @@ export interface SseHandlers {
   aiDone?: (e: AiDoneEvent) => void
   turn?: (e: TurnEvent) => void
   translation?: (e: TranslationEvent) => void
-  vision?: (e: { desc?: string; [k: string]: unknown }) => void
   say?: (e: { text?: string; [k: string]: unknown }) => void
   log?: (e: { level?: string; msg?: string }) => void
   role?: (e: { leader?: boolean }) => void
@@ -67,7 +66,6 @@ export function connectSse(h: SseHandlers): () => void {
   if (h.aiDone) on('ai_done', (d) => h.aiDone?.(d as AiDoneEvent))
   if (h.turn) on('turn', (d) => h.turn?.(d as TurnEvent))
   if (h.translation) on('translation', (d) => h.translation?.(d as TranslationEvent))
-  if (h.vision) on('vision', (d) => h.vision?.(d as { desc?: string; [k: string]: unknown }))
   if (h.say) on('say', (d) => h.say?.(d as { text?: string; [k: string]: unknown }))
   if (h.log) on('log', (d) => h.log?.(d as { level?: string; msg?: string }))
   if (h.role) on('role', (d) => h.role?.(d as { leader?: boolean }))

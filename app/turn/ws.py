@@ -9,7 +9,6 @@ leader 选举、半双工门控、上行前处理都发生在这里。
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import os
 import subprocess
@@ -19,15 +18,10 @@ import time
 import numpy as np
 from aiohttp import WSMsgType, web
 
-try:
-    import vision
-except Exception:                     # 没装 opencv：视觉降级，服务照跑
-    vision = None
-
 from app.audio.dsp import NoiseGate, frame_dbfs, resample
 from app.config import cfg
 from app.turn.core import (
-    ACT, ENGINE, KIND_ALERT, KIND_SESSION, KIND_STREAM, KIND_VISION, SHOW, SR_OUT,
+    ACT, ENGINE, KIND_ALERT, KIND_SESSION, KIND_STREAM, SHOW, SR_OUT,
     VOICE, VR_MIC_RE,
     _SafeLock, _mic_event, current_phase, log, tts_lock,
 )
@@ -596,28 +590,6 @@ async def ws_handler(request):
                                         "state": "on", "label": "引擎未就绪，已交给导演"})
                             log("直播阶段文字输入：引擎未就绪，交给导演",
                                 kind=KIND_STREAM, warn=True)
-
-                elif t == "frame":
-                    try:
-                        jpg = base64.b64decode(cmd.get("data", ""))
-                        loop = asyncio.get_running_loop()
-                        if vision is None:
-                            continue
-                        obs = await loop.run_in_executor(None, vision.observe, jpg)
-                        # 去抖状态机按连接隔离；vision 模块可能没装 opencv，延迟初始化
-                        # 帧率 2.5s/帧：n_leave=5 ≈ 12.5s 才确认「离开」，n=3 ≈ 7.5s
-                        # 确认「回来」——Haar 远距漏检多，离开方向宁慢勿误报。
-                        if getattr(sess, "vision_state", None) is None:
-                            sess.vision_state = vision.VisionState(n=3, n_leave=5)
-                        ch = sess.vision_state.update(obs)
-                        sess.vision, sess.vision_change = obs, ch
-                        ch_txt = vision.render_delta(ch) if ch else ""
-                        await emit({"type": "vision", "desc": obs.get("desc", ""),
-                                    "change": ch_txt})
-                        if ch:
-                            log("vision: %s  （%s）", obs.get("desc", ""), ch_txt, kind=KIND_VISION)
-                    except Exception as e:
-                        log("vision 失败：%s", e, kind=KIND_VISION, warn=True)
 
                 elif t == "play":
                     # 客户端上报真实播放状态，比服务端估的准；只在状态翻转时打日志

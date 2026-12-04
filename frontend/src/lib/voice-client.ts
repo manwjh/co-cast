@@ -118,7 +118,6 @@ export interface VoiceClient {
   interrupt: () => void
   device: () => string
   sayText: (text: string) => boolean
-  frame: (blob: Blob) => void
   resume: () => void
   bytes: () => { got: number; played: number }
   readonly micRms: number
@@ -787,18 +786,6 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       if (!ws || ws.readyState !== 1 || !text) return false
       ws.send(JSON.stringify({ type: 'user_text', text }))
       return true
-    },
-    frame: (blob: Blob) => {
-      if (!ws || ws.readyState !== 1) return
-      blob
-        .arrayBuffer()
-        .then((buf) => {
-          const u8 = new Uint8Array(buf)
-          let bin = ''
-          for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i])
-          ws?.send(JSON.stringify({ type: 'frame', data: btoa(bin) }))
-        })
-        .catch(() => {})
     },
     resume,
     bytes: () => ({ got: bytes, played: playedBytes }),

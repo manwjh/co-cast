@@ -176,27 +176,6 @@ function toggleCam() {
   else camOn()
 }
 
-// 本地视觉：每 2.5 秒送一帧。画面只到本机，不上网。
-function pushFrame() {
-  const v = camEl.value
-  if (!voice.client || !v || !v.videoWidth) return
-  // 抓帧宽度：480 会把 1080p 里约 400px 的人脸压到 ~100px，低于 Haar minSize(56)
-  // 的可靠区间，导致「人在画面里但检测不到」。提到 1280 保住人脸特征。
-  const W = 1280
-  const H = Math.round((v.videoHeight / v.videoWidth) * W)
-  const c = document.createElement('canvas')
-  c.width = W
-  c.height = H
-  const g = c.getContext('2d')
-  if (!g) return
-  g.translate(W, 0)
-  g.scale(-1, 1)
-  g.drawImage(v, 0, 0, W, H)
-  c.toBlob((b) => {
-    if (b) voice.client.frame(b)
-  }, 'image/jpeg', 0.7)
-}
-
 // ---------------------------------------------------------------- 准备 / 对词
 function plain(t: string): string {
   return String(t || '')
@@ -648,7 +627,6 @@ onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('drop', onDrop)
   document.addEventListener('paste', onPaste)
-  const frameTimer = setInterval(pushFrame, 2500)
   const prepTimer = setInterval(() => {
     if ((S.phase || 'prep') === 'prep') prepPoll()
   }, 1500)
@@ -661,7 +639,6 @@ onMounted(async () => {
     window.removeEventListener('keydown', onKeydown)
     window.removeEventListener('drop', onDrop)
     document.removeEventListener('paste', onPaste)
-    clearInterval(frameTimer)
     clearInterval(prepTimer)
     if (workTimer) clearInterval(workTimer)
   })

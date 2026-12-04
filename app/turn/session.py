@@ -49,9 +49,6 @@ class Session:
         self.engine = None           # 当前正在回答的引擎；打断时要 cancel 它
         self.mode = "talk"           # talk / external / silent
         self.subtitle_ext = True     # 外部音源的字幕
-        self.vision = None           # 最近一次观察
-        self.vision_change = None    # 相比上一次的变化（已确认、去抖后）
-        self.vision_state = None     # VisionState 实例（去抖状态机，延迟初始化）
         # 上行的唯一入口：拆帧头、体检、留证。按连接隔离，不跨页共享 ——
         # 之前那个全局环会被第二个标签页/重连重叠污染，证据天生不可信。
         self.mic = MicIngest()

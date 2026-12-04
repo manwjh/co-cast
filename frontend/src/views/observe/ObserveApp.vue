@@ -466,7 +466,6 @@ const liveAsr = ref('')
 const liveAnswer = ref('')
 const liveTranslation = ref('')
 let answerBuf = ''
-let lastVisionDesc = ''
 
 // ---------------------------------------------------------------- 日志流
 interface LogRow { t: string; tag: string; cls: string; text: string; dim?: boolean }
@@ -475,7 +474,6 @@ const LOG_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3})\s+(\w+)\s+(\S+)\s+
 // kind → 标签/配色。kind 由后端 log(kind=...) 结构化给出，前端不再猜文本。
 const KIND_META: Record<string, { label: string; cls: string }> = {
   '听': { label: '听到', cls: 'heard' },
-  '视': { label: 'vision', cls: 'sig' },
   '导': { label: '导演', cls: 'sig' },
   '话': { label: '递话', cls: 'state' },
   '会': { label: '会话', cls: 'state' },
@@ -698,12 +696,6 @@ onMounted(() => {
       } else {
         liveTranslation.value = (e && e.text) || ''
       }
-    },
-    vision: (e) => {
-      const d = (e && e.desc) || ''
-      if (!d || d === lastVisionDesc) return // 相同画面不重复刷屏
-      lastVisionDesc = d
-      appendSignal('视觉', d.slice(0, 80), 'sig')
     },
     say: (e) => {
       const t = (e && e.text) || ''

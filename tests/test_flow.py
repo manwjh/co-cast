@@ -264,8 +264,7 @@ def test_prompt():
     try:
         A._memory = lambda: "上一场的记忆XYZ"
         class S:
-            vision = None
-            vision_change = ""
+            pass
         out = A.build_prompt(S(), "BASE")
         case("不拼上一场记忆", "上一场的记忆XYZ" not in out)
     finally:

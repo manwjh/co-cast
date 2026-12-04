@@ -46,13 +46,13 @@ export interface StageState {
 
 // ---------------------------------------------------------------- SSE 事件（/__events）
 // 事件名由 bus.publish(ev, payload) 的 ev 决定。
-// 引擎事件（asr/ai_text/ai_done/turn/translation/vision/say/log）经
+// 引擎事件（asr/ai_text/ai_done/turn/translation/say/log）经
 // ws.py `emit()` 同时 publish 进 SSE，观测台/控制台才能看到语音链路本身。
 
 export type SseEventName =
   | 'state' | 'prep' | 'busy' | 'stop_play' | 'directive' | 'mic'
   | 'asr' | 'ai_text' | 'ai_done' | 'turn' | 'translation'
-  | 'vision' | 'say' | 'log' | 'role'
+  | 'say' | 'log' | 'role'
 
 export interface SseBusyPayload {
   on: boolean
@@ -179,7 +179,6 @@ export type StageEvent =
   | MutedEvent
   | LogEvent
   | { type: 'say'; text: string; [k: string]: unknown }
-  | { type: 'vision'; desc: string; [k: string]: unknown }
   | { type: 'config_ack'; mic: number; [k: string]: unknown }
   | { type: 'stop_play' }
 
