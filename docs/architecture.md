@@ -140,6 +140,36 @@ Live/
 
 ---
 
+## 5.5 半拍头像状态机（face）
+
+舞台页的半拍头像（`frontend/src/lib/face.ts`）讲的是**「半拍的心思」——RTC 话轮决策**，
+不是音量；音量（电平）交给 `.wave` 波形条表达，两者分工。状态由 `app/turn/rtc.py` 的
+引擎事件透传 → `useVoice.waveMode` → `wave.setMode` → `face.setState` 逐层驱动：
+
+| 状态 | 含义 | 触发（服务端事件） | 持续 |
+| --- | --- | --- | --- |
+| `idle` | 待机 | 无活动 | 持续 |
+| `listen` | 聆听王哥 | `ai_done` 后 / `session.state.phase=listening` | 持续 |
+| `think` | 思考 | `turn.state=start`（应答王哥） | 持续 |
+| `speak` | 说话 | `ai_text`（有下行音频） | 持续 |
+| `delegate` | 求助导演查资料 | `session.state.phase=awaiting` | 持续 |
+| `decide` | 听了、想了、决定不接话 | 判 none 超时（`decision_grace`） | ~1.4s 瞬态 |
+| `interrupted` | 被打断 | `response.canceled` | ~0.8s 瞬态 |
+| `proactive` | 主动递话/自述 | `turn.state=start, reason=proactive` | ~0.9s 瞬态 |
+
+**关键取舍**：
+
+- 头像与波形条**分职**：波形条管电平，头像管决策语义。`delegate`/`decide`/
+  `interrupted`/`proactive` 是「音频波形表达不了、只有 RTC 决策层知道」的信息，
+  这正是头像区别于音量计的立身之本。
+- **瞬态 vs 持续态**：`delegate`/`think` 会停留几秒到几十秒，适合上头像主形态；
+  `decide`/`interrupted`/`proactive` 是 <1s 的一瞬，由前端 `setTimeout` 兜底回退
+  （`interrupted`→`listen`、`decide`→`listen`、`proactive`→`think`），避免卡死。
+- 新帧透传在 `app/turn/rtc.py`：`phase`（`session.state.phase`）、`decide`
+  （判 none 超时）、`interrupted`（`response.canceled`）、`turn.reason`（递话/自述）。
+
+---
+
 ## 6. 文档索引
 
 - [`rtc-protocol.md`](rtc-protocol.md) —— /rtc v5 智能协议与话轮生命周期

@@ -1,6 +1,20 @@
 // AI 脸：一个独立组件（一个圆、一圈刻度、一段绕圈的亮弧）。
 // 从 face.js 一比一迁移。不读全局状态、不碰别人的 DOM，自己跑自己的帧。
 // 颜色、光晕、呼吸全在 CSS 里按 .face[data-state] 走。
+//
+// 状态语义：头像讲的是「半拍的心思」（RTC 话轮决策），不是音量。
+// 电平（音量）交给 .wave 波形条，别在头像上重复表达。
+// 状态由服务端 app/turn/rtc.py 的引擎事件透传 → useVoice.waveMode →
+// wave.setMode → face.setState 逐层驱动。持续态 / 瞬态：
+//
+//   idle        待机（无活动，默认）
+//   listen      聆听王哥（ai_done 后 / session.state.phase=listening）
+//   think       思考（turn.start，应答王哥）
+//   speak       说话（ai_text，有下行音频）
+//   delegate    求助导演查资料（session.state.phase=awaiting，持续态）
+//   decide      听了、想了、决定不接话（判 none 超时，瞬态 ~1.4s）
+//   interrupted 被打断（response.canceled，瞬态 ~0.8s）
+//   proactive   主动递话/自述（turn.reason=proactive，瞬态 ~0.9s）
 
 export type FaceState =
   | 'idle'
