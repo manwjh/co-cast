@@ -31,7 +31,7 @@ from app.http.stage import (
     tail_log, _watch_loop,
 )
 from app.http.voice import (
-    busy_endpoint, health_endpoint, hold_endpoint, interrupt_endpoint,
+    busy_endpoint, health_endpoint, hold_endpoint,
     levels_push_loop, mic_endpoint, mic_wav_endpoint, mute_endpoint,
     push_jsonl_endpoint, push_wav_endpoint,
     nudge_endpoint, phase_endpoint, session_info, subtitle_endpoint,
@@ -65,7 +65,6 @@ def make_app():
     app.router.add_get("/__mic.wav", mic_wav_endpoint)
     app.router.add_get("/__push.wav", push_wav_endpoint)
     app.router.add_get("/__push.jsonl", push_jsonl_endpoint)
-    app.router.add_post("/__interrupt", interrupt_endpoint)
     app.router.add_post("/__phase", phase_endpoint)
     app.router.add_post("/__nudge", nudge_endpoint)
     app.router.add_post("/__mute", mute_endpoint)

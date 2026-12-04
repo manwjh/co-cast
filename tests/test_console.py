@@ -62,7 +62,7 @@ def main():
     # 运行时 HTML 只是 Vue 壳，按钮文本在组件源码里 —— 检查源码，确认迁移没丢按钮。
     _vue = Path(ROOT, "frontend", "src", "views", "console", "ConsoleApp.vue")
     _vue_src = _vue.read_text(encoding="utf-8") if _vue.is_file() else ""
-    for btn in ("打断", "开始直播", "暂停", "结束", "聆听", "对话", "说完了",
+    for btn in ("开始直播", "暂停", "结束", "聆听", "对话", "说完了",
                 "声音", "试听", "应用", "字幕", "版面", "同台", "看人", "看她",
                 "AI 只看不说", "导演", "自动增益"):
         (ok if btn in _vue_src else bad)("按钮存在：%s" % btn)
@@ -259,13 +259,7 @@ def main():
         st, d = req(AUDIO + "/__mic", "POST", {"on": on})
         (ok if st == 200 else bad)("麦克风 %s" % ("开" if on else "关"), str(d)[:40])
 
-    # 8 打断
-    st, d = req(AUDIO + "/__interrupt", "POST", {})
-    # 没有页面连着时 409「台上没人」也是正常答复（说明信号接到了）
-    good = (st == 200 and d.get("ok")) or (st == 409 and "台上" in str(d))
-    (ok if good else bad)("打断", "%s %s" % (st, str(d)[:40]))
-
-    # 9 暂停
+    # 8 暂停
     st, d = req(AUDIO + "/__phase", "POST", {"phase": "pause"})
     (ok if st == 200 and state().get("phase") == "pause" else bad)("暂停", str(d)[:40])
 

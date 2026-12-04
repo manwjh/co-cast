@@ -83,8 +83,6 @@ const rmsF = (a: Float32Array | Int16Array): number => {
 
 export interface VoiceClientOptions {
   wsUrl?: string
-  bargeRatio?: number
-  bargeEnabled?: boolean
   // 浏览器 NS。默认开；`?ns=0` 可关，用来 A/B「NS 对 ASR 到底有没有帮助」。
   noiseSuppression?: boolean
   onSay?: (m: { text: string; [k: string]: unknown }) => void
@@ -115,7 +113,6 @@ export interface VoiceClient {
   start: () => Promise<boolean>
   stop: () => void
   speak: (text: string) => boolean
-  interrupt: () => void
   device: () => string
   sayText: (text: string) => boolean
   resume: () => void
@@ -132,12 +129,10 @@ export interface VoiceClient {
 export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   const withCid = (u: string): string =>
     /[?&]cid=/.test(u) ? u : u + (u.includes('?') ? '&' : '?') + 'cid=' + encodeURIComponent(CLIENT_ID)
-  const o: Required<Pick<VoiceClientOptions, 'wsUrl' | 'bargeRatio' | 'bargeEnabled'>> &
+  const o: Required<Pick<VoiceClientOptions, 'wsUrl'>> &
     VoiceClientOptions = Object.assign(
     {
       wsUrl: (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?role=stage',
-      bargeRatio: 0.25,
-      bargeEnabled: false,
       noiseSuppression: new URLSearchParams(location.search).get('ns') !== '0',
     },
     opts,
@@ -152,8 +147,6 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   let rate = 1
   let nextPlay = 0
   let playUntil = 0
-  // 本轮第一次出声的 performance.now()，给 protocol v2 cancel.played_ms 用。
-  let playStartedAt = 0
   let spkLevel = 0
   let spkRms = 0 // 最近一帧下行播放的 RMS（观测台看喇叭响没响）
   let sources: AudioBufferSourceNode[] = []
@@ -161,7 +154,6 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   // 这样 /__health 的 got-played 才是真的下行积压，而不是 0。
   const pending = new Map<AudioBufferSourceNode, number>()
   let lastReport = false
-  let bargeHits = 0
   let bytes = 0
   let playedBytes = 0
 
@@ -384,17 +376,6 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         upLevels[upIndex] = 0
         upIndex = (upIndex + 1) % upLevels.length
       }
-
-      const playing = performance.now() < playUntil
-      if (o.bargeEnabled && playing && spkLevel > 0.02) {
-        bargeHits = micRms / spkLevel > o.bargeRatio ? bargeHits + 1 : 0
-        if (bargeHits >= 6) {
-          bargeHits = 0
-          interrupt()
-        }
-      } else {
-        bargeHits = 0
-      }
     }
 
     const sink = c.createGain()
@@ -469,7 +450,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         else if (t === 'directive' && o.onDirective) o.onDirective(m as unknown as DirectiveEvent)
         else if (t === 'subtitle' && o.onSubtitle) o.onSubtitle(m as unknown as SubtitleEvent)
         else if (t === 'busy' && o.onBusy) o.onBusy(m as unknown as BusyEvent)
-        else if (t === 'stop_play') stopPlayback(false)
+        else if (t === 'stop_play') stopPlayback()
         else if (t === 'mic') setMic(!!m.on)
         else if (t === 'muted' && o.onMuted) o.onMuted(m as unknown as MutedEvent)
         else if (t === 'turn' && o.onTurn) o.onTurn(m as unknown as TurnEvent)
@@ -509,11 +490,6 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     }
 
     const t = Math.max(ctx.currentTime + 0.06, nextPlay)
-    // 第一片（或静默后的新一片）才算新一轮的起点；连续下发不能重置。
-    const nowMs = performance.now()
-    if (!playStartedAt || nowMs >= playUntil) {
-      playStartedAt = nowMs + (t - ctx.currentTime) * 1000
-    }
     src.start(t)
     nextPlay = t + buf.duration / rate
     playUntil = Math.max(
@@ -527,15 +503,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     downIndex = (downIndex + 1) % downLevels.length
   }
 
-  /** 本轮已实际播放的毫秒数；没有可靠起点时返回 null（宁可不传）。 */
-  function playedMs(): number | null {
-    if (!playStartedAt) return null
-    const now = performance.now()
-    const remaining = Math.max(0, playUntil - now)
-    return Math.max(0, Math.round(now - playStartedAt - remaining))
-  }
-
-  // 停播/打断也要把已排程的字节记成"已消费"，否则 got-played 会一直留着
+  // 停播也要把已排程的字节记成"已消费"，否则 got-played 会一直留着
   // 一段永远播不出来的积压。先删 pending 再 stop，onended 不会重复计数。
   function stopSources() {
     for (const s of sources) {
@@ -551,43 +519,16 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       }
     }
     sources = []
-    playStartedAt = 0
   }
 
-  function stopPlayback(notify?: boolean) {
-    const played = playedMs()
+  function stopPlayback() {
     stopSources()
     nextPlay = 0
     playUntil = 0
     spkLevel = 0
     lastReport = false
     downLevels.fill(0)
-    if (notify !== false && ws && ws.readyState === 1) {
-      ws.send(JSON.stringify({ type: 'play', state: 'end' }))
-      ws.send(JSON.stringify({
-        type: 'interrupt', why: 'console',
-        ...(played != null ? { played_ms: played } : {}),
-      }))
-    }
     log('已停止播放')
-  }
-
-  function interrupt() {
-    const played = playedMs()
-    stopSources()
-    nextPlay = 0
-    playUntil = 0
-    spkLevel = 0
-    lastReport = false
-    downLevels.fill(0)
-    if (ws && ws.readyState === 1) {
-      ws.send(JSON.stringify({ type: 'play', state: 'end' }))
-      ws.send(JSON.stringify({
-        type: 'interrupt', why: 'barge',
-        ...(played != null ? { played_ms: played } : {}),
-      }))
-    }
-    log('被打断')
   }
 
   async function setMic(on: boolean) {
@@ -780,7 +721,6 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       }
     },
     speak,
-    interrupt,
     device: () => deviceLabel,
     sayText: (text: string) => {
       if (!ws || ws.readyState !== 1 || !text) return false

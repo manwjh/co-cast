@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-WS 通道：浏览器上行帧/文本/视觉/打断 + 下行音频（TTS/流式/say）。
+WS 通道：浏览器上行帧/文本/视觉 + 下行音频（TTS/流式/say）。
+打断已收敛到云端语义判定，端侧不再上行 interrupt。
 
 从 audio_server.py 抽出。依赖方向：turn → (voice, brain, show)。
 leader 选举、半双工门控、上行前处理都发生在这里。
@@ -614,31 +615,6 @@ async def ws_handler(request):
                     }
                     if cmd.get("ctx") == "suspended":
                         log("页面播放器被浏览器挂起（没有手势）→ 没有声音", kind=KIND_ALERT, warn=True)
-
-                elif t == "interrupt":
-                    # 先算 played_ms 再 play_end：play_end 会把播放时钟清零。
-                    # 浏览器上报的优先；没有就用服务端按 play 心跳估的。
-                    played = cmd.get("played_ms")
-                    if played is None:
-                        played = sess.played_ms()
-                    why = str(cmd.get("why") or "console")
-                    reason = "barge_in" if why == "barge" else "client_cancel"
-                    # 打断：扬声器已经停了，只留 100ms 防尾音。
-                    # cut 立刻置位：canceled 回来之前飞到的音频块也不许再播。
-                    sess.cut = True
-                    sess.play_end(force=True)
-                    sess.end_turn()
-                    # 还要让引擎停 —— 否则它继续生成、继续推音频，
-                    # 你插的话会被它的下一段盖住。
-                    try:
-                        if sess.engine is not None:
-                            await sess.engine.cancel(played_ms=played, reason=reason)
-                            log("已取消引擎当前回答（played_ms=%s）", played,
-                                kind=KIND_SESSION)
-                    except Exception as e:
-                        log("取消失败：%s", e, kind=KIND_ALERT, warn=True)
-                    log("interrupt (%s)", why, kind=KIND_SESSION)
-                    REC.emit("barge", ratio=cmd.get("ratio"), why=why)
 
                 elif t == "speak":
                     text = (cmd.get("text") or "").strip()

@@ -228,13 +228,7 @@ async function newShow() {
   loadHist()
 }
 
-// ---------------------------------------------------------------- 打断 / hold / yield
-async function doStop() {
-  const r = await post('/__interrupt', {})
-  toast(r && r.ok ? '已打断 · 麦克风开着' : '打断失败（服务没应）')
-  if (navigator.vibrate) navigator.vibrate(30)
-}
-
+// ---------------------------------------------------------------- hold / yield
 async function toggleHold() {
   const on = !S.hold
   const r = await post('/__hold', { on })
@@ -610,7 +604,6 @@ onUnmounted(() => {
       <button class="ph" :class="{ on: S.floor === 'human' }" :disabled="!talkOn" @click="setStage({ floor: 'human' }, '话语权：人')">人</button>
     </div>
     <button id="yield" class="ph" :disabled="!talkOn || S.floor !== 'human'" @click="doYield">说完了 <small>让 AI 接</small></button>
-    <button id="stop" :disabled="!talkOn" @click="doStop">打断 <small>停了让她听</small></button>
     <button id="hold" class="ph" :class="{ on: S.hold }" :disabled="!talkOn || S.floor !== 'auto'" @click="toggleHold">这一轮别接 <small>下次停顿不接话</small></button>
   </div>
 

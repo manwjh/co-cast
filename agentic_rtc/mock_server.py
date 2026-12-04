@@ -65,6 +65,9 @@ NONE = os.environ.get("MOCK_NONE") == "1"
 # 测试用：response.created 之后空等这么久再出字/出声，模拟 LLM 慢。
 # 用来验证「长回合期间客户端不能主动续期把回答掐掉」。
 DELAY_MS = int(os.environ.get("MOCK_REPLY_DELAY_MS") or 0)
+# 测试用：reply 启动后自动打断当前回答（语义 barge-in）——模拟「用户插话、
+# 云端决策核心判定打断」，主动下发 response.canceled。0 = 关。
+AUTO_CANCEL_MS = int(os.environ.get("MOCK_AUTO_CANCEL_MS") or 0)
 # 测试用：protocol v5 §9.7。同一个 conversation_id 第二次连上来就回
 # resumed=true，模拟服务端把 config/history 接上。
 _CONVS: dict[str, int] = {}
@@ -141,6 +144,43 @@ async def rtc(request):
                conversation_id=conv or sid, resumed=resumed,
                history_turns=(2 if resumed else 0))
     print(f"[mock] + {sid}", flush=True)
+
+    async def _do_cancel(played, reason="client_cancel"):
+        """取消当前回答并回 response.canceled（语义 barge-in 的落地事件）。"""
+        nonlocal dropped_ms, last_canceled
+        if current is None or current.done():
+            return
+        tid = cur["turn_id"]
+        sent = cur["sent_ms"]
+        current.cancel()
+        try:
+            await current
+        except asyncio.CancelledError:
+            pass
+        end = sent if played is None else min(max(0.0, played), sent)
+        source = "server_sent" if played is None else "client_played"
+        cut = ""
+        if cur["answer"]:
+            if played is None:
+                # §4.4 更新：server_sent 也给 best-effort 前缀，
+                # 它可能比实际播放多（客户端还有缓冲）。
+                cut = cur["answer"]
+            elif end > 0 and sent > 0:
+                ratio = max(0.0, min(1.0, end / sent))
+                cut = cur["answer"][:max(1, int(len(cur["answer"]) * ratio))]
+        await send(EV_RESPONSE_CANCELED, turn_id=tid, item_id=tid,
+                   content_index=0, status="cancelled", canceled=True,
+                   reason=reason,
+                   audio_end_ms=int(end), audio_end_ms_source=source,
+                   truncated_text=cut, truncated_chars=len(cut),
+                   truncated_approximate=True, cancel_ms=1,
+                   dropped_input_ms=int(dropped_ms), request_id=tid)
+        last_canceled = tid
+        dropped_ms = 0
+
+    async def _auto_cancel():
+        await asyncio.sleep(AUTO_CANCEL_MS / 1000.0)
+        await _do_cancel(None, "barge_in")
 
     async def reply():
         """按当前配置产出一轮回答。"""
@@ -295,6 +335,8 @@ async def rtc(request):
                                turn_id=cur["turn_id"], request_id=cur["turn_id"])
                 continue
             current = asyncio.create_task(reply())
+            if AUTO_CANCEL_MS > 0:
+                asyncio.create_task(_auto_cancel())
         elif ev == EV_CANCEL:
             played = m.get("played_ms")
             try:
@@ -302,33 +344,7 @@ async def rtc(request):
             except (TypeError, ValueError):
                 played = None
             if current is not None and not current.done():
-                tid = cur["turn_id"]
-                sent = cur["sent_ms"]
-                current.cancel()
-                try:
-                    await current
-                except asyncio.CancelledError:
-                    pass
-                end = sent if played is None else min(max(0.0, played), sent)
-                source = "server_sent" if played is None else "client_played"
-                cut = ""
-                if cur["answer"]:
-                    if played is None:
-                        # §4.4 更新：server_sent 也给 best-effort 前缀，
-                        # 它可能比实际播放多（客户端还有缓冲）。
-                        cut = cur["answer"]
-                    elif end > 0 and sent > 0:
-                        ratio = max(0.0, min(1.0, end / sent))
-                        cut = cur["answer"][:max(1, int(len(cur["answer"]) * ratio))]
-                await send(EV_RESPONSE_CANCELED, turn_id=tid, item_id=tid,
-                           content_index=0, status="cancelled", canceled=True,
-                           reason=str(m.get("reason") or "client_cancel"),
-                           audio_end_ms=int(end), audio_end_ms_source=source,
-                           truncated_text=cut, truncated_chars=len(cut),
-                           truncated_approximate=True, cancel_ms=1,
-                           dropped_input_ms=int(dropped_ms), request_id=tid)
-                last_canceled = tid
-                dropped_ms = 0
+                await _do_cancel(played, str(m.get("reason") or "client_cancel"))
             else:
                 await send(EV_CANCEL_ACK, active=False,
                            state="canceled" if last_canceled else "idle",

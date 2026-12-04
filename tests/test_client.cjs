@@ -190,17 +190,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   check('播完后 played 增长', after.played > before.played,
     before.played + ' → ' + after.played)
 
-  // 打断：已排程但没播完的字节也要记成已消费，不能永久留在积压里
-  const beforeCut = c.bytes().played
-  wsInstances[0].onmessage({ data: new Int16Array(320).fill(1000).buffer })
-  c.interrupt()
-  const afterCut = c.bytes().played
-  check('打断也计已消费', afterCut > beforeCut, beforeCut + ' → ' + afterCut)
-  const cutMsg = JSON.parse(
-    wsInstances[0].sent.filter((x) => x.includes('"interrupt"')).pop() || '{}')
-  check('interrupt 带 played_ms', typeof cutMsg.played_ms === 'number',
-    String(cutMsg.played_ms))
-
   c.stop()
   check('stop 关闭 WS', wsInstances[0].readyState === 3, String(wsInstances[0].readyState))
   check('stop 清掉定时器', timers.size === 0, String(timers.size))

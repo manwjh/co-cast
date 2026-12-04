@@ -92,16 +92,13 @@ window.VoiceClient = (function () {
   function create(opts) {
     const o = Object.assign({
       wsUrl: (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?role=stage',
-      bargeRatio: 0.25,        // 0.08 太敏感（空调都能触发），0.25 约等于「你盖过它」
-      bargeEnabled: false,     // 关掉：改用控制台的「打断」按钮，不再猜谁能盖过谁
-                               // 判据是「麦克风 ÷ 预期回声」的比值，不是绝对音量
       onSay: null, onHeard: null, onVad: null, onLog: null,
       onAiText: null, onAiDone: null, onAsr: null, onTurn: null
     }, opts || {});
 
     let ctx = null, stream = null, ws = null, running = false, node = null, rate = 1;
     let nextPlay = 0, playUntil = 0, spkLevel = 0;
-    let sources = [], lastReport = false, bargeHits = 0, bytes = 0;
+    let sources = [], lastReport = false, bytes = 0;
     /* 上行音频的电平（真正发到 ASR 侧的那些帧）。
        波形直接读它 —— 调试时一眼看出"有没有在传"。 */
     const upLevels = new Array(64).fill(0);
@@ -266,15 +263,6 @@ window.VoiceClient = (function () {
           upLevels[upIndex] = 0;
           upIndex = (upIndex + 1) % upLevels.length;
         }
-
-        // 打断：播放中，麦克风电平远超「预期的残余」
-        const playing = performance.now() < playUntil;
-        if (o.bargeEnabled && playing && spkLevel > 0.02) {
-          bargeHits = (micRms / spkLevel) > o.bargeRatio ? bargeHits + 1 : 0;
-          if (bargeHits >= 6) { bargeHits = 0; interrupt(); }
-        } else {
-          bargeHits = 0;
-        }
       };
 
       // 0 增益接到 destination：Chrome 才会拉这条图
@@ -329,7 +317,7 @@ window.VoiceClient = (function () {
           else if (m.type === 'directive' && o.onDirective) o.onDirective(m);
           else if (m.type === 'subtitle' && o.onSubtitle) o.onSubtitle(m);
           else if (m.type === 'busy' && o.onBusy) o.onBusy(m);
-          else if (m.type === 'stop_play') { stopPlayback(false); }
+          else if (m.type === 'stop_play') { stopPlayback(); }
           else if (m.type === 'mic') { setMic(m.on); }
           else if (m.type === 'agc') { setAgc(!!m.on); }
           else if (m.type === 'muted' && o.onMuted) o.onMuted(m);
@@ -374,28 +362,12 @@ window.VoiceClient = (function () {
       downIndex = (downIndex + 1) % downLevels.length;
     }
 
-    /* 打断：把正在放的立刻掐掉，并告诉服务端。
-       这是主播按的那个红色按钮，也是页面上"盖过她"时的行为。 */
-    function stopPlayback(notify) {
+    /* 停播：把正在放的立刻掐掉（服务端 stop_play 下发时）。 */
+    function stopPlayback() {
       sources.forEach((s) => { try { s.stop(); } catch (e) {} });
       sources = []; nextPlay = 0; playUntil = 0; spkLevel = 0; lastReport = false;
       downLevels.fill(0);          // 光环立刻压暗，别让人误以为还在说
-      if (notify !== false && ws && ws.readyState === 1) {
-        ws.send(JSON.stringify({ type: 'play', state: 'end' }));
-        ws.send(JSON.stringify({ type: 'interrupt', why: 'console' }));
-      }
       log('已停止播放');
-    }
-
-    function interrupt() {
-      sources.forEach((s) => { try { s.stop(); } catch (e) {} });
-      sources = []; nextPlay = 0; playUntil = 0; spkLevel = 0; lastReport = false;
-      downLevels.fill(0);          // 光环立刻压暗，别让人误以为还在说
-      if (ws && ws.readyState === 1) {
-        ws.send(JSON.stringify({ type: 'play', state: 'end' }));
-        ws.send(JSON.stringify({ type: 'interrupt', why: 'barge' }));
-      }
-      log('被打断');
     }
 
     /* 真正开/关麦克风。
@@ -547,7 +519,7 @@ window.VoiceClient = (function () {
         rate = Math.max(0.75, Math.min(1.4, Number(r) || 1));
       },
 
-      start, speak, interrupt,
+      start, speak,
       /** 当前采集用的设备名。虚拟声卡会整段静音，这个值必须能看见。 */
       device: () => deviceLabel,
       get micRms() { return micRms; },

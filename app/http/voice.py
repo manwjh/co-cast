@@ -101,53 +101,6 @@ async def phase_endpoint(request):
     return web.json_response({"ok": bool(ok), "phase": ph})
 
 
-async def interrupt_endpoint(request):
-    """打断：她那句立刻停，麦克风交给主播。
-
-    这是整套"倾听"设计的开关——按下它就不需要回声消除、不需要打断阈值、
-    不需要估算她还要说多久。人比算法可靠。
-    """
-    sess = ACT.get("sess")
-    if sess is None:
-        return web.json_response({"ok": False, "why": "台上没人"}, status=409)
-    # played_ms 必须在 play_end 清零前算：这是 protocol v2 cancel 的核心字段。
-    played = sess.played_ms()
-    try:
-        sess.play_end(force=True)          # 开门
-        sess.end_turn()
-        sess.cut = True                    # 这一轮剩下的音频全丢
-        try:
-            ACT.setdefault("interrupted_partial", "")
-        except Exception:
-            pass
-    except Exception:
-        pass
-    eng = getattr(sess, "engine", None)
-    try:
-        if eng is not None:
-            await eng.cancel(played_ms=played, reason="barge_in")
-    except Exception as e:
-        log("打断引擎失败（继续）：%s", e, kind=KIND_ALERT, warn=True)
-    try:
-        from app import state as _st
-        _st.update(floor="human")
-        # 闭环：打断把话语权切到人，这个副作用必须立刻可见，
-        # 否则台上一脸懵（AI 突然不接话了）。观测台/控制台都吃 directive。
-        await _broadcast({"type": "directive", "name": "floor",
-                          "state": "human",
-                          "label": "话语权：已交给王哥（点「自动」让她接）"})
-    except Exception:
-        pass
-    ok = await _broadcast({"type": "stop_play"})   # 让页面把正在放的掐掉
-    try:
-        R = recorder.get("audio", "audio_server")
-        R.emit("interrupt", by="王哥")
-    except Exception:
-        pass
-    log("主播按下打断", kind=KIND_SESSION)
-    return web.json_response({"ok": True, "page": bool(ok)})
-
-
 async def health_endpoint(request):
     """一眼看清语音通道死活。直播时排查用。"""
     sess = ACT.get("sess")

@@ -424,7 +424,6 @@ function onStageClick(e: MouseEvent) {
 function submitCamInput() {
   const t = (camInputEl.value?.value || '').trim()
   if (!t) return
-  if (voice.client.playing) voice.client.interrupt()
   voice.client.sayText(t)
   voice.hostCaption.value = t
   voice.hostCaptionOn.value = true

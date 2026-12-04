@@ -83,6 +83,10 @@ async def run_case(name, mock_port, srv_port, interrupt):
     print("== " + name)
     mock_env = dict(os.environ)
     mock_env["MOCK_ASSIST"] = "1"
+    if interrupt:
+        # 语义 barge-in：reply 启动 1s 后引擎主动打断（现场 11:07 的动作），
+        # 不再由客户端发 interrupt 命令 —— 打断决策已收敛到云端。
+        mock_env["MOCK_AUTO_CANCEL_MS"] = "1000"
     mock = subprocess.Popen(
         [sys.executable, "-m", "agentic_rtc.mock_server", str(mock_port)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -149,11 +153,6 @@ async def run_case(name, mock_port, srv_port, interrupt):
 
                 task = asyncio.create_task(drain())
                 await speak(ws)
-                if interrupt:
-                    # 委托刚发出 1s 就打断（现场 11:07 的动作）
-                    await asyncio.sleep(1.0)
-                    await ws.send_str(json.dumps({"type": "interrupt",
-                                                  "why": "barge"}))
                 try:
                     await asyncio.wait_for(done.wait(), 20)
                 except asyncio.TimeoutError:

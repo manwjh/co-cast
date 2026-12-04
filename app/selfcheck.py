@@ -32,7 +32,7 @@ CRITICAL: dict[str, tuple[str, ...]] = {
         "ws_handler",
     ),
     "app.http.voice": (
-        "health_endpoint", "interrupt_endpoint", "phase_endpoint",
+        "health_endpoint", "phase_endpoint",
         "mute_endpoint", "hold_endpoint", "mic_endpoint", "subtitle_endpoint",
         "busy_endpoint", "nudge_endpoint", "mic_wav_endpoint",
     ),
