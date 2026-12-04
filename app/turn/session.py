@@ -45,7 +45,7 @@ class Session:
         self.rtc_stop = False        # 被 replaced 接管：本页不再自动重连
         self.tr_q = None             # 翻译会话的送音队列（转录/翻译模式）
         self.tr_engine = None        # 翻译会话
-        self.send_lock = asyncio.Lock()   # 常开流和别的写手共用同一个 socket
+        self._send_lock = None            # 常开流和别的写手共用同一个 socket（惰性建）
         self.engine = None           # 当前正在回答的引擎；打断时要 cancel 它
         self.mode = "talk"           # talk / external / silent
         self.subtitle_ext = True     # 外部音源的字幕
@@ -61,7 +61,7 @@ class Session:
         self.pending_tools = 0
         # 直播阶段的文字输入：ws 收到后入队，由 rtc_loop 串行执行
         # “cancel → 切 text → text+finish_text → 切回 audio”。
-        self.text_q: asyncio.Queue = asyncio.Queue()
+        self._text_q = None               # 文字输入队列（惰性建）
         self.mic_device = ""          # 浏览器报上来的麦克风设备名（查虚拟声卡用）
         self.mic_gain_db = None       # 客户端增益级当前倍率（dB），诊断电平问题用
         # 客户端电平链路观测（dBFS）：raw=采集（48k，已过浏览器 AEC/NS）、
@@ -94,6 +94,26 @@ class Session:
         self.vad_hop_ms = None        # 实际 VAD 每个判决的毫秒数（32/20）
         # 帧级静音门：和谱域门控分开记账，按连接隔离。
         self.noise_gate = None
+
+    # --- 惰性 asyncio 原语 ---
+    # asyncio.Lock / Queue 在 Python 3.9 构造时就绑定当前事件循环，在事件
+    # 循环外（比如纯逻辑自测直接 `Session()`）创建会抛 RuntimeError。改成
+    # 首次访问时才在调用方的运行循环里创建，Session 本身不再要求事件循环。
+    @property
+    def send_lock(self) -> asyncio.Lock:
+        lock = self._send_lock
+        if lock is None:
+            lock = asyncio.Lock()
+            self._send_lock = lock
+        return lock
+
+    @property
+    def text_q(self) -> asyncio.Queue:
+        q = self._text_q
+        if q is None:
+            q = asyncio.Queue()
+            self._text_q = q
+        return q
 
     # --- 门控 ---
     #
