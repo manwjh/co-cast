@@ -133,17 +133,29 @@ async def _pump(ws, req, emit, sess, R, tag, engine=None):
     return said, "".join(answer)
 
 
-async def handle_delegate(task: str) -> tuple[str, str]:
+async def handle_delegate(task: str, sid: str = "") -> tuple[str, str]:
     """RTC 决策的暗线：先交给主 agent（导演）查事实，查不到再回本地兜底。
 
     返回 ``(文本, 来源)``，来源是 ``"dsh"``（真查到）或 ``"local"``（本地兜底）。
     只有 dsh 的结果值得当「本场资料」存下来。
 
-    不设 deadline：查到为止，由调用方决定何时取消。联网检索由 DSH 原生
-    完成（它自带搜索/抓取），这里不再外挂 HTTP 检索。
+    顺序固定：**先查本轮知识库，再联网**。库里有的直接给导演，省一次搜索；
+    库里没有的，导演自己有搜索工具，不用这边外挂 HTTP 检索。
+
+    不设 deadline：查到为止，由调用方决定何时取消。
     """
     # ① 主 agent（导演）
     t0 = time.monotonic()
+    sid = sid or ""
+    kb, n_kb = "", 0
+    try:
+        from show import knowledge
+        from show.recorder import current_id as _sid_now
+        sid = sid or _sid_now()
+        kb = knowledge.block(task, sid=sid)
+        n_kb = knowledge.size(sid)
+    except Exception as e:
+        log("本轮知识库读取失败（照常委托）：%s", e, kind=KIND_DIRECTOR, warn=True)
     try:
         from show import director
         ctx = ""
@@ -153,14 +165,15 @@ async def handle_delegate(task: str) -> tuple[str, str]:
             ctx = render(_pp.read())
         except Exception:
             pass
-        a = await director.answer(task, ctx)
+        a = await director.answer(task, ctx, kb=kb)
         if (a or "").strip():
-            log("导演查得：%s", a[:40].replace("\n", " "), kind=KIND_DIRECTOR)
+            log("导演查得 · 库 %d 条 · %d 字：%s", n_kb, len(a),
+                a[:40].replace("\n", " "), kind=KIND_DIRECTOR)
             return a.strip(), "dsh"
         # 导演超时/空回答时 brain 层会吞掉异常返回空串，这里补一条，
         # 否则日志里只剩一条「DSH 超时」，看不出已经落到本地兜底。
-        log("导演无结果（%.1fs），回退本地", time.monotonic() - t0,
-            kind=KIND_DIRECTOR, warn=True)
+        log("导演无结果（%.1fs，库 %d 条），回退本地", time.monotonic() - t0,
+            n_kb, kind=KIND_DIRECTOR, warn=True)
     except Exception as e:
         log("导演查询失败（回退本地）：%s", e, kind=KIND_DIRECTOR, warn=True)
 
@@ -460,7 +473,7 @@ async def rtc_loop(ws, sess, emit, R):
             sid0 = _sid_now()
         except Exception:
             sid0 = ""
-        job = asyncio.create_task(handle_delegate(task_text))
+        job = asyncio.create_task(handle_delegate(task_text, sid0))
         _research_jobs.add(job)
         job.add_done_callback(_research_jobs.discard)
         try:
@@ -475,10 +488,20 @@ async def rtc_loop(ws, sess, emit, R):
 
         elapsed = time.monotonic() - t0
         content = (content or "").strip()
-        from show import research as _research
+        from show import knowledge as _kb
         if content and source == "dsh":
             # 查到的都存一份：这一轮回传了，下一轮也不该重复查。
-            _research.append(task_text, content, elapsed=elapsed, sid=sid0)
+            # 同样的结论只留一条，别让知识库被重复问题喂胖。
+            try:
+                fresh = _kb.remember(task_text, content, elapsed=elapsed, sid=sid0)
+            except Exception as e:
+                fresh = False
+                log("知识库落盘失败（不影响回传）：%s", e, kind=KIND_TOOL, warn=True)
+            if fresh:
+                log("已存入本轮知识库 · %d 条 · %.1fs · %s", _kb.size(sid0),
+                    elapsed, _preview(content, 40), kind=KIND_TOOL)
+            else:
+                log("本轮知识库已有这条，不重复存 · %.1fs", elapsed, kind=KIND_TOOL)
 
         cur = _assist.pop(call_id, None)
         if not content:

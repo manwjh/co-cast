@@ -57,6 +57,18 @@ def handle(task: str, memory: str = "") -> str:
         except Exception as e:
             return "读笔记失败：%s" % e
 
+    # ①.6 本轮知识库：本场查回来过的结论，先于「查不了」说出口。
+    # 走到这里说明导演这次没答上（超时/空），但这一场可能早就查过同一件事。
+    try:
+        from show import knowledge
+        hit = knowledge.best(t)
+        if hit:
+            return ("本场 %s查到的（库里存着，可直接引用）：%s"
+                    % (knowledge.ago(hit.get("ts")),
+                       (hit.get("text") or "")[:1200]))
+    except Exception:
+        pass
+
     # ② 外网类：DSH 那一层已联网查过；走到这里说明没查到，诚实兜底。
     if any(k in t for k in OUTBOUND):
         return "我这边没有拿到实时信息（联网检索没结果），不能凭印象编。"

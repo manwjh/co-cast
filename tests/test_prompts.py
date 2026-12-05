@@ -90,6 +90,11 @@ def test_tasks():
     case("answer 用 {task}/{context}",
          "{task}" in compose.load_task("director_answer")
          and "{context}" in compose.load_task("director_answer"))
+    # 委托的第一手材料是本轮知识库：先库后搜，别一上来就联网
+    ans = compose.load_task("director_answer")
+    case("answer 用 {kb}", "{kb}" in ans)
+    case("answer 写明先查库", "先查本轮知识库" in ans)
+    case("answer 写明库没有才搜", "才用网页搜索" in ans)
     case("describe_image 用 {name}/{kb}/{context}",
          "{name}" in compose.load_task("director_describe_image")
          and "{kb}" in compose.load_task("director_describe_image")

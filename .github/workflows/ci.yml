@@ -42,6 +42,7 @@ jobs:
           python tests/test_peaks.py
           python tests/test_prompts.py
           python tests/test_research.py
+          python tests/test_knowledge.py
           python tests/test_director_client.py
           python tests/test_prep_delegate.py
           python tests/test_vision.py

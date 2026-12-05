@@ -45,9 +45,13 @@ def append(task: str, result: str, *, elapsed: float | None = None,
         pass
 
 
-def rows(limit: int = 10) -> list[dict]:
-    """本场最近的资料，旧 → 新。"""
-    sid = current_id()
+def rows(limit: int = 10, sid: str = "") -> list[dict]:
+    """本场最近的资料，旧 → 新。
+
+    sid 可显式指定：委托跨场次回来时，写的是发起那一刻的场次；
+    知识库要按那个场次读，不能拿「现在」的场次冒充。
+    """
+    sid = sid or current_id()
     if not sid:
         return []
     p = SESSIONS / sid / "research.jsonl"
@@ -69,9 +73,9 @@ def rows(limit: int = 10) -> list[dict]:
     return out[-limit:]
 
 
-def block(limit: int = 5, max_chars: int = 1200) -> str:
+def block(limit: int = 5, max_chars: int = 1200, sid: str = "") -> str:
     """拼进系统提示的「本场资料」块。没有就返回空串。"""
-    rs = rows(limit)
+    rs = rows(limit, sid=sid)
     if not rs:
         return ""
     lines = ["【本场查到的资料（可以当作事实引用，不必再查一遍）】"]

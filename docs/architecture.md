@@ -36,12 +36,35 @@
 
 | | 王哥的委托（准备） | 半拍的委托（直播） |
 | --- | --- | --- |
-| 产物 | 四节展开建议，写回 `prep.jsonl` 给人看 | 一段客观事实，回传 `assist.result`，并落 `research.jsonl` 给下一轮引用 |
+| 产物 | 四节展开建议，写回 `prep.jsonl` 给人看 | 一段客观事实，回传 `assist.result`，并落 `research.jsonl`（本轮知识库）先供下一问、再给下一轮引用 |
 | 收口 | 不杀在跑的；连发的多条并成一次，跑完再带最新快照补一次 | 不杀进程，转后台查完为止（§4 硬约束 3） |
 | 入口 | 打字 / 上传 / 链接 → `app/director/orchestrate.dispatch()` | `assist.request` → `app/turn/rtc.py::_run_assist` |
 
 共同约定：**一次委托 = 一次 DSH**。别再为某一边拆成多次调用——分节调用是
 PLAN 时代（单次 ~300 字上限）的遗留，DSH 主路径没有这个限制。
+
+### 1.2 本轮知识库：先查库，再联网
+
+半拍的委托常是同类问题的重复（指数、天气、比分）。每次从零联网：慢、贵，而且
+同一个事实两次查出两个数，台上就打架。所以每场现场攒一份知识库：
+
+| 层 | 位置 | 作用 |
+| --- | --- | --- |
+| 收料 | `sessions/<id>/` 的 `research.jsonl` / `brief.md` / `prep.jsonl` / `notes.jsonl` | 磁盘真源，不另建缓存 |
+| 查 | `show/knowledge.py::block(task)` | 按这一问的词把相关材料排前，拼进导演 prompt 最前面 |
+| 存 | `show/knowledge.py::remember()` | 导演查回的结论写回 `research.jsonl`；同样的答案不再写第二遍 |
+
+块里的标签就是可信度：`查` / `简报` 可直接引用，`准备` 是王哥给的材料，
+`笔记·来源存疑` 只作线索（本地兜底也不会拿它当答案）。
+
+`handle_delegate` 固定三步：
+
+1. **先取库**：`knowledge.block(task)` 拼进 `director_answer` 的第一段；
+2. **再委托**：导演有库直接用；库里没有、或实时数据已过时（块里带「几分钟前」），才联网搜；
+3. **存回去**：结论按**发起委托那一刻**的场次落盘（跨场次返回也不串场），并补进下一轮提示。
+
+降级边界：库读失败/写失败都不阻断委托与直播——这一次只是没有库可用。
+库里已有的结论在本地兜底（`app/brain/local.py`）也优先于「查不了」。
 
 ---
 
@@ -88,7 +111,7 @@ Live/
 │   ├── director/          # 导演编排（准备阶段展开）
 │   └── http/              # 路由：stage.py（状态/素材/场次）· voice.py（语音控制端点）
 │
-├── show/                  # 数据与 prompt 侧：recorder/brief/distill/memory/notes/…
+├── show/                  # 数据与 prompt 侧：recorder/brief/distill/knowledge/memory/notes/…
 ├── prompts/               # 人设/任务/skill（措辞改文件，不碰代码）
 ├── frontend/              # Vue 3 前端：stage（舞台）/console（控制台）/observe（观测台）
 └── docs/                  # 本文档

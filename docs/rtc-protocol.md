@@ -200,6 +200,9 @@ AWAITING   → RESPONDING            （求助返回）
 - **Live 侧当前策略：委托不设 deadline**。`deadline_ms` 只作参考，DSH 查到为止；
   引擎等满 120s 会发 `assist.canceled`，之后 DSH 继续跑，结果写 `research.jsonl`
   并在下一轮 `session.config.patch` 回注。用户打断/引擎取消都**不杀进程**。
+- **先查本轮知识库，再联网**：每次 `assist.request` 先由 `show/knowledge.py` 把本场
+  已有材料按这一问排好，拼进导演 prompt（见 `docs/architecture.md` §1.2）；导演只在
+  库里没有、或实时数据过时时才搜索，结论再落回 `research.jsonl`，下一问先命中。
 
 ---
 
