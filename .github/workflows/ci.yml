@@ -34,7 +34,7 @@ jobs:
           VOICE_ENGINE: "xknot://wss://example.invalid/rtc?token=x"
         run: python tests/test_flow.py
 
-      - name: 纯逻辑回归（引擎契约 / 波形 / 提示词 / 资料 / 导演客户端）
+      - name: 纯逻辑回归（引擎契约 / 波形 / 提示词 / 资料 / 导演客户端 / 准备委托）
         env:
           VOICE_ENGINE: "xknot://wss://example.invalid/rtc?token=x"
         run: |
@@ -43,6 +43,7 @@ jobs:
           python tests/test_prompts.py
           python tests/test_research.py
           python tests/test_director_client.py
+          python tests/test_prep_delegate.py
           python tests/test_vision.py
           python tests/test_state_cache.py
           python tests/test_jsonl_tail.py
@@ -60,6 +61,7 @@ jobs:
           python tests/test_nudge_live.py
           python tests/test_multi_client.py
           python tests/test_busy.py
+          python tests/test_identity.py
           python tests/test_speech_text.py
           python tests/test_delta_keepalive.py
           python tests/test_reconnect_watchdog.py

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 导演台（控制台）：阶段 / 版面 / 声音 / 准备 / 场次历史。
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { connectSse } from '@/api/sse'
 import type { StageState } from '@/api/types'
 
@@ -23,8 +23,12 @@ const S = reactive<Partial<StageState>>({
   version: '',
 })
 
-const prepLines = ref<{ who: string; text: string; pending?: boolean }[]>([])
+const prepLines = ref<{ who: string; text: string }[]>([])
 const prepCnt = ref('0')
+const prepPending = ref(false)
+const prepLogEl = ref<HTMLElement | null>(null)
+let prepStick = true          // 贴着底部：新消息到了才自动滚；用户上翻时不打扰
+let prepAutoAt = 0            // 上次程序滚动的时间：别把它当成「用户往上翻」
 const histList = ref<any[]>([])
 const histCur = ref('')
 const histTotal = ref('')
@@ -62,6 +66,22 @@ let prepTimer: ReturnType<typeof setInterval> | null = null
 let histTimer: ReturnType<typeof setInterval> | null = null
 let rtcTimer: ReturnType<typeof setInterval> | null = null
 let offSse: (() => void) | null = null
+
+// 导演台整体等比缩放：以 1180 设计宽为基准，窗口越宽界面越大（最多 1.6 倍）；
+// 窄窗保持 1 倍，交给列模式断点（760 / 1024）回流，避免字被压小。
+const ZOOM_BASE = 1180
+const ZOOM_MAX = 1.6
+
+function applyUiZoom() {
+  const z = Math.min(ZOOM_MAX, Math.max(1, window.innerWidth / ZOOM_BASE))
+  document.documentElement.style.setProperty('--ui-zoom', z.toFixed(3))
+}
+
+// 缩放只写一个 CSS 变量，直接跟随 resize 即可（无需 rAF；后台窗口也能算对）。
+const onWinResize = () => applyUiZoom()
+
+// 挂载前先算一次，避免首帧按 1 倍画出来再跳一下。
+applyUiZoom()
 
 function toast(msg: string) {
   statusText.value = msg
@@ -124,6 +144,7 @@ async function loadPrep() {
     const rows = d.rows || d.prep || []
     for (const x of rows) {
       prepLines.value.push({ who: x.who, text: x.text })
+      if (x.who === '导演') prepPending.value = false
       if (x.t) prepLast = Math.max(prepLast, x.t)
     }
     if (prepLines.value.length > 200) prepLines.value.splice(0, prepLines.value.length - 200)
@@ -140,10 +161,43 @@ async function submitPrep() {
   const t = (inp?.value || '').trim()
   if (!t) return
   if (inp) inp.value = ''
-  prepLines.value.push({ who: '王哥', text: t })
-  prepLines.value.push({ who: '导演', text: '正在看…', pending: true })
-  await post('/__prep', { who: '王哥', text: t, kind: 'text' })
+  // 不做本地预插：等 /__prep 落盘后由 SSE/轮询拉回来，免得同一句出现两遍；
+  // 这段空窗用一个「正在看…」占位盖住。
+  prepPending.value = true
+  const r = await post('/__prep', { who: '王哥', text: t, kind: 'text' })
+  if (!r || r.ok === false || !r.count) {
+    prepPending.value = false
+    toast('没发出去：' + ((r && r.why) || '还没有场次，先新开一场'))
+    return
+  }
+  await loadPrep()
 }
+
+// 准备记录：新消息到了跟到底；长回复对齐开头（滚到底只会看见尾巴）；
+// 用户自己往上翻时不硬拽，回到底部附近再恢复跟随。
+async function prepToBottom(force = false) {
+  await nextTick()
+  const el = prepLogEl.value
+  if (!el) return
+  if (!force && !prepStick) return
+  const last = el.lastElementChild as HTMLElement | null
+  if (!force && last && last.offsetHeight > el.clientHeight * 0.6) {
+    const top = last.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop
+    el.scrollTop = Math.max(0, top - 8)
+  } else {
+    el.scrollTop = el.scrollHeight
+  }
+  prepAutoAt = Date.now()
+}
+function onPrepScroll() {
+  const el = prepLogEl.value
+  if (!el) return
+  // 程序滚动（跟到最新）也会触发 scroll：120ms 内不当成用户上翻。
+  if (Date.now() - prepAutoAt < 120) return
+  prepStick = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+}
+watch(() => prepLines.value.length, () => prepToBottom())
+watch(prepPending, () => prepToBottom())
 
 // ---------------------------------------------------------------- 场次历史
 function plain(t: string): string {
@@ -649,6 +703,7 @@ function onDragEnd() {
 
 // ---------------------------------------------------------------- 生命周期
 onMounted(() => {
+  window.addEventListener('resize', onWinResize)
   loadStage()
   loadPrep()
   loadHist()
@@ -706,6 +761,7 @@ function onKey(e: KeyboardEvent) {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey)
+  window.removeEventListener('resize', onWinResize)
   offSse?.()
   if (busyTimer) clearInterval(busyTimer)
   if (prepTimer) clearInterval(prepTimer)
@@ -868,10 +924,13 @@ onUnmounted(() => {
   <!-- 右列：准备 / 场次历史 -->
   <div class="sec" data-block-id="prep" data-order="8">
     <div class="sec-h"><span>准备 · 导演</span><span id="prepCnt">{{ prepCnt }}</span></div>
-    <div id="prepLog" class="prep-log">
-      <div v-for="(l, i) in prepLines" :key="i" class="prep-msg" :class="{ dir: l.who === '导演', pending: l.pending }">
+    <div id="prepLog" class="prep-log" ref="prepLogEl" @scroll.passive="onPrepScroll">
+      <div v-for="(l, i) in prepLines" :key="i" class="prep-msg" :class="{ dir: l.who === '导演' }">
         <span class="who">{{ l.who }}</span>
         <span class="say">{{ l.text }}</span>
+      </div>
+      <div v-if="prepPending" class="prep-msg pending">
+        <span class="who">导演</span><span class="say">⟳ 正在看…</span>
       </div>
     </div>
     <form id="prepForm" class="prep-form" autocomplete="off" @submit.prevent="submitPrep">
@@ -982,6 +1041,11 @@ body {
   font: 16px/1.4 -apple-system, 'PingFang SC', 'Hiragino Sans GB', system-ui, sans-serif;
 }
 #app {
+  /* 整体等比缩放：JS 按窗口宽度写 --ui-zoom（1 ~ 1.6 倍）。
+     百分比宽高在 zoom 后的局部坐标系里解析，缩放后正好铺满窗口；
+     固定定位的浮层（收播卡 / 状态条）也在同一坐标系里跟着放大。 */
+  zoom: var(--ui-zoom, 1);
+  width: 100%;
   height: 100%;
   padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
   display: flex;
@@ -1714,6 +1778,7 @@ h1::after {
 [data-order="8"] { order: 8; }
 [data-order="9"] { order: 9; }
 [data-order="10"] { order: 10; }
+[data-order="11"] { order: 11; }
 [data-block-id] .sec-h,
 [data-block-id] summary {
   cursor: grab;
@@ -1736,25 +1801,14 @@ h1::after {
   box-shadow: 0 2px 0 var(--warm);
 }
 
-@media (min-width: 980px) {
+/* 三档列模式：窄窗 1 列 → 中窗 2 列（左＝控制+对话，右＝导演/配置）→ 宽窗 3 列。
+   都按窗口宽度自动切换；2 列时 col-a/col-b 叠在左列，col-c 跨两行放右列。 */
+@media (min-width: 760px) {
   #app {
     gap: 14px;
     padding: 18px 20px 24px;
     overflow-y: auto;
     overscroll-behavior: contain;
-  }
-  .board {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 16px;
-    align-items: stretch;
-    flex: 0 0 auto;
-  }
-  .col {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-    min-width: 0;
   }
   .block,
   .sec,
@@ -1797,6 +1851,43 @@ h1::after {
   }
   #ver {
     display: none;
+  }
+}
+
+/* 2 列（760–1023） */
+@media (min-width: 760px) and (max-width: 1023px) {
+  .board {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: stretch;
+    flex: 0 0 auto;
+  }
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+  }
+  .col-a { grid-column: 1; grid-row: 1; }
+  .col-b { grid-column: 1; grid-row: 2; }
+  .col-c { grid-column: 2; grid-row: 1 / span 2; }
+}
+
+/* 3 列（≥1024）；再宽的窗口交给 --ui-zoom 整体等比放大 */
+@media (min-width: 1024px) {
+  .board {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+    align-items: stretch;
+    flex: 0 0 auto;
+  }
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
   }
 }
 

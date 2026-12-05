@@ -123,6 +123,64 @@ const prepMeta = reactive({ sid: '', title: '', subtitle: '', category: '', topi
 const prepLines = ref<PrepLine[]>([])
 const prepPending = ref(false)
 const prepSeen = new Set<string>()
+const prepLogEl = ref<HTMLElement | null>(null)
+let prepStick = true          // 贴着底部：新消息到了才自动滚；用户上翻时不打扰
+let prepAutoAt = 0            // 上次程序滚动的时间：别把它当成「用户往上翻」
+
+// 准备阶段：前台就地改标题 / 副标题 / 人设（不重开一场）。
+const editOpen = ref(false)
+const editTitle = ref('')
+const editSub = ref('')
+const editPersona = ref('')
+const editPersonas = ref<{ id: string; name: string; tag: string }[]>([])
+const editErr = ref('')
+const editBusy = ref(false)
+
+async function openIdentityEdit() {
+  editTitle.value = S.title || prepMeta.title || ''
+  editSub.value = prepMeta.subtitle || S.subtitle || ''
+  editErr.value = ''
+  editOpen.value = true
+  try {
+    const r = await fetch('/__personas', { cache: 'no-store' })
+    const d = await r.json()
+    editPersonas.value = Array.isArray(d.personas) ? d.personas : []
+    editPersona.value = d.current || ''
+  } catch {
+    editPersonas.value = []
+    editPersona.value = ''
+  }
+}
+
+async function saveIdentity() {
+  if (editBusy.value) return
+  const title = editTitle.value.trim()
+  const subtitle = editSub.value.trim()
+  if (!title || !subtitle) return
+  editBusy.value = true
+  editErr.value = ''
+  try {
+    const r = await fetch('/__identity', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, subtitle, persona: editPersona.value }),
+    })
+    const d = await r.json().catch(() => ({}))
+    if (!r.ok || !d.ok) {
+      editErr.value = d.why || '没改成：服务没应'
+      return
+    }
+    S.title = d.title || title
+    S.subtitle = d.subtitle || subtitle
+    prepMeta.title = S.title
+    prepMeta.subtitle = S.subtitle
+    editOpen.value = false
+  } catch (e) {
+    editErr.value = '没改成：' + (e as Error).message
+  } finally {
+    editBusy.value = false
+  }
+}
 
 // 摄像头 / 元素
 const camEl = ref<HTMLVideoElement | null>(null)
@@ -205,6 +263,34 @@ async function scrollAiBody() {
 watch(() => voice.aiText.value, scrollAiBody)
 watch(() => voice.transcriptLive.value, scrollAiBody)
 watch(() => voice.transcript.value, scrollAiBody, { deep: true })
+
+// 准备记录同理：新消息到了跟到底；导演的长回复对齐开头（滚到底只会看见尾巴）；
+// 用户自己往上翻时不硬拽，回到底部附近再恢复跟随。
+async function prepToBottom(force = false) {
+  await nextTick()
+  const el = prepLogEl.value
+  if (!el) return
+  if (!force && !prepStick) return
+  const last = el.lastElementChild as HTMLElement | null
+  if (!force && last && last.offsetHeight > el.clientHeight * 0.6) {
+    const top = last.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop
+    el.scrollTop = Math.max(0, top - 8)
+  } else {
+    el.scrollTop = el.scrollHeight
+  }
+  prepAutoAt = Date.now()
+}
+function onPrepScroll() {
+  const el = prepLogEl.value
+  if (!el) return
+  // 程序滚动（跟到最新）也会触发 scroll：120ms 内不当成用户上翻。
+  if (Date.now() - prepAutoAt < 120) return
+  prepStick = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+}
+watch(() => prepLines.value.length, () => prepToBottom())
+watch(prepPending, () => prepToBottom())
+watch(() => voice.prepStream.value, () => prepToBottom())
+watch(phase, (p) => { if (p === 'prep') prepToBottom(true) })
 
 // face 在「看她」「看人」「同台」三个版面可见；它是点开打字框的入口。
 watch(scene, (s) => {
@@ -527,6 +613,14 @@ async function goLive() {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  // 改标题的浮层开着：别让 ⌘↵ 顺手开播；Esc 关掉浮层。
+  if (editOpen.value) {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      editOpen.value = false
+    }
+    return
+  }
   // 准备阶段：⌘↵ 开播，在输入框里也生效
   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && (S.phase || 'prep') === 'prep') {
     e.preventDefault()
@@ -872,7 +966,7 @@ const orientText = computed(() => bodyOrient.value)
           </template>
           <template v-else>{{ titleParts.plain }}</template>
         </h1>
-        <p class="ph-sub">{{ prepMeta.subtitle }}</p>
+        <p class="ph-sub">{{ prepMeta.subtitle || S.subtitle }}</p>
         <div class="ph-hosts">
           <span class="host h1"><em>主播</em><b>王哥</b></span>
           <span class="host sep">·</span>
@@ -882,6 +976,9 @@ const orientText = computed(() => bodyOrient.value)
           <span v-if="prepMeta.category" class="cat">{{ prepMeta.category }}</span>
           <span v-for="(t, i) in prepMeta.topics" :key="i" class="tag">{{ t }}</span>
         </div>
+        <button type="button" class="ph-edit" @click="openIdentityEdit" title="改标题 / 副标题 / 人设">
+          ✎ 改标题 · 人设
+        </button>
       </header>
       <div class="work-bar" :hidden="!work.label">
         <div class="work-main">{{ fmtWork() }}</div>
@@ -889,7 +986,7 @@ const orientText = computed(() => bodyOrient.value)
           <div v-for="(s, i) in work.steps" :key="i" class="work-step">· {{ s }}</div>
         </div>
       </div>
-      <div class="prep-log">
+      <div class="prep-log" ref="prepLogEl" @scroll.passive="onPrepScroll">
         <div
           v-for="(l, i) in prepLines"
           :key="i"
@@ -919,6 +1016,39 @@ const orientText = computed(() => bodyOrient.value)
       <input name="prepText" class="prep-text" placeholder="交办给导演 · 拖文件 · 贴链接" enterkeyhint="send" />
       <button type="submit" class="prep-send" aria-label="发送" title="发送">→</button>
     </form>
+
+    <!-- 准备阶段就地改标题 / 副标题 / 人设：只写本场 meta，不重开一场 -->
+    <div v-if="editOpen" class="pe-veil" @click.self="editOpen = false">
+      <div class="pe" role="dialog" aria-modal="true" aria-label="改这一场">
+        <div class="pe-head">
+          <span>改这一场</span>
+          <button type="button" class="pe-x" aria-label="关闭" @click="editOpen = false">✕</button>
+        </div>
+        <label class="pe-field">
+          <span>标题</span>
+          <input v-model="editTitle" maxlength="200" placeholder="这一场叫什么" enterkeyhint="next" @keydown.enter.prevent="saveIdentity" />
+        </label>
+        <label class="pe-field">
+          <span>副标题</span>
+          <input v-model="editSub" maxlength="200" placeholder="一句话说明这期聊什么" enterkeyhint="done" @keydown.enter.prevent="saveIdentity" />
+        </label>
+        <label class="pe-field">
+          <span>AI 主播</span>
+          <select v-model="editPersona">
+            <option value="">默认「半拍」</option>
+            <option v-for="p in editPersonas" :key="p.id" :value="p.id">{{ p.name }} · {{ p.tag }}</option>
+          </select>
+        </label>
+        <div class="pe-hint">改完准备页立刻更新；人设从这场开播起生效。直播中不能再改，要换就收播后重开。</div>
+        <div class="pe-err" v-if="editErr">{{ editErr }}</div>
+        <div class="pe-actions">
+          <button type="button" class="pe-cancel" @click="editOpen = false">取消</button>
+          <button type="button" class="pe-save" :disabled="editBusy || !editTitle.trim() || !editSub.trim()" @click="saveIdentity">
+            {{ editBusy ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </section>
 
   <!-- ============ 结束 ============ -->

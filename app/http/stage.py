@@ -24,7 +24,7 @@ from aiohttp import web
 
 from app.bus import SUBSCRIBERS, publish
 from app.config import cfg
-from app.director.orchestrate import _director_reply
+from app.director.orchestrate import dispatch
 from app.state import FLOORS, PHASES, SCENES, STUDIOS, TRANSLATE_DIRS, clean_media
 from app.turn.core import ACT, HERE, KIND_ALERT, KIND_SESSION, current_phase, log
 from app.turn.rtc import reset_context, yield_floor
@@ -459,6 +459,75 @@ async def post_newshow(request):
                               "subtitle": subtitle, "phase": "prep"})
 
 
+async def post_identity(request):
+    """准备阶段就地改本场的标题 / 副标题 / 人设（不重开一场）。
+
+    为什么只允许准备阶段：直播中改标题会让台上标题和场次 meta 对不上；
+    换人设更会让正在跑的话轮 prompt 和已建立的 /rtc 会话错位。收播后再改
+    也来不及了 —— 这一场已经归档。
+    """
+    from app import state as _st
+    from show.recorder import current_session, set_identity
+    from show.schema import PLACEHOLDER_TITLES
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    ph = current_phase()
+    if ph != "prep":
+        return web.json_response(
+            {"ok": False, "why": "只有准备阶段能改标题/副标题/人设（当前：%s）" % ph},
+            status=409)
+    meta = current_session()
+    if not (meta.get("id") or "").strip():
+        return web.json_response(
+            {"ok": False, "why": "还没有场次：先在导演台「新开一场」"}, status=409)
+
+    title = (data.get("title") if data.get("title") is not None
+             else meta.get("title") or "").strip()
+    subtitle = (data.get("subtitle") if data.get("subtitle") is not None
+                else meta.get("subtitle") or "").strip()
+    if not title or title in PLACEHOLDER_TITLES:
+        return web.json_response({"ok": False, "why": "标题要填：这一场叫什么"}, status=400)
+    if not subtitle:
+        return web.json_response(
+            {"ok": False, "why": "副标题要填：一句话说明这期聊什么"}, status=400)
+    if len(title) > 200 or len(subtitle) > 200:
+        return web.json_response({"ok": False, "why": "标题/副标题太长（上限 200 字）"},
+                                 status=400)
+
+    persona = data.get("persona")
+    if persona is not None:
+        persona = str(persona).strip()
+        if persona and not re.fullmatch(r"[A-Za-z0-9_-]+", persona):
+            return web.json_response({"ok": False, "why": "AI 主播 id 不合法"}, status=400)
+        from show.compose import list_personas as _lp
+        if persona and not any(p["id"] == persona for p in _lp()):
+            return web.json_response({"ok": False, "why": "未知 AI 主播：%s" % persona},
+                                     status=400)
+
+    try:
+        meta = set_identity(title, subtitle, persona)
+    except Exception as e:
+        return web.json_response({"ok": False, "why": "改不了：%s" % e}, status=500)
+    try:
+        _st.update(title=title, subtitle=subtitle)
+    except Exception as e:
+        # 页面上的标题照常生效；落盘失败只影响重启后的恢复，但必须留痕。
+        log("标题落盘失败：%s", e, kind=KIND_ALERT, warn=True)
+    STATE["state"].update({"title": title, "subtitle": subtitle})
+    STATE["rev"] += 1
+    STATE["ts"] = time.time()
+    log("=== 场次 %s · 准备阶段改标题：%s / %s（人设 %s）===",
+        meta.get("id"), title, subtitle, persona or "默认",
+        kind=KIND_SESSION)
+    await publish("state", _snapshot())
+    return web.json_response({"ok": True, "title": title, "subtitle": subtitle,
+                              "persona": meta.get("persona", "")})
+
+
 def _copy_session_reuse(src, dst) -> None:
     """把上一场可复用的准备件复制到新场次（阻塞 IO，调用方放线程里跑）。"""
     for name in ("prep.jsonl", "brief.md", "cards.json", "hotwords.json"):
@@ -677,7 +746,7 @@ async def post_prep(request):
     # 王哥发的准备，一律交给导演；导演自己写的行不重复触发
     if (data.get("who") or "王哥") == "王哥":
         try:
-            asyncio.create_task(_director_reply())
+            dispatch()
         except Exception as e:
             log("prep 后导演没起来：%s", e, kind=KIND_ALERT, warn=True)
     return web.json_response(n)
@@ -910,7 +979,7 @@ async def post_upload(request):
 
         # 上传也要真的交给导演，不能只提示
         try:
-            asyncio.create_task(_director_reply())
+            dispatch()
         except Exception as e:
             log("上传后导演没起来：%s", e, kind=KIND_ALERT, warn=True)
 
@@ -1072,6 +1141,11 @@ async def post_link(request):
     summary = ("%s\n%s" % (title, body_txt)).strip()
     _prep_append({"who": "王哥", "kind": "link", "name": title or url,
                   "text": summary, "note": url})
+    # 链接和文件一样是王哥递的材料，入库后同样交给导演（后台跑，不堵这个请求）
+    try:
+        dispatch()
+    except Exception as e:
+        log("链接后导演没起来：%s", e, kind=KIND_ALERT, warn=True)
     return web.json_response({"ok": True, "title": title or url, "summary": summary[:600]})
 
 

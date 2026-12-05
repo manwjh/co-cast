@@ -26,6 +26,23 @@
 决策点，回复分 `none` / `inline` / `stream` 三态（详见 [`rtc-protocol.md`](rtc-protocol.md)）。
 `agentic_rtc/` 承载的是「有自主决策能力的 RTC」，不是「RTC 外面套个 agent」。
 
+### 1.1 两种委托，一套底座
+
+王哥在准备阶段发的每段材料，和半拍在直播中的 `assist.request`，本质是同一件事：
+**把一件自己干不了的事交给导演**。两者共用 `app/brain/ask()`（DSH 主、RTC PLAN 兜底）、
+同一份调用账本、同一路 SSE `director` 事件。
+
+差别只在产物和收口方式，不在调用形态：
+
+| | 王哥的委托（准备） | 半拍的委托（直播） |
+| --- | --- | --- |
+| 产物 | 四节展开建议，写回 `prep.jsonl` 给人看 | 一段客观事实，回传 `assist.result`，并落 `research.jsonl` 给下一轮引用 |
+| 收口 | 不杀在跑的；连发的多条并成一次，跑完再带最新快照补一次 | 不杀进程，转后台查完为止（§4 硬约束 3） |
+| 入口 | 打字 / 上传 / 链接 → `app/director/orchestrate.dispatch()` | `assist.request` → `app/turn/rtc.py::_run_assist` |
+
+共同约定：**一次委托 = 一次 DSH**。别再为某一边拆成多次调用——分节调用是
+PLAN 时代（单次 ~300 字上限）的遗留，DSH 主路径没有这个限制。
+
 ---
 
 ## 2. 目录结构

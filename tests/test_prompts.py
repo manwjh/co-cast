@@ -70,8 +70,7 @@ def test_tasks():
     print("-" * 54)
     names = [
         "distill_brief", "distill_summary",
-        "director_mainline", "director_paragraphs",
-        "director_fill", "director_questions",
+        "director_prep",
         "director_answer", "director_describe_image",
         "translate",
     ]
@@ -83,6 +82,11 @@ def test_tasks():
     case("brief 用 {content}", "{content}" in compose.load_task("distill_brief"))
     case("translate 用 {src}/{tgt}",
          "{src}" in compose.load_task("translate") and "{tgt}" in compose.load_task("translate"))
+    # 准备展开一次问全四节：模型少写一节，准备面板就缺一块
+    prep = compose.load_task("director_prep")
+    for h in ("## 我理解的主线", "## 建议的段落", "## 需要他补的", "## 可能被问到的"):
+        case("director_prep 含 " + h, h in prep)
+
     case("answer 用 {task}/{context}",
          "{task}" in compose.load_task("director_answer")
          and "{context}" in compose.load_task("director_answer"))
@@ -92,9 +96,7 @@ def test_tasks():
          and "{context}" in compose.load_task("director_describe_image"))
 
     # 身份声明只在 director.md，任务模板不带
-    for n in ("director_mainline", "director_paragraphs", "director_fill",
-              "director_questions", "distill_brief",
-              "director_answer"):
+    for n in ("director_prep", "distill_brief", "director_answer"):
         t = compose.load_task(n)
         case("模板不含身份声明 " + n,
              "你是这场直播的" not in t and "你是这场直播的导演" not in t and "你是这场直播的策划" not in t)

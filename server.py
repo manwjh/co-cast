@@ -25,7 +25,7 @@ from app.config import cfg
 from app.http.stage import (
     MEDIA_MAX, console_page, delete_persona, events, get_cards, get_meta,
     get_personas, get_prep, get_sessions, get_state, get_summary, get_work,
-    media_file, observe_page, post_link, post_media_file, post_newshow,
+    media_file, observe_page, post_identity, post_link, post_media_file, post_newshow,
     post_persona, post_prep, post_reply, post_restart, post_rundown, post_stage,
     post_state, post_touch, post_upload, post_voice_preview, post_work,
     post_yield, stage_index, static_file, tail_log, _watch_loop,
@@ -79,6 +79,7 @@ def make_app():
     app.router.add_post("/__state", post_state)
     app.router.add_post("/__stage", post_stage)
     app.router.add_post("/__newshow", post_newshow)
+    app.router.add_post("/__identity", post_identity)
     app.router.add_post("/__restart", post_restart)
     app.router.add_post("/__rundown", post_rundown)
     app.router.add_get("/__work", get_work)

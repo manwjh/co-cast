@@ -744,6 +744,47 @@ body[data-phase="prep"] .intro{display:none}
 .prep-form:focus-within .prep-btn{color:var(--ink)}
 .prep.dragging{outline:2px dashed var(--accent);outline-offset:-12px}
 
+/* 准备阶段：改标题 / 副标题 / 人设 —— 前台就地改，不重开一场 */
+.ph-edit{
+  margin-top:2vh;background:transparent;border:1px solid var(--line);border-radius:3px;
+  color:var(--dim);font:inherit;font-size:calc(var(--fs-kicker)*.72);letter-spacing:.14em;
+  padding:.55em 1.1em;cursor:pointer;transition:color .15s,border-color .15s;
+}
+.ph-edit:hover{color:var(--accent);border-color:rgba(217,255,67,.45)}
+
+.pe-veil{
+  position:fixed;inset:0;z-index:72;display:grid;place-items:center;padding:4vh 4vw;
+  background:rgba(6,6,7,.84);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+}
+.pe{
+  width:min(760px,92vw);max-height:88vh;overflow-y:auto;
+  background:var(--panel);border:1px solid var(--line);border-radius:4px;
+  padding:3vh 3vw;display:flex;flex-direction:column;gap:2vh;
+  box-shadow:0 20px 60px rgba(0,0,0,.55);
+}
+.pe-head{display:flex;align-items:center;justify-content:space-between;
+  font-size:calc(var(--fs-body)*.56);letter-spacing:.16em;color:var(--accent)}
+.pe-x{background:transparent;border:0;color:var(--dim);font:inherit;cursor:pointer}
+.pe-x:hover{color:var(--ink)}
+.pe-field{display:flex;flex-direction:column;gap:.8vh}
+.pe-field>span{font-size:calc(var(--fs-kicker)*.72);letter-spacing:.18em;color:var(--dim)}
+.pe-field input,.pe-field select{
+  width:100%;font:inherit;font-size:calc(var(--fs-body)*.58);
+  background:rgba(227,218,203,.05);border:1px solid var(--line);border-radius:3px;
+  color:var(--ink);padding:.65em .9em;outline:0;
+}
+.pe-field input:focus,.pe-field select:focus{border-color:var(--accent)}
+.pe-field select option{background:#141416;color:var(--ink)}
+.pe-hint{font-size:calc(var(--fs-kicker)*.68);line-height:1.5;color:var(--dim)}
+.pe-err{font-size:calc(var(--fs-kicker)*.76);color:#FFB4A8}
+.pe-actions{display:flex;justify-content:flex-end;gap:1.2vw}
+.pe-cancel,.pe-save{font:inherit;font-size:calc(var(--fs-body)*.52);letter-spacing:.1em;
+  padding:.65em 1.3em;border-radius:3px;cursor:pointer}
+.pe-cancel{background:transparent;border:1px solid var(--line);color:var(--dim)}
+.pe-cancel:hover{color:var(--ink)}
+.pe-save{background:var(--accent);border:1px solid var(--accent);color:#0B0B0C;font-weight:600}
+.pe-save:disabled{opacity:.45;cursor:default}
+
 
 /* 准备阶段：摄像头变成上方的预览条 —— 开播前先看看自己什么样 */
 body[data-phase="prep"] .ai-panel,

@@ -11,34 +11,25 @@ from __future__ import annotations
 
 from pathlib import Path
 
-# 这条 PLAN 通道单次输出约 300 字就断，所以每节单独问一次。
 # 模板外置到 prompts/tasks/*.md，占位符 {content}。
-_TASKS = {
-    "主线": "director_mainline",
-    "段落": "director_paragraphs",
-    "补料": "director_fill",
-    "疑问": "director_questions",
-}
 
 
 async def reply(rows: list[dict]) -> str:
-    """读准备记录，分节问导演，避开单次 300 字上限。"""
+    """读准备记录，一次问出四节（主线/段落/补料/疑问）。
+
+    曾经为了绕开 RTC PLAN 单次 ~300 字的上限拆成四次调用；导演换成 DSH 后
+    主路径没有这个上限，四次串行只会把一条消息拖到 40–70 秒、多烧 4 倍 token。
+    现在和直播委托同构：一次委托 = 一次 DSH。PLAN 兜底仍可能截断，但那是
+    降级路径，值得为它保住主路径的 4 倍延迟。
+    """
     from .distill import render
     from .compose import director_task
     from app.brain import ask as _brain
     content = render(rows)
     if not content.strip():
         return ""
-    out = []
-    for key in ("主线", "段落", "补料", "疑问"):
-        try:
-            t = await _brain(director_task(_TASKS[key]).replace("{content}", content),
-                             purpose="prep", brief="准备：%s" % key)
-            if t.strip():
-                out.append(t.strip())
-        except Exception:
-            continue
-    return "\n\n".join(out).strip()
+    prompt = director_task("director_prep").replace("{content}", content)
+    return (await _brain(prompt, purpose="prep", brief="准备：展开")).strip()
 
 
 async def describe_image(path: str, context: str = "") -> str:

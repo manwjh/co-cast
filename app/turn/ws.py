@@ -196,6 +196,9 @@ async def ws_handler(request):
                     return
                 started = time.monotonic()
                 task = asyncio.create_task(rtc_loop(ws, sess, emit, REC))
+                # 建流过没有：rtc_q 在 rtc_loop 的 finally 里会被清 None，
+                # 不记这个布尔，会话到点关闭那一下会被误报成「建流超时」。
+                ready_once = getattr(sess, "rtc_q", None) is not None
                 while not task.done():
                     try:
                         await asyncio.wait_for(asyncio.shield(task), 1.0)
@@ -211,7 +214,9 @@ async def ws_handler(request):
                     # 说明 rtc_loop 卡在拨号/握手，不是正常慢 —— 强制 cancel
                     # 再重试。否则 supervisor 会永远卡在这个等待循环里，音频
                     # 通道就此永久冻结（服务器重启期最容易踩到）。
-                    if (getattr(sess, "rtc_q", None) is None
+                    if getattr(sess, "rtc_q", None) is not None:
+                        ready_once = True
+                    if (not ready_once and getattr(sess, "rtc_q", None) is None
                             and time.monotonic() - started > cfg.rtc_setup_deadline):
                         log("建流超时（%.0fs 未建起），强制重连",
                             time.monotonic() - started, kind=KIND_ALERT, warn=True)
@@ -575,11 +580,8 @@ async def ws_handler(request):
                     await _emit_asr(emit, text, True, _typed_attr())
                     if current_phase() == "prep":
                         log("准备阶段打字：交给导演", kind=KIND_STREAM)
-                        _dt = ACT.get("director_task")
-                        if _dt is not None and not _dt.done():
-                            _dt.cancel()
-                        from app.director.orchestrate import _director_reply
-                        ACT["director_task"] = asyncio.create_task(_director_reply())
+                        from app.director.orchestrate import dispatch
+                        dispatch()
                     else:
                         # 直播阶段文字输入 = 主会话的一种输入形式：
                         # 空闲直接进；回答/ASR 中由 rtc_loop 先 cancel 再切

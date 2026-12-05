@@ -38,6 +38,7 @@ from agentic_rtc.protocol import (
     PHASE_AWAITING, PHASE_LISTENING, PHASE_RESPONDING,
 )
 from app.audio.vad import VadConfig, build_detector
+from show.logtext import preview as _preview
 
 # 引擎 WS 下发事件分三类，聆听/翻译循环（bypass_llm）只处理第一类：
 #   1. 处理：text / finish_text / llm.delta / response.done / response.canceled / done
@@ -52,16 +53,6 @@ _KNOWN_IGNORED_EVENTS = frozenset({
     EV_SESSION_READY, EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCHED,
     EV_RESPONSE_AUDIO_STARTED, EV_CANCEL_ACK, EV_INPUT_IGNORED,
 })
-
-
-def _preview(text: str, n: int = 100) -> str:
-    """日志里的一行摘要：压掉换行，超长截断。
-
-    观测台的「实时日志」只读这几行文本——委托结果要是只剩「21.0s 118字」，
-    就只能看见耗时，看不见查回来了什么。带上正文开头，才是可核对的事实。
-    """
-    s = " ".join((text or "").split())
-    return s if len(s) <= n else s[:n] + "…"
 
 
 async def _pump(ws, req, emit, sess, R, tag, engine=None):
@@ -387,6 +378,9 @@ async def rtc_loop(ws, sess, emit, R):
     # 委托一查就是几十秒，不顶时钟会被 input_timeout 踢掉。
     KEEPALIVE_S = cfg.keepalive
     _keepalive_at = time.monotonic()
+    # 引擎占着一轮、本地却没有回合：assist 取消后网关偶尔留下的烂状态。
+    ENGINE_STUCK_S = cfg.engine_stuck
+    _busy_since = 0.0
     _turn_seq = 0
     _turn_id = 0
     _turn_tasks = set()
@@ -740,6 +734,23 @@ async def rtc_loop(ws, sess, emit, R):
                 # 「安静」不能只看人声：回答/委托期间麦克风是闭着的，
                 # last_voice 必然一直不动；只看它会把长回合掐掉。
                 if answering or sess.busy() or _assist:
+                    # 引擎占着这一轮、本地却早没有回合、也没有在等的委托：
+                    # 这是 assist 被取消/打断后网关偶尔没退回 listening 的烂状态。
+                    # 之后所有输入都会被 input_ignored（转写出来了她不回），
+                    # 而且 busy 会把主动续期一起挡住，只能等平台踢线（实测 198s）。
+                    if sess.busy() and not answering and not _assist:
+                        _busy_since = _busy_since or now
+                        if now - _busy_since > ENGINE_STUCK_S:
+                            log("引擎卡在 %s %.0fs（本地已无回合），强制重连",
+                                sess.turn_state, now - _busy_since,
+                                kind=KIND_ALERT, warn=True)
+                            try:
+                                await eng.close()
+                            except Exception:
+                                pass
+                            return
+                    else:
+                        _busy_since = 0.0
                     # 回合没结束：绝不重连（会把回答掐掉）。但一直静音的话
                     # 服务端 60s 就 input_timeout —— 发一帧 20ms 静音顶一下
                     # 它的 input 时钟。服务端此刻不在听，这帧会被丢掉。
@@ -754,6 +765,7 @@ async def rtc_loop(ws, sess, emit, R):
                         except Exception:
                             pass
                     continue
+                _busy_since = 0.0
                 # 现在的口径：没人说话 + 没有在跑的回合 + 没有在等的委托
                 # + 引擎也没有新事件（含下行音频），四个都满足才算安静。
                 quiet_since = max(sess.last_voice, sess.eng_last_at,

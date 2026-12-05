@@ -21,10 +21,13 @@ MAX_INPUT = 6000        # 准备记录太长会挤爆上下文，截断
 # 开播前提炼简报的模板，外置到 prompts/tasks/distill_brief.md，占位符 {content}。
 
 
-async def _brain(prompt: str) -> str:
-    """慢活统一入口：DSH → RTC PLAN，不设截止。"""
+async def _brain(prompt: str, brief: str = "") -> str:
+    """慢活统一入口：DSH → RTC PLAN，不设截止。
+
+    brief 只进日志/观测台（这次提炼的是什么），不参与 prompt。
+    """
     from app.brain import ask
-    return await ask(prompt, purpose="prep")
+    return await ask(prompt, purpose="prep", brief=brief or None)
 
 
 def prep_rows(sid: str) -> list[dict]:
@@ -134,7 +137,8 @@ async def summarize_show(sid: str | None = None, *, on_stage=None) -> dict:
         return {"ok": False, "why": "这一场几乎没有对白，跳过总结"}
 
     await _stage("generate")
-    text = await _brain(director_task("distill_summary").replace("{content}", content))
+    text = await _brain(director_task("distill_summary").replace("{content}", content),
+                        brief="下播总结")
     if not text:
         return {"ok": False, "why": "模型没有返回内容"}
 
@@ -153,7 +157,8 @@ async def distill(sid: str | None = None) -> dict:
     if len(content) < 20:
         return {"ok": False, "why": "准备阶段没有内容，跳过提炼", "chars": len(content), "cards": 0}
 
-    text = await _brain(director_task("distill_brief").replace("{content}", content))
+    text = await _brain(director_task("distill_brief").replace("{content}", content),
+                        brief="开播前：提炼简报")
     if not text:
         return {"ok": False, "why": "模型没有返回内容", "chars": 0, "cards": 0}
 

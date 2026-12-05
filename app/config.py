@@ -226,6 +226,16 @@ class Config:
         return _float("LIVE_DECISION_GRACE", 2.5)
 
     @property
+    def engine_stuck(self) -> float:
+        """引擎说自己在 waiting/responding、本地却已经没有回合：多久算卡死（秒）。
+
+        assist 被取消/打断后，网关偶尔没退回 listening，之后的输入全被
+        input_ignored —— 表现就是「转写出来了，她一直不回」。没有上限时
+        只能等平台把会话关掉（实测拖到 198s）。到点主动关会话让 supervisor 重连。
+        """
+        return _float("LIVE_ENGINE_STUCK", 20.0)
+
+    @property
     def idle_refresh(self) -> float:
         """常开流多久没有动静就主动续期（秒）。
 
