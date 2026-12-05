@@ -139,11 +139,12 @@ body[data-scene="dual"] .topbar{display:flex}
 .ai-panel::after{content:"";position:absolute;left:0;top:0;width:1px;height:38px;background:var(--accent);opacity:.55}
 
 /* 光晕：它在这儿的"存在感"。不是假动画——由真实电平驱动：
-   说话=她自己的下行输出，听=麦克风上行，想=极慢呼吸，静止=只剩一点点。 */
+   说话=她自己的下行输出，听=麦克风上行，想=极慢呼吸，静止=只剩一点点。
+   钉在头像盒里，圆心跟着脸走：换版面只改盒子位置，光晕不用重算。 */
 .halo{
-  position:absolute;left:0;top:0;z-index:1;
-  width:60%;aspect-ratio:1/1;
-  margin-left:-22%;margin-top:-22%;
+  position:absolute;left:50%;top:50%;z-index:0;
+  width:260%;aspect-ratio:1/1;
+  margin-left:-130%;margin-top:-130%;
   border-radius:50%;
   background:radial-gradient(circle at center, rgba(217,255,67,.5), rgba(217,255,67,0) 68%);
   filter:blur(5px);
@@ -165,6 +166,17 @@ body[data-scene="dual"] .cam-slot{border:1px solid var(--line)}
 body{--lvl:0;--is-host:0;--lh:calc(var(--lvl) * var(--is-host))}
 body[data-who="host"]{--is-host:1}
 
+/* ---------- 她的头像位（所有版面共用一套） ----------
+   一个盒子只放三样：光晕、脸、名签。盒子跟着版面换位置和大小，
+   里面的东西永远围着脸转 —— 同台怎么长，别的版面就怎么长。
+   头像的显隐由外层 .ai-panel 控制，盒子自己不再判断版面。 */
+.avatar{
+  position:relative;display:block;flex:0 0 auto;
+  width:max-content;max-width:100%;
+  pointer-events:none;                  /* 只让脸收点击，光晕/名签不挡画面 */
+}
+.avatar .face{pointer-events:auto}
+
 /* ---------- 她的脸（face.ts 组件） ----------
    一个圆、一圈刻度、一段绕圈的亮弧。组件只负责数据和自己的帧，样子全在这里。
    尺寸：--face-scale（1 = 默认）；状态：data-state（idle / listen / think / speak）。
@@ -172,6 +184,7 @@ body[data-who="host"]{--is-host:1}
 .face{
   --face-scale:1;
   --face-size:52vw;
+  z-index:1;                            /* 压在光晕上面 */
   display:block;position:relative;flex:0 0 auto;
   width:calc(var(--face-size) * var(--face-scale));
   aspect-ratio:1/1;border-radius:50%;
@@ -267,14 +280,13 @@ body[data-scene="solo"] .ai-panel{
 body[data-scene="solo"] .ai-panel::before,
 body[data-scene="solo"] .ai-panel::after{display:none}
 body[data-scene="solo"]{--solo-face:min(13vw,16vh)}
-/* 小号 face：她退成左下角一个圆，名字和话在右边。 */
-body[data-scene="solo"] .face{
-  --face-size:var(--solo-face);
-  position:absolute;left:5vw;top:0;bottom:0;margin:auto 0;z-index:2;
+/* 小号头像：她退成左下角一个圆，名字和话在右边。 */
+body[data-scene="solo"] .avatar{
+  position:absolute;left:5vw;top:50%;transform:translateY(-50%);z-index:2;
 }
-body[data-scene="solo"] .face-name{display:none}
+body[data-scene="solo"] .avatar .face{--face-size:var(--solo-face)}
+body[data-scene="solo"] .halo{width:180%;margin-left:-90%;margin-top:-90%}
 body[data-scene="solo"] .ai-panel .nameplate{display:none}
-body[data-scene="solo"] .halo{display:none}
 /* 看人：她是底部一条字幕，声带缩到这条的右上角，仍然只读她自己的播放。 */
 body[data-scene="solo"] .ai-meter{
   position:absolute;right:5vw;top:2.6vh;left:auto;width:38%;
@@ -289,12 +301,13 @@ body[data-scene="solo"] .ai-body{
 body[data-scene="solo"][data-who="ai"] .ai-body{color:#F2EDE3}
 body[data-scene="solo"] .ai-body::after{margin-left:.1em}
 
-/* ---------- 同台：小号 face 在 ai 面板左上角，是点开打字框的入口 ---------- */
+/* ---------- 同台：小号头像在 ai 面板左上角，是点开打字框的入口 ---------- */
 body[data-scene="dual"]{--dual-face:min(16vw,18vh)}
-body[data-scene="dual"] .face{
-  --face-size:var(--dual-face);
+body[data-scene="dual"] .avatar{
   position:absolute;left:4.5%;top:4%;z-index:6;
 }
+body[data-scene="dual"] .avatar .face{--face-size:var(--dual-face)}
+body[data-scene="dual"] .halo{width:240%;margin-left:-120%;margin-top:-120%}
 body[data-scene="dual"] .ai-panel .nameplate{display:none}
 /* 声带（波形）向右让开，并与 face 圆心水平对齐：
    face 钉在面板左上角，波形是满宽横条会压住左半张脸。
@@ -308,6 +321,13 @@ body[data-scene="dual"] .ai-meter{
   top:calc(4% + var(--dual-face) / 2);
   transform:translateY(-50%);
   --ad-h:clamp(18px,2.6vh,30px);
+}
+
+/* 横屏同台：面板矮，头像在左上角时字会从圆里穿过去。
+   字从头像下面起，长句允许滚动 —— 和竖屏同台一个规矩，只是余量小一点。 */
+body[data-scene="dual"][data-orient="landscape"] .ai-body{
+  margin-top:calc(var(--dual-face) + 3.5vh);
+  overflow-y:auto;
 }
 
 /* 他的话放上面，她的话放下面：一条画面里两个说话人，各有各的位置 */
@@ -362,25 +382,27 @@ body[data-scene="ai"] .ai-panel{
 }
 body[data-scene="ai"] .ai-panel::before,
 body[data-scene="ai"] .ai-panel::after{display:none}
-body[data-scene="ai"] .halo{display:none}
+/* 她一个圆：光晕跟着圆走，收得比小头像紧一点，别糊满整屏 */
+body[data-scene="ai"] .halo{width:130%;margin-left:-65%;margin-top:-65%}
 /* 看她：脸和字之间是她的场；声带放到下沿，不抢字幕。 */
 body[data-scene="ai"] .ai-meter{
   position:absolute;left:50%;bottom:var(--bottom-pad);transform:translateX(-50%);
   width:min(46vw,560px);
   --ad-h:clamp(18px,2.6vh,30px);
 }
-body[data-scene="ai"] .ai-panel > .nameplate{display:none}
+body[data-scene="ai"] .ai-panel .nameplate{display:none}
 /* 三个东西各钉一个位置：脸不会被字推走，字不会被字推走。
    想换构图只改 say-top 这一个数（face-bottom 由它导出，别再两处改）。
    圆下沿和字幕之间只留约 3vh —— 圆 + 字幕是一个紧凑的视觉单元，不脱节。 */
-body[data-scene="ai"]{--say-top:53vh}
-body[data-scene="ai"][data-orient="landscape"]{--say-top:55vh}
+body[data-scene="ai"]{--say-top:53vh;--ai-face:52vw}
+body[data-scene="ai"][data-orient="landscape"]{--say-top:55vh;--ai-face:40vh}
 /* 脸贴着字的上沿长：放大是往上长，不会压到字 */
-body[data-scene="ai"] .face{
+body[data-scene="ai"] .avatar{
   position:absolute;left:50%;top:auto;
   bottom:calc(100vh - var(--say-top) + 3vh);
-  margin-left:calc(var(--face-size) * var(--face-scale) * -0.5);
+  transform:translateX(-50%);
 }
+body[data-scene="ai"] .avatar .face{--face-size:var(--ai-face)}
 /* 字幕：干净排版，不给底。舞台本身就是深色，米字已有对比；
    唯一要防的是「复杂素材透出来」时看不清 —— 用一层极淡的描影，不做块。
    长句给到 4 行，不再硬截 3 行。 */
@@ -392,7 +414,6 @@ body[data-scene="ai"] .ai-body{
   color:#E8E2D6;
   text-shadow:0 1px 18px rgba(0,0,0,.62), 0 1px 3px rgba(0,0,0,.5);
 }
-body[data-scene="ai"][data-orient="landscape"] .face{--face-size:40vh}
 body[data-scene="ai"][data-orient="landscape"] .cam-slot{width:22vw;height:calc(22vw * .75)}
 body[data-scene="ai"][data-orient="landscape"] .ai-panel{padding:13vh 22vw calc(var(--bottom-pad) + 3vh)}
 
@@ -459,7 +480,10 @@ body[data-scene="media"] .ai-panel{
   border:1px solid var(--line);border-radius:10px;
 }
 /* 小窗里头像收小：52vw 的圆会撑爆面板，声带还会压到字上。 */
-body[data-scene="media"] .face{--face-size:min(13vw,15vh)}
+body[data-scene="media"]{--media-face:min(13vw,15vh)}
+body[data-scene="media"] .avatar{position:relative;margin-bottom:.2vh}
+body[data-scene="media"] .avatar .face{--face-size:var(--media-face)}
+body[data-scene="media"] .halo{width:190%;margin-left:-95%;margin-top:-95%}
 body[data-scene="media"] .ai-panel .nameplate{display:none}
 body[data-scene="media"] .ai-panel::before{width:44px}
 body[data-scene="media"] .ai-body{
@@ -518,6 +542,37 @@ body[data-orient="landscape"] .card-scene{padding:7vh 8vw;padding-bottom:10vh}
 .card-count{position:absolute;right:var(--pad);bottom:24vh;
   font-size:var(--fs-kicker);color:var(--dim);font-variant-numeric:tabular-nums}
 body[data-orient="landscape"] .card-count{bottom:7vh}
+
+/* ---------- 卡片 / 黑场：她退到角落，仍是同一个人 ----------
+   这两个版面没有她的面板，只借一块透明的「在场层」放头像：
+   脸和光晕照旧，字幕和声带不出现，点脸仍然能打字。
+   黑场要干净就按 A 收掉（aiVisible=false，和别的版面同一个开关）。 */
+body[data-scene="card"], body[data-scene="blank"]{--mini-face:min(12vw,14vh)}
+body[data-scene="card"] .ai-panel,
+body[data-scene="blank"] .ai-panel{
+  position:absolute;inset:0;display:block;
+  width:auto;height:auto;                 /* 盖掉竖屏那条 height:46vh */
+  padding:0;background:transparent;border:0;overflow:visible;
+  pointer-events:none;z-index:6;
+}
+body[data-scene="card"] .ai-panel::before,
+body[data-scene="card"] .ai-panel::after,
+body[data-scene="blank"] .ai-panel::before,
+body[data-scene="blank"] .ai-panel::after{display:none}
+body[data-scene="card"] .ai-body,
+body[data-scene="card"] .ai-meter,
+body[data-scene="card"] .nameplate,
+body[data-scene="blank"] .ai-body,
+body[data-scene="blank"] .ai-meter,
+body[data-scene="blank"] .nameplate{display:none}
+body[data-scene="card"] .avatar,
+body[data-scene="blank"] .avatar{
+  position:absolute;left:var(--pad);bottom:calc(var(--bottom-pad) * 1.1);
+}
+body[data-scene="card"] .avatar .face,
+body[data-scene="blank"] .avatar .face{--face-size:var(--mini-face)}
+body[data-scene="card"] .halo,
+body[data-scene="blank"] .halo{width:160%;margin-left:-80%;margin-top:-80%}
 
 /* ---------- 安全区参考线 ---------- */
 .guides-layer{position:absolute;inset:0;pointer-events:none;display:none;z-index:40}

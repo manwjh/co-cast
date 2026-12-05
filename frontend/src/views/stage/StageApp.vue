@@ -107,15 +107,37 @@ const studio = computed(() => S.studio || 'talk')
 const phase = computed(() => S.phase || 'prep')
 const scene = computed(() => S.scene || 'blank')
 const listening = computed(() => studio.value === 'listen')
-// 头像名签：把语义状态说成一句人话，方便观测台一眼看出「她现在在干嘛」。
+
+// 头像名：跟着本场「AI 主播」人设走（默认半拍）。舞台页只读，不写回。
+const personaName = ref('半拍')
+async function loadPersonaName() {
+  try {
+    const r = await fetch('/__personas', { cache: 'no-store' })
+    const d = await r.json()
+    const list = Array.isArray(d.personas) ? d.personas : []
+    const cur = list.find((x: { id?: string }) => x.id === (d.current || ''))
+    personaName.value = (cur && cur.name) || '半拍'
+    face?.setName(personaName.value)
+  } catch {
+    /* 读不到就用默认名，别影响画面 */
+  }
+}
+
+// 头像出现的版面：她在台上就在。同台/看人/看她/观看是她的面板，
+// 卡片/黑场没有面板，只借一块透明的「在场层」放头像。
+const AVATAR_SCENES = ['dual', 'solo', 'ai', 'media', 'card', 'blank']
+const avatarOn = computed(() => !!S.aiVisible && AVATAR_SCENES.includes(scene.value))
+
+// 头像名签：把语义状态说成一句人话，方便一眼看出「她现在在干嘛」。
 const faceLabel = computed(() => {
-  if (listening.value) return '半拍 · 聆听'
+  const who = personaName.value || '半拍'
+  if (listening.value) return who + ' · 聆听'
   const m = voice.waveMode.value
-  if (m === 'delegate') return '半拍 · 查资料'
-  if (m === 'decide') return '半拍 · 不接话'
-  if (m === 'interrupted') return '半拍 · 被打断'
-  if (m === 'proactive') return '半拍 · 主动'
-  return '半拍'
+  if (m === 'delegate') return who + ' · 查资料'
+  if (m === 'decide') return who + ' · 不接话'
+  if (m === 'interrupted') return who + ' · 被打断'
+  if (m === 'proactive') return who + ' · 主动'
+  return who
 })
 
 // prep 状态
@@ -292,10 +314,8 @@ watch(prepPending, () => prepToBottom())
 watch(() => voice.prepStream.value, () => prepToBottom())
 watch(phase, (p) => { if (p === 'prep') prepToBottom(true) })
 
-// face 在「看她」「看人」「同台」三个版面可见；它是点开打字框的入口。
-watch(scene, (s) => {
-  if (face) face.el.hidden = !(s === 'ai' || s === 'solo' || s === 'dual')
-})
+// 头像的显隐由 .ai-panel 的 avatarOn 统一决定（所有版面共用一套），
+// 不再按版面单独 hidden —— 否则「观看」里脸会被白名单藏掉。
 
 // ---------------------------------------------------------------- 摄像头
 async function camOn() {
@@ -810,9 +830,10 @@ onMounted(async () => {
   offSse = store.startSync()
   await store.refresh()
 
-  face = mountFace(faceEl.value, { name: '半拍' })
+  face = mountFace(faceEl.value, { name: personaName.value })
   face?.setScale(faceScale)
   presence = createPresence(haloEl.value, face, () => voice.client)
+  void loadPersonaName()
   hostMeter = mountAudioDisplay(hostMeterEl.value, {
     name: 'host',
     label: '王哥的麦克风电平',
@@ -1124,10 +1145,12 @@ const orientText = computed(() => bodyOrient.value)
       <div class="cam-caption" :class="{ on: voice.hostCaptionOn.value, pending: voice.hostCaptionPending.value }">{{ voice.hostCaption.value }}</div>
     </div>
 
-    <section class="ai-panel" :class="{ thinking: voice.thinking.value }" :hidden="!(S.aiVisible && ['dual', 'ai', 'media', 'solo'].includes(scene))">
-      <span ref="haloEl" class="halo"></span>
-      <div ref="faceEl" class="face" title="点我打字" @click="onFaceClick"></div>
-      <span class="nameplate">{{ faceLabel }}</span>
+    <section class="ai-panel" :class="{ thinking: voice.thinking.value }" :hidden="!avatarOn">
+      <div class="avatar">
+        <span ref="haloEl" class="halo"></span>
+        <div ref="faceEl" class="face" title="点我打字" @click="onFaceClick"></div>
+        <span class="nameplate">{{ faceLabel }}</span>
+      </div>
       <div ref="aiMeterEl" class="ai-meter"></div>
       <div ref="aiBodyEl" class="ai-body" :class="{ transcript: listening, empty: !listening && !voice.aiText.value, 'idle-ph': !listening && !voice.aiText.value && !voice.thinking.value }">
         <template v-if="!listening">{{ voice.aiText.value }}</template>
