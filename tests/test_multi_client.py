@@ -62,10 +62,14 @@ async def main():
         got_b = await b.wait_for(
             lambda ev: "替身回答" in "".join(
                 e.get("text") or "" for e in ev if e.get("type") == "ai_text"), 12)
+        # ai_text 和 ai_done 是两帧：跟随页可能先拿到文本，收尾帧还在路上。
+        # 这里要等，不能立即断言——慢一点的 CI 上会假失败（本机 3/3 过）。
+        got_b_done = await b.wait_for(
+            lambda ev: any(e.get("type") == "ai_done" for e in ev), 5)
         (ok if got_a else bad)("leader 收到 ai_done")
         (ok if got_b else bad)("跟随页收到 ai_text")
         (ok if "替身回答" in b.text() else bad)("跟随页文本一致", b.text()[:40])
-        (ok if b.count("ai_done") >= 1 else bad)("跟随页收到 ai_done", str(b.count("ai_done")))
+        (ok if got_b_done else bad)("跟随页收到 ai_done", str(b.count("ai_done")))
         (ok if any(e.get("type") == "asr" and e.get("final") for e in b.events)
          else bad)("跟随页收到定稿转写")
         (ok if len(b.down) == 0 else bad)("跟随页不播音频", "%d 字节" % len(b.down))
