@@ -68,10 +68,14 @@ Live 的 `origin_mono_ms` 恒为 **0**：端侧 monotonic 直接以开播为原�
 | 字段 | Live 端取值 |
 | --- | --- |
 | `seg` | 进程内单调递增（跨重连不重置），比服务端要求更严格 |
-| `t0_ms/t1_ms` | 实际送出的音频区间（含 VAD 预卷），相对开播，半开 |
-| `played_ms` | 用户开口时 `sess.played_ms()`（浏览器 play 回执估算） |
-| `frames` | 这段实际送给引擎的 20ms 帧数 |
+| `t0_ms/t1_ms` | 实际送出的音频区间（含 VAD 预卷，预卷按 400ms 时间窗裁剪），相对开播，半开 |
+| `played_ms` | 用户开口时 `Session.played_or_last()`（浏览器 play 回执；清零后退回最后位置） |
+| `frames` | 实际送出的 20ms 帧数；和 `t1-t0` 严格对应，可直接核对丢帧 |
 | `src` | 本地 VAD 判的边界，固定 `vad` |
+
+`start` 在 VAD 判开口的**这一帧立刻发**，先于任何 PCM；预卷按 400ms
+时间窗裁剪、不跨段复用，当前音频不再排在几十帧旧音频后面。检测延迟
+（VAD 开口 → 发出）超过 300ms 会留一条告警日志。
 
 服务端把 `seg` 挂回同一段的 ASR `text` / `finish_text`；`hold` 生效时
 `phase=start` 且 `played_ms ≥ 150` 会让它先停声，再等语义判定。
@@ -84,7 +88,22 @@ Live 的 `origin_mono_ms` 恒为 **0**：端侧 monotonic 直接以开播为原�
 {"event":"finish_text","client_time_ms":<开播后毫秒>,"played_ms":<播放位置>}
 ```
 
-没有播放位置时省略 `played_ms`，服务端按 `server_sent` 降级。
+`played_ms` 由 `Session.played_or_last()` 给：播放时钟已被 `play_end` 清零时，
+退回最后一个算得出来的位置，所以 `cancel` **一律带数**，服务端不需要按
+`server_sent` 猜。没有播放过才是 0。
+
+### 3.4 收尾保证（end + finish_audio 成对）
+
+正常结束、被打断、断线、换场、泵异常退出——音频泵的 `finally` 都会补发
+`audio.meta end` + `finish_audio`（用 `last_t + 20` 和已推帧数）。只有 start
+没有 end 的段不会再出现，服务端不会因为缺收尾把 hold 挂住。
+
+### 3.5 重连
+
+- WS 重连（不是页面刷新）会重新发 `clock.hello`；同一进程内 `seg` 继续单调递增，
+  服务端按新会话接收，不会回退。
+- 页面换 leader 但引擎 WS 还活着时**不重发** hello——那是同一条连接、同一个
+  时钟域，重发只会多一次 rebind。
 
 ## 4. 落点
 

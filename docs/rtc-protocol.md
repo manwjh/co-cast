@@ -294,6 +294,9 @@ python3 tools/rtc_probe.py --diff /tmp/rtc-golden.jsonl
 python3 tools/rtc_clock_probe.py --wav /tmp/clock-probe.wav
 # 直播页在跑但网关允许并发会话时，用独立 conversation 探：
 python3 tools/rtc_clock_probe.py --allow-live
+
+# 在正在跑的舞台上验「开口 hold → 停声 → 打断/恢复」
+python3 tools/live_hold_check.py
 ```
 
 重点看三件事：`none` 之后有没有 `session.state listening`；`response.created` 与

@@ -31,6 +31,10 @@ class Session:
         # play_started_at = 本轮第一次出声；play_deadline = 客户端报的队尾。
         self.play_started_at = 0.0
         self.play_deadline = 0.0
+        # 最近一次算得出来的播放位置。客户端回报播放结束/这一轮结束时，
+        # 播放时钟会被清零；cancel 仍然要带一个「听到了哪里」的数，
+        # 否则服务端只能按 server_sent 截断（会把没播出的也算进去）。
+        self.last_played_ms = 0
         # 一轮的显式状态：listening → waiting（已发 finish_audio）→
         # responding（response.created/音频）→ listening。
         # 麦克风只在 listening 收；trigger 的 owner 也由这个状态机保证唯一。
@@ -134,6 +138,7 @@ class Session:
         self.turn_state = "waiting"
         self.speaking = False
         self.cut = False
+        self.last_played_ms = 0
 
     def mark_responding(self):
         """引擎确认 response.created / 开始出音频。"""
@@ -141,6 +146,9 @@ class Session:
 
     def end_turn(self):
         """响应终止（done/canceled/超时/打断）：回到 listening。"""
+        p = self.played_ms()
+        if p is not None:
+            self.last_played_ms = p
         self.turn_state = "listening"
         self.speaking = False
         self.play_started_at = 0.0
@@ -165,6 +173,9 @@ class Session:
 
     def play_end(self):
         """本轮播放结束（正常收尾、打断或异常）：立刻清零播放时钟。"""
+        p = self.played_ms()
+        if p is not None:
+            self.last_played_ms = p
         self.speaking = False
         self.play_started_at = 0.0
         self.play_deadline = 0.0
@@ -182,6 +193,19 @@ class Session:
         remaining = max(0.0, self.play_deadline - now)
         played = max(0.0, (now - self.play_started_at) - remaining)
         return int(round(played * 1000.0))
+
+    def played_or_last(self):
+        """cancel 用的播放位置：算不出来时退回最后的已知值。
+
+        服务端对 played_ms 的语义是「用户真正听到了多少」；没有可靠起点时
+        返回 0 比省略更强：省略会让服务端按 server_sent 截断，把还没播出的
+        部分也算进已播。
+        """
+        p = self.played_ms()
+        if p is not None:
+            self.last_played_ms = p
+            return p
+        return int(self.last_played_ms or 0)
 
     def gated(self):
         """麦克风是否应被闭住（她正在出声）。"""

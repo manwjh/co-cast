@@ -14,6 +14,13 @@
      「backchannel 恢复播放」（两者都是正确分支）。
 
 要求：`server.py` 在 :8765 跑着、当前没有别的页面占着 leader（clients=0）。
+
+测试语音默认在 /tmp，可用 macOS 的 say 生成：
+
+  say -v Tingting "请用一百个字左右介绍一下你自己。" -o /tmp/a.aiff
+  afconvert -f WAVE -d LEI16@16000 -c 1 /tmp/a.aiff /tmp/live-intro.wav
+  say -v Tingting "停一下，先别说了，我有别的问题。" -o /tmp/b.aiff
+  afconvert -f WAVE -d LEI16@16000 -c 1 /tmp/b.aiff /tmp/live-stop2.wav
 """
 
 from __future__ import annotations
@@ -97,8 +104,8 @@ async def gateway_snapshot(session, sid: str) -> dict:
 
 async def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--count-wav", default="/tmp/live-count.wav")
-    ap.add_argument("--stop-wav", default="/tmp/live-stop.wav")
+    ap.add_argument("--count-wav", default="/tmp/live-intro.wav")
+    ap.add_argument("--stop-wav", default="/tmp/live-stop2.wav")
     a = ap.parse_args()
 
     count_pcm = load_wav(Path(a.count_wav))
@@ -165,8 +172,9 @@ async def main() -> int:
             if not c.down:
                 return 1
 
-            # 让播放位置走 ~1s，确保 played_ms 远大于 hold 阈值 150ms
-            await asyncio.sleep(1.0)
+            # 让播放位置走 ~0.4s，确保 played_ms 大于 hold 阈值 150ms，
+            # 又别等太久（长 TTS 的合成空档会被看门狗判成卡住）。
+            await asyncio.sleep(0.4)
             barge_at = time.monotonic()
             holds: list[dict] = []
             stop = asyncio.Event()
@@ -183,7 +191,7 @@ async def main() -> int:
                         pass
 
             poll = asyncio.create_task(poll_hold())
-            await c.stream(stop_pcm, tail_ms=600)
+            await c.stream(stop_pcm, tail_ms=900)
             stop.set()
             try:
                 await poll
@@ -199,6 +207,10 @@ async def main() -> int:
                 await c.wait_for(
                     lambda evs: any(e.get("type") == "ai_done" for e in evs),
                     timeout=30)
+            else:
+                # 打断后让承接语/新回答走一小段再收线：bridge 是靠
+                # 新回答的第一段 speech.text 播出来的，立刻断开就看不到。
+                await asyncio.sleep(2.0)
 
             # 下行音频在开口附近的静音段
             before = [t for t, _ in c.audio_at if t <= barge_at]
@@ -214,8 +226,10 @@ async def main() -> int:
                     "hold 用的是真实播放位置（>150ms）", str(h.get("played_ms")))
                 (ok if int(h.get("held_ms") or 0) > 0 else bad)(
                     "hold 持续了可见的一小段", "%sms" % h.get("held_ms"))
-            (ok if gap_ms is None or gap_ms >= 150 else bad)(
-                "下行音频确实停过", "%sms" % gap_ms)
+            # 下行 PCM 是按块到达的：hold 只有一两百毫秒时，块间空档可能
+            # 看不出来（已发出的块仍在播）。停顿以服务端 held_ms 为准。
+            if gap_ms is not None:
+                print("  · 下行块间空档 %sms（按块到达，仅供参考）" % gap_ms)
 
             # 收尾：日志 + 事件证据
             log = ""
@@ -234,6 +248,16 @@ async def main() -> int:
                 (ok if holds else bad)("判定非打断：hold 后恢复播放", "")
                 print("  · 结论：判定为**backchannel/noise**——hold 后恢复，"
                       "回答继续播完（不误杀）")
+            snap = await gateway_snapshot(http, sid)
+            cut = (snap.get("time") or {}).get("last_cut") or {}
+            if cut:
+                print("  · 服务端 last_cut：played=%sms source=%s"
+                      % (cut.get("played_ms"), cut.get("played_source")))
+            barges = [e.get("text") for e in c.events
+                      if e.get("type") == "asr" and e.get("final")
+                      and (e.get("text") or "").strip() != said]
+            if barges:
+                print("  · 打断段转写：%r" % barges[-1])
             print("  · 开口时下行静音 %sms；hold=%s"
                   % (gap_ms, holds[0] if holds else "未观测到"))
         finally:

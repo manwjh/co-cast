@@ -118,6 +118,19 @@ async def main():
             frames = int(e0.get("frames") or 0)
             (ok if frames > 0 and abs(frames * 20 - dur) <= 40 else bad)(
                 "frames 和区间对得上", "frames=%d dur=%dms" % (frames, dur))
+        order = info.get("order") or []
+        s_i = next((i for i, x in enumerate(order)
+                    if x[0] == "meta" and x[1] == "start"), None)
+        b_i = next((i for i, x in enumerate(order) if x[0] == "binary"), None)
+        e_i = next((i for i, x in enumerate(order)
+                    if x[0] == "meta" and x[1] == "end"), None)
+        f_i = next((i for i, x in enumerate(order)
+                    if x[0] == "finish_audio"), None)
+        (ok if s_i is not None and b_i is not None and s_i < b_i else bad)(
+            "start 在第一帧 PCM 之前", "%s < %s" % (s_i, b_i))
+        (ok if e_i is not None and f_i is not None and e_i < f_i else bad)(
+            "end 在 finish_audio 之前", "%s < %s" % (e_i, f_i))
+
         # 键盘提交走 input=both，不该要求切模式；只验字段。
         await c._send_text({"type": "user_text", "text": "你好"})
         await asyncio.sleep(1.2)

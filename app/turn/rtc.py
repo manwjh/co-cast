@@ -849,7 +849,7 @@ async def rtc_loop(ws, sess, emit, R):
             _turn_t0 = _turn_first_audio = 0.0
             _ans.clear()
             sess.cut = True
-            played = sess.played_ms()
+            played = sess.played_or_last()
             sess.end_turn()
             try:
                 await eng.cancel(played_ms=played, reason="client_cancel")
@@ -942,7 +942,7 @@ async def rtc_loop(ws, sess, emit, R):
                 client_time_ms=(_clock.t_ms()
                                 if _clock is not None and _clock.available()
                                 else None),
-                played_ms=sess.played_ms())
+                played_ms=sess.played_or_last())
         except Exception as e:
             log("文字输入发送失败：%s", e, kind=KIND_ALERT, warn=True)
             sess.end_turn()
@@ -967,7 +967,7 @@ async def rtc_loop(ws, sess, emit, R):
         # 麦克风一直开着，窗口开太长会把用户接着说的话一起吞掉。
         _ignore_asr_until = _text_cancel_at + 1.5
         sess.cut = True
-        played = sess.played_ms()
+        played = sess.played_or_last()
         try:
             await eng.cancel(played_ms=played, reason="text_barge")
             log("文字抢占：已请求取消当前轮（played=%sms）", played, kind=KIND_STREAM)
@@ -976,88 +976,141 @@ async def rtc_loop(ws, sess, emit, R):
             _abort_turn_for_text()
             await _start_text(text)
 
+    async def _close_seg(seg: dict | None) -> bool:
+        """收一段：先 audio.meta end，再 finish_audio。任何退出路径都走这里。"""
+        if not seg:
+            return False
+        if seg.get("meta"):
+            seg["meta"] = False
+            t1 = int(seg.get("last_t") or seg.get("t0") or 0) + 20
+            frames = int(seg.get("frames") or 0)
+            try:
+                await eng.audio_meta_end(seg["seg"], t1, frames)
+                log("audio.meta end seg=%s t1=%s frames=%s",
+                    seg["seg"], t1, frames, kind=KIND_STREAM)
+            except Exception:
+                pass
+        try:
+            await eng.trigger()
+            log("finish_audio seg=%s", seg["seg"], kind=KIND_STREAM)
+            return True
+        except Exception:
+            return False
+
     async def pump():
         # _finish_sent 在 rtc_loop 外层：必须 nonlocal 声明，否则赋值
         # 落进 pump 局部作用域，VAD 扣完扳机后 finish_text 会再 trigger 一次。
         nonlocal _finish_sent
         _push = vad is None
         _pre = []            # [(pcm, t_ms)] 预卷：判到说话前的几帧也要送上去
-        _seg = None          # 当前语音段 {t0, vad_t0, frames}
-        while True:
-            item = await q.get()
-            # 队列里是 (pcm, t_ms)；老路径/兜底可能还是裸 bytes，兼容掉。
-            if isinstance(item, tuple):
-                data, t_ms = item
-            else:
-                data, t_ms = item, None
-            if t_ms is None:
-                try:
-                    from show import clock as _clock
-                    t_ms = _clock.t_ms()
-                except Exception:
-                    t_ms = 0
-            events = list(vad.feed(data)) if vad is not None else []
-            started = "speech_started" in events
-            stopped = "speech_stopped" in events
-            if vad is None:
-                _push = True
-            else:
-                _pre.append((data, t_ms))
-                if len(_pre) > 50:
-                    _pre.pop(0)
-                if started:
+        _seg = None          # 当前语音段 {t0, vad_t0, frames, last_t}
+        try:
+            while True:
+                item = await q.get()
+                # 队列里是 (pcm, t_ms)；老路径/兜底可能还是裸 bytes，兼容掉。
+                if isinstance(item, tuple):
+                    data, t_ms = item
+                else:
+                    data, t_ms = item, None
+                if t_ms is None:
+                    try:
+                        from show import clock as _clock
+                        t_ms = _clock.t_ms()
+                    except Exception:
+                        t_ms = 0
+                events = list(vad.feed(data)) if vad is not None else []
+                started = "speech_started" in events
+                stopped = "speech_stopped" in events
+                if vad is None:
                     _push = True
-                    _finish_sent = False
-                    _seg = {"t0": None, "vad_t0": t_ms, "frames": 0,
-                            "seg": _next_seg(), "meta": False}
-            if started and not (answering or sess.speaking):
-                # v5 语义 barge-in：她说话时用户开口，先当候选转写交给服务端判定，
-                # 本地不再按第一帧语音切流 —— 否则「嗯嗯」会把整段回答掐掉。
-                sess.cut = False
-            if _push:
-                frames = list(_pre) if started else [(data, t_ms)]
-                if started:
-                    _pre.clear()
-                # audio.meta start 必须在**这段第一帧 PCM 之前**：服务端据此
-                # 立刻 hold 下行（features=hold），不等语义判定。played_ms 是
-                # 用户开口时端侧的真实播放位置，用来算打断切点。
-                if _seg is not None and not _seg["meta"] and frames:
-                    _seg["meta"] = True
-                    try:
-                        await eng.audio_meta_start(
-                            _seg["seg"], frames[0][1],
-                            int(sess.played_ms() or 0))
-                    except Exception:
-                        pass
-                for frame, ft in frames:
-                    if _seg is not None and _seg["t0"] is None:
-                        _seg["t0"] = ft          # 送上去的第一帧 = 这段的起点
-                    try:
-                        await eng.push_audio(frame)
-                        sess.up_pushed += 1
+                else:
+                    _pre.append((data, t_ms))
+                    # 预卷只留**最近 400ms**：不是按帧数，而是按时间。中途断流
+                    # （切页/静音/上一段结束后隔了几秒才开口）时，按帧数会把
+                    # 上一段的老音频一直留在队首，下一段开口时当成预卷发上去，
+                    # 既拖慢 ASR/判定，又让 t0/t1 跨过整个空档。时间窗一过就丢。
+                    while len(_pre) > 1 and t_ms - _pre[0][1] > 400:
+                        _pre.pop(0)
+                    if len(_pre) > 20:
+                        _pre.pop(0)
+                    if started:
+                        _push = True
+                        _finish_sent = False
+                        _seg = {"t0": _pre[0][1] if _pre else t_ms,
+                                "vad_t0": t_ms, "last_t": t_ms, "frames": 0,
+                                "seg": _next_seg(), "meta": False}
+                        # ★ VAD 一判开口，**这一帧立刻发 audio.meta start**，
+                        #   先于任何 PCM。服务端收到就暂停下行（features=hold），
+                        #   不需要等预卷、ASR 或语义判定。
+                        played = int(sess.played_or_last() or 0)
+                        # 检测延迟 = 这一帧采集到现在。>300ms 说明泵/网络在
+                        # 排队，这正是「开口了但停不下来」的根因。
+                        lag = None
+                        try:
+                            from show import clock as _c
+                            lag = _c.t_ms() - t_ms
+                        except Exception:
+                            pass
+                        try:
+                            await eng.audio_meta_start(
+                                _seg["seg"], _seg["t0"], played)
+                            _seg["meta"] = True
+                            log("audio.meta start seg=%s t0=%s played=%sms lag=%sms",
+                                _seg["seg"], _seg["t0"], played, lag,
+                                kind=KIND_STREAM)
+                            if lag is not None and lag > 300:
+                                log("audio.meta 迟到 %dms（VAD 开口 → 发出）", lag,
+                                    kind=KIND_STREAM, warn=True)
+                        except Exception:
+                            pass
+                if started and not (answering or sess.speaking):
+                    # v5 语义 barge-in：她说话时用户开口，先当候选转写交给服务端判定，
+                    # 本地不再按第一帧语音切流 —— 否则「嗯嗯」会把整段回答掐掉。
+                    sess.cut = False
+                if _push:
+                    frames = list(_pre) if started else [(data, t_ms)]
+                    if started:
+                        _pre.clear()
+                    if started and len(frames) > 1:
+                        # 预卷 + 当前帧合成一个二进制包：当前音频不再排在
+                        # 几十次 WS send 后面，发完 meta 就立刻跟在后面出去。
+                        blob = b"".join(f for f, _ in frames)
+                        try:
+                            await eng.push_audio(blob)
+                        except Exception:
+                            return
+                        sess.up_pushed += len(frames)
                         sess.up_last_push = time.monotonic()
-                        if _seg is not None:
-                            _seg["frames"] += 1
-                    except Exception:
-                        return
-            if stopped:
-                _push = False
-                # audio.meta end 必须在 finish_audio **之前**：它给同一段
-                # ASR 带区间/帧数，服务端拿它核对丢帧和切点。
-                if _seg is not None and _seg["meta"]:
-                    try:
-                        await eng.audio_meta_end(
-                            _seg["seg"], _speech_end_ms(t_ms, data),
-                            _seg["frames"])
-                    except Exception:
-                        pass
+                        _seg["frames"] += len(frames)
+                        _seg["last_t"] = frames[-1][1]
+                    else:
+                        for frame, ft in frames:
+                            try:
+                                await eng.push_audio(frame)
+                                sess.up_pushed += 1
+                                sess.up_last_push = time.monotonic()
+                                if _seg is not None:
+                                    _seg["frames"] += 1
+                                    _seg["last_t"] = ft
+                            except Exception:
+                                return
+                if stopped:
+                    _push = False
+                    _pre.clear()          # 下一段的预卷不能跨段复用
+                    # audio.meta end 必须在 finish_audio **之前**：它给同一段
+                    # ASR 带区间/帧数，服务端拿它核对丢帧和切点。
+                    _finish_sent = await _close_seg(_seg)
+                    _note_speech(sess, _seg, t_ms, data)
+                    _seg = None
+        finally:
+            # 段没走完就退出（断线/换场/异常/被取消）：也要把
+            # audio.meta end + finish_audio 发掉。否则服务端的 hold 会
+            # 一直挂到它自己的超时，期间新回答/新连接都听得莫名其妙。
+            if _seg is not None and _seg.get("meta"):
                 try:
-                    await eng.trigger()
-                    _finish_sent = True
+                    await asyncio.wait_for(_close_seg(_seg), 1.5)
                 except Exception:
                     pass
-                _note_speech(sess, _seg, t_ms, data)
-                _seg = None
 
     pump_task = asyncio.create_task(pump())
 

@@ -159,7 +159,8 @@ async def rtc(request):
     cur = {"turn_id": "", "answer": "", "sent_ms": 0}
     # features=clock：这条连接收到的时钟/段元数据，测试从 /__clock 读。
     clock_info = {"hello": None, "pings": [], "metas": [], "finish_texts": [],
-                  "acks": 0, "pongs": 0, "last_seg": None}
+                  "acks": 0, "pongs": 0, "last_seg": None,
+                  "order": []}
     _CLOCK[sid] = clock_info
     t_server0 = time.monotonic()
 
@@ -378,6 +379,7 @@ async def rtc(request):
     async for msg in ws:
         if msg.type == WSMsgType.BINARY:
             audio_bytes += len(msg.data)
+            clock_info["order"].append(["binary", len(msg.data)])
             if current is not None and not current.done():
                 # 半双工：回答期间的音频被丢弃，显式计数
                 dropped_ms += (len(msg.data) / 2) / 16000 * 1000.0
@@ -450,6 +452,8 @@ async def rtc(request):
                     ("phase", "seg", "t0_ms", "t1_ms", "frames",
                      "played_ms", "src")}
             clock_info["metas"].append(meta)
+            clock_info["order"].append(["meta", meta.get("phase"),
+                                        meta.get("seg")])
             if meta.get("phase") == "start":
                 clock_info["last_seg"] = meta.get("seg")
         elif ev == EV_ASSIST_RESULT:
@@ -480,6 +484,8 @@ async def rtc(request):
         elif ev in (EV_FINISH_TEXT, EV_FINISH_AUDIO, EV_SESSION_INJECT):
             # 键盘提交（finish_text）和语音提交（finish_audio）是两条并行入口，
             # 各自按 input 模式开关；一次提交只触发一次决策。
+            if ev == EV_FINISH_AUDIO:
+                clock_info["order"].append(["finish_audio"])
             if ev == EV_FINISH_TEXT and cfg.get("input") not in ("text", "both"):
                 continue
             if ev == EV_FINISH_TEXT:
