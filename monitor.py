@@ -3,11 +3,8 @@
 """
 本场监控（后台跑，不打扰直播）。
 
-它只干一件事：把这一场的问题实时抓出来，写成 monitor.md。
-我（主 agent）不能一直醒着，所以让它替我盯着，等你要报告时我一次读出来。
-
-只看**会毁掉直播的东西**：
-  空答 / 连续未答 / 服务失败 / 超长回答 / 语气词误触发 / 打断次数
+把这一场的问题实时抓出来，写成 monitor.md：
+空答 / 连续未答 / 服务失败 / 超长回答 / 语气词误触发 / 打断次数。
 
   python3 monitor.py [场次id]
 """
@@ -15,10 +12,11 @@
 import json
 import sys
 import time
-from pathlib import Path
 
-SESS = Path("sessions")
-LOG = Path("/tmp/audio_srv.log")
+from app.config import cfg
+
+SESS = cfg.sessions_dir
+LOG = cfg.state_file.parent / "agentic-rtc.log"
 
 
 def rows_of(sid: str) -> list[dict]:
@@ -40,10 +38,8 @@ def blank(s: str) -> bool:
 
 def analyse(sid: str) -> dict:
     rows = rows_of(sid)
-    turns, fails, blanks, long_ans = 0, 0, 0, 0
-    unanswered = 0
-    streak = 0
-    max_streak = 0
+    turns = fails = blanks = long_ans = 0
+    streak = max_streak = 0
     per_turn = []
 
     pending_user = None
@@ -69,7 +65,6 @@ def analyse(sid: str) -> dict:
             fails += 1
             streak = 0
 
-    unanswered = max_streak
     waits = sorted(x["wait"] for x in per_turn)
     return {
         "turns": turns, "fails": fails, "blanks": blanks, "long": long_ans,
@@ -88,11 +83,10 @@ def log_counts() -> dict:
     tail = raw[-20000:]
     return {
         "语气词": tail.count("语气词"),
-        "打断": tail.count("已取消引擎"),
-        "递话": tail.count("递话 "),
-        "失败": tail.count("对话失败") + tail.count("打字回合失败"),
-        "常开流异常": tail.count("常开流异常"),
-        "重连": tail.count("接管引擎"),
+        "打断": tail.count("被打断"),
+        "未识别": tail.count("未识别"),
+        "常开流重连": tail.count("常开流重连"),
+        "会话被接管": tail.count("另一条连接接管"),
     }
 
 
@@ -113,7 +107,8 @@ def render(sid: str) -> str:
     lines.append("| 应答延迟 最坏 | %.1fs | %s |" % (s["wait_max"], "⚠" if s["wait_max"] > 8 else "✓"))
     lines.append("| 平均回答字数 | %d | |" % s["chars_avg"])
     lines.append("")
-    lines.append("日志计数：" + " · ".join("%s %d" % (k, v) for k, v in c.items()))
+    if c:
+        lines.append("日志计数：" + " · ".join("%s %d" % (k, v) for k, v in c.items()))
     if s["recent"]:
         lines.append("")
         lines.append("最近 5 轮：" + "　".join(
@@ -128,7 +123,8 @@ def main():
         try:
             sid = json.loads((SESS / ".current.json").read_text("utf-8"))["id"]
         except Exception:
-            print("没有当前场次"); return 1
+            print("没有当前场次")
+            return 1
     out = SESS / sid / "monitor.md"
     print("监控 %s → %s（每 5 秒刷新，Ctrl-C 停）" % (sid, out))
     try:

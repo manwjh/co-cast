@@ -6,10 +6,13 @@
 是本地填的零。这里在 **rtc_q / tr_q 入队时** 留一份后处理 PCM，
 并给每一帧标来源：
 
-  gate_zero       NoiseGate 判定低于 -42dBFS，整帧填零（本地填的静音）
+  gate_zero       NoiseGate 判定低于阈值，整帧填零（本地填的静音）
   enhancer_zero   前处理后整帧为零（谱减/门控造成）
   client_zero     客户端发来就全零（浏览器侧静音）
   audio           非零音频
+
+聆听模式（专职会话）下 kind 会带 `tr_` 前缀（tr_audio / tr_gate_zero…），
+和主会话分开计数。
 
 `__push.wav` 是最近 N 秒实际入队的 PCM；`__push.jsonl` 是逐帧元数据。
 两者时间戳一致，可以直接和 ASR 的 finish_text 对齐。

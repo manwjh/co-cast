@@ -8,10 +8,11 @@
 
   python3 test_ui.py
 """
-import asyncio, json, shutil, subprocess, tempfile
+import asyncio, json, os, shutil, subprocess, tempfile
 
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-PORT = 9791
+PORT = int(os.environ.get("LIVE_UI_CDP_PORT", "9791"))
+STAGE_PORT = int(os.environ.get("LIVE_STAGE_PORT", "8765"))
 OK = []
 
 
@@ -30,40 +31,39 @@ async def cdp():
     if _SESS is None:
         _SESS = aiohttp.ClientSession()
     s = _SESS
-    if True:
-        page = None
-        for _ in range(20):
-            try:
-                t = await (await s.get("http://127.0.0.1:%d/json" % PORT)).json()
-                cand = [x for x in t if x.get("type") == "page" and "8765" in (x.get("url") or "")]
-                if cand:
-                    page = cand[0]
-                    break
-            except Exception:
-                pass
-            await asyncio.sleep(0.5)
-        if page is None:
-            raise RuntimeError("找不到页面目标")
-        ws = await s.ws_connect(page["webSocketDebuggerUrl"], max_msg_size=2 ** 24)
-        n = [0]
+    page = None
+    for _ in range(20):
+        try:
+            t = await (await s.get("http://127.0.0.1:%d/json" % PORT)).json()
+            cand = [x for x in t if x.get("type") == "page" and str(STAGE_PORT) in (x.get("url") or "")]
+            if cand:
+                page = cand[0]
+                break
+        except Exception:
+            pass
+        await asyncio.sleep(0.5)
+    if page is None:
+        raise RuntimeError("找不到页面目标")
+    ws = await s.ws_connect(page["webSocketDebuggerUrl"], max_msg_size=2 ** 24)
+    n = [0]
 
-        async def call(method, params=None):
-            n[0] += 1
-            mid = n[0]
-            await ws.send_json({"id": mid, "method": method, "params": params or {}})
-            while True:
-                r = await ws.receive_json()
-                if r.get("id") == mid:
-                    return r
+    async def call(method, params=None):
+        n[0] += 1
+        mid = n[0]
+        await ws.send_json({"id": mid, "method": method, "params": params or {}})
+        while True:
+            r = await ws.receive_json()
+            if r.get("id") == mid:
+                return r
 
-        async def ev(expr):
-            r = await call("Runtime.evaluate", {"expression": expr, "returnByValue": True})
-            res = r["result"]
-            if res.get("exceptionDetails"):
-                return "EXC " + str(res["exceptionDetails"])[:120]
-            return res["result"].get("value")
+    async def ev(expr):
+        r = await call("Runtime.evaluate", {"expression": expr, "returnByValue": True})
+        res = r["result"]
+        if res.get("exceptionDetails"):
+            return "EXC " + str(res["exceptionDetails"])[:120]
+        return res["result"].get("value")
 
-        return ws, call, ev
+    return ws, call, ev
 
 
 async def main():
@@ -73,7 +73,7 @@ async def main():
          "--hide-scrollbars", "--use-fake-ui-for-media-stream",
          "--use-fake-device-for-media-stream",
          "--user-data-dir=" + tmp, "--window-size=1080,1920",
-         "--remote-debugging-port=%d" % PORT, "http://localhost:8765/?debug"],
+         "--remote-debugging-port=%d" % PORT, "http://localhost:%d/?debug" % STAGE_PORT],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         # 页面可能还在导航，CDP 目标会换。重试几次直到连上并活下来。
@@ -93,22 +93,22 @@ async def main():
 
         phase = await ev("document.body.dataset.phase")
         case("阶段有值", phase in ("prep", "live", "pause", "end"), str(phase))
-        case("准备页可见", await ev("!document.getElementById('prep').hidden") is True or phase != "prep")
+        case("准备页可见", await ev("!document.querySelector('.prep').hidden") is True or phase != "prep")
 
         # 跟接口对账：接口有什么，页面就该显示什么。
         # 比对 DOM 与 API 一致，而不是"非空就通过"（后者会误报未设副标题的场次）
         import urllib.request
         api = json.loads(urllib.request.urlopen(
-            "http://localhost:8765/__prep", timeout=5).read())
+            "http://localhost:%d/__prep" % STAGE_PORT, timeout=5).read())
 
-        title = await ev("document.getElementById('prepTitle').textContent")
+        title = await ev("document.querySelector('.ph-title').textContent")
         # 没有场次时标题本来就为空 —— 比对 DOM 与接口，而不是"非空就通过"
         case("标题和接口一致", (title or "").strip() == (api.get("title") or "").strip(),
              repr(title))
-        sub = await ev("document.getElementById('prepSub').textContent")
+        sub = await ev("document.querySelector('.ph-sub').textContent")
         case("副标题和接口一致", (sub or "").strip() == (api.get("subtitle") or "").strip(),
              repr(sub))
-        tax = await ev("document.getElementById('prepTax').textContent")
+        tax = await ev("document.querySelector('.ph-tax').textContent")
         want = (api.get("category") or "") + "".join(api.get("topics") or [])
         case("分类/话题和接口一致", (tax or "").replace(" ", "") == want.replace(" ", ""),
              repr(tax))
@@ -123,19 +123,30 @@ async def main():
         ) is True)
         case("上行状态可单独查", await ev("typeof window.__voice.uplink === 'boolean'") is True)
 
+        # 两个窗口的声带各读各的源：王哥的窗口读麦克风，半拍的窗口读她自己的
+        # 播放。模块是共用的（audio-display.ts），这里钉住「两个实例都在、
+        # 名字能区分」；来源接线在 StageApp 里，靠页面无异常兜底。
+        case("音频显示模块在", await ev("!!window.__audio") is True)
+        names = await ev(
+            "(()=>{const a=window.__audio.meters||[];return a.map(m=>m.name).sort()})()"
+        )
+        case("两个窗口各有一个声带", names == ["ai", "host"], str(names))
+
         # 波形的时间常数：这三条钉住"窗宽用 RMS 而不是 max"和攻击/释放的快慢。
         # 用纯函数测，因为 headless 没有真实麦克风音频（micRms 恒为 0），
         # 只有把口径本身钉住，才不会又退回峰值保持表。
-        rms4 = await ev("window.__wave.rmsOf([0.9,0,0,0])")
+        rms4 = await ev("window.__audio.rmsOf([0.9,0,0,0])")
         case("窗宽用 RMS 不是 max（[0.9,0,0,0] → 0.45）",
              rms4 is not None and abs(rms4 - 0.45) < 0.01, str(rms4))
-        tau = await ev("window.__wave.tau()") or {}
-        case("显示窗 80ms", tau.get("winMs") == 80, str(tau.get("winMs")))
-        rise = await ev("window.__wave.step(0, 0.5, 1/60)")
+        tau = await ev("window.__audio.tau()") or {}
+        case("显示窗取最近 4 个采样", tau.get("winSamples") == 4, str(tau.get("winSamples")))
+        rise = await ev("window.__audio.step(0, 0.5, 1/60)")
         case("攻击 20ms：一帧到六成", rise is not None and 0.25 < rise < 0.31, str(rise))
-        fall = await ev("window.__wave.step(0.5, 0, 0.5)")
+        fall = await ev("window.__audio.step(0.5, 0, 0.5)")
         case("释放 180ms：半秒后只剩零头", fall is not None and fall < 0.05, str(fall))
-        envv = await ev("window.__wave.env()")
+        envv = await ev(
+            "(()=>{const m=(window.__audio.meters||[]).find(x=>x.name==='ai');return m?m.level():null})()"
+        )
         case("包络状态是有限数", envv is not None and 0 <= envv <= 1, str(envv))
 
         # 控制台有没有报错

@@ -13,6 +13,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import importlib.util
+
+if importlib.util.find_spec("cv2") is None:
+    print("  - 未安装 opencv（可选依赖），跳过视觉测试")
+    raise SystemExit(0)
+
 import cv2
 import numpy as np
 
@@ -26,7 +32,7 @@ def case(name, cond, extra=""):
     print(("  ✓ " if cond else "  ✗ ") + name + (("  " + extra) if extra else ""))
 
 
-def _obs(desc_override=None):
+def _obs():
     """造一个结构化的观察 dict（有 1 张脸）。"""
     o = {
         "ok": True, "faces": 1, "focus": 0,
@@ -164,7 +170,7 @@ def test_observe():
     # 有脸：lena fixture
     lena = ROOT / "tests" / "fixtures" / "lena.jpg"
     if not lena.exists():
-        case("lena 测试图（缺失，跳过）", True)
+        print("  – lena 测试图缺失，跳过有脸路径")
         return
     img = cv2.imread(str(lena))
     ok, buf = cv2.imencode(".jpg", img)

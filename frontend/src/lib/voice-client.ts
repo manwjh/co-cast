@@ -1,6 +1,6 @@
-// 舞台页语音客户端：采集 / 播放 / AEC，浏览器原生能力。
-// 最初从 voice-client.js 迁来；之后 AGC 移到服务端、帧头/遥测/麦生命周期
-// 都有改动 —— 现在以本文件为准，根目录 voice-client.js 只留给 probe_mic。
+// 舞台页语音客户端：采集 / 播放 / AEC，全部用浏览器原生能力。
+// 根目录 voice-client.js 是 tools/probe_mic.py 专用的探针版，两者互不引用；
+// 音频约束必须一致（AEC 开、AGC 关，增益在服务端），否则探针量到的是另一条链。
 //
 // 三件事都在这一页完成：
 //   1. 采集（浏览器 AEC，参考信号天然成立）
@@ -19,7 +19,6 @@ import type {
   DecideEvent,
   DirectiveEvent,
   InterruptedEvent,
-  MutedEvent,
   PhaseEvent,
   SubtitleEvent,
   TranslationEvent,
@@ -105,7 +104,6 @@ export interface VoiceClientOptions {
   onSubtitle?: (m: SubtitleEvent) => void
   onBusy?: (m: BusyEvent) => void
   onMic?: (on: boolean) => void
-  onMuted?: (m: MutedEvent) => void
 }
 
 export interface VoiceClient {
@@ -153,7 +151,6 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   let rate = 1
   let nextPlay = 0
   let playUntil = 0
-  let spkLevel = 0
   let spkRms = 0 // 最近一帧下行播放的 RMS（观测台看喇叭响没响）
   let sources: AudioBufferSourceNode[] = []
   // 已排程但还没播完的字节数。played 只有在 onended / stop 时才累加，
@@ -180,10 +177,12 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   let micUpRms = 0
   let micRawRms = 0
   let micPreRms = 0
-  let isLeader = true
   let started = false
   let workletP: Promise<void> | null = null
   let startP: Promise<boolean> | null = null
+  // 启动代次：stop()/关麦会让在途的 doStart() 作废，避免它结束后又把采集打开。
+  let runGen = 0
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   // 浏览器实际授予的音频处理能力。上报给服务端，归因时才能分清
   // 「服务端压掉了」和「浏览器 NS 已经先动过手」。
   let devCaps: { aec: boolean | null; ns: boolean | null; agc: boolean | null } = {
@@ -271,10 +270,16 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     }
     if (!workletP) {
       const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }))
-      workletP = ctx.audioWorklet.addModule(url).catch((e) => {
-        workletP = null
-        throw e
-      })
+      workletP = ctx.audioWorklet.addModule(url).then(
+        () => {
+          URL.revokeObjectURL(url)
+        },
+        (e) => {
+          URL.revokeObjectURL(url)
+          workletP = null
+          throw e
+        },
+      )
     }
     await workletP
     return ctx
@@ -292,6 +297,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   }
 
   async function doStart(): Promise<boolean> {
+    const gen = ++runGen
     try {
       stream = await openMic({
         echoCancellation: true,
@@ -306,6 +312,12 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       return false
     }
 
+    if (gen !== runGen) {
+      // 拉流期间已经 stop()/关麦：把刚拿到的轨道还回去，别把采集又打开。
+      stream.getTracks().forEach((t) => t.stop())
+      stream = null
+      return false
+    }
     const track = stream.getAudioTracks()[0]
     const st: MediaTrackSettings = (track.getSettings && track.getSettings()) || {}
     const tri = (v: unknown): boolean | null => (typeof v === 'boolean' ? v : null)
@@ -338,6 +350,11 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         stream.getTracks().forEach((t) => t.stop())
         stream = null
       }
+      return false
+    }
+    if (gen !== runGen) {
+      stream.getTracks().forEach((t) => t.stop())
+      stream = null
       return false
     }
     node = new AudioWorkletNode(c, 'cap')
@@ -395,14 +412,19 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   }
 
   // 关麦再开麦时必须复用这条 WS：它同时是音频通道和控制通道（stop_play /
-  // mic on）。旧实现每次 start() 都 new 一条，旧连接还挂在服务端当 leader，
-  // 新连接被回 role:false，于是客户端又把自己静音 —— 麦就再也开不起来。
+  // mic on）。每次 start() 都新建会让旧连接继续挂在服务端当 leader，新连接收到
+  // role:false 后把自己静音 —— 麦就再也开不起来。
   function ensureWS() {
     if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return
     connectWS()
   }
 
   function connectWS() {
+    // 立刻重连时取消还在等的那次重试，避免同时开出两条连接
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
     const sock = new WebSocket(o.wsUrl)
     ws = sock
     sock.binaryType = 'arraybuffer'
@@ -424,7 +446,13 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     sock.onclose = () => {
       if (ws !== sock) return // 旧连接的回调，别去重连新连接
       log('语音通道断开，2 秒后重连')
-      if (started) setTimeout(connectWS, 2000)
+      if (!started) return
+      if (reconnectTimer) clearTimeout(reconnectTimer)
+      // 定时器里再查一次 started：这 2 秒内 stop() 可能已经执行
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null
+        if (started) connectWS()
+      }, 2000)
     }
     sock.onerror = () => log('语音通道出错')
 
@@ -440,8 +468,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         if (t === 'vad' && o.onVad) o.onVad(m)
         else if (t === 'config_ack') micProbe = !!m.micProbe
         else if (t === 'role') {
-          isLeader = !!m.leader
-          if (!isLeader && running && micOn) {
+          if (!m.leader && running && micOn) {
             log('这一页只同步画面（另一页在跑），麦克风已关')
             setMic(false)
           }
@@ -458,7 +485,6 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         else if (t === 'busy' && o.onBusy) o.onBusy(m as unknown as BusyEvent)
         else if (t === 'stop_play') stopPlayback()
         else if (t === 'mic') setMic(!!m.on)
-        else if (t === 'muted' && o.onMuted) o.onMuted(m as unknown as MutedEvent)
         else if (t === 'turn' && o.onTurn) o.onTurn(m as unknown as TurnEvent)
         else if (t === 'phase' && o.onPhase) o.onPhase(m as unknown as PhaseEvent)
         else if (t === 'decide' && o.onDecide) o.onDecide(m as unknown as DecideEvent)
@@ -507,7 +533,6 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       performance.now() + (t - ctx.currentTime + buf.duration / rate) * 1000,
     )
     const rms = rmsF(ch)
-    spkLevel = Math.max(spkLevel, rms)
     spkRms = rms
     downLevels[downIndex] = Math.min(1, rms)
     downIndex = (downIndex + 1) % downLevels.length
@@ -535,8 +560,9 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     stopSources()
     nextPlay = 0
     playUntil = 0
-    spkLevel = 0
     lastReport = false
+    idleSince = 0
+    spkRms = 0
     downLevels.fill(0)
     log('已停止播放')
   }
@@ -545,6 +571,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     micOn = !!on
     if (o.onMic) o.onMic(micOn)
     if (!micOn) {
+      runGen++          // 作废在途的 doStart()
       upLevels.fill(0)
       ambLevels.fill(0)
       // 关麦后不能再上报上一次的电平：否则观测台会显示「没人说话但一直有声」。
@@ -621,12 +648,14 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   timers.push(
     setInterval(() => {
       if (!ws || ws.readyState !== 1) return
+      const playing = performance.now() < playUntil
       ws.send(
         JSON.stringify({
           type: 'levels',
           raw: toDb(micRawRms),
           up: toDb(micUpRms),
-          spk: toDb(spkRms),
+          // 停播后不能再报最后一帧的 RMS，否则观测台一直显示「还在放」
+          spk: playing ? toDb(spkRms) : null,
         }),
       )
     }, 100),
@@ -700,10 +729,18 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     },
     start,
     stop: () => {
+      runGen++          // 作废在途的 doStart()
       started = false
       running = false
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
       for (const t of timers.splice(0)) clearInterval(t)
       window.removeEventListener('pointerdown', onPointerDown)
+      stopSources()
+      playUntil = 0
+      nextPlay = 0
       if (ws) {
         try {
           ws.close()

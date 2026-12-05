@@ -48,8 +48,6 @@ def test_hotwords():
     text = ("## 主线\nA股大涨。\n热词：半双工、AEC、CoreWeave\n"
             "「国家队」稳市，中信证券说供需偏紧。FY27Q2 营收 962 亿。")
     import tempfile
-    from pathlib import Path
-    terms = hotwords.extract.__wrapped__ if hasattr(hotwords.extract, "__wrapped__") else None
     # 直接测规则：用一个临时的 sid 目录
     tmp = Path(tempfile.mkdtemp())
     old = hotwords.SESSIONS
@@ -102,7 +100,7 @@ def test_session_gate():
     case("默认不闭麦", not s.gated())
     s.play_start(6000)
     case("她开口 → 闭麦", s.gated())
-    s.play_end(force=True)
+    s.play_end()
     case("打断/放完 → 开门", not s.gated())
 
 
@@ -141,17 +139,22 @@ def test_stage_state():
     try:
         _st.read = lambda: {"scene": "media",
                             "media": {"kind": "video", "url": "https://x/a.mp4", "mute_ai": True}}
+        _st.invalidate()
         case("观看模式成立（media+素材+mute_ai）", A.is_watching() is True)
         _st.read = lambda: {"scene": "media",
                             "media": {"kind": "video", "url": "https://x/a.mp4", "mute_ai": False}}
+        _st.invalidate()
         case("mute_ai=False 时观看不成立", A.is_watching() is False)
         _st.read = lambda: {"scene": "dual",
                             "media": {"kind": "video", "url": "https://x/a.mp4", "mute_ai": True}}
+        _st.invalidate()
         case("非 media 场景观看不成立", A.is_watching() is False)
         _st.read = lambda: {"scene": "media", "media": {"kind": "none", "url": "", "mute_ai": True}}
+        _st.invalidate()
         case("没素材观看不成立", A.is_watching() is False)
     finally:
         _st.read = old
+        _st.invalidate()
 
 
 def test_phase_scene():
@@ -211,21 +214,28 @@ def test_studio():
     old = _st.read
     try:
         _st.read = lambda: {"studio": "listen", "muted": False, "scene": "dual", "media": {}}
+        _st.invalidate()
         case("聆听 = 不出声", A.is_muted(None) is True)
         case("聆听 = 听众会话", A.is_listen_mode() is True)
-        case("聆听 = 笔记模式", A.is_notes_mode() is True)
+        # 笔记模式与听众会话是同一判定
+        case("聆听 = 笔记模式", A.is_listen_mode() is True)
         _st.read = lambda: {"studio": "talk", "muted": False, "scene": "dual", "media": {}}
+        _st.invalidate()
         case("对话 = 出声", A.is_muted(None) is False)
         case("对话不是听众会话", A.is_listen_mode() is False)
-        case("对话不是笔记模式", A.is_notes_mode() is False)
+        case("对话不是笔记模式", A.is_listen_mode() is False)
         _st.read = lambda: {"studio": "talk", "muted": True, "scene": "dual", "media": {}}
+        _st.invalidate()
         case("静默开关仍然有效", A.is_muted(None) is True)
         _st.read = lambda: {"studio": "talk", "floor": "human"}
+        _st.invalidate()
         case("话语权 = 人", A._floor() == "human")
         _st.read = lambda: {"studio": "talk", "floor": "auto"}
+        _st.invalidate()
         case("话语权 = 自动", A._floor() == "auto")
     finally:
         _st.read = old
+        _st.invalidate()
 
 
 def test_attribution():
@@ -257,7 +267,7 @@ def test_translate_dirs():
 
 
 def test_prompt():
-    """新场次：prompt 不再拼上一场的记忆。"""
+    """新场次：prompt 不拼上一场的记忆。"""
     print("prompt")
     print("-" * 54)
     old = A._memory
@@ -308,15 +318,17 @@ def test_http():
     print("舞台服务端点")
     print("-" * 54)
     import socket as _sock
+    from app.config import cfg
+    port = cfg.stage_port
     try:
-        with _sock.create_connection(("127.0.0.1", 8765), 0.5):
+        with _sock.create_connection(("127.0.0.1", port), 0.5):
             pass
     except OSError:
         # CI 里没有正在跑的服务，这组端点测试跳过 —— 静态/逻辑测试照跑。
         case("端点测试（服务没跑，跳过）", True)
         return
     import urllib.request as ur
-    base = "http://127.0.0.1:8765"
+    base = "http://127.0.0.1:%d" % port
 
     def get(p):
         with ur.urlopen(base + p, timeout=3) as r:
@@ -377,7 +389,7 @@ def test_surface():
     """关键入口必须在 —— 少一个就是半条命。"""
     print("关键入口")
     print("-" * 54)
-    # 准备引擎已删除（准备阶段不再送引擎），所以这里不再要求它。
+    # 准备阶段不送引擎，所以清单里不要求准备引擎。
     # 清单唯一真源在 app/selfcheck.py，和 server 启动自检 / audit.py 同一份。
     from app.selfcheck import missing as _missing_critical
     miss = _missing_critical()

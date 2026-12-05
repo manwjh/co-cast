@@ -3,14 +3,15 @@
 
 为什么不留原始 PCM：5 秒 16k 单声道就是 160KB，而 5 秒在画布上只有 ~1200px
 （≈4ms/像素）——真画出来本来就得按像素取 min/max。所以这里只留每 20ms
-一帧的 (t, lo, hi)：一个 5s 窗口 250 对，SSE 每 100ms 带 5 对，约 200 字节。
+一帧的 (t, lo, hi)：环按窗口大小定长（默认 12s = 600 段），SSE 每 100ms
+只带新增的 5 段，约 200 字节。
 
 两类调用方：
   上行 —— MicIngest 每收到一帧就丢进来
   下行 —— rtc_loop 每发出去一块就丢进来（块可能 40~200ms，内部按 20ms 切）
 
-时间戳是 epoch 秒：观测台的 x 轴本来就是真实时间，直接对齐，不做
-「距现在多少秒」的换算 —— 那层换算正是左边缘错位的来源，别再引一次。
+时间戳是 epoch 秒：观测台的 x 轴本来就是真实时间，直接对齐。不要换成
+「距现在多少秒」——那层换算会让左边缘错位。
 """
 
 from __future__ import annotations
@@ -63,12 +64,6 @@ class PeakRing:
             if ms > cut:
                 out.append([ms, p[1], p[2]])
         return out
-
-    def latest(self) -> float:
-        return self._q[-1][0] if self._q else 0.0
-
-    def clear(self) -> None:
-        self._q.clear()
 
 
 class WaveCursor:

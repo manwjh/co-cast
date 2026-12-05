@@ -1,14 +1,13 @@
 /**
  * 环境声电平（波形条数据源）的接线测试。
  *
- * 为什么单独测这条：波形一直读的是 `upLevels`，而且断线时会被清零。
- * 两个后果用户能直接看到：
+ * 为什么单独测这条：波形如果读 `upLevels`，会有两个用户直接看到的问题：
  *
  *   1 安静房间被客户端增益拉高 → 没人说话，波形照样在动
  *   2 WS 重连的 0.6 秒里你在说话 → 波形全平，看着像麦克风坏了
  *
  * 所以环境声必须是独立一条：增益前算、不因连接状态清零。
- * 生产客户端已把 AGC 移到服务端，这里验证探针版不再偷偷加增益
+ * AGC 在服务端，这里验证探针版不加增益
  * （环境声和上行同口径），并钉住断线/关麦时的行为。
  * 这里用真实的 voice-client.js 起一个假环境。
  */
@@ -70,7 +69,7 @@ function boot() {
     AudioWorkletNode: FakeNode,
     WebSocket: FakeWS,
     Blob: function () {},
-    URL: { createObjectURL: () => 'blob:x' },
+    URL: { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} },
     performance: { now: () => Date.now() },
     setInterval: () => 0,
     clearTimeout: () => {},

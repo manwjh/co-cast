@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-VAD 端点检测自测（主路径用 energy，装了就额外验 silero 的 32ms cadence）。
+VAD 端点检测自测：用 energy 后端验基础语义；装了 onnxruntime 再额外验
+silero 的 32ms cadence。
 
 验证：
   1. 静音不触发，语音触发 speech_started
@@ -132,8 +133,8 @@ def main():
     check("32ms: 18 个判决触发 stopped", ev == ["speech_stopped"], f"events={ev!r}")
 
     # 10 装了 onnxruntime 才验 silero 的真实 cadence：512 样本 = 32ms
-    try:
-        import onnxruntime  # noqa: F401
+    import importlib.util
+    if importlib.util.find_spec("onnxruntime") is not None:
         from app.audio.vad import SileroVad, ensure_silero_model
         model = ensure_silero_model()
         if model and resolve_backend("silero") == "silero":
@@ -142,7 +143,7 @@ def main():
             check("silero 16×20ms → 10 个 32ms 判决", n == 10, f"booleans={n}")
         else:
             print("  - silero 不可用，跳过真实 cadence")
-    except ImportError:
+    else:
         print("  - 无 onnxruntime，跳过真实 cadence")
 
     print("-" * 46)

@@ -7,8 +7,7 @@
 
 为什么需要它：
   委托窗口、单会话限制、finish_text 之后会不会补 response.done——
-  这些都是撞出来的。撞一次就是一次线上故障。
-  服务器改协议那次，我们是靠一条注释才发现的。注释不会报警，这个会。
+  这些行为没有别的文档保证。注释不会报警，这个测试会。
 
 不设 RUN_ENGINE=1 时只做静态检查（不连网、不开会话）。
 """
@@ -48,9 +47,9 @@ def static():
             bad("协议真源定义 %s" % ev, "protocol.py 缺 EV_* 常量")
             continue
         (ok if name in adap else bad)("适配器映射 %s" % ev, name)
-    ok("adapter 忽略未知事件", "（response.created 等不致命）")
+    print("  · adapter 忽略未知事件（response.created 等不致命）")
 
-    # 事件处理逻辑已从 audio_server.py 抽到 app/turn/rtc.py（常开流）。
+    # 常开流的事件处理在 app/turn/rtc.py。
     for ev in ("finish_text", "llm.delta", "response.done", "response.canceled",
                "assist.request", "assist.canceled"):
         name = const_name(ev)
@@ -60,9 +59,6 @@ def static():
             ("== %s" % name) in srv or ("in (%s" % name) in srv
         )
         (ok if handled else bad)("编排层处理 %s" % ev, name or "")
-
-    # 每个事件都必须有去处，不能只在适配器里被认出来
-    ok("事件都有去处", "（对照上两行）")
 
 
 async def live_contract():

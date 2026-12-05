@@ -4,7 +4,7 @@
 把一场直播的两条流合成一份人能读的记录。
 
   python3 -m show.transcript            # 当前场次
-  python3 -m show.transcript --id 20261128-1115
+  python3 -m show.transcript --id 0003
   python3 -m show.transcript --list     # 列出所有场次
 
 输出的 transcript.md 就是切片的原料：带时间戳，谁说的、说了多久、
@@ -21,7 +21,7 @@ from .recorder import SESSIONS, current_session
 
 SCENE_CN = {
     "intro": "开场", "solo": "独讲", "dual": "同台",
-    "ai": "AI 独白", "card": "卡片", "blank": "黑场",
+    "ai": "AI 独白", "card": "卡片", "blank": "黑场", "media": "素材",
 }
 
 
@@ -39,9 +39,11 @@ def load(path: Path) -> list[dict]:
         if not line:
             continue
         try:
-            rows.append(json.loads(line))
+            row = json.loads(line)
         except json.JSONDecodeError:
             continue          # 断电丢了半行，跳过就好
+        if isinstance(row, dict):
+            rows.append(row)
     return rows
 
 
@@ -73,7 +75,7 @@ def render_line(r: dict) -> str | None:
             return None
         return "        > " + text.replace("\n", "\n        > ")
     if typ == "erle":
-        return "%s  回声余量实测 **%.1f dB**" % (mmss(t), r.get("erle") or 0)
+        return "%s  回声余量 **%.1f dB**" % (mmss(t), r.get("erle") or 0)
     return None
 
 
@@ -84,14 +86,19 @@ def build(sid: str) -> Path:
 
     meta = {}
     try:
-        meta = json.loads((SESSIONS / ".current.json").read_text("utf-8"))
+        meta = json.loads((d / "meta.json").read_text("utf-8"))
     except Exception:
-        pass
+        # 本场没有 meta 时只认「指针正好指向这一场」，别拿当前场的标题冒充历史场。
+        try:
+            cur = json.loads((SESSIONS / ".current.json").read_text("utf-8"))
+            if cur.get("id") == sid:
+                meta = cur
+        except Exception:
+            pass
 
     n_user = sum(1 for r in rows if r.get("type") == "user.said")
     n_turn = sum(1 for r in rows if r.get("type") == "ai.said")
     n_barge = sum(1 for r in rows if r.get("type") == "barge")
-    n_say = sum(1 for r in rows if r.get("type") == "ai.say")
     dur = rows[-1].get("t", 0) if rows else 0
 
     out = []
@@ -135,18 +142,20 @@ def main() -> int:
         return 0
 
     if args.new:
-        import time as _t
-        from .recorder import POINTER
-        meta = {"id": __import__("datetime").datetime.now().strftime("%Y%m%d-%H%M"),
-                "started": _t.time(),
-                "started_at": __import__("datetime").datetime.now().isoformat(timespec="seconds"),
-                "title": args.new}
-        (SESSIONS / meta["id"]).mkdir(parents=True, exist_ok=True)
-        POINTER.write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+        # 场次只有一个创建入口：走 start_session，编号、meta.json、
+        # conversation_id 才和 /__newshow、live.py start 一致。
+        from .recorder import start_session
+        meta = start_session(args.new)
         print("新场次：%s  《%s》" % (meta["id"], args.new))
         return 0
 
     sid = args.id or current_session()["id"]
+    if not sid:
+        print('还没有当前场次（先 python3 live.py start "标题" "副标题"）')
+        return 1
+    if not (SESSIONS / sid).is_dir():
+        print("没有这一场：%s" % sid)
+        return 1
     p = build(sid)
     print(p)
     print(p.read_text("utf-8")[:1200])

@@ -89,10 +89,9 @@ async def usage(engine, req: TurnRequest):
 async def session_reuse(uri: str, token: str, r: "Report") -> None:
     """刷新页面 / 断线重连时的会话账：活着的复用，真断的关掉再重拨。
 
-    回归 websockets >= 13 删掉 `ws.closed` 之后的事故：适配器用
-    `getattr(ws, "closed", True)` 判断死活，活连接被当成死的 ——
-    `open()` 每刷一次就另拨一条，旧的那条既不发 finish 也不关，
-    云端面板上就是一串没人认领的 `listening` 会话。
+    不能拿 `getattr(ws, "closed", True)` 判死活 —— websockets 13 起没有
+    `closed`，活连接会被当成死的：`open()` 每刷一次就另拨一条，旧的那条
+    既不发 finish 也不关，云端面板上就是一串没人认领的 `listening` 会话。
     """
     eng = XknotRTC(uri, token, language="zh")
     try:

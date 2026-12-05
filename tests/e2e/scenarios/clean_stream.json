@@ -1,0 +1,18 @@
+{
+  "id": "clean_stream",
+  "title": "音频回归 · 干净问答",
+  "subtitle": "合成语音 → mock 引擎 → 文本+音频",
+  "audio": { "kind": "speech", "seconds": 1.4, "amp": 0.25 },
+  "tail_ms": 900,
+  "expect": {
+    "turns": 1,
+    "ai_done_min": 1,
+    "ai_text_contains": ["替身回答"],
+    "audio_bytes_min": 2000,
+    "finish_text": true,
+    "turn_state_after": "listening",
+    "max_asr_to_turn_ms": 4000,
+    "log_not_contains": ["这一轮卡住"],
+    "no_error_log": true
+  }
+}

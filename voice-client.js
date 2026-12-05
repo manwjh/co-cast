@@ -46,46 +46,8 @@ window.VoiceClient = (function () {
   };
 
   /* ---------------------------------------------------------------- 上行增益
-     本机实测：内置麦克风 + 浏览器请求 AGC=true，送进 ASR 的中位电平仍只有
-     -47 dBFS（正常说话应在 -20 左右）。差 25 dB 以上，云端 VAD 判不出人声，
-     表现就是"说了话但没转写"。这条链路是自己的，所以在这里补增益。
-
-     做法刻意保守——目标是"ASR 听得清"，不是"听着响"：
-     · 只在判为有声音的帧上调整（低于约 -55 dBFS 当噪声，不放大）
-     · 包络起音快、释放慢（约 4 秒），跟句子走而不是跟单帧走
-     · 增益本身限速滑动，避免呼吸感
-     · 上限 30 dB；宁可不够也不能把噪声顶上去 */
-  const AGC_TARGET = 0.1;        // -20 dBFS
-  const AGC_MAX = 31.6;          // 30 dB
-  const AGC_FLOOR = 0.0018;      // 约 -55 dBFS
-  const AGC_STEP = 0.008;        // 每帧最多 0.07 dB（50 帧/秒 ≈ 3.5 dB/s）
-
-  function makeAgc() {
-    let env = 0, gain = 1;
-    return {
-      /** 就地把增益乘进 Int16 帧。返回实际用的倍率。 */
-      apply(up, frameRms) {
-        env = frameRms > env ? frameRms : env * 0.995 + frameRms * 0.005;
-        if (env > AGC_FLOOR) {
-          const want = Math.min(AGC_MAX, Math.max(1, AGC_TARGET / env));
-          const d = want - gain;
-          gain += d > 0 ? Math.min(d, AGC_STEP) : Math.max(d, -AGC_STEP);
-          if (gain < 1) gain = 1;
-          else if (gain > AGC_MAX) gain = AGC_MAX;
-        }
-        if (gain <= 1) return gain;
-        for (let i = 0; i < up.length; i++) {
-          const v = up[i] * gain;
-          up[i] = v > 32767 ? 32767 : v < -32768 ? -32768 : (v | 0);
-        }
-        return gain;
-      },
-      get gain() { return gain; },
-      get db() { return 20 * Math.log10(gain); },
-      get env() { return env; },
-      reset() { env = 0; gain = 1; },
-    };
-  }
+     客户端不做 AGC：增益统一在服务端 app/audio/enhance.py 里，且放在 VAD 之后 ——
+     浏览器这边只保留 AEC/NS。探针必须走同一条链，否则量到的电平没有可比性。 */
 
   return create;
 
@@ -97,18 +59,21 @@ window.VoiceClient = (function () {
     }, opts || {});
 
     let ctx = null, stream = null, ws = null, running = false, node = null, rate = 1;
-    let nextPlay = 0, playUntil = 0, spkLevel = 0;
-    let sources = [], lastReport = false, bytes = 0;
+    let nextPlay = 0, playUntil = 0;
+    let sources = [], lastReport = false, bytes = 0, playedBytes = 0;
+    /* 已排程未播完的字节。played 只在 onended / stop 时累加，
+       这样 player 报的才是真实的下行积压。 */
+    const pending = new Map();
+    let workletP = null;
+    let reconnectTimer = null;
+    const timers = [];
     /* 上行音频的电平（真正发到 ASR 侧的那些帧）。
        波形直接读它 —— 调试时一眼看出"有没有在传"。 */
     const upLevels = new Array(64).fill(0);
     let upIndex = 0;
-    /* 环境声电平：**增益之前**的 16k 语音带电平。
-       它和 upLevels 是两件事，不能共用：
-         · upLevels 是"发出去的电平"，过完 AGC；AGC 能把 -70 拉到 -44，
-           房间很吵时表上反而正常 —— 拿来显示"环境声音"是反的。
-         · upLevels 断线时被清零；环境声不该因为 WS 断了就假装安静。
-       所以这里单独一条：只反映房间，不碰增益、不受连接状态影响。 */
+    /* 环境声电平：16k 语音带，**不受连接状态影响**。
+       它和 upLevels 是两件事：upLevels 断线时清零，环境声不该因为 WS 断了
+       就假装安静。客户端不做 AGC，两者数值上同为增益前的信号。 */
     const ambLevels = new Array(64).fill(0);
     let ambIndex = 0;
     /* 下行音频的电平（真正放出来的 TTS 帧）。光环用它——"说"要有真实包络。 */
@@ -120,11 +85,6 @@ window.VoiceClient = (function () {
        和服务端的计数一对比，就能定位"零"是在哪一段产生的。 */
     let micSeq = 0, micPosts = 0, micRawZero = 0, micUpZero = 0;
     let micProbe = false, micUpRms = 0, micRawRms = 0, micPreRms = 0;
-    let isLeader = true;           // 服务端告知：非 leader 只同步画面，不开麦
-    const agc = makeAgc();
-    // 生产客户端已把 AGC 移到服务端；探针默认跟随生产 = 关。
-    // 保留 makeAgc/agc 消息只为兼容旧服务端的「自动增益」开关。
-    let agcOn = false;
 
     const log = (m) => { if (o.onLog) o.onLog(m); };
 
@@ -140,9 +100,9 @@ window.VoiceClient = (function () {
     }
 
     /* 选麦克风：**绝不能拿虚拟声卡当输入**。
-       系统默认输入可能被设成 TFFAudio / tranScreen / BlackHole 这类虚拟设备
-       （本机就是 TFFAudio）。没人喂数据时它是纯静音；有人喂时是 20ms 一段的
-       脉冲 —— 两种都会把 ASR 毁掉，而现象看起来像"降噪过度"或"电平太低"。
+       系统默认输入可能被设成 TFFAudio / tranScreen / BlackHole 这类虚拟设备：
+       没人喂数据时它是纯静音；有人喂时是 20ms 一段的脉冲 —— 两种都会把 ASR
+       毁掉，而现象看起来像"降噪过度"或"电平太低"。
        这里按标签排掉已知虚拟设备，优先内置麦克风。 */
     const VIRTUAL_RE = /virtual|虚拟|TFFAudio|tranScreen|BlackHole|Soundflower|Loopback|Parrot|MAXHUB|VB-?Cable|Aggregate|聚合/i;
     const BUILTIN_RE = /内置|Built-?in/i;
@@ -184,6 +144,25 @@ window.VoiceClient = (function () {
       return st;
     }
 
+    // AudioContext / worklet 只建一次：关麦再开麦时复用，既不泄漏上下文，
+    // 也不会因为重复 addModule 触发「processor 已注册」而整条采集起不来。
+    async function ensureCtx() {
+      if (!ctx || ctx.state === 'closed') {
+        ctx = new AudioContext({ sampleRate: SR });
+        workletP = null;
+      }
+      if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) {} }
+      if (!workletP) {
+        const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
+        workletP = ctx.audioWorklet.addModule(url).then(
+          () => { URL.revokeObjectURL(url); },
+          (e) => { URL.revokeObjectURL(url); workletP = null; throw e; }
+        );
+      }
+      await workletP;
+      return ctx;
+    }
+
     async function start() {
       if (running) return true;
       try {
@@ -198,8 +177,7 @@ window.VoiceClient = (function () {
 
       const track = stream.getAudioTracks()[0];
       const st = (track.getSettings && track.getSettings()) || {};
-      // 把浏览器**实际授予**的约束打出来。请求 autoGainControl:true 不等于真开了，
-      // 之前就是靠猜，结果电平一直 -47 dBFS 还以为是房间太静。
+      // 浏览器**实际授予**的约束：请求 AGC=true 不等于真开了，归因时必须看这里。
       log('麦克风：' + (deviceLabel || '（未知）')
         + ' | AEC=' + (st.echoCancellation ? 'on' : 'off')
         + ' NS=' + (st.noiseSuppression ? 'on' : 'off')
@@ -207,11 +185,13 @@ window.VoiceClient = (function () {
         + ' ' + (st.sampleRate || '?') + 'Hz');
       if (st.echoCancellation === false) log('警告：浏览器没开 AEC');
 
-      ctx = new AudioContext({ sampleRate: SR });
-      if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) {} }
-
-      const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
-      await ctx.audioWorklet.addModule(url);
+      try {
+        await ensureCtx();
+      } catch (e) {
+        log('音频上下文起不来：' + e.message);
+        if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+        return false;
+      }
       node = new AudioWorkletNode(ctx, 'cap');
 
       node.port.onmessage = (ev) => {
@@ -225,19 +205,14 @@ window.VoiceClient = (function () {
         let sum = 0, rawSum = 0;
         for (let i = 0; i < up.length; i++) { const v = up[i] / 32768; sum += v * v; }
         for (let i = 0; i < f.length; i++) rawSum += f[i] * f[i];
-        let upRms = Math.sqrt(sum / up.length);
+        const upRms = Math.sqrt(sum / up.length);
         const rawRms = Math.sqrt(rawSum / f.length);
-        // 增益之前的电平留一份：万一 ASR 还是不行，能立刻分清是"没放大"
-        // 还是"放大了但信号本身有问题"。
+        // 客户端不做 AGC：pre 与 up 同值，AGC 前后的对照看服务端 enhance.stats。
         micPreRms = upRms;
-        if (agcOn) agc.apply(up, upRms);
-        let sum2 = 0;
-        for (let i = 0; i < up.length; i++) { const v = up[i] / 32768; sum2 += v * v; }
-        upRms = Math.sqrt(sum2 / up.length);
         micUpRms = upRms;
         micRawRms = rawRms;
 
-        // 环境声：增益前、语音带。**不看 ws / micOn** —— 它描述的是房间，
+        // 环境声：语音带。**不看 ws / micOn** —— 它描述的是房间，
         // 不是"有没有在传"。断线时房间照样有声音。
         ambLevels[ambIndex] = Math.min(1, micPreRms * 8);
         ambIndex = (ambIndex + 1) % ambLevels.length;
@@ -247,8 +222,8 @@ window.VoiceClient = (function () {
           if (upRms === 0) micUpZero++;
         }
         if (ws && ws.readyState === 1 && micOn) {
-          // 帧头 4 字节：magic + seq(2) + flags。服务端据此发现丢帧。
-          // 旧服务端不认帧头，所以先用 config 协商（见 connectWS）。
+          // 帧头 4 字节：magic + seq(2) + flags。服务端据此发现丢帧；
+          // 客户端先用 config 协商帧头（见 connectWS）。
           const buf = new Uint8Array(4 + up.byteLength);
           buf[0] = MIC_MAGIC;
           buf[1] = micSeq & 0xff;
@@ -270,30 +245,46 @@ window.VoiceClient = (function () {
       sink.gain.value = 0;
       ctx.createMediaStreamSource(stream).connect(node).connect(sink).connect(ctx.destination);
 
-      connectWS();
+      // 关麦再开麦复用同一条 WS：它同时是音频通道和控制通道，
+      // 新建会被服务端当成第二页回 role:false，客户端随即自锁静音。
+      ensureWS();
       running = true;
       return true;
     }
 
-    function connectWS() {
-      ws = new WebSocket(o.wsUrl);
-      ws.binaryType = 'arraybuffer';
+    function ensureWS() {
+      if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
+      connectWS();
+    }
 
-      ws.onopen = () => {
+    function connectWS() {
+      // 立刻重连时取消还在等的那次重试，避免同时开出两条连接
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      const sock = new WebSocket(o.wsUrl);
+      ws = sock;
+      sock.binaryType = 'arraybuffer';
+
+      sock.onopen = () => {
         log('语音通道已连接');
-        // mic:1 = 这一端会发带帧头的上行帧。服务端据此打开帧头解析。
-        // 老页面不发这个，服务端就按裸 PCM 处理 —— 两边可以各自升级。
-        ws.send(JSON.stringify({ type: 'config', echo: true, mic: 1,
-                                 device: deviceLabel || '' }));
+        // mic:1 = 这一端会发带帧头的上行帧。不带这个字段的客户端按裸 PCM 处理。
+        sock.send(JSON.stringify({ type: 'config', echo: true, mic: 1,
+                                   device: deviceLabel || '' }));
       };
       // 服务端会重启，公网也不稳。断线必须自己回来，不能等刷新。
-      ws.onclose = () => {
+      sock.onclose = () => {
+        if (ws !== sock) return;   // 旧连接的回调，别去重连新连接
         log('语音通道断开，2 秒后重连');
-        if (running) setTimeout(connectWS, 2000);
+        if (!running) return;
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        // 定时器里再查一次 running：这 2 秒内 stop() 可能已经执行
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          if (running) connectWS();
+        }, 2000);
       };
-      ws.onerror = () => log('语音通道出错');
+      sock.onerror = () => log('语音通道出错');
 
-      ws.onmessage = (ev) => {
+      sock.onmessage = (ev) => {
         if (typeof ev.data === 'string') {
           let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
           if (m.type === 'vad' && o.onVad) o.onVad(m);
@@ -302,8 +293,7 @@ window.VoiceClient = (function () {
             // 服务端说这一页是不是 leader。非 leader 只同步画面，
             // **必须停麦**：macOS 上两个标签页同抢一个输入时，后拿到的
             // 那一路常常只收到静音，一路安静一路有声，诊断直接被搅乱。
-            isLeader = !!m.leader;
-            if (!isLeader && running && micOn) {
+            if (!m.leader && running && micOn) {
               log('这一页只同步画面（另一页在跑），麦克风已关');
               setMic(false);
             }
@@ -319,8 +309,6 @@ window.VoiceClient = (function () {
           else if (m.type === 'busy' && o.onBusy) o.onBusy(m);
           else if (m.type === 'stop_play') { stopPlayback(); }
           else if (m.type === 'mic') { setMic(m.on); }
-          else if (m.type === 'agc') { setAgc(!!m.on); }
-          else if (m.type === 'muted' && o.onMuted) o.onMuted(m);
           else if (m.type === 'turn' && o.onTurn) o.onTurn(m);
           else if (m.type === 'log') log(m.msg);
           return;
@@ -339,7 +327,6 @@ window.VoiceClient = (function () {
       const i16 = new Int16Array(ab);
       if (!i16.length) return;
       bytes += ab.byteLength;
-      playedBytes += ab.byteLength;
 
       const buf = ctx.createBuffer(1, i16.length, SR);
       const ch = buf.getChannelData(0);
@@ -350,22 +337,37 @@ window.VoiceClient = (function () {
       src.playbackRate.value = rate;
       src.connect(ctx.destination);
       sources.push(src);
-      src.onended = () => { sources = sources.filter((x) => x !== src); };
+      pending.set(src, ab.byteLength);
+      src.onended = () => {
+        const n = pending.get(src);
+        if (n != null) { playedBytes += n; pending.delete(src); }
+        sources = sources.filter((x) => x !== src);
+      };
 
       const t = Math.max(ctx.currentTime + 0.06, nextPlay);
       src.start(t);
       nextPlay = t + buf.duration / rate;
       playUntil = Math.max(playUntil, performance.now() + (t - ctx.currentTime + buf.duration / rate) * 1000);
       const rms = rmsF(ch);
-      spkLevel = Math.max(spkLevel, rms);
       downLevels[downIndex] = Math.min(1, rms);
       downIndex = (downIndex + 1) % downLevels.length;
     }
 
+    // 停播也要把已排程的字节记成"已消费"，否则 player 会留一段永远播不出来的积压。
+    // 先删 pending 再 stop，onended 不会重复计数。
+    function stopSources() {
+      for (const s of sources) {
+        const n = pending.get(s);
+        if (n != null) { playedBytes += n; pending.delete(s); }
+        try { s.stop(); } catch (e) {}
+      }
+      sources = [];
+    }
+
     /* 停播：把正在放的立刻掐掉（服务端 stop_play 下发时）。 */
     function stopPlayback() {
-      sources.forEach((s) => { try { s.stop(); } catch (e) {} });
-      sources = []; nextPlay = 0; playUntil = 0; spkLevel = 0; lastReport = false;
+      stopSources();
+      nextPlay = 0; playUntil = 0; lastReport = false; idleSince = 0;
       downLevels.fill(0);          // 光环立刻压暗，别让人误以为还在说
       log('已停止播放');
     }
@@ -384,17 +386,15 @@ window.VoiceClient = (function () {
         running = false;
         log('麦克风已关（不采集）');
       } else {
-        await start();
+        const ok = await start();
+        if (!ok) {
+          micOn = false;
+          if (o.onMic) o.onMic(false);
+          log('麦克风没开起来');
+          return;
+        }
         log('麦克风已开');
       }
-    }
-
-    /* 自动增益（AGC）开关：关掉后上行原样送，不再把底噪放大成「有人说话」。
-       控制台切换 → 服务端 state.agc → app.js 调进来（SSE 路径）。 */
-    function setAgc(on) {
-      agcOn = !!on;
-      if (!agcOn) agc.reset();   // 关的时候把增益归 1，下次开重新爬
-      log('自动增益：' + (agcOn ? '开' : '关'));
     }
 
     function speak(text) {
@@ -407,7 +407,7 @@ window.VoiceClient = (function () {
        分块到达会让 playUntil 短暂落后于当前时刻 —— 不加迟滞就会
        在播放中途反复简报「放完了」，门跟着一开一合，漏进回声。 */
     let idleSince = 0, hbAt = 0;
-    setInterval(() => {
+    timers.push(setInterval(() => {
       if (!ws || ws.readyState !== 1) return;
       const playing = performance.now() < playUntil;
 
@@ -432,22 +432,11 @@ window.VoiceClient = (function () {
       lastReport = false;
       idleSince = 0;
       ws.send(JSON.stringify({ type: 'play', state: 'end' }));
-    }, 100);
-
-    /* 增益倍率常报（不跟探针走）。它每秒只有一条几十字节的文本，
-       但电平出问题时是唯一能分清"没放大"和"信号本身不行"的证据。 */
-    let lastGainReport = -1;
-    setInterval(() => {
-      if (!ws || ws.readyState !== 1) return;
-      const d = Math.round(agc.db * 10) / 10;
-      if (Math.abs(d - lastGainReport) < 0.5) return;   // 不变就不发
-      lastGainReport = d;
-      ws.send(JSON.stringify({ type: 'mic_gain', db: d }));
-    }, 2000);
+    }, 100));
 
     /* 发送侧探针：只在服务端要的时候发（AUDIO_DEBUG=1）。
-       每 2 秒一条小文本消息，不碰音频节奏。 */
-    setInterval(() => {
+        每 2 秒一条小文本消息，不碰音频节奏。 */
+    timers.push(setInterval(() => {
       if (!micProbe || !ws || ws.readyState !== 1) return;
       ws.send(JSON.stringify({
         type: 'mic_stat',
@@ -457,24 +446,22 @@ window.VoiceClient = (function () {
         rawRms: Math.round(micRawRms * 10000) / 10000,
         upRms: Math.round(micUpRms * 10000) / 10000,
         preRms: Math.round(micPreRms * 10000) / 10000,
-        gainDb: Math.round(agc.db * 10) / 10,
         seq: micSeq,
         device: deviceLabel || '',
       }));
-    }, 2000);
+    }, 2000));
 
     /* 播放器状态上报：没声音的时候，"是不是浏览器把声音掐了"一眼能看出来 */
-    let playedBytes = 0;
-    setInterval(() => {
+    timers.push(setInterval(() => {
       if (!ws || ws.readyState !== 1) return;
       ws.send(JSON.stringify({
         type: 'player',
         ctx: ctx ? ctx.state : 'none',      // running / suspended / none
         bytes: bytes,                        // 收到多少音频
-        played: playedBytes,                 // 播放了多少
+        played: playedBytes,                 // 已排程播完多少
         playing: performance.now() < playUntil,
       }));
-    }, 3000);
+    }, 3000));
 
     /* 自动播放策略：有手势就恢复一次 */
     const resume = () => { if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {}); };
@@ -485,7 +472,7 @@ window.VoiceClient = (function () {
       __setUpLevels: (arr) => {
         for (let i = 0; i < upLevels.length; i++) upLevels[i] = (arr[i % arr.length] || 0);
       },
-      /* 上行电平快照：按时间顺序（旧 → 新）。**过完 AGC**，用于「传出去没有」。 */
+      /* 上行电平快照：按时间顺序（旧 → 新）。用于「传出去没有」。 */
       upLevels: () => {
         const out = new Array(upLevels.length);
         for (let i = 0; i < upLevels.length; i++) {
@@ -493,8 +480,8 @@ window.VoiceClient = (function () {
         }
         return out;
       },
-      /* 环境声电平快照（增益前、语音带）。用于「房间有多吵」。
-         和 upLevels 分开，是因为它不该受 AGC 和连接状态影响。 */
+      /* 环境声电平快照（语音带）。用于「房间有多吵」。
+         和 upLevels 分开，是因为它不该受连接状态影响。 */
       ambientLevels: () => {
         const out = new Array(ambLevels.length);
         for (let i = 0; i < ambLevels.length; i++) {
@@ -512,7 +499,6 @@ window.VoiceClient = (function () {
       },
       connected: () => !!(ws && ws.readyState === 1),
       setMic: (on) => setMic(on),
-      setAgc: (on) => setAgc(on),
 
       /** 播放速度（0.75–1.4）。只影响舞台本地播放，不改服务端合成。 */
       setRate: (r) => {
@@ -523,13 +509,12 @@ window.VoiceClient = (function () {
       /** 当前采集用的设备名。虚拟声卡会整段静音，这个值必须能看见。 */
       device: () => deviceLabel,
       get micRms() { return micRms; },
-      /** 当前环境声电平（增益前）。和波形 / AGC 都无关。 */
+      /** 当前环境声电平。和波形 / 连接状态都无关。 */
       get ambient() { return micPreRms; },
       /** 上行是不是真在传。单独一件事，别和环境声混起来。 */
       get uplink() { return !!(running && ws && ws.readyState === 1 && micOn); },
       get playing() { return performance.now() < playUntil; },
       get ready() { return running && ws && ws.readyState === 1; },
-      get bytes() { return bytes; },
 
       /** 打字代替说话：绕开 ASR，直接进模型。 */
       sayText(text) {
@@ -544,9 +529,14 @@ window.VoiceClient = (function () {
       bytes: () => ({ got: bytes, played: playedBytes }),
       stop() {
         running = false;
+        if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+        for (const t of timers.splice(0)) clearInterval(t);
+        window.removeEventListener('pointerdown', resume);
+        stopSources();
+        playUntil = 0; nextPlay = 0;
         if (ws) { try { ws.close(); } catch (e) {} ws = null; }
         if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
-        if (ctx) { ctx.close(); ctx = null; }
+        if (ctx) { ctx.close(); ctx = null; workletP = null; }
       }
     };
   };

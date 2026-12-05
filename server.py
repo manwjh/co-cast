@@ -6,8 +6,8 @@ co-cast · 单进程服务（薄壳）
 一个 aiohttp 进程、一个端口，同时是舞台 + 耳朵 + 嘴。
 状态在同一个进程里，没有跨进程同步，也没有代理层。
 
-这里的职责只剩「路由组装 + 生命周期」，真正的处理函数都收在
-app/http / app/turn / app/director 里。
+职责只剩「路由组装 + 生命周期」，处理函数收在 app/http / app/turn /
+app/director 里。
 
 用法：python3 server.py [端口]     默认 8765
 """
@@ -37,7 +37,6 @@ from app.http.voice import (
     nudge_endpoint, phase_endpoint, session_info, subtitle_endpoint,
 )
 from app.turn import core as _core
-from app.turn.rtc import idle_watch
 from app.turn.ws import ws_handler
 from show import recorder
 
@@ -48,8 +47,10 @@ PORT = cfg.stage_port
 
 
 def make_app():
-    # aiohttp 默认只收 1MB 请求体；媒体上传是 base64，放宽到上限 + 余量。
-    app = web.Application(client_max_size=MEDIA_MAX + 1024 * 1024)
+    # aiohttp 默认只收 1MB 请求体；媒体上传走 base64（体积 ×4/3），
+    # 上限要按编码后的大小放宽，否则 MEDIA_MAX 根本到不了。
+    app = web.Application(
+        client_max_size=(MEDIA_MAX * 4) // 3 + 1024 * 1024)
 
     # 舞台页面
     app.router.add_get("/", stage_index)
@@ -119,14 +120,14 @@ def _selfcheck():
             "events", "_watch_loop")
     missing = [n for n in need if n not in globals()]
 
-    # 语音引擎入口（跨层）：core 是基层、不反向 import 上层，所以按模块 hasattr 查。
-    # 清单唯一真源在 app/selfcheck.py，宁可起不来也不要带着半条命上线。
+    # 语音引擎入口跨层：core 是基层、不反向 import 上层，所以按模块 hasattr 查。
+    # 清单唯一真源在 app/selfcheck.py；宁可起不来，也别带着半条命上线。
     from app.selfcheck import missing as _missing_critical
     missing += _missing_critical()
 
     if missing:
         print("✗ 启动自检失败，缺这些：%s" % ", ".join(missing), file=sys.stderr)
-        print("  这些名字通常是重构时被误删的。先修好再启动。", file=sys.stderr)
+        print("  先修好再启动。", file=sys.stderr)
         raise SystemExit(1)
 
 
@@ -134,12 +135,20 @@ async def main():
     _selfcheck()
     _core._TTS_LOCK = asyncio.Lock()
 
+    # 首次解析 VAD 后端可能要下载 silero 模型（同步网络 IO，最长 5s）。
+    # 在启动阶段丢进线程，别阻塞事件循环或第一个麦克风连接。
+    try:
+        from app.audio.vad import resolve_backend
+        await asyncio.get_running_loop().run_in_executor(
+            None, resolve_backend, cfg.vad_backend)
+    except Exception as e:
+        print("[warn] VAD 预热失败：%s" % e, flush=True)
+
     asyncio.create_task(_watch_loop())
     asyncio.create_task(levels_push_loop())
 
-    # 带外凭据（live.py tell/hush 用）
-    # 路径跟 state_file 走：沙盒测试指到临时目录时，凭据也一并隔离，
-    # 不会再把真实 .private/rtc.json 的 base 覆盖成 mock 引擎地址。
+    # 带外凭据（live.py tell/hush 用）。路径跟 state_file 走：沙盒测试指到
+    # 临时目录时凭据也一并隔离，不会覆盖真实 .private/rtc.json。
     try:
         tok = cfg.token_or()
         base = ""
@@ -154,11 +163,9 @@ async def main():
     except Exception as e:
         print("[warn] 写不了带外凭据：%s" % e, flush=True)
 
-    asyncio.create_task(idle_watch())
     # 不预连引擎：预连的是 core.ENGINE（能力探测用），而直播跑的是
     # get_show_engine() 按场次新建的会话。两个对象 = 同一个 token 两条 WS，
-    # 平台只留一条，预连那条纯属占坑，还会让「同场只能一条会话」变得不可信。
-    # 真正的会话在开播/接管时按需建立（rtc_loop → open_stream）。
+    # 平台只留一条；真正的会话在开播/接管时按需建立（rtc_loop → open_stream）。
     print("    引擎：按需连接（不预连，避免同 token 双会话）", flush=True)
 
     runner = web.AppRunner(make_app(), access_log=None)

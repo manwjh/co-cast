@@ -1,0 +1,15 @@
+{
+  "id": "muted",
+  "title": "音频回归 · 只听不说",
+  "subtitle": "静音时不得出声",
+  "mute": true,
+  "audio": { "kind": "speech", "seconds": 1.2, "amp": 0.25 },
+  "tail_ms": 800,
+  "settle_ms": 2200,
+  "expect": {
+    "turns": 0,
+    "no_audio": true,
+    "log_contains": ["只听不说"],
+    "no_error_log": true
+  }
+}

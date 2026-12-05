@@ -43,6 +43,44 @@ def test_ok():
     case("解析 final_response", r == "ok-answer", repr(r))
 
 
+def test_content():
+    """观测台要能看到「问的是什么 / 查回来什么」，事件里就得带原文。"""
+    print("事件带内容")
+    print("-" * 54)
+    evs = []
+    saved_cmd, saved_pub = dsh._cmd, dsh._pub
+
+    async def pub(ev):
+        evs.append(dict(ev))
+
+    dsh._cmd = lambda t: [sys.executable, "-c",
+                          "print('{\"final_response\": \"答-事实\"}')"]
+    dsh._pub = pub
+    try:
+        r = asyncio.run(dsh.ask("包好人设的长 prompt", purpose="delegate",
+                                brief="查询OpenAI最新融资"))
+    finally:
+        dsh._cmd, dsh._pub = saved_cmd, saved_pub
+    start = next((e for e in evs if e["state"] == "start"), {})
+    okv = next((e for e in evs if e["state"] == "ok"), {})
+    case("start 带委托内容", start.get("task") == "查询OpenAI最新融资", repr(start))
+    case("ok 带回传内容", okv.get("text") == "答-事实", repr(okv))
+    case("ok 仍报全文字数", okv.get("chars") == len("答-事实"), repr(okv.get("chars")))
+    case("返回值不受影响", r == "答-事实", repr(r))
+
+    # 不传 brief（准备阶段的长 prompt）就不往事件里灌原文。
+    evs.clear()
+    dsh._cmd = lambda t: [sys.executable, "-c",
+                          "print('{\"final_response\": \"ok\"}')"]
+    dsh._pub = pub
+    try:
+        asyncio.run(dsh.ask("很长的准备 prompt", purpose="prep"))
+    finally:
+        dsh._cmd, dsh._pub = saved_cmd, saved_pub
+    case("没给 brief 就不带 task",
+         all("task" not in e for e in evs), repr(evs))
+
+
 def test_timeout():
     print("超时")
     print("-" * 54)
@@ -116,6 +154,7 @@ def test_stats():
 
 def main():
     test_ok()
+    test_content()
     test_timeout()
     test_cancel()
     test_fallback()

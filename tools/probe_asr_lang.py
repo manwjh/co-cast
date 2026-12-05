@@ -1,20 +1,23 @@
 """用同一段真实录音，对比不同 ASR 语言设置的结果。
 
-背景：聆听会话把 `language` 设成翻译的**源语言**（en2zh → "en"），
-说话人说的是中文。如果 ASR 被钉在英文上，就会一个字都转不出来，
-而现象和"音频坏了"完全一样 —— 所以必须把这两件事分开证实。
+聆听会话的 ASR 语言取的是 `VOICE_LANGUAGE`（默认 auto）。如果被钉死在
+某种语言上，说话人换一种语言就会一个字都转不出来，现象和"音频坏了"
+完全一样 —— 这个脚本把这两种原因分开证实。
+
+  python3 tools/probe_asr_lang.py [wav]
 """
 import asyncio
 import sys
 import wave
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
 from app.config import cfg
 from agentic_rtc.adapters.xknot_rtc import XknotRTC
 
-WAV = sys.argv[1] if len(sys.argv) > 1 else "/tmp/now-mic.wav"
+WAV = sys.argv[1] if len(sys.argv) > 1 else str(ROOT / ".private" / "last-mic.wav")
 FRAME = 640          # 20ms @16k
 
 
@@ -24,13 +27,19 @@ def load(path):
         return w.readframes(w.getnframes())
 
 
-async def run(lang, pcm):
-    # 裸脚本跑时要自己拼 URI：cfg.uri 只在服务进程里由 ENGINE 填过。
-    uri, tok = cfg.uri, cfg.token
+def endpoint():
+    """按服务进程同一套规则取 (uri, token)：VOICE_URI 优先，其次 VOICE_ENGINE。"""
+    uri, tok = cfg.uri, cfg.token_or()
+    if not uri and cfg.engine.startswith("xknot://"):
+        uri = cfg.engine.split("://", 1)[1].split("?", 1)[0]
     if not uri:
         base, tok2 = cfg._rtc_file()
-        uri = base
-        tok = tok or tok2
+        uri, tok = base, tok or tok2
+    return uri, tok
+
+
+async def run(lang, pcm):
+    uri, tok = endpoint()
     eng = XknotRTC(uri, tok, language=lang)
     texts, others = [], []
     try:

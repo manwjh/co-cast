@@ -5,11 +5,11 @@
   notes     现场听到/记下的素材，来源可能不确定，只作参考；
   research  主动查回来的结论（DSH 委托结果），可以当事实引用。
 
-为什么要单独落盘：直播里一次委托经常比引擎的等待窗口慢（实测 9–33s+）。
-旧实现里用户一打断、引擎一取消，就把 DSH 进程杀掉，查到一半的信息全丢；
-下一句再问同一件事，又得从头查。现在委托不取消：窗口内查到就回传，
-窗口外继续查，查完写在这里，`build_prompt` 会把它拼进系统提示，
-下一轮对话（以及下一次重连）就能用上。
+为什么单独落盘：直播里一次委托经常比引擎的等待窗口慢（可达数十秒）。
+委托不能跟回合一起取消——一取消就把 DSH 进程杀掉，查到一半的信息全丢，
+下一句再问同一件事又得从头查。所以窗口内查到就回传，窗口外继续查，
+查完写在这里；`build_prompt` 会把它拼进系统提示，下一轮对话（以及下一次
+重连）就能用上。
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ import json
 
 from .recorder import SESSIONS, current_id, get as _rec
 
-MAX_KEEP = 20          # 每场最多留这么多条，老的先丢
 MAX_RESULT = 4000      # 单条结果上限，防止一次把 prompt 撑爆
 
 
@@ -34,7 +33,7 @@ def append(task: str, result: str, *, elapsed: float | None = None,
     if not result:
         return
     try:
-        _rec("research", "audio_server").emit(
+        _rec("research", "agentic-rtc").emit(
             "research",
             sid=sid or current_id(),
             task=task[:300],

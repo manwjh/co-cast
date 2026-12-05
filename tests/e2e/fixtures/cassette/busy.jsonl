@@ -1,0 +1,4 @@
+{"v": 1, "kind": "meta", "protocol": 5}
+{"t": 0.0, "dir": "s2c", "kind": "text", "data": "{\"event\": \"session.created\", \"session_id\": \"mock-busy\", \"session_request_id\": \"mock-busy\", \"request_id\": \"mock-busy\", \"protocol_version\": 5, \"configure_required\": true, \"features\": [\"assist\", \"turn_id\", \"seq\", \"cancel_ack\", \"played_ms_truncate\", \"input_ignored\", \"audio_started\"], \"conversation_id\": \"busy-test\", \"resumed\": false, \"history_turns\": 0}"}
+{"t": 0.005, "dir": "s2c", "kind": "text", "data": "{\"event\": \"session.ready\", \"ready\": true, \"applied\": {}, \"unsupported\": []}"}
+{"t": 0.01, "dir": "s2c", "kind": "text", "data": "{\"event\": \"finish\", \"code\": \"busy\", \"retry_after_ms\": 5000, \"message\": \"busy\"}"}

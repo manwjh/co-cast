@@ -86,7 +86,6 @@ body[data-scene="dual"][data-orient="portrait"] .ai-body{
   padding:0 6vw;pointer-events:none;
 }
 body[data-scene="dual"] .topbar{display:flex}
-body[data-scene="dual"] .topbar{display:flex}
 .topbar h1{
   margin:0;font-size:calc(var(--fs-title) * .5);line-height:1.25;font-weight:600;
   letter-spacing:-.01em;color:var(--ink);
@@ -111,10 +110,20 @@ body[data-scene="dual"] .topbar{display:flex}
 }
 
 /* ---------- 摄像头槽位（可插拔：?cam=none 时整块不出现，改由 OBS/平台叠加人物） ---------- */
-.cam-slot{position:relative;overflow:hidden;display:grid;place-items:center;min-width:0;min-height:0;background:#0E0E0F}
+.cam-slot{position:relative;overflow:hidden;display:grid;place-items:center;min-width:0;min-height:0;background:#0E0E0F;--meter-h:clamp(14px,2.4vh,28px)}
 .cam-slot video{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .4s}
 .cam-slot video.ready{opacity:1}
 .cam-slot.mirror video{transform:scaleX(-1)}
+/* 王哥的音频显示：贴在画面下沿，读的是麦克风采集（不是半拍的播放）。
+   高度由 --meter-h 控制，模块自己按这个高度推条粗和条数；小窗（看她/观看）
+   只改这个变量，不用改模块。 */
+.cam-slot .cam-meter{
+  position:absolute;left:4.5%;right:4.5%;bottom:3.4%;z-index:6;
+  --ad-h:var(--meter-h);
+  background:linear-gradient(to top,rgba(6,6,7,.42),rgba(6,6,7,0));
+  border-radius:4px;
+  filter:drop-shadow(0 1px 3px rgba(0,0,0,.55));
+}
 .cam-ph{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.6em;
   color:var(--dim);font-size:var(--fs-body);letter-spacing:.04em}
 .cam-ph em{font-style:normal;font-size:.5em;opacity:.6;border:1px solid var(--line);border-radius:999px;padding:.35em .9em}
@@ -152,11 +161,11 @@ body[data-scene="dual"] .cam-slot{border:1px solid var(--line)}
    同台（dual）一个像素都不动。看人（solo）= 他满屏，她收成底部一条子。
    看她（ai）= 她是那个圆，他退到右上角。
    光圈只有一条规则：谁在说，谁亮；一次只亮一个。
-   --lvl 是当前说话人的电平（app.js 每帧写），--is-host / --is-her 决定这一圈归谁。 */
+   --lvl 是当前说话人的电平（wave 每帧写），--is-host / --is-her 决定这一圈归谁。 */
 body{--lvl:0;--is-host:0;--lh:calc(var(--lvl) * var(--is-host))}
 body[data-who="host"]{--is-host:1}
 
-/* ---------- 她的脸（face.js 组件） ----------
+/* ---------- 她的脸（face.ts 组件） ----------
    一个圆、一圈刻度、一段绕圈的亮弧。组件只负责数据和自己的帧，样子全在这里。
    尺寸：--face-scale（1 = 默认）；状态：data-state（idle / listen / think / speak）。
    圆里不铺任何底色 —— 铺了在黑底上就是一层雾。 */
@@ -266,7 +275,11 @@ body[data-scene="solo"] .face{
 body[data-scene="solo"] .face-name{display:none}
 body[data-scene="solo"] .ai-panel .nameplate{display:none}
 body[data-scene="solo"] .halo{display:none}
-body[data-scene="solo"] .wave{display:none}
+/* 看人：她是底部一条字幕，声带缩到这条的右上角，仍然只读她自己的播放。 */
+body[data-scene="solo"] .ai-meter{
+  position:absolute;right:5vw;top:2.6vh;left:auto;width:38%;
+  --ad-h:clamp(12px,1.8vh,20px);opacity:.85;
+}
 body[data-scene="solo"] .ai-body{
   flex:0 1 auto;font-size:calc(var(--fs-live) * .92);line-height:1.5;
   margin-left:calc(var(--solo-face) + 9vw);
@@ -286,13 +299,15 @@ body[data-scene="dual"] .ai-panel .nameplate{display:none}
 /* 声带（波形）向右让开，并与 face 圆心水平对齐：
    face 钉在面板左上角，波形是满宽横条会压住左半张脸。
    left/right 约束出确定宽度（供 JS 按 clientWidth 排条），
-   top 取 face 圆心（4% + 直径一半），translateY(-50%) 让波形中线对齐圆心。 */
-body[data-scene="dual"] .wave{
+   top 取 face 圆心（4% + 直径一半），translateY(-50%) 让波形中线对齐圆心。
+   这里读的是半拍自己的播放电平，不是麦克风。 */
+body[data-scene="dual"] .ai-meter{
   position:absolute;
   left:calc(4.5% + var(--dual-face) + 1.2vh);
   right:5%;
   top:calc(4% + var(--dual-face) / 2);
   transform:translateY(-50%);
+  --ad-h:clamp(18px,2.6vh,30px);
 }
 
 /* 他的话放上面，她的话放下面：一条画面里两个说话人，各有各的位置 */
@@ -304,6 +319,10 @@ body[data-scene="solo"] .cam-caption{
   transform:translateY(-6px);
 }
 body[data-scene="solo"] .cam-caption.on{transform:none}
+/* 看人：他满屏，声带钉在画面右上角，避开顶部字幕和名字牌。 */
+body[data-scene="solo"] .cam-meter{
+  left:auto;right:4.5%;bottom:auto;top:4.5%;width:40%;
+}
 
 /* ---------- 看她：她一个圆，他在角上 ---------- */
 body[data-scene="ai"] .stage{display:block;padding:0}
@@ -314,6 +333,7 @@ body[data-scene="ai"] .cam-slot{
   width:27vw;height:calc(27vw * .75);
   border:1px solid rgba(227,218,203,.18);border-radius:8px;background:#0E0E0F;
   transition:border-color .25s ease, box-shadow .25s ease;
+  --meter-h:clamp(8px,1.4vh,16px);
 }
 /* 他说话，边框亮 —— 不压他的画面。任何整体透明度都是一层膜。 */
 body[data-scene="ai"][data-who="host"] .cam-slot{
@@ -327,7 +347,7 @@ body[data-scene="ai"] .cam-slot .cam-caption,
 body[data-scene="ai"] .cam-slot .cam-ph em{display:none}
 body[data-scene="ai"] .cam-ph{font-size:calc(var(--fs-kicker)*.66);gap:.3em}
 body[data-scene="ai"] .topbar{display:flex;top:5vh;height:auto;padding:0 5vw}
-/* 标题要能一眼看清「这期在聊啥」，但仍是配角：比开场小，比原先醒目 */
+/* 标题要能一眼看清「这期在聊啥」，但仍是配角，别抢画面 */
 body[data-scene="ai"] .topbar h1{
   font-size:clamp(18px, 4.4vw, 44px);line-height:1.25;font-weight:600;
   letter-spacing:.01em;color:#E9E3D7;opacity:.96;
@@ -343,7 +363,12 @@ body[data-scene="ai"] .ai-panel{
 body[data-scene="ai"] .ai-panel::before,
 body[data-scene="ai"] .ai-panel::after{display:none}
 body[data-scene="ai"] .halo{display:none}
-body[data-scene="ai"] .wave{display:none}
+/* 看她：脸和字之间是她的场；声带放到下沿，不抢字幕。 */
+body[data-scene="ai"] .ai-meter{
+  position:absolute;left:50%;bottom:var(--bottom-pad);transform:translateX(-50%);
+  width:min(46vw,560px);
+  --ad-h:clamp(18px,2.6vh,30px);
+}
 body[data-scene="ai"] .ai-panel > .nameplate{display:none}
 /* 三个东西各钉一个位置：脸不会被字推走，字不会被字推走。
    想换构图只改 say-top 这一个数（face-bottom 由它导出，别再两处改）。
@@ -422,11 +447,20 @@ body[data-scene="media"] .media-main{grid-area:media}
 body[data-scene="media"] .cam-slot{
   grid-area:cam;width:auto;height:auto;
   border:1px solid var(--line);border-radius:10px;
+  --meter-h:clamp(8px,1.4vh,14px);
+}
+/* 观看：主画面是主角，两个临场窗的声带缩到各自下沿，别抢戏。 */
+body[data-scene="media"] .ai-meter{
+  position:absolute;left:auto;right:4%;top:4%;width:42%;
+  --ad-h:clamp(10px,1.4vh,16px);opacity:.9;
 }
 body[data-scene="media"] .ai-panel{
   grid-area:ai;width:auto;height:auto;padding:3.4% 4%;gap:.8vh;
   border:1px solid var(--line);border-radius:10px;
 }
+/* 小窗里头像收小：52vw 的圆会撑爆面板，声带还会压到字上。 */
+body[data-scene="media"] .face{--face-size:min(13vw,15vh)}
+body[data-scene="media"] .ai-panel .nameplate{display:none}
 body[data-scene="media"] .ai-panel::before{width:44px}
 body[data-scene="media"] .ai-body{
   font-size:calc(var(--fs-live) * .72);line-height:1.35;
@@ -435,15 +469,24 @@ body[data-scene="media"] .ai-body{
 }
 body[data-scene="media"] .ai-body::after{display:none}
 body[data-scene="media"] .nameplate{font-size:calc(var(--fs-kicker) * .72);padding:3px 8px}
-body[data-scene="media"] .cam-caption{font-size:calc(var(--fs-live) * .72);padding:16px 5% 14px}
+body[data-scene="media"] .cam-caption{font-size:calc(var(--fs-live) * .72);padding:16px 5% calc(14px + var(--meter-h) + 4px)}
 
 .ai-engine{margin-left:auto;font-family:ui-monospace,Menlo,monospace;font-size:.85em;opacity:.7}
 
-/* 声带：横条，居中对称镜像 —— 中间一条中线，竖条从中线向上、向下对称伸出 */
-.wave{display:flex;align-items:center;flex:0 0 auto;overflow:hidden;max-height:100%;position:relative}
-.wave::before{content:"";position:absolute;left:0;right:0;top:50%;height:1px;
-  background:var(--accent);opacity:.26;transform:translateY(-50%);pointer-events:none}
-.bar{border-radius:2px;background:var(--accent);flex:0 0 auto;height:2px;opacity:.2;position:relative}
+/* 声带（统一音频显示，audio-display.ts）：
+   横条，中间一条中线，竖条从中线向上、向下对称伸出。
+   模块只画条；宽度吃容器、高度由 --ad-h 定，换窗口只改尺寸。 */
+.audio-display{
+  --ad-h:28px;
+  display:flex;align-items:center;
+  height:var(--ad-h);min-width:0;overflow:hidden;position:relative;
+  pointer-events:none;
+}
+.audio-display::before{content:"";position:absolute;left:0;right:0;top:50%;height:1px;
+  background:var(--ad-color,var(--accent));opacity:.24;transform:translateY(-50%);pointer-events:none}
+.audio-display[data-align="center"]{justify-content:center}
+.audio-display[data-align="right"]{justify-content:flex-end}
+.ad-bar{border-radius:2px;background:var(--ad-color,var(--accent));flex:0 0 auto;height:2px;opacity:.14;position:relative}
 
 .ai-panel.thinking .ai-body{opacity:.38;filter:saturate(.6)}
 .ai-body{
@@ -533,6 +576,8 @@ body.control .ctl{
 }
 .cam-caption.on{opacity:1;transform:none}
 .cam-caption em{font-style:normal;color:var(--dim)}
+/* 同台：字幕往上让一行，声带占最下沿，两者不叠字。 */
+body[data-scene="dual"] .cam-caption{padding-bottom:calc(24px + var(--meter-h) + 4px)}
 /* 识别中（ASR partial 草稿）：字尾挂一个光标，示意「还在听、还在长」 */
 .cam-caption.pending::after{content:"";display:inline-block;width:.5em;height:1em;margin-left:.12em;
   background:var(--accent);vertical-align:-.12em;animation:blink 1.05s steps(1) infinite}
@@ -860,6 +905,77 @@ body[data-phase="prep"] .cam-prep{display:flex}
   color:#CFC7B8;
 }
 .busy-text::after{content:"…"}
+
+/* 收播过程卡：十几秒的静默，拆成看得见的几步。
+   进度条按典型耗时爬，到当前步 90% 就停住 —— 不假装已经到头。 */
+.busy-veil .rx{
+  width:min(560px,84vw);padding:4vh 3.6vw 3.2vh;
+  background:rgba(18,18,20,.95);border:1px solid var(--line);border-radius:14px;
+  box-shadow:0 24px 80px rgba(0,0,0,.55);
+  display:flex;flex-direction:column;gap:2vh;
+}
+.rx-head{display:flex;align-items:baseline;justify-content:space-between}
+.rx-kicker{font-size:calc(var(--fs-kicker)*.95);letter-spacing:.34em;color:var(--accent)}
+.rx-clock{font-variant-numeric:tabular-nums;font-size:calc(var(--fs-kicker)*.95);color:var(--dim)}
+.rx-title{margin:0;font-size:clamp(18px,calc(var(--fs-title)*.34),40px);font-weight:600;letter-spacing:.08em;color:var(--ink)}
+.rx-steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:1.4vh}
+.rx-steps li{display:flex;align-items:center;gap:1.1vw;font-size:clamp(13px,calc(var(--fs-body)*.82),22px);color:var(--dim);transition:color .2s}
+.rx-dot{width:9px;height:9px;border-radius:50%;background:rgba(227,218,203,.22);flex:none;transition:background .2s,box-shadow .2s}
+.rx-steps li.is-done .rx-dot{background:var(--accent)}
+.rx-steps li.is-done{color:rgba(227,218,203,.6)}
+.rx-steps li.is-now{color:var(--ink)}
+.rx-steps li.is-now .rx-dot{background:#3FE0FF;box-shadow:0 0 0 4px rgba(63,224,255,.14);animation:rx-pulse 1.15s ease-in-out infinite}
+.rx-label{flex:1}
+.rx-tick{font-variant-numeric:tabular-nums;color:var(--accent);font-size:.9em;min-width:3.4em;text-align:right}
+.rx-steps li.is-now .rx-tick{color:#3FE0FF}
+.rx-note{margin:0;min-height:1.2em;font-size:calc(var(--fs-kicker)*.85);color:var(--dim);letter-spacing:.06em}
+.rx-bar{height:2px;background:rgba(227,218,203,.12);border-radius:2px;overflow:hidden}
+.rx-bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#3FE0FF,var(--accent));transition:width .35s ease}
+@keyframes rx-pulse{0%,100%{opacity:1}50%{opacity:.35}}
+
+/* 开播过渡页：全屏一页，和收播卡一开一收。
+   它同时干两件事：给开播一个仪式；盖住开播头两秒那段说不了话的窗口。 */
+.busy-veil.is-open{background:var(--bg);backdrop-filter:none}
+.opening{
+  width:min(900px,86vw);display:flex;flex-direction:column;gap:1.6vh;
+  animation:op-in .45s ease both;
+}
+.op-kicker{margin:0;font-size:calc(var(--fs-kicker)*1.02);letter-spacing:.42em;color:var(--accent)}
+.op-title{
+  margin:.4vh 0 0;font-size:clamp(38px,8.6vw,116px);line-height:1.06;
+  font-weight:600;letter-spacing:.02em;color:#F2EDE3;
+}
+.op-sub{margin:0;font-size:calc(var(--fs-body)*.92);color:var(--dim)}
+.op-steps{list-style:none;margin:3.4vh 0 0;padding:0;display:flex;flex-direction:column;gap:1.25vh;max-width:540px}
+.op-steps li{display:flex;align-items:center;gap:1.1vw;font-size:clamp(13px,calc(var(--fs-body)*.82),22px);color:var(--dim)}
+.op-dot{width:9px;height:9px;border-radius:50%;background:rgba(227,218,203,.22);flex:none}
+.op-steps li.is-done .op-dot{background:var(--accent)}
+.op-steps li.is-done{color:rgba(227,218,203,.6)}
+.op-steps li.is-now{color:var(--ink)}
+.op-steps li.is-now .op-dot{background:#3FE0FF;box-shadow:0 0 0 4px rgba(63,224,255,.14);animation:rx-pulse 1.15s ease-in-out infinite}
+.op-label{flex:1}
+.op-tick{font-variant-numeric:tabular-nums;color:var(--accent);font-size:.9em;min-width:3.4em;text-align:right}
+.op-steps li.is-now .op-tick{color:#3FE0FF}
+.op-note{margin:0;min-height:1.2em;font-size:calc(var(--fs-kicker)*.85);color:var(--dim);letter-spacing:.06em}
+.op-bar{max-width:540px;height:2px;background:rgba(227,218,203,.12);border-radius:2px;overflow:hidden}
+.op-bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#3FE0FF,var(--accent));transition:width .35s ease}
+@keyframes op-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+
+/* 准备页的开播键：整台机器上唯一一颗「开始直播」 */
+.prep-go{
+  position:fixed;right:5vw;top:calc(4.5vh + env(safe-area-inset-top));z-index:66;
+  display:flex;align-items:center;gap:1vw;
+}
+.go-live{
+  display:inline-flex;align-items:center;gap:.8em;
+  background:var(--accent);color:#0B0B0C;border:0;border-radius:6px;
+  font:inherit;font-weight:700;font-size:clamp(15px,2.4vw,25px);
+  letter-spacing:.06em;padding:.72em 1.45em;cursor:pointer;
+}
+.go-live:hover{filter:brightness(1.06)}
+.go-live:disabled{opacity:.55;cursor:default}
+.go-live kbd{font:inherit;font-size:.6em;opacity:.5;border:1px solid rgba(11,11,12,.35);border-radius:4px;padding:.08em .38em}
+.go-err{color:#FF6B5A;font-size:calc(var(--fs-kicker)*.9)}
 @keyframes spin{to{transform:rotate(360deg)}}
 
 

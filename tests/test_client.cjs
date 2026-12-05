@@ -10,7 +10,7 @@
  *   npx tsc -p tsconfig.client.json
  *   node ../tests/test_client.cjs
  *
- * 守的是四个已经踩过的坑：
+ * 守四条生命周期不变量：
  *   1 start() 重复建 AudioContext/worklet → 第二次 addModule 报错
  *   2 关麦再开麦新开一条 WS → 旧连接还是 leader，新连接被回 role:false
  *   3 播放字节不计 played → 观测台「下行缓冲」永远标红

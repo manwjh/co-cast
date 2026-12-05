@@ -41,13 +41,14 @@ async def main(n):
                 "LIVE_SESSIONS_DIR": os.path.join(sandbox, "sessions"),
                 "LIVE_STAGE_PORT": str(SRV), "VAD_BACKEND": "energy",
                 "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc" % MOCK,
-                "LIVE_ECHO": "0", "LIVE_HANDOFF": "0"})
-    subprocess.run([sys.executable, "live.py", "start", "压测", "稳定性"], env=env,
-                   capture_output=True, cwd=str(ROOT))
+                "LIVE_ECHO": "0"})
     log = open("/tmp/soak_srv.log", "w")
     srv = subprocess.Popen([sys.executable, "server.py"], env=env,
                            stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT))
     wait_port(SRV)
+    # 服务起来之后再开播：live.py start 要把身份写进正在运行的服务。
+    subprocess.run([sys.executable, "live.py", "start", "压测", "稳定性"], env=env,
+                   capture_output=True, cwd=str(ROOT))
 
     import urllib.request
     def post(p, b):

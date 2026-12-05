@@ -2,15 +2,11 @@
 # -*- coding: utf-8 -*-
 """回归：长回合期间不能「主动续期」把回答掐掉。
 
-2026-12-04 11:03:28 现场：A 股那轮委托 22.5s 才回传，引擎又开始生成，
-回答刚出声，客户端就按「50s 没听到人声」重连了 —— 回答丢了，王哥只好
-再问一遍。根因是续期只看 last_voice，而回答/委托期间麦克风是闭着的，
-人声时刻永远不动。
+续期只看 last_voice 时，回答/委托期间麦克风是闭着的，人声时刻永远不动，
+于是长回合会被当成空闲重连，回答直接丢。
 
-这里把 LIVK_IDLE_REFRESH（笔误见下）压到 2s、让 mock 在
-response.created 之后空等 6s，模拟「长回合里没有任何事件」：
-  · 旧逻辑：2s 后主动续期 → 回答丢失
-  · 新逻辑：回合没结束不续期 → 文字和音频都能收到
+这里把 LIVE_IDLE_REFRESH 压到 2s、让 mock 在 response.created 之后空等 6s，
+模拟「长回合里没有任何事件」：回合没结束就不续期，文字和音频都要能收到。
 
   python3 tests/test_idle_turn.py
 """
@@ -90,8 +86,7 @@ async def main():
         "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc" % MOCK_PORT,
         "LIVE_ECHO": "0",
         "VAD_BACKEND": "energy",
-        "LIVE_HANDOFF": "0",
-        # 续期窗口压到 2s：老代码会在回答出来之前就重连。
+        # 续期窗口压到 2s：回合中一旦续期，回答还没出来就会被掐掉。
         "LIVE_IDLE_REFRESH": "2",
         "LIVE_TURN_TIMEOUT": "20",
     })

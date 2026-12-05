@@ -3,6 +3,8 @@
 实时链路每 20ms 一帧，所以单帧耗时必须远低于 20ms（还留余量给 ASR/网络）。
 只看"能不能跑"不够，还要证明它对**人声**没破坏 —— 谱减最容易犯的错
 就是把说话声也啃掉一块，那 ASR 反而更差。
+
+  python3 tools/probe_enhance.py [wav]
 """
 import time
 import wave
@@ -11,11 +13,12 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
 from app.audio.enhance import EnhanceConfig, VoiceChain
 
-WAV = "/tmp/after.wav"
+WAV = sys.argv[1] if len(sys.argv) > 1 else str(ROOT / ".private" / "last-mic.wav")
 HOP = 320
 HOP_BYTES = HOP * 2
 
@@ -49,7 +52,7 @@ def bench(backend):
     y = np.frombuffer(b"".join(out), dtype=np.int16)
     x = pcm[:len(y)]
     # 这条链**固定延迟一帧**（320 样本）：输出第 n 帧 = 输入第 n-1 帧。
-    # 不对齐就直接比，相关性会掉到地板上 —— 我第一次量就是这个错。
+    # 不对齐就直接比，相关性会掉到地板上。
     if len(y) > HOP:
         x = np.concatenate([np.zeros(HOP, dtype=np.int16), x[:-(HOP)]])
     times = np.array(times)
@@ -87,7 +90,8 @@ def passthrough_check():
     """
     rng = np.random.default_rng(0)
     x = (rng.standard_normal(HOP * 200) * 3000).astype(np.int16)
-    cfg = EnhanceConfig(spectral=False, gate=False)
+    # 谱减、门控、AGC 全关才是透传；漏掉 AGC 会得到几百的误差。
+    cfg = EnhanceConfig(spectral=False, gate=False, agc=False)
     chain = VoiceChain(cfg, backend="energy")
     out = np.frombuffer(chain.process(x.tobytes()), dtype=np.int16)
     a = out[HOP:]
@@ -109,7 +113,7 @@ def noisy_check(backend="energy"):
     n = len(src)
     sp = rms(np.rint(src * 32768).astype(np.int16))      # 语音 RMS
 
-    def pink(k):
+    def pink():
         w = rng.standard_normal(n)
         # 简单 1/f 整形：频域乘 1/sqrt(f)
         F = np.fft.rfft(w)
@@ -118,7 +122,7 @@ def noisy_check(backend="energy"):
 
     cases = {
         "白噪声": rng.standard_normal(n),
-        "粉红噪声(风扇)": pink(0),
+        "粉红噪声(风扇)": pink(),
         "50Hz 工频": np.sin(2 * np.pi * 50 * np.arange(n) / 16000),
     }
     print("  %-16s %8s %8s %8s %8s" % ("噪声", "输入SNR", "输出SNR", "增益", "人声保真"))

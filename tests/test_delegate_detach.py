@@ -2,12 +2,7 @@
 # -*- coding: utf-8 -*-
 """回归：委托到点没查完 → 先回「还在查」；被打断 → 进程也不杀；查到照样入库。
 
-2026-12-04 现场两次都把查询作废了：
-  · 11:04 窗口 35s 全给了 DSH，33.1s 才回传，1.8s 后会话 service_error；
-  · 11:07 王哥一打断，客户端把 DSH 进程杀了（「被取消，进程已杀」），
-    三十秒的天气查询直接丢掉。
-
-现在的约定：
+约定：
   · 不设任何 deadline：DSH 查到为止，结果直接回传；
   · 用户打断/引擎取消 → 只是把委托从这一轮摘下来，**不杀进程**；
   · 查完写进 sessions/<id>/research.jsonl，并补进下一轮的提示。
@@ -18,6 +13,7 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -84,7 +80,7 @@ async def run_case(name, mock_port, srv_port, interrupt):
     mock_env = dict(os.environ)
     mock_env["MOCK_ASSIST"] = "1"
     if interrupt:
-        # 语义 barge-in：reply 启动 1s 后引擎主动打断（现场 11:07 的动作），
+        # 语义 barge-in：reply 启动 1s 后引擎主动打断，
         # 不再由客户端发 interrupt 命令 —— 打断决策已收敛到云端。
         mock_env["MOCK_AUTO_CANCEL_MS"] = "1000"
     mock = subprocess.Popen(
@@ -115,7 +111,6 @@ async def run_case(name, mock_port, srv_port, interrupt):
         "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc" % mock_port,
         "LIVE_ECHO": "0",
         "VAD_BACKEND": "energy",
-        "LIVE_HANDOFF": "0",
         "LIVE_KEEPALIVE": "1",     # 1s 顶一帧静音，验证长委托不被 60s 踢线
         "DSH_NODE_EXECUTABLE": sys.executable,
         "DSH_INSTALL_DIR": str(dsh_dir),
@@ -191,14 +186,26 @@ async def run_case(name, mock_port, srv_port, interrupt):
                 ok("%s：日志记了结果入库" % name)
             else:
                 bad("%s：日志记了结果入库" % name, "没有入库日志")
+            _m = re.search(r"委托结果已存[^\n]*", txt)
+            if _m and "深圳未来三天晴" in _m.group(0):
+                ok("%s：入库日志带回了正文" % name)
+            elif _m:
+                bad("%s：入库日志带回了正文" % name,
+                    "只有耗时没有内容：%s" % _m.group(0)[:60])
             if "本场资料已补进提示" in txt:
                 ok("%s：补查结果进了下一轮提示" % name)
             else:
                 bad("%s：补查结果进了下一轮提示" % name, "没有 patch 日志")
         else:
             # 没打断：结果直接回传给这一轮，提示不重复补。
-            if "委托结果：" in txt:
+            _m = re.search(r"委托结果：[^\n]*", txt)
+            if _m:
                 ok("%s：结果回传给了引擎" % name)
+                if "深圳未来三天晴" in _m.group(0):
+                    ok("%s：委托结果日志带回了正文" % name)
+                else:
+                    bad("%s：委托结果日志带回了正文" % name,
+                        "只有耗时没有内容：%s" % _m.group(0)[:60])
             else:
                 bad("%s：结果回传给了引擎" % name, "没有「委托结果」日志")
             if "静音保活" in txt:

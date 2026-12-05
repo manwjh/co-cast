@@ -28,7 +28,7 @@
 默认开：`AUDIO_ENHANCE=spectral`；设成 `off` 只关这一层（谱减/AGC/门控），
 帧级静音门（`NOISE_GATE_DB`）仍会生效 —— 要彻底透传得把它也设到 -120。
 
-离线跑一遍同一套算法（拿 .private/last-mic.wav 做 A/B）：
+离线跑一遍同一套算法做 A/B：
 
     python3 -m app.audio.enhance --in .private/last-mic.wav --out /tmp/clean.wav
 """
@@ -42,6 +42,7 @@ from typing import Optional
 
 import numpy as np
 
+from app.audio.dsp import resample
 from app.audio.vad import FRAME_MS, SR, build_detector, rms
 
 HOP = SR * FRAME_MS // 1000        # 320 样本 = 20ms，和上行帧严格对齐
@@ -71,14 +72,11 @@ class EnhanceConfig:
 
 
 class Agc:
-    """上行软件 AGC（移植自浏览器 voice-client 的 makeAgc）。
+    """上行软件 AGC：只在 VAD 判为人声时抬增益，静音时缓慢回落。
 
-    只在「VAD 判为人声」时抬增益、静音时缓慢回落——这就是
-    「VAD 放 AGC 前」：底噪永远不会被放大成人声。增益只放大（≥1）、
-    上限 30 dB、限速滑动，和目标电平 -20 dBFS 保持同一套语义。
-
-    参数和浏览器版逐字对齐（AGC_TARGET/MAX/FLOOR/STEP），换位置
-    不换行为，方便对照。
+    这就是「VAD 放 AGC 前」：底噪永远不会被放大成人声。增益只放大（≥1）、
+    上限 30 dB、限速滑动，目标电平 -20 dBFS。浏览器侧 autoGainControl
+    必须关掉，否则两端同时放大，VAD 看到的就不是原始信号。
     """
 
     TARGET = 0.1     # -20 dBFS
@@ -93,7 +91,7 @@ class Agc:
         self.gain = 1.0
 
     def apply(self, x: np.ndarray, speech: bool) -> np.ndarray:
-        """x：HOP 个 float32 样本（-1~1）。返回放大后的副本，不就地改。"""
+        """x：HOP 个 float32 样本（-1~1）。返回处理后的数组；gain ≤ 1 时原样返回。"""
         level = float(np.sqrt(np.mean(np.square(x)) + 1e-12))
         if speech:
             # 人声：正常跟踪包络、逼近目标增益。
@@ -126,9 +124,8 @@ class Agc:
 class SpectralGate:
     """逐 20ms 帧的谱域抑制 + 门控，50% 重叠 OLA，延迟固定一帧。
 
-    窗口 640 = 2×HOP，Hann 在 50% 重叠下相加为 1，所以增益全 1 时能逐样本
-    还原（实测误差 < 1e-3）。这里再除一次解析归一化向量，把对称 Hann 的
-    那点涟漪也消掉，保证「不处理就是透传」这条底线真的成立。
+    窗口 640 = 2×HOP，Hann 在 50% 重叠下按解析归一化向量相加，增益全 1
+    时逐样本还原 —— 「不处理就是透传」是这条链的底线。
     """
 
     def __init__(self, config: Optional[EnhanceConfig] = None) -> None:
@@ -162,7 +159,7 @@ class SpectralGate:
         elif self._init_left > 0:
             # 起手期间只取**逐 bin 最小值**，不跟随均值。
             # 否则"一开麦就说话"时，那人声的第一帧会被固化成噪声底，
-            # 接下来整句都被当成噪声压掉（实测 -7.8 dB，人声明显发闷）。
+            # 接下来整句都被当成噪声压掉，人声明显发闷。
             self._init_left -= 1
             self._noise = np.minimum(self._noise, power)
         elif not speech:
@@ -220,8 +217,8 @@ class VoiceChain:
                        min_silence_ms=self._cfg.min_silence_ms)
         self._det = build_detector(vc, backend=backend)
         self._gate = SpectralGate(self._cfg)
-        self._agc = Agc() if self._cfg.agc else None
-        self._agc_on = self._cfg.agc
+        self._agc = Agc()
+        self._agc_on = bool(self._cfg.agc)
         self._buf = bytearray()
         self._floor = 0.004              # 噪声底（RMS），起手给个房间底噪量级
         self._hang = 0
@@ -247,9 +244,10 @@ class VoiceChain:
         return self._det.hop_ms
 
     def set_agc(self, on: bool) -> None:
-        """运行时切 AGC（控制台开关）。关掉时把增益归 1，下次开重新爬。"""
-        self._agc_on = bool(on) and self._agc is not None
-        if not self._agc_on and self._agc is not None:
+        """运行时切 AGC（控制台开关）。切换时把增益归 1，重新爬。"""
+        on = bool(on)
+        if on != self._agc_on:
+            self._agc_on = on
             self._agc.reset()
 
     @property
@@ -279,7 +277,7 @@ class VoiceChain:
             # 软件 AGC 放在 VAD 之后、谱减之前：用「原始信号上的人声判定」
             # gate 增益（VAD 放 AGC 前）。speaking 是 silero/energy 的端点态，
             # rise 补上句首 100ms 的起音迟滞，二者缺一不可。
-            if self._agc_on and self._agc is not None:
+            if self._agc_on:
                 x = self._agc.apply(x, speaking or rise)
 
             if speaking or rise:
@@ -295,7 +293,7 @@ class VoiceChain:
             out_pcm = np.clip(y * 32768.0, -32768, 32767).astype(np.int16)
             out.extend(out_pcm.tobytes())
             # 前处理后送到引擎的最终电平：和收包电平一比，就知道前处理压掉了多少
-            self._out_ring.append(float(rms(out_pcm.astype(np.float32) / 32768.0)))
+            self._out_ring.append(rms(out_pcm))
             if len(self._out_ring) > self._out_n:
                 self._out_ring.pop(0)
             self._frames += 1
@@ -306,8 +304,7 @@ class VoiceChain:
     def reset(self) -> None:
         self._gate.reset()
         self._det.reset()
-        if self._agc is not None:
-            self._agc.reset()
+        self._agc.reset()
         self._buf.clear()
         self._floor = 0.004
         self._hang = 0
@@ -324,12 +321,11 @@ class VoiceChain:
                "gated_ratio": round(self._gated / n, 3),
                "floor": round(self._floor, 4),
                "vad": self._det.backend,
-               "hop_ms": self._det.hop_ms}
+               "hop_ms": self._det.hop_ms,
+               "agc_db": round(self._agc.db, 1),
+               "agc_on": self._agc_on}
         if self._pass_ring:
             out["gate_now"] = round(1.0 - sum(self._pass_ring) / len(self._pass_ring), 3)
-        if self._agc is not None:
-            out["agc_db"] = round(self._agc.db, 1)
-            out["agc_on"] = self._agc_on
         if self._out_ring:
             r = float(np.mean(self._out_ring))
             out["out_dbfs_now"] = round(20.0 * float(np.log10(max(r, 1e-8))), 1)
@@ -369,14 +365,6 @@ def _wav_write(path: str, pcm: bytes, sr: int = SR) -> None:
         w.writeframes(pcm)
 
 
-def _resample(a: np.ndarray, src: int, dst: int) -> np.ndarray:
-    if src == dst or a.size == 0:
-        return a
-    n = int(round(len(a) * dst / src))
-    idx = np.linspace(0, len(a) - 1, n)
-    return np.interp(idx, np.arange(len(a)), a.astype(np.float32)).astype(np.int16)
-
-
 def main(argv: Optional[list] = None) -> int:
     import argparse
     ap = argparse.ArgumentParser(
@@ -393,7 +381,7 @@ def main(argv: Optional[list] = None) -> int:
     a = ap.parse_args(argv)
 
     pcm, sr = _wav_read(a.src)
-    pcm = _resample(pcm, sr, SR).tobytes()
+    pcm = resample(pcm, sr, SR).tobytes()
     cfg = EnhanceConfig(gate=bool(a.gate), silence_gain=a.silence_gain,
                         over_sub=a.over_sub)
     out = enhance_pcm(pcm, cfg)

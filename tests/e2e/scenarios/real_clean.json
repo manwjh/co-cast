@@ -1,0 +1,19 @@
+{
+  "id": "real_clean",
+  "tier": "real",
+  "title": "真实引擎 · 干净问答",
+  "subtitle": "系统 TTS 语料 → 真实 /rtc",
+  "audio": { "kind": "wav", "path": "tests/e2e/fixtures/audio/self_intro.wav" },
+  "tail_ms": 1200,
+  "timeout": 30,
+  "expect": {
+    "turn_min": 1,
+    "ai_done_min": 1,
+    "audio_bytes_min": 2000,
+    "finish_text": true,
+    "turn_state_after": "listening",
+    "max_asr_to_turn_ms": 8000,
+    "log_not_contains": ["这一轮卡住"],
+    "no_error_log": true
+  }
+}

@@ -2,7 +2,7 @@
 """
 语音控制端点：health / interrupt / phase / mute / hold / subtitle / mic / busy / nudge / mic.wav / session。
 
-从 audio_server.py 抽出。依赖方向：http → turn → (audio, director)。
+依赖方向：http → turn → (audio, director)。
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from app.turn.core import (
 )
 from app.turn.hub import HUB
 from app.turn.rtc import nudge, set_phase
-from show import recorder
 from app.audio.peaks import WaveCursor
 
 
@@ -39,6 +38,16 @@ async def phase_endpoint(request):
 
     labels = {"prep": "准备", "live": "直播中", "pause": "暂停", "end": "结束"}
 
+    # 开播的过渡页：三步。点下去就有东西看，别让人盯着空屏等提炼。
+    # 第三步「连接引擎」在 set_phase 之后才亮，最后再压 2.4s 收尾 ——
+    # 正好盖住「开播头两秒丢帧」那段说不了话的窗口。
+    open_steps = ["确认本场身份", "生成本场简报", "连接引擎"]
+
+    async def _say_open(step: int, note: str = "") -> None:
+        await _broadcast({"type": "busy", "on": True, "text": "即将开始",
+                          "mode": "open", "steps": open_steps,
+                          "step": step, "note": note})
+
     if ph == "live":
         # 身份不全不许开播：没标题没副标题，这场在历史里就是一个编号
         try:
@@ -55,22 +64,27 @@ async def phase_endpoint(request):
         except Exception as e:
             log("身份校验跳过：%s", e, kind=KIND_ALERT, warn=True)
 
-        await _broadcast({"type": "busy", "on": True, "text": "正在提炼本场简报"})
+        await _say_open(0)
+        await asyncio.sleep(0.55)
+        await _say_open(1)
         try:
             from show.distill import distill
             r = await distill()
             log("开播前提炼：%s", ("成功 %d 字" % r.get("chars", 0)) if r.get("ok") else r.get("why"), kind=KIND_SESSION)
+            if not r.get("ok"):
+                await _say_open(1, "没有准备内容，这一场直接开播")
+                await asyncio.sleep(0.7)
         except Exception as e:
             log("提炼失败（继续开播）：%s", e, kind=KIND_ALERT, warn=True)
-        await _broadcast({"type": "busy", "on": False})
-        # 准备阶段没有常开流，开播时把它停掉（没东西可停也无妨）
+            await _say_open(1, "简报没提炼出来，先开播")
+            await asyncio.sleep(0.7)
 
     if ph == "pause":
         sess = ACT.get("sess")
         try:
             if sess is not None:
                 played = sess.played_ms()      # 先算再清零
-                sess.play_end(force=True)
+                sess.play_end()
                 sess.end_turn()
                 sess.cut = True
                 eng = getattr(sess, "engine", None)
@@ -81,23 +95,56 @@ async def phase_endpoint(request):
             log("暂停取消失败：%s", e, kind=KIND_ALERT, warn=True)
 
     if ph == "end":
+        # 收播要跑一次模型（实测量级 9–14s），是整套流程里最长的一段静默。
+        # 台上不能干等：弹一张过程卡，按步推进，让人看得见「到哪一步了」。
+        steps = ["收拢本场对白", "生成本场总结", "归档本场记忆", "翻开结束页"]
+
+        async def _say(step: int, note: str = "") -> None:
+            await _broadcast({"type": "busy", "on": True, "text": "正在收播",
+                              "steps": steps, "step": step, "note": note})
+
+        await _say(0)
+        await asyncio.sleep(0.25)     # 第一步留一拍，看得见再往下走
         try:
             from show.distill import summarize_show
-            r = await summarize_show()
-            log("下播总结：%s", ("%d 字" % r["chars"]) if r.get("ok") else r.get("why"), kind=KIND_SESSION)
+
+            async def _on_stage(name: str) -> None:
+                if name == "generate":
+                    await _say(1)
+                elif name == "save":
+                    await _say(1, "写完了，正在归档")
+
+            r = await summarize_show(on_stage=_on_stage)
+            if r.get("ok"):
+                log("下播总结：%d 字", r["chars"], kind=KIND_SESSION)
+            else:
+                log("下播总结：%s", r.get("why"), kind=KIND_SESSION)
+                await _say(1, "这一场没有可总结的对白")
+            await _say(2)
+            await asyncio.sleep(0.22)
             from show.memory import write_memory_file
             m = write_memory_file()
             log("本场记忆：%d 字（归档到 sessions/<id>/memory.md）", len(m or ""), kind=KIND_SESSION)
+            await _say(3)
+            await asyncio.sleep(0.3)
         except Exception as e:
             log("总结/记忆失败（不影响下播）：%s", e, kind=KIND_ALERT, warn=True)
+            await _say(3, "这一步没过，直接翻页")
 
     ok = await set_phase(ph)
-    if ph == "live":
-        ACT["live_since"] = time.monotonic()
     await _broadcast({"type": "directive", "name": "phase",
                       "state": "on" if ok else "bad",
                       "label": labels[ph] if ok else "切换失败"})
     log("按钮切阶段：%s", ph, kind=KIND_SESSION)
+    if ph == "live":
+        # 页面这一刻才开麦建流；过渡页再压 2.4s，等引擎接上、丢帧窗口过去。
+        await _say_open(2, "正在接通声音")
+        await asyncio.sleep(2.4)
+        await _broadcast({"type": "busy", "on": False})
+    if ph == "end":
+        # 先让结束页渲染出来，再收遮罩；否则会闪一下直播画面。
+        await asyncio.sleep(0.35)
+        await _broadcast({"type": "busy", "on": False})
     return web.json_response({"ok": bool(ok), "phase": ph})
 
 
@@ -171,9 +218,8 @@ async def health_endpoint(request):
             "last_event_age": (round(time.monotonic() - sess.eng_last_at, 1)
                                if getattr(sess, "eng_last_at", 0) else None),
         } if sess is not None else None),
-        # 按连接列出：两个标签页同时开着时，只有 leader 的音频有意义。
-        # 之前只报 leader 一条，另一条在刷 zero_ratio 告警，而上面 mic 全是 0 ——
-        # 两边对不上，排查就是猜。
+        # 按连接列出：两个标签页同时开着时，只有 leader 的音频有意义；
+        # 上面 mic 数只看 leader，这里逐条对照，才看得出是谁在刷 zero_ratio。
         "conns": [{
             "cid": getattr(s, "cid", 0),
             "client_id": getattr(s, "client_id", "") or None,
@@ -250,6 +296,8 @@ async def health_endpoint(request):
 # 波形增量游标（上/下行各一个）：只推「上次之后」的新峰值。
 # 逻辑在 app/audio/peaks.py 里，这里只持有实例，方便单测不 import 整个服务端。
 _WAVE_CURSOR = {"up": WaveCursor(), "down": WaveCursor()}
+# 电平推送是纯观测路径：出错限速记一条，别 100ms 刷一次日志。
+_LEVELS_ERR_AT = [0.0]
 
 
 async def levels_push_loop():
@@ -257,7 +305,7 @@ async def levels_push_loop():
 
     电平是 20ms 帧级信号，HTTP 轮询 /__health 撑死 500ms，音节级包络和
     门控/AGC 瞬态全被抹平。这里直接 SSE 推送，100ms 一帧：观测台订阅
-    `levels` 事件即可看到实时起伏，不再为电平去拉 /__health。
+    `levels` 事件即可看实时起伏，不必再为电平轮询 /__health。
 
     字段：raw=采集（AEC/NS 后）、up=降采样后、recv=服务端收包、
     out=前处理后、spk=播放、gate=谱域门控瞬时占空比（0~1）、
@@ -299,15 +347,17 @@ async def levels_push_loop():
                 "ngate": ng.get("gate_now"),
                 "wave": wave,
             })
-        except Exception:
-            pass
+        except Exception as e:
+            now = time.monotonic()
+            if now - _LEVELS_ERR_AT[0] > 60.0:
+                _LEVELS_ERR_AT[0] = now
+                log("电平推送失败：%s", e, kind=KIND_ALERT, warn=True)
 
 
 async def mic_wav_endpoint(request):
     """GET /__mic.wav —— 当前这条连接最近 10 秒的上行音频。
 
-    没有这个入口的时候，要看"ASR 到底听到了什么"只能等它出怪话落盘，
-    或者翻 13 点那份过期录音 —— 全是猜。现在直接拉，就能听、能算频谱。
+    直接拉下来就能听、能算频谱，不必等它出怪话时落盘。
     """
     sess = ACT.get("sess")
     mic = getattr(sess, "mic", None) if sess is not None else None
@@ -388,8 +438,8 @@ async def subtitle_endpoint(request):
     try:
         from app import state as _st
         _st.update(subtitle_ext=on)   # 写进 state.json：刷新控制台后开关状态不丢
-    except Exception:
-        pass
+    except Exception as e:
+        log("字幕口径落盘失败：%s", e, kind=KIND_ALERT, warn=True)
     sess = ACT.get("sess")
     if sess is not None:
         sess.subtitle_ext = on
@@ -425,8 +475,8 @@ async def mute_endpoint(request):
     try:
         from app import state as _st
         _st.set_muted(on)
-    except Exception:
-        pass
+    except Exception as e:
+        log("静音状态落盘失败：%s", e, kind=KIND_ALERT, warn=True)
     if sess is not None:
         sess.mode = "silent" if on else "talk"
     if ACT.get("emit"):
@@ -441,14 +491,12 @@ async def mute_endpoint(request):
 
 
 async def nudge_endpoint(request):
-    """导演点一下，让它自己接一句。"""
+    """导演点一下，让它自己接一句。
+
+    直播中走 session.inject，不会另开引擎会话；非直播期走临时会话。
+    """
     if not ACT["ws"] or ACT["sess"] is None:
         return web.json_response({"ok": False, "why": "没有在线客户端"}, status=409)
-    if current_phase() == "live":
-        # 手动作一句会另开引擎会话，同一个 token 只允许一条 —— 会把正在跑的语音踢断。
-        return web.json_response(
-            {"ok": False,
-             "why": "直播中不能用：它会另开一个引擎会话，服务端会把正在跑的语音断开"}, status=409)
     try:
         async with _SafeLock(tts_lock(), "TTS"):
             ok = await nudge(ACT["ws"], ACT["sess"], ACT["emit"])
@@ -458,13 +506,20 @@ async def nudge_endpoint(request):
 
 
 async def session_info(request):
-    """把引擎当前的 session_id 和它的 HTTP 基地址交出去，供带外干预使用。"""
-    sid = getattr(ENGINE, "session_id", "") if ENGINE else ""
-    uri = getattr(ENGINE, "uri", "") if ENGINE else ""
+    """把当前直播引擎会话的 session_id 和 HTTP 基地址交出去，供带外干预使用。
+
+    取的是 SHOW["eng"]（按场次建的直播会话），不是启动时的 ENGINE ——
+    后者没预连，拿它永远拿不到直播的 session_id。
+    """
+    _eng = SHOW.get("eng") or ENGINE
+    sid = getattr(_eng, "session_id", "") if _eng else ""
+    uri = getattr(_eng, "uri", "") if _eng else ""
     base = ""
     if uri:
-        # 保留完整路径：wss://host/v1/tools/rtc → https://host/v1/tools/rtc。
-        # 切掉路径会让 /sessions 调用打到 404。
-        base = uri.replace("wss://", "https://").replace("ws://", "http://")
+        # 保留完整路径（切掉路径会让 /sessions 调用打到 404），去掉 query 和
+        # fragment：调用方会在 base 后面拼 /sessions/<id>/...，留着
+        # ?features=assist 会把路径吃进 query。
+        base = uri.split("?", 1)[0].split("#", 1)[0]
+        base = base.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
     return web.json_response({"session_id": sid, "base": base,
-                              "engine": ENGINE.name if ENGINE else None})
+                              "engine": _eng.name if _eng else None})

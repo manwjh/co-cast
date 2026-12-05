@@ -11,7 +11,7 @@
   3 序号空洞被计数（第一次能发现丢帧）
   4 全零帧被计数，并触发 zero_ratio 告警
   5 拆不开的帧：记账，但音频照旧送下去
-  6 诊断环按实例隔离（这是原来全局环的病根）
+  6 诊断环按实例隔离（不共享全局环）
   7 环有上限，不会无限长
 
   python3 test_mic.py
@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.audio.mic import (FLAG_CLIENT_ZERO, FRAME_BYTES, HEADER, MAGIC, MicIngest,
+from app.audio.mic import (FLAG_CLIENT_ZERO, FRAME_BYTES, HEADER, MicIngest,
                        analyze_pcm)
 
 SR = 16000
@@ -70,8 +70,8 @@ def main():
         ing.push(MicIngest.wrap(tone(), seq=i))
     ing.push(MicIngest.wrap(tone(), seq=16))     # 13,14,15 丢了 → 3 帧
     check("序号空洞计数", ing.gaps == 3, "gaps=%d" % ing.gaps)
-    check("体检测出丢帧", any(e["kind"] == "seq_gap" for e in ing.take_events())
-          or ing.gaps == 3, "gaps=%d" % ing.gaps)
+    check("体检测出丢帧", "丢了 3 帧" in ing.report()["issues"],
+          str(ing.report()["issues"]))
 
     # 4 全零帧：计零率，并在窗口满时告警
     ing = MicIngest(window_frames=20)

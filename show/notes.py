@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 
-from .recorder import SESSIONS, current_id, get as _rec
+from .recorder import SESSIONS, current_id, get as _rec, tail_jsonl
 
 
 def append(text: str, who: str | None = None, kind: str = "transcript",
@@ -27,7 +27,7 @@ def append(text: str, who: str | None = None, kind: str = "transcript",
     if not text:
         return
     try:
-        _rec("notes", "audio_server").emit(
+        _rec("notes", "agentic-rtc").emit(
             "note", who=who, text=text, kind=kind,
             known=bool(known), basis=basis)
     except Exception:
@@ -42,16 +42,16 @@ def rows(limit: int = 20) -> list[dict]:
     if not p.exists():
         return []
     out = []
-    for line in p.read_text("utf-8", errors="replace").splitlines():
+    for line in tail_jsonl(p, limit):
         try:
             r = json.loads(line)
         except Exception:
             continue
-        # 旧账：v0.30 之前的转录一律写 who="王哥"，其实从没判过。
-        # 不改原始文件，读的时候还原成「不知道」—— 旧笔记本来就是未知来源。
+        # 兼容没有 known 字段的旧转录：这类记录一律写 who="王哥"，其实从没判过。
+        # 不改原始文件，读的时候还原成「不知道」。
         if r.get("kind") == "transcript" and "known" not in r:
             r["who"] = None
             r["known"] = False
-            r["basis"] = r.get("basis") or "史前记录：未做归属判断"
+            r["basis"] = r.get("basis") or "旧记录：未做归属判断"
         out.append(r)
     return out[-limit:]

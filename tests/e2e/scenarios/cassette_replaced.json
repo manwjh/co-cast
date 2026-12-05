@@ -1,0 +1,18 @@
+{
+  "id": "cassette_replaced",
+  "tier": "cassette",
+  "title": "cassette · replaced",
+  "subtitle": "被接管后不自动重连",
+  "cassette": "tests/e2e/fixtures/cassette/mock_round.jsonl",
+  "cassette_fault": "tests/e2e/fixtures/cassette/replaced.json",
+  "audio": { "kind": "silence", "seconds": 0.5 },
+  "settle_ms": 2500,
+  "timeout": 10,
+  "expect": {
+    "turns": 0,
+    "no_audio": true,
+    "no_stream": true,
+    "log_contains": ["replaced"],
+    "no_error_log": false
+  }
+}

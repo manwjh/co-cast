@@ -2,9 +2,8 @@
 """
 本地兜底引擎：只有 TTS（系统 say）。
 
-它的存在是解耦的证明：同一个 VoiceEngine 端口，两种完全不同的实现，
-应用层代码一行不改。**它只能做 TTS，所以 caps.modes 里只有 tts** ——
-应用据此自动降级，而不是撞上去才报错。
+同一个 VoiceEngine 端口，另一种完全不同的实现，应用层代码不改。
+**只能做 TTS，所以 caps.modes 里只有 tts** —— 应用据此自动降级。
 """
 
 from __future__ import annotations

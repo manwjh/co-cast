@@ -20,22 +20,20 @@ _TASKS = {
     "疑问": "director_questions",
 }
 
-MAX_INPUT = 6000
-
 
 async def reply(rows: list[dict]) -> str:
     """读准备记录，分节问导演，避开单次 300 字上限。"""
     from .distill import render
     from .compose import director_task
     from app.brain import ask as _brain
-    content = render(rows)[-MAX_INPUT:]
+    content = render(rows)
     if not content.strip():
         return ""
     out = []
     for key in ("主线", "段落", "补料", "疑问"):
         try:
             t = await _brain(director_task(_TASKS[key]).replace("{content}", content),
-                             purpose="prep")
+                             purpose="prep", brief="准备：%s" % key)
             if t.strip():
                 out.append(t.strip())
         except Exception:
@@ -44,15 +42,19 @@ async def reply(rows: list[dict]) -> str:
 
 
 async def describe_image(path: str, context: str = "") -> str:
-    """把一张图交给主 agent 的视觉，**带着本场上下文**说清楚它是什么。"""
+    """让导演根据文件名和本场上下文推断这张图是什么。
+
+    模型看不到图片本身（prompt 里只给名字和大小），所以不要编图内的细节。
+    """
     from app.brain import ask as _brain
     from .compose import director_task
-    raw = Path(path).read_bytes()
+    kb = max(1, Path(path).stat().st_size // 1024)
     prompt = (director_task("director_describe_image")
               .replace("{name}", Path(path).name)
-              .replace("{kb}", str(max(1, len(raw) // 1024)))
+              .replace("{kb}", str(kb))
               .replace("{context}", context[-2000:] or "（暂无）"))
-    return await _brain(prompt, purpose="vision")
+    return await _brain(prompt, purpose="vision",
+                        brief="看图：%s" % Path(path).name)
 
 
 async def answer(task: str, context: str = "") -> str:
@@ -66,4 +68,4 @@ async def answer(task: str, context: str = "") -> str:
     prompt = (director_task("director_answer")
               .replace("{task}", task or "")
               .replace("{context}", context[-1500:] or "（暂无）"))
-    return await _brain(prompt, purpose="delegate")
+    return await _brain(prompt, purpose="delegate", brief=task)

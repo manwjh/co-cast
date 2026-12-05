@@ -1,4 +1,4 @@
-// 媒体 URL / 类型判断的纯函数（无 DOM、无状态），从 app.js 一比一迁移。
+// 媒体 URL / 类型判断的纯函数（无 DOM、无状态）。
 // 供舞台页（主画面 / 卡片）和素材带共用。
 
 export function mediaKindOf(url: string): string {

@@ -1,0 +1,17 @@
+{
+  "id": "canceled_reply",
+  "title": "音频回归 · 引擎取消",
+  "subtitle": "回答中途 response.canceled",
+  "audio": { "kind": "speech", "seconds": 1.2, "amp": 0.25 },
+  "tail_ms": 800,
+  "timeout": 10,
+  "mock_env": { "MOCK_REPLY_DELAY_MS": "1500", "MOCK_AUTO_CANCEL_MS": "300" },
+  "expect": {
+    "turns": 1,
+    "interrupted": true,
+    "canceled": true,
+    "turn_state_after": "listening",
+    "log_not_contains": ["这一轮卡住"],
+    "no_error_log": true
+  }
+}

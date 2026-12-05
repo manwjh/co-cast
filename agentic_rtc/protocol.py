@@ -1,17 +1,12 @@
 # -*- coding: utf-8 -*-
-"""/rtc wire 协议的唯一真源（protocol v5）。
+"""/rtc wire 协议的唯一真源。
 
-`/rtc` 不是一个纯语音引擎，而是一个把 ASR→LLM→TTS 编排成「听—想—说」的
-**组合虚拟模型**（云端端到端智能语音服务）。所以这里的字符串是**对话协议**，
-不是语音协议：事件名、finish code、features、会话相位都归这里管。
+这里放的是**对话协议**（事件名、finish code、features、会话相位），
+不是语音协议。任何要拿这些字符串做判断的代码都只许从这里引用。
 
 规则：
-  - 任何要拿事件名/状态名/features/code 做判断的代码，**只允许从这里引用**，
-    不得再硬编码字符串字面量；
-  - 云端加新事件时，先在这里登记；`KNOWN_EVENTS` 之外的都会被当未知事件报警；
-  - 本模块是纯常量，零依赖（不 import app/voice 内部任何东西）。
-
-协议权威文档：`xknot_tools_api/doc/rtc.md`（v5 · LLM 决策核心）。
+  - 云端加新事件时先在这里登记；`KNOWN_EVENTS` 之外的会被当未知事件报警；
+  - 本模块是纯常量，零依赖。
 """
 
 from __future__ import annotations
@@ -25,29 +20,31 @@ EV_SESSION_CONFIG_PATCHED = "session.config.patched"
 EV_SESSION_STATE = "session.state"
 EV_RESPONSE_CREATED = "response.created"
 EV_RESPONSE_AUDIO_STARTED = "response.audio_started"
+EV_SPEECH_TEXT = "speech.text"      # speech_text=true 时，每段音频前回声该段将要朗读的确切文本
 EV_RESPONSE_DONE = "response.done"
 EV_RESPONSE_CANCELED = "response.canceled"
 EV_TEXT = "text"
 EV_FINISH_TEXT = "finish_text"
 EV_LLM_DELTA = "llm.delta"
-EV_LLM_REASONING = "llm.reasoning"   # 仅 send_reasoning=true 时下发（推理过程文本）
+EV_LLM_REASONING = "llm.reasoning"   # 仅 send_reasoning=true 时下发
 EV_AGENT_THINKING = "agent.thinking"
 EV_ASSIST_REQUEST = "assist.request"
 EV_ASSIST_CANCELED = "assist.canceled"
 EV_CANCEL_ACK = "cancel.ack"
 EV_INPUT_IGNORED = "input.ignored"
-EV_DONE = "done"          # 兼容收尾帧：某些门面/路径补发 done 而非 response.done
+EV_DONE = "done"          # 兼容收尾帧：某些路径补发 done 而非 response.done
 EV_FINISH = "finish"      # 会话终止帧（带 code）
 EV_ERROR = "error"        # 标准错误帧
 
 # ---------------------------------------------------------------- 上行事件（客户端 → 服务端）
 
 EV_SESSION_CONFIGURE = "session.configure"      # 一次性、必填（含 prompt）
-EV_SESSION_CONFIG = "session.config"            # 旧协议门面的配置帧
+EV_SESSION_CONFIG = "session.config"            # 无需 configure 的旧门面用的配置帧
 EV_SESSION_CONFIG_PATCH = "session.config.patch"
 EV_FINISH_AUDIO = "finish_audio"
 EV_CANCEL = "cancel"
 EV_ASSIST_RESULT = "assist.result"
+EV_ASSIST_PROGRESS = "assist.progress"          # 委托进行中的进度事实（Live 暂未发送）
 EV_SESSION_INJECT = "session.inject"
 EV_SESSION_INTERRUPT = "session.interrupt"
 
@@ -80,7 +77,7 @@ FEATURE_INPUT_IGNORED = "input_ignored"
 PHASE_LISTENING = "listening"
 PHASE_RESPONDING = "responding"
 PHASE_AWAITING = "awaiting"      # 委托等待期（等 assist.result）
-PHASE_DECIDING = "deciding"      # 服务端内部瞬态（调用1 决策在途），客户端不应收到
+PHASE_DECIDING = "deciding"      # 服务端内部瞬态，客户端不应收到
 
 # ---------------------------------------------------------------- 汇总表
 
@@ -89,19 +86,11 @@ KNOWN_EVENTS = frozenset({
     EV_SESSION_CREATED, EV_SESSION_READY,
     EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCHED,
     EV_SESSION_STATE, EV_RESPONSE_CREATED, EV_RESPONSE_AUDIO_STARTED,
-    EV_RESPONSE_DONE, EV_RESPONSE_CANCELED, EV_DONE,
+    EV_SPEECH_TEXT, EV_RESPONSE_DONE, EV_RESPONSE_CANCELED, EV_DONE,
     EV_TEXT, EV_FINISH_TEXT, EV_LLM_DELTA, EV_LLM_REASONING, EV_AGENT_THINKING,
     EV_ASSIST_REQUEST, EV_ASSIST_CANCELED,
     EV_CANCEL_ACK, EV_INPUT_IGNORED, EV_FINISH, EV_ERROR,
 })
 
-# 历史兼容：早期门面/错误路径用过的 error 别名。判断「是错误吗」时一起认。
+# 早期门面/错误路径用过的 error 别名。判断「是错误吗」时一起认。
 ERROR_ALIASES = frozenset({EV_ERROR, "failed", "exception"})
-
-# 一轮回答的生命周期事件（出现即本轮开始/推进，用于 turn 归属）。
-TURN_LIFECYCLE = frozenset({
-    EV_RESPONSE_CREATED, EV_RESPONSE_AUDIO_STARTED, EV_FINISH_TEXT,
-})
-
-# 终止帧：收到即本轮结束。
-TERMINAL_EVENTS = frozenset({EV_RESPONSE_DONE, EV_RESPONSE_CANCELED, EV_DONE, EV_FINISH})

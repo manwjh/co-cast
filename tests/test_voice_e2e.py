@@ -58,8 +58,7 @@ async def main():
                 "LIVE_SESSIONS_DIR": os.path.join(sandbox, "sessions"),
                 "LIVE_STAGE_PORT": str(SRV_PORT),
                 "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc" % MOCK_PORT,
-                "LIVE_ECHO": "0", "VAD_BACKEND": "energy",
-                "LIVE_HANDOFF": "0"})
+                "LIVE_ECHO": "0", "VAD_BACKEND": "energy"})
 
     # 假 DSH：一行 JSON，立刻返回。验证 assist 的结果能回到引擎，
     # 不走真模型、不花钱。
@@ -115,7 +114,7 @@ async def main():
                 task = asyncio.create_task(drain())
                 await asyncio.sleep(1.0)
 
-                # 1.2 秒"说话"（正弦波，能量够 VAD 判成语音）+ 1.2 秒静音（判端点）
+                # 1.2 秒"说话"（正弦波，能量够 VAD 判成语音）+ 1.6 秒静音（判端点）
                 import numpy as np
                 hot = (np.sin(np.arange(640) * 0.35) * 12000).astype(np.int16).tobytes()
                 quiet = np.zeros(640, dtype=np.int16).tobytes()
@@ -149,9 +148,9 @@ async def main():
                               .get("session_request_id"))
 
             # 刷新页面：断开再用同一页连回来，**不能**换一条云端会话。
-            # 回归：websockets 13 起没有 .closed，stream_ready() 恒为 false，
-            # 于是每刷一次就新拨一条，旧的那条谁也不关 —— 面板上一串
-            # 「listening」僵尸会话，正是这次报的现象。
+            # stream_ready() 必须认得 ws.state（websockets 13 起没有 .closed）；
+            # 否则每刷一次就新拨一条，旧的那条谁也不关 —— 面板上一串
+            # 「listening」僵尸会话。
             await asyncio.sleep(0.8)
             async with s.ws_connect("http://127.0.0.1:%d/ws?role=stage" % SRV_PORT) as ws2:
                 async def drain2():

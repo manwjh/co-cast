@@ -7,8 +7,9 @@
 
 事件流是一轮对话的全部产物，按到达顺序 yield：
 
-    AsrFinal / TextDelta / Thinking / AudioStarted / AudioChunk /
-    AssistRequest / Done / Canceled
+    AsrPartial / AsrFinal / TextDelta / Thinking / AudioStarted /
+    AudioChunk / AssistRequest / AssistCanceled / SessionState /
+    ResponseDone / ResponseCanceled
 """
 
 from __future__ import annotations
@@ -25,8 +26,8 @@ class Capabilities:
     """
     引擎自己承担哪些职责。应用据此决定自己的哪一层要让位。
 
-    这是解耦里最容易漏掉的一半：只抽象"调用方式"不够，
-    还要抽象"谁拥有哪个环节"，否则换引擎就会双保险变双阻塞。
+    只抽象「调用方式」不够，还要抽象「谁拥有哪个环节」，
+    否则换引擎就会双保险变双阻塞。
     """
 
     owns_vad: bool = False
@@ -51,7 +52,7 @@ class Capabilities:
 # ---------------------------------------------------------------- 请求
 
 class Mode(str, enum.Enum):
-    """三种用法。级联引擎往往三种都能干，这也是适配层要处理的分叉。"""
+    """五种用法。级联引擎往往都能干，这也是适配层要处理的分叉。"""
     FULL = "full"          # 语音进、语音出（含 LLM）
     CHAT = "chat"          # 文本进、语音出（含 LLM）——它自己想说话时用
     PLAN = "plan"          # 文本进、文本出（含 LLM）——开播前提炼素材用
@@ -191,7 +192,7 @@ class EngineError(RuntimeError):
     """适配层统一抛这个，应用层不需要认识各家 SDK 的异常类型。
 
     可选 code 携带底层 WebSocket 的关闭码：code==1000 表示服务端
-    「正常关闭」（会话到期/空闲踢线），应用层据此降级日志、不走告警。
+    「正常关闭」（会话到期/空闲踢线），应用层据此降级日志。
     """
 
     def __init__(self, msg: str, code: int | None = None,

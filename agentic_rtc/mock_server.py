@@ -3,12 +3,9 @@
 """
 xknot_rtc 协议的**替身服务**（mock，protocol v5）。
 
-为什么要有它：
-  1. 真机连不上时也能把适配器写完、测完
-  2. 以后换模型，拿它做回归基准
-  3. 协议变了，改这里比改真服务便宜
+用途：真机连不上时也能把适配器写完、测完；协议变了先改这里。
 
-它按 doc/rtc.md（protocol v5）的事件名和字段走，不实现智能：
+按 doc/rtc.md（protocol v5）的事件名和字段走，不实现智能：
   ASR   → 返回一段固定转写
   TTS   → 返回一段 24k 正弦
   FULL  → session.configure → session.ready → finish_text
@@ -25,6 +22,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import sys
 import time
 import uuid
@@ -39,9 +37,10 @@ from agentic_rtc.protocol import (
     EV_LLM_DELTA, EV_RESPONSE_AUDIO_STARTED, EV_RESPONSE_CANCELED,
     EV_RESPONSE_CREATED, EV_RESPONSE_DONE, EV_SESSION_CONFIG_PATCH,
     EV_SESSION_CONFIG_PATCHED, EV_SESSION_CONFIGURE, EV_SESSION_CREATED,
-    EV_SESSION_READY, EV_TEXT, FEATURE_ASSIST, FEATURE_AUDIO_STARTED,
-    FEATURE_CANCEL_ACK, FEATURE_INPUT_IGNORED, FEATURE_PLAYED_MS_TRUNCATE,
-    FEATURE_SEQ, FEATURE_TURN_ID, FINISH_REPLACED, FINISH_SUCCESS,
+    EV_SESSION_INJECT, EV_SESSION_READY, EV_SPEECH_TEXT, EV_TEXT, FEATURE_ASSIST,
+    FEATURE_AUDIO_STARTED, FEATURE_CANCEL_ACK, FEATURE_INPUT_IGNORED,
+    FEATURE_PLAYED_MS_TRUNCATE, FEATURE_SEQ, FEATURE_TURN_ID, FINISH_REPLACED,
+    FINISH_SUCCESS,
 )
 
 TOKEN = _cfg.mock_api_key   # 只从环境变量来
@@ -51,7 +50,7 @@ SR_OUT = 24000
 _CFG_FIELDS = {
     "input", "output", "voice_id", "speed", "language", "prompt",
     "send_reasoning", "enable_thinking", "history", "agent",
-    "max_tokens", "top_p", "bypass_llm",
+    "max_tokens", "top_p", "bypass_llm", "speech_text",
 }
 _FEATURES = [FEATURE_TURN_ID, FEATURE_SEQ, FEATURE_CANCEL_ACK,
              FEATURE_PLAYED_MS_TRUNCATE, FEATURE_INPUT_IGNORED,
@@ -62,9 +61,14 @@ _FEATURES = [FEATURE_TURN_ID, FEATURE_SEQ, FEATURE_CANCEL_ACK,
 ASSIST = os.environ.get("MOCK_ASSIST") == "1"
 # 测试用：模拟 v5 的 reply_mode=none —— 只回 ASR 定稿，然后什么都不发。
 NONE = os.environ.get("MOCK_NONE") == "1"
+# 测试用：固定 ASR 定稿文本（语气词/指定问题都靠它，默认用序号占位）。
+ASR_TEXT = (os.environ.get("MOCK_ASR_TEXT") or "").strip()
 # 测试用：response.created 之后空等这么久再出字/出声，模拟 LLM 慢。
 # 用来验证「长回合期间客户端不能主动续期把回答掐掉」。
 DELAY_MS = int(os.environ.get("MOCK_REPLY_DELAY_MS") or 0)
+# 测试用：正文增量之间的间隔（毫秒）。真实引擎里长句生成可能几十秒不出声，
+# 用来验证客户端的看门狗会把「还在出字」当活着的证据。0 = 用默认 20ms。
+DELTA_SPREAD_MS = int(os.environ.get("MOCK_DELTA_SPREAD_MS") or 0)
 # 测试用：reply 启动后自动打断当前回答（语义 barge-in）——模拟「用户插话、
 # 云端决策核心判定打断」，主动下发 response.canceled。0 = 关。
 AUTO_CANCEL_MS = int(os.environ.get("MOCK_AUTO_CANCEL_MS") or 0)
@@ -78,6 +82,10 @@ REPLACED_AFTER_MS = int(os.environ.get("MOCK_REPLACED_AFTER_MS") or 0)
 # 测试用：configure 完过这么久直接断链（模拟网络掉线），验证客户端带着
 # 同一个 conversation_id 重连、服务端回 resumed=true。
 DROP_AFTER_MS = int(os.environ.get("MOCK_DROP_AFTER_MS") or 0)
+# 测试用：首次连接的 session.created 延迟这么久才发（模拟服务器重启期
+# 连接被半接受、首帧迟迟不来）。第二次连接起正常秒回，用于验证客户端的
+# 建流看门狗会强制重连并恢复。0 = 关。
+FIRST_SESSION_DELAY_MS = int(os.environ.get("MOCK_FIRST_SESSION_DELAY_MS") or 0)
 
 
 def pcm_tone(seconds=0.3, freq=440, sr=SR_OUT) -> bytes:
@@ -85,6 +93,12 @@ def pcm_tone(seconds=0.3, freq=440, sr=SR_OUT) -> bytes:
     t = np.arange(n, dtype=np.float32) / sr
     x = (np.sin(2 * math.pi * freq * t) * 0.25 * 32767).astype(np.int16)
     return x.tobytes()
+
+
+def _sentences(text: str) -> list[str]:
+    """替身用的粗切句：按句末标点切成若干段，用来模拟 speech.text 的逐段回声。"""
+    parts = re.split(r"(?<=[。！？!?…])", text or "")
+    return [p for p in (s.strip() for s in parts) if p] or ([text] if text else [])
 
 
 def ok_auth(request) -> bool:
@@ -138,6 +152,11 @@ async def rtc(request):
         await ws.send_str(json.dumps(obj, ensure_ascii=False))
         return obj
 
+    # 首次连接延迟 session.created：让客户端的 open() 在等首帧时卡住，
+    # 用它验证 supervisor 的建流看门狗会取消并重连（第二次起秒回）。
+    if FIRST_SESSION_DELAY_MS and len(_HANDSHAKES) == 1:
+        await asyncio.sleep(FIRST_SESSION_DELAY_MS / 1000.0)
+
     await send(EV_SESSION_CREATED, session_id=sid, session_request_id=sid,
                request_id=sid, protocol_version=5, configure_required=True,
                features=_FEATURES,
@@ -182,8 +201,8 @@ async def rtc(request):
         await asyncio.sleep(AUTO_CANCEL_MS / 1000.0)
         await _do_cancel(None, "barge_in")
 
-    async def reply():
-        """按当前配置产出一轮回答。"""
+    async def reply(via: str = "audio"):
+        """按当前配置产出一轮回答。via: audio=语音提交 / text=键盘提交。"""
         nonlocal turn_no, dropped_ms
         turn_no += 1
         tid = "turn-%d" % turn_no
@@ -192,7 +211,7 @@ async def rtc(request):
         mode_text_out = "text" in str(cfg.get("output", ""))
         mode_audio_out = "audio" in str(cfg.get("output", ""))
 
-        if cfg.get("input") == "text" and cfg.get("bypass_llm"):
+        if via == "text" and cfg.get("bypass_llm"):
             answer = "（TTS 照读）" + "".join(text_in)[:40]
         elif cfg.get("bypass_llm"):
             answer = "这是一段替身转写，用来验证 ASR 通道。"
@@ -201,9 +220,9 @@ async def rtc(request):
 
         cur["answer"] = answer
 
-        # 真实引擎在音频送完后会先回 ASR 定稿；编排层靠它把 answering 置真。
-        if cfg.get("input") == "audio" and not cfg.get("bypass_llm"):
-            await send(EV_FINISH_TEXT, text="（替身转写 %d）" % turn_no,
+        # 真实引擎在音频送完后会先回 ASR 定稿；键盘提交没有 ASR 这一帧。
+        if via == "audio" and not cfg.get("bypass_llm"):
+            await send(EV_FINISH_TEXT, text=ASR_TEXT or "（替身转写 %d）" % turn_no,
                        turn_id=tid, request_id=tid)
         if NONE and not cfg.get("bypass_llm"):
             # v5：none 决策不发任何事件。客户端必须保持聆听、不能自造回合。
@@ -238,7 +257,8 @@ async def rtc(request):
             for piece in [answer[:6], answer[6:12], answer[12:]]:
                 await send(EV_LLM_DELTA, text=piece,
                            turn_id=tid, item_id=tid, request_id=tid)
-                await asyncio.sleep(0.02)
+                await asyncio.sleep(DELTA_SPREAD_MS / 1000.0
+                                    if DELTA_SPREAD_MS else 0.02)
 
         # ASR-only：text/finish_text 才是本轮产出（回答不走这两个事件）。
         if mode_text_out and cfg.get("bypass_llm"):
@@ -248,16 +268,34 @@ async def rtc(request):
         if mode_audio_out:
             await send(EV_RESPONSE_AUDIO_STARTED, content_index=0,
                        turn_id=tid, item_id=tid, request_id=tid)
-            dur = max(0.3, min(6.0, len(answer) * 0.06))
-            tone = pcm_tone(dur)
-            step = 960 * 2                 # 40ms/片，24k
-            for i in range(0, len(tone), step):
-                chunk = tone[i:i + step]
-                if current is not None and current.cancelled():
-                    return
-                await ws.send_bytes(chunk)
-                cur["sent_ms"] += (len(chunk) / 2) / SR_OUT * 1000.0
-                await asyncio.sleep(0.02)
+            if cfg.get("speech_text"):
+                # speech_text=true：逐段回声该段将要朗读的确切文本（先于其音频）。
+                segs = _sentences(answer)
+                total_dur = max(0.3, min(6.0, len(answer) * 0.06))
+                for seg_i, seg in enumerate(segs):
+                    await send(EV_SPEECH_TEXT, segment_id=seg_i, text=seg,
+                               turn_id=tid, item_id=tid, request_id=tid)
+                    seg_dur = total_dur * len(seg) / max(1, len(answer))
+                    tone = pcm_tone(max(0.05, seg_dur))
+                    step = 960 * 2         # 40ms/片，24k
+                    for i in range(0, len(tone), step):
+                        chunk = tone[i:i + step]
+                        if current is not None and current.cancelled():
+                            return
+                        await ws.send_bytes(chunk)
+                        cur["sent_ms"] += (len(chunk) / 2) / SR_OUT * 1000.0
+                        await asyncio.sleep(0.02)
+            else:
+                dur = max(0.3, min(6.0, len(answer) * 0.06))
+                tone = pcm_tone(dur)
+                step = 960 * 2             # 40ms/片，24k
+                for i in range(0, len(tone), step):
+                    chunk = tone[i:i + step]
+                    if current is not None and current.cancelled():
+                        return
+                    await ws.send_bytes(chunk)
+                    cur["sent_ms"] += (len(chunk) / 2) / SR_OUT * 1000.0
+                    await asyncio.sleep(0.02)
 
         await send(EV_RESPONSE_DONE, status="completed", canceled=False,
                    content_index=0, audio_end_ms=int(cur["sent_ms"]),
@@ -321,8 +359,17 @@ async def rtc(request):
             if fut is not None and not fut.done():
                 fut.set_result(m.get("content") or "")
         elif ev == EV_TEXT:
+            # input=text / both 才收键盘；默认 audio 时按协议静默忽略。
+            if cfg.get("input") not in ("text", "both"):
+                continue
             text_in.append(m.get("text", ""))
-        elif ev in (EV_FINISH_TEXT, EV_FINISH_AUDIO):
+        elif ev in (EV_FINISH_TEXT, EV_FINISH_AUDIO, EV_SESSION_INJECT):
+            # 键盘提交（finish_text）和语音提交（finish_audio）是两条并行入口，
+            # 各自按 input 模式开关；一次提交只触发一次决策。
+            if ev == EV_FINISH_TEXT and cfg.get("input") not in ("text", "both"):
+                continue
+            if ev == EV_FINISH_AUDIO and cfg.get("input") not in ("audio", "both"):
+                continue
             if current is not None and not current.done():
                 # 回答期间：按 §4.6 回 input.ignored，不排队到下一轮。
                 if ev == EV_FINISH_AUDIO:
@@ -334,7 +381,8 @@ async def rtc(request):
                                dropped_text_chars=len(m.get("text") or ""),
                                turn_id=cur["turn_id"], request_id=cur["turn_id"])
                 continue
-            current = asyncio.create_task(reply())
+            via = "text" if ev == EV_FINISH_TEXT else "audio"
+            current = asyncio.create_task(reply(via=via))
             if AUTO_CANCEL_MS > 0:
                 asyncio.create_task(_auto_cancel())
         elif ev == EV_CANCEL:

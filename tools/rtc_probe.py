@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 """空闲时抓一次 /rtc 协议：握手 + 一轮完整帧，落成 JSONL；可与旧版本 diff。
 
-  python3 tools/rtc_probe.py                          # 抓一次，写 docs/rtc-golden-$(date).jsonl
+  python3 tools/rtc_probe.py                          # 抓一次，写 docs/rtc-golden-<时间戳>.jsonl
   python3 tools/rtc_probe.py --out /tmp/new.jsonl
-  python3 tools/rtc_probe.py --diff docs/rtc-golden-v5.jsonl
+  python3 tools/rtc_probe.py --diff /tmp/rtc-golden.jsonl
 
 安全：
   · 直播会话在跑（/__health 的 stream=true）时**拒绝运行** —— 同一 token 只允许一条；
@@ -42,7 +42,8 @@ async def live_is_busy() -> bool:
     import aiohttp
     try:
         async with aiohttp.ClientSession() as s:
-            async with s.get("http://127.0.0.1:8765/__health", timeout=3) as r:
+            async with s.get("http://127.0.0.1:%d/__health" % cfg.stage_port,
+                             timeout=3) as r:
                 h = await r.json()
         return bool(h.get("stream"))
     except Exception:
@@ -50,10 +51,13 @@ async def live_is_busy() -> bool:
 
 
 async def probe(seconds: float, prompt: str) -> tuple[list[dict], dict]:
+    # 服务进程读 VOICE_ENGINE；裸脚本也按同一套规则取，别只认 VOICE_URI。
     uri = cfg.uri
     tok = cfg.token_or()
+    if not uri and cfg.engine.startswith("xknot://"):
+        uri = cfg.engine.split("://", 1)[1].split("?", 1)[0]
     if not uri or not tok:
-        raise SystemExit("没有引擎凭据（VOICE_URI / VOICE_TOKEN）")
+        raise SystemExit("没有引擎凭据（VOICE_URI / VOICE_ENGINE）")
 
     frames: list[dict] = []
     t0 = time.monotonic()
@@ -76,8 +80,8 @@ async def probe(seconds: float, prompt: str) -> tuple[list[dict], dict]:
         if m.get("event") != EV_SESSION_CREATED:
             print("⚠ 第一条不是 %s，而是 %r" % (EV_SESSION_CREATED, m.get("event")))
         handshake = {k: m.get(k) for k in
-                     ("event", "protocol_version", "features", "limits",
-                      "configure_required", "session_id")}
+                     ("event", "protocol_version", "server_version", "features",
+                      "limits", "configure_required", "session_id")}
         handshake["raw"] = m
 
         configure_required = bool(m.get("configure_required"))
@@ -146,6 +150,7 @@ def summarize(frames: list[dict], handshake: dict) -> dict:
     unknown = sorted({e for e in events if e not in KNOWN})
     return {
         "protocol_version": handshake.get("protocol_version"),
+        "server_version": handshake.get("server_version"),
         "features": handshake.get("features"),
         "limits": handshake.get("limits"),
         "configure_required": handshake.get("configure_required"),
@@ -153,7 +158,6 @@ def summarize(frames: list[dict], handshake: dict) -> dict:
         "unknown_events": unknown,
         "binary_frames": len(binary),
         "binary_bytes": sum(f["binary"] for f in binary),
-        "durations": [f["t"] for f in frames[:1]],
     }
 
 
@@ -162,7 +166,8 @@ def diff(old_path: Path, new: dict) -> None:
     if isinstance(old, list):
         old = old[-1]
     print("\n== 对比 %s" % old_path.name)
-    for k in ("protocol_version", "features", "limits", "configure_required"):
+    for k in ("protocol_version", "server_version", "features", "limits",
+              "configure_required"):
         a, b = old.get(k), new.get(k)
         if a != b:
             print("  变化 %-18s %r → %r" % (k, a, b))
@@ -200,7 +205,8 @@ async def main() -> int:
         for fr in frames:
             f.write(json.dumps(fr, ensure_ascii=False) + "\n")
 
-    print("protocol v%s  features=%s" % (summary["protocol_version"], summary["features"]))
+    print("protocol v%s  server %s  features=%s" % (
+        summary["protocol_version"], summary["server_version"], summary["features"]))
     print("limits=%s  configure_required=%s" % (summary["limits"], summary["configure_required"]))
     print("事件：%s" % " → ".join(summary["events"]))
     print("音频：%d 帧 / %d 字节" % (summary["binary_frames"], summary["binary_bytes"]))

@@ -8,7 +8,7 @@
   - `agentic_rtc.protocol`  /rtc wire 协议真源（事件名 / finish code / features / 相位）
 
 换模型 = 新写一个 adapter + 改一行配置（`agentic_rtc/registry.py`），上层不动。
+`registry.py` 是装配点，会读 app.config；两个纯接口模块零依赖。
 
-纯本地音频 DSP（上行前处理 / VAD / 波形）不属于 RTC agent 抽象，
-已经收进 `app/audio/`（enhance / mic / vad / peaks / pushtap / dsp）。
+本地音频 DSP（上行前处理 / VAD / 波形）在 `app/audio/`。
 """

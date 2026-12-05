@@ -2,21 +2,19 @@
 """
 xknot_rtc 适配器。
 
-它对外是"一个"虚拟模型（ASR→LLM→TTS 级联），所以适配层要处理一件事：
-**同一个 WS，三种用法。**
+它对外是「一个」虚拟模型（ASR→LLM→TTS 级联），所以适配层要处理：
+**同一个 WS，多种用法。**
 
-  FULL : input=audio, output=audio+text   （整轮托管）
+  FULL : input=audio|both, output=audio+text   （整轮托管；both=语音+键盘并行）
   ASR  : input=audio, output=text, bypass_llm
   TTS  : input=text,  output=audio, bypass_llm
+  CHAT : input=text,  output=audio+text, bypass_llm=False
 
 应用层看不到这些，只看到 agentic_rtc.ports 里的 TurnRequest / 事件流。
-
-依赖只有 websockets。没有厂商 SDK。
+依赖只有 websockets 和 app.config（装配参数）。
 """
 
 from __future__ import annotations
-
-import os
 
 import asyncio
 import json
@@ -35,11 +33,13 @@ from ..protocol import (
     EV_RESPONSE_CANCELED, EV_RESPONSE_CREATED, EV_RESPONSE_DONE, EV_SESSION_CONFIG,
     EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCH, EV_SESSION_CONFIG_PATCHED,
     EV_SESSION_CONFIGURE, EV_SESSION_CREATED, EV_SESSION_READY, EV_SESSION_STATE,
-    EV_TEXT, FEATURE_AUDIO_STARTED, FINISH_BUSY, FINISH_CONFIG_REQUIRED,
+    EV_SPEECH_TEXT, EV_TEXT, FEATURE_AUDIO_STARTED, FINISH_BUSY, FINISH_CONFIG_REQUIRED,
     FINISH_INVALID_INPUT, FINISH_NORMAL, FINISH_RATE_LIMITED, FINISH_REPLACED,
     FINISH_SERVICE_ERROR,
 )
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from app.config import cfg as _cfg
 
 try:                                   # websockets >= 13
     from websockets.asyncio.client import connect as ws_connect
@@ -53,6 +53,10 @@ except ImportError:                    # 更老的版本只有 .closed
 
 FRAME = 0.02
 
+# 观测台日志类别：与 app.turn.core.KIND_CUE（"话"）对齐，归入「语音」页签。
+# 适配器不 import 应用层（避免反向依赖），只对齐这个展示类别字面量。
+_KIND_SPEECH = "话"
+
 
 def _opt_int(v):
     try:
@@ -64,11 +68,9 @@ def _opt_int(v):
 def _ws_open(ws) -> bool:
     """这条 WS 还活着吗。
 
-    别用 `ws.closed`：websockets 13 起的 asyncio 实现把它删了，
-    `getattr(ws, "closed", True)` 于是把**活着的连接当成死的**。后果不是
-    「多连一次」那么轻：`open()` 会另拨一条，旧的那条既不关也不再读，
-    云端那条会话就成了没人认领的僵尸——页面刷新几次，服务端面板上就
-    多几条 `listening` 会话，一直挂到平台空闲超时才回收。
+    别用 `ws.closed`：websockets 13 起的 asyncio 实现删了它，
+    `getattr(ws, "closed", True)` 会把**活着的连接当成死的**，于是 open()
+    另拨一条，旧连接既不关也不再读，云端那条会话就成了没人认领的僵尸。
     """
     if ws is None:
         return False
@@ -82,6 +84,8 @@ def _ws_open(ws) -> bool:
 
 
 _adapter_logger = None
+
+
 def _adapter_log():
     """适配器日志：复用 app 的 agentic-rtc 输出（进 agentic-rtc.log，观测台可见）。"""
     global _adapter_logger
@@ -93,16 +97,9 @@ def _adapter_log():
             _adapter_logger = logging.getLogger("co-cast.agentic-rtc")
     return _adapter_logger
 
-from app.config import cfg as _cfg
-AGENT_TOOL = _cfg.agent_tool
-
-# v5：深想降级为 enable_thinking 生成参数（取代 think.deep 伪工具）。
-# 直播里深想延迟高，默认关（VOICE_DEEP）。
-ENABLE_THINKING = _cfg.deep
-
 
 def _with_features(uri: str) -> str:
-    features = os.environ.get("VOICE_FEATURES", "assist").strip()
+    features = _cfg.features
     if not features:
         return uri
     parts = urlsplit(uri)
@@ -128,6 +125,7 @@ class XknotRTC(VoiceEngine):
 
     def __init__(self, uri: str, token: str, *, language: str = "zh",
                  prompt: str | None = None, voice: str | None = None,
+                 speech_text: bool = False,
                  timeout: float = 20.0, conversation_id: str = ""):
         self.uri = _with_features(uri)
         # /rtc v5 §9.7：conversation_id 是「对话」的身份，session_id 只是连接。
@@ -139,6 +137,10 @@ class XknotRTC(VoiceEngine):
         self.language = language
         self.prompt = prompt
         self.voice = voice
+        # 观察音频输出：下行在每段音频前回声该段将要朗读的确切文本。
+        # 默认 False（不发送字段，原行为不变）；开启后 configure/patch 带上
+        # speech_text:true，下行 speech.text 事件只记录日志、不参与业务。
+        self.speech_text = bool(speech_text)
         self.timeout = timeout
         self._ws = None
         self._streamed = False
@@ -164,10 +166,9 @@ class XknotRTC(VoiceEngine):
     # ---------------- 连接 ----------------
 
     async def _drop_ws(self) -> None:
-        """把当前连接**关掉**再丢引用——不是只把 `_ws` 置空。
+        """把当前连接**关掉**再丢引用，不是只把 `_ws` 置空。
 
-        只置空的话，服务端那条会话还挂在旧连接上，只能等平台空闲超时
-        回收；刷新一次就多一条僵尸会话。
+        只置空的话，服务端那条会话还挂在旧连接上，只能等平台空闲超时回收。
         """
         ws, self._ws = self._ws, None
         self._streamed = False
@@ -223,6 +224,12 @@ class XknotRTC(VoiceEngine):
         except asyncio.TimeoutError as e:
             await self._drop_ws()
             raise EngineError("没有收到 session.created") from e
+        except asyncio.CancelledError:
+            # 建流看门狗取消了这次拨号：连接已经建起来但首帧没读完，
+            # 必须把它关掉再抛，否则下一次 open() 会看到 _ws_open()==True
+            # 直接复用这条从没握过手的连接。
+            await self._drop_ws()
+            raise
         except Exception:
             await self._drop_ws()
             raise
@@ -268,8 +275,9 @@ class XknotRTC(VoiceEngine):
                                 self.protocol_version, sorted(self.features))
         else:
             _adapter_log().warning(
-                "RTC 服务端是 protocol v%d（本适配器已升级 v5 决策核心，旧协议不兼容）",
+                "RTC 服务端是 protocol v%d（本适配器按 v5 决策核心实现，旧协议不兼容）",
                 self.protocol_version)
+
     async def _configure(self, prompt: str | None, cfg: dict,
                          *, wait_ready: bool = True) -> None:
         event = EV_SESSION_CONFIGURE if self.configure_required else EV_SESSION_CONFIG
@@ -281,8 +289,9 @@ class XknotRTC(VoiceEngine):
         if not self.configure_required or not wait_ready:
             self.configured = True
             return
-        end = asyncio.get_event_loop().time() + self.timeout
-        while asyncio.get_event_loop().time() < end:
+        loop = asyncio.get_running_loop()
+        end = loop.time() + self.timeout
+        while loop.time() < end:
             raw = await asyncio.wait_for(self._ws.recv(), self.timeout)
             if isinstance(raw, bytes):
                 continue
@@ -301,15 +310,17 @@ class XknotRTC(VoiceEngine):
         raise EngineError(f"等待 {EV_SESSION_READY} 超时")
 
     def _cfg_base(self) -> dict:
-        # v5 配置面：深想降级为 enable_thinking，token 上限统一为 max_tokens。
-        # 删除 v4 的 auto_deep / fast_max_tokens / deep_max_tokens / memory。
-        cfg = {"agent": AGENT_TOOL,
-               "enable_thinking": ENABLE_THINKING,
-               "max_tokens": int(os.environ.get("RTC_MAX_TOKENS") or 1024)}
+        # 配置面：深想是 enable_thinking，token 上限统一为 max_tokens。
+        cfg = {"agent": _cfg.agent_tool,
+               "enable_thinking": _cfg.deep,
+               "max_tokens": _cfg.max_tokens}
         if self.prompt:
             cfg["prompt"] = self.prompt
         if self.voice:
             cfg["voice_id"] = self.voice
+        if self.speech_text:
+            # 观察音频输出用：默认不发送此字段（原行为不变）。
+            cfg["speech_text"] = True
         return cfg
 
     async def close(self) -> None:
@@ -380,13 +391,12 @@ class XknotRTC(VoiceEngine):
         except Exception:
             pass
         # success / input_timeout 是平台例行收尾，按 1000 降级；其余算故障。
-        # v5 新增：busy（同 token 已有别的会话）、config_required（10s 内没 configure）、
-        # rate_limited。给一句能看懂的说明，别只留一个 code。
+        # busy / config_required / rate_limited / replaced 各给一句能看懂的说明。
         hint = {
             FINISH_BUSY: "同一 token 已有别的会话（或并发上限），本次被拒",
             FINISH_CONFIG_REQUIRED: "session.configure 超时/缺 prompt",
             FINISH_RATE_LIMITED: "触发限流",
-            FINISH_INVALID_INPUT: "输入不合法",
+            FINISH_INVALID_INPUT: "输入不合法（键盘文本超 max_text_chars，或参数越界）",
             FINISH_SERVICE_ERROR: "LLM/TTS/ASR 内部失败",
             FINISH_REPLACED: "另一条连接用同一个 conversation_id 接管了本会话"
                              "（不要自动重连，否则两个实例会互相抢）",
@@ -414,7 +424,6 @@ class XknotRTC(VoiceEngine):
 
         只过滤回答产物（llm.delta/agent.thinking），ASR text/finish_text 和
         终止/控制事件一律放行 —— 否则新轮的 ASR 草稿可能被旧 turn_id 卡掉。
-        v5 已删 tool_call/tool_waiting。
         """
         if m.get("event") not in (EV_LLM_DELTA, EV_AGENT_THINKING):
             return False
@@ -442,23 +451,30 @@ class XknotRTC(VoiceEngine):
     # 端点判定分层：本地 VAD（若开）提前 flush 扣 trigger()，服务端 finish_text 决定答不答。
 
     def stream_ready(self) -> bool:
-        """流还活着吗。活着就别再发 session.config —— 那会把上下文清掉。
+        """流还活着吗。活着就别再发 session.config —— 那会清掉上下文。
 
-        刷新页面 / 断线重连都靠它决定「接着用」还是「重拨」。判活着要用
-        `_ws_open()`，别用 `ws.closed`（websockets 13 起没有这个属性）。
+        刷新页面 / 断线重连都靠它决定「接着用」还是「重拨」。
         """
         return bool(self._streamed and _ws_open(self._ws))
 
     async def open_stream(self, prompt: str | None = None,
                           output: str = "audio+text",
-                          bypass_llm: bool = False) -> None:
+                          bypass_llm: bool = False,
+                          input: str = "audio") -> None:
+        """开常开流。
+
+        ``input``：``audio``（只听麦）/ ``text``（只听键盘）/ ``both``（并行）。
+        默认 audio；直播那条流用 both，键盘随时能进，麦克风不用关。
+        """
         await self.open()
-        cfg = {"input": "audio", "output": output,
-               "bypass_llm": bypass_llm, "agent": AGENT_TOOL}
+        cfg = {"input": input, "output": output,
+               "bypass_llm": bypass_llm, "agent": _cfg.agent_tool}
         if self.voice:
             cfg["voice_id"] = self.voice
-        await self._configure(prompt or "你是实时语音助手。" if self.configure_required else prompt,
-                              cfg)
+        # v5 要求 configure 必填 prompt；老门面允许不传。
+        if self.configure_required:
+            prompt = prompt or "你是实时语音助手。"
+        await self._configure(prompt, cfg)
         self._streamed = True
 
     async def push_audio(self, pcm: bytes) -> None:
@@ -473,7 +489,7 @@ class XknotRTC(VoiceEngine):
     async def assist_result(self, call_id: str, content: str) -> bool:
         """回传某次 delegate 委托（assist.request）的结果（in-band）。
 
-        v5 委托回传只走这一条 WS（不再有 HTTP tool_result 端点）。
+        委托回传只走这一条 WS。
         """
         if not call_id:
             return False
@@ -498,7 +514,7 @@ class XknotRTC(VoiceEngine):
             except asyncio.TimeoutError:
                 return None
             except Exception as e:
-                self._ws = None
+                await self._drop_ws()
                 raise EngineError(f"连接中断: {e}", code=getattr(e, "code", None)) from e
             if isinstance(raw, bytes):
                 if self._audio_gate_required() and not self.audio_active:
@@ -520,6 +536,13 @@ class XknotRTC(VoiceEngine):
                 self._track_seq(m)
                 continue
             self._track_seq(m)
+            if ev == EV_SPEECH_TEXT:
+                # 观察音频输出：每段音频前的朗读文本回声。先只记日志，不参与业务。
+                # kind="话" 与 app.turn.core.KIND_CUE 对齐，观测台归入「语音」页签。
+                _adapter_log().info("speech.text segment_id=%s text=%r",
+                                    m.get("segment_id"), m.get("text"),
+                                    extra={"kind": _KIND_SPEECH})
+                continue
             if ev in (EV_RESPONSE_CREATED, EV_RESPONSE_AUDIO_STARTED, EV_FINISH_TEXT):
                 self._note_turn(m)
             if ev in (EV_RESPONSE_CREATED, EV_RESPONSE_DONE, EV_RESPONSE_CANCELED):
@@ -567,8 +590,7 @@ class XknotRTC(VoiceEngine):
         if req.mode in (Mode.TTS, Mode.CHAT, Mode.PLAN):
             if not req.text:
                 raise EngineError("%s 模式需要 text" % req.mode.value)
-            # 注意：RTC 协议没有 image 事件，发了会挂到超时。
-            # 视觉接入需要服务端支持，先不用这里。
+            # RTC 协议没有 image 事件；图片参数在端口里保留，适配器暂不下发。
             await self._send({"event": EV_TEXT, "text": req.text})
             await self._send({"event": EV_FINISH_TEXT})
         else:
@@ -591,13 +613,12 @@ class XknotRTC(VoiceEngine):
         """
         消费到本轮结束。所有协议细节都在这里，应用层看不到。
 
-        结束条件**因模式而异** —— 这是实测发现的：
-          纯 ASR（bypass_llm + output=text）在 finish_text 之后，服务端会补发
-          response.created + response.done 收尾（云端 rtc.py `_finish_turn` 里
-          `bypass_llm and response_task is None` 分支）。finish_text 才是本轮核心
-          产出，收到就该结束，剩下的 response.done 扫掉即可（见下方扫帧逻辑）。
+        结束条件**因模式而异**：
+          纯 ASR（bypass_llm + output=text）在 finish_text 之后，服务端还会
+          补发 response.created + response.done 收尾。finish_text 才是本轮
+          核心产出，收到就该结束；剩下的 done 扫掉即可（见下方扫帧逻辑）。
           不补发 done 的门面版本下，死等 response.done 会一直挂到超时 ——
-          所以扫帧带了 1.5s 兜底，兼容新旧门面。
+          所以扫帧带了 1.5s 兜底。
         """
         first = True
         while True:
@@ -607,10 +628,10 @@ class XknotRTC(VoiceEngine):
             try:
                 raw = await asyncio.wait_for(self._ws.recv(), wait)
             except asyncio.TimeoutError as e:
-                self._ws = None
+                await self._drop_ws()
                 raise EngineError("等待响应超时") from e
             except Exception as e:
-                self._ws = None
+                await self._drop_ws()
                 raise EngineError(f"连接中断: {e}", code=getattr(e, "code", None)) from e
 
             first = False
@@ -637,7 +658,13 @@ class XknotRTC(VoiceEngine):
             if ev in (EV_RESPONSE_CREATED, EV_RESPONSE_AUDIO_STARTED, EV_FINISH_TEXT):
                 self._note_turn(m)
 
-            if ev == EV_TEXT:
+            if ev == EV_SPEECH_TEXT:
+                # 观察音频输出：每段音频前的朗读文本回声。先只记日志，不参与业务。
+                # kind="话" 与 app.turn.core.KIND_CUE 对齐，观测台归入「语音」页签。
+                _adapter_log().info("speech.text segment_id=%s text=%r",
+                                    m.get("segment_id"), m.get("text"),
+                                    extra={"kind": _KIND_SPEECH})
+            elif ev == EV_TEXT:
                 yield AsrPartial(text=m.get("text", ""))
             elif ev == EV_FINISH_TEXT:
                 yield AsrFinal(text=m.get("text", ""))

@@ -16,7 +16,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-AUDIO = os.environ.get("LIVE_STAGE", "http://127.0.0.1:8765")
+from app.config import cfg
+
+AUDIO = os.environ.get("LIVE_STAGE", "http://127.0.0.1:%d" % cfg.stage_port)
 STAGE = AUDIO
 OK, BAD = [], []
 
@@ -58,8 +60,7 @@ def main():
     # 1 页面
     st, _ = req(STAGE + "/console")
     ok("控制台页面可访问", "") if st == 200 else bad("控制台页面可访问", str(st))
-    # 按钮从静态 HTML 迁到了 Vue 组件（frontend/src/views/console/ConsoleApp.vue）：
-    # 运行时 HTML 只是 Vue 壳，按钮文本在组件源码里 —— 检查源码，确认迁移没丢按钮。
+    # 按钮在 Vue 组件源码里（运行时 HTML 只是 Vue 壳），直接查源码确认按钮没丢。
     _vue = Path(ROOT, "frontend", "src", "views", "console", "ConsoleApp.vue")
     _vue_src = _vue.read_text(encoding="utf-8") if _vue.is_file() else ""
     for btn in ("开始直播", "暂停", "结束", "聆听", "对话", "说完了",

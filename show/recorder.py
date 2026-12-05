@@ -5,19 +5,20 @@
 原则：
   1. **append-only JSONL**。直播中途断电也只丢最后一行，不丢整场。
   2. **每个生产者写自己的流**（舞台写 stage.jsonl，音频写 audio.jsonl），
-     不在进程之间抢同一把锁 —— 这是上一轮解耦思路的延续。
+     不在进程之间抢同一把锁。
   3. 写盘失败不许影响直播。录音记不下来是小事，直播断了是大事。
 
 目录：
-  sessions/.current.json          当前场次指针（8 小时自动换场）
+  sessions/.current.json          当前场次指针（只有 start_session 会换它）
   sessions/.counter               场次编号（递增，不从日期推）
-  sessions/<no>/stage.jsonl       场景 / 文本 / 卡片
+  sessions/<id>/stage.jsonl       场景 / 文本 / 卡片
   sessions/<id>/audio.jsonl       断句 / 合成 / 打断 / ERLE
   sessions/<id>/transcript.md     由 transcript.py 生成
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import threading
@@ -32,11 +33,37 @@ SESSIONS = cfg.sessions_dir
 POINTER = SESSIONS / ".current.json"
 
 
+def tail_jsonl(path, limit: int = 80):
+    """读 JSONL 尾部最多 `limit` 行，不整读文件。
+
+    从文件尾往前提块读，最多读够 limit 行；行很长或文件很短时退化为
+    全读也不超过整个文件。返回原始行（str，未解析），坏行由调用方跳过。
+    """
+    limit = max(1, int(limit))
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            buf = b""
+            pos = size
+            while pos > 0:
+                take = min(64 * 1024, pos)
+                pos -= take
+                f.seek(pos)
+                buf = f.read(take) + buf
+                if buf.count(b"\n") >= limit + 1:
+                    break
+            lines = [ln for ln in buf.split(b"\n") if ln.strip()][-limit:]
+            return [ln.decode("utf-8", errors="replace") for ln in lines]
+    except OSError:
+        return []
+
+
 def _write_meta(meta: dict) -> None:
     """把这一场的身份写进它自己的目录。
 
-    指针 .current.json 只有一个，开新场次就覆盖了 ——
-    历史场次的标题就是这么丢的。
+    指针 .current.json 只有一个，开新场次就覆盖了；标题必须另存进本场目录，
+    否则历史场次只剩一个编号。
     """
     try:
         d = SESSIONS / meta["id"]
@@ -50,8 +77,7 @@ def _write_meta(meta: dict) -> None:
 def prune_empty(keep: str = "") -> list[str]:
     """删掉空场次：没有任何对话、没有准备记录、没有总结。
 
-    它们是怎么来的：`current_session()` 在被读的时候顺手创建了一个。
-    读一次就多一场 —— 一晚上能攒出十几个"未命名直播"。
+    空场次来自建场后没用上的目录（例如开播流程中断），清理时只碰编号目录。
     """
     import shutil
     gone = []
@@ -88,14 +114,23 @@ def list_sessions(limit: int = 20) -> list[dict]:
         meta = {"id": d.name, "no": int(d.name), "title": "", "started_at": ""}
         try:
             m = json.loads((d / "meta.json").read_text("utf-8"))
-            meta.update({k: m.get(k) for k in
-                         ("title", "subtitle", "started_at", "no", "topics", "persona")})
+            # 缺字段 / 旧 meta 不要覆盖掉目录名推出来的默认值。
+            for k in ("title", "subtitle", "started_at", "no", "topics", "persona"):
+                if m.get(k) is not None:
+                    meta[k] = m[k]
         except Exception:
             pass
         # 统计：几轮对白、有没有总结
         try:
             rows = (d / "audio.jsonl").read_text("utf-8", errors="replace").splitlines()
-            kinds = [json.loads(r).get("type") for r in rows if r.strip()]
+            kinds = []
+            for r in rows:
+                if not r.strip():
+                    continue
+                try:
+                    kinds.append(json.loads(r).get("type"))
+                except Exception:
+                    continue          # 坏行跳过，不让一行毁掉整场统计
             meta["turns"] = kinds.count("ai.said")
         except Exception:
             meta["turns"] = 0
@@ -108,7 +143,10 @@ def list_sessions(limit: int = 20) -> list[dict]:
             except Exception:
                 pass
         meta["has_summary"] = (d / "summary.md").exists()
-        meta["size"] = sum(f.stat().st_size for f in d.iterdir() if f.is_file())
+        try:
+            meta["size"] = sum(f.stat().st_size for f in d.iterdir() if f.is_file())
+        except Exception:
+            meta["size"] = 0
         out.append(meta)
     return out
 
@@ -127,14 +165,30 @@ def _next_no() -> int:
     日期做 id 有三个毛病：同一天开两场会撞、跨零点的场次会被当成两场、
     看目录根本不知道"这是第几场"。所以用编号，日期只作为元信息。
     """
-    n = 0
-    try:
-        n = int(COUNTER.read_text("utf-8").strip() or 0)
-    except Exception:
-        n = 0
-    n += 1
     SESSIONS.mkdir(exist_ok=True)
-    COUNTER.write_text(str(n), "utf-8")
+    # 两个入口（/__newshow 与 live.py start）可能同时开新场：
+    # 读 counter、扫目录、写 counter 必须在一把跨进程锁里完成。
+    with open(SESSIONS / ".counter.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            n = 0
+            try:
+                n = int(COUNTER.read_text("utf-8").strip() or 0)
+            except Exception:
+                n = 0
+            # counter 丢了 / 比目录旧时，不能让新场次复用已有目录 ——
+            # 那会把上一场的事件继续追加进同一个 audio.jsonl。
+            try:
+                used = [int(d.name) for d in SESSIONS.iterdir()
+                        if d.is_dir() and d.name.isdigit()]
+                if used:
+                    n = max([n] + used)
+            except Exception:
+                pass
+            n += 1
+            COUNTER.write_text(str(n), "utf-8")
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
     return n
 
 
@@ -188,9 +242,17 @@ def peek_current() -> dict | None:
         return None
 
 
-def set_taxonomy(topics: list[str] | None = None, category: str | None = None) -> dict:
-    """话题与分类。平台靠这个分发。"""
+def _current_for_write() -> dict:
+    """要改写的当前场次。没有就报错，绝不把空 id 写进指针。"""
     meta = peek_current() or current_session()
+    if not (meta.get("id") or "").strip():
+        raise ValueError("先 start 一场：还没有当前场次")
+    return meta
+
+
+def set_taxonomy(topics: list[str] | None = None, category: str | None = None) -> dict:
+    """话题与分类。平台靠这个分发。没有当前场次时报错，不写空指针。"""
+    meta = _current_for_write()
     if topics is not None:
         meta["topics"] = list(topics)[:6]
     if category is not None:
@@ -202,8 +264,8 @@ def set_taxonomy(topics: list[str] | None = None, category: str | None = None) -
 
 def set_identity(title: str | None = None, subtitle: str | None = None,
                  persona: str | None = None) -> dict:
-    """改当前场次的标题/副标题/人设（不用重开一场）。"""
-    meta = peek_current() or current_session()
+    """改当前场次的标题/副标题/人设（不用重开一场）。没有当前场次时报错。"""
+    meta = _current_for_write()
     if title:
         meta["title"] = title
     if subtitle is not None:
@@ -263,8 +325,8 @@ def ensure_conversation_id(meta: dict | None = None) -> str:
 def lane_conversation_id(lane: str = "talk") -> str:
     """一场直播里**每类会话**各自的续接键（/rtc §9.7）。
 
-    主对话用场次 id 本身；聆听/翻译、计划、试听这些旁路用派生出来的
-    固定后缀。为什么必须派生而不是各自 uuid：
+    主对话用本场 meta.conversation_id；聆听/翻译、计划、试听这些旁路
+    用派生出来的固定后缀。为什么必须派生而不是各自 uuid：
 
       · 同一场里刷新多少次，每条 lane 都是同一个 conversation_id ——
         服务端才能续上 config/history，而不是每连一次建一个新会话；
@@ -290,22 +352,29 @@ class Recorder:
         self.n = 0
         self._last_check = 0.0
         self.session_id = ""
+        self.path = Path(os.devnull)
+        self.t0 = time.time()
         try:
             self._resolve()
         except Exception:
-            self.broken = True
-            self.path = Path(os.devnull)
+            # 还没有场次：不能就此永久闭嘴，emit 每 2 秒会再试一次。
+            pass
 
     def _resolve(self) -> None:
         """重新指向当前场次。开新场时，正在跑的进程也要跟着换文件。"""
         meta = current_session()
-        d = SESSIONS / meta["id"]
+        sid = meta.get("id") or ""
+        if not sid:
+            # 清掉旧场次身份：指针没了就不能继续往上一场的文件里追加。
+            self.session_id = ""
+            raise RuntimeError("还没有当前场次")
+        d = SESSIONS / sid
         d.mkdir(parents=True, exist_ok=True)
         self.path = d / f"{self.stream}.jsonl"
         # 时间原点必须**跨进程一致**：用场次开播时刻，不用各自启动时刻。
         # 否则两条流合并时时间轴会错位 —— 这个坑只有合并时才会暴露。
-        self.t0 = meta["started"]
-        self.session_id = meta["id"]
+        self.t0 = meta.get("started") or time.time()
+        self.session_id = sid
 
     def emit(self, type_: str, **fields) -> None:
         if self.broken:
@@ -317,6 +386,8 @@ class Recorder:
                 self._resolve()
             except Exception:
                 pass
+        if not self.session_id:
+            return                            # 还没开播：没有可写的场次
         row = {
             "t": round(now - self.t0, 3),                   # 相对**场次开播**，跨进程可对齐
             "wall": datetime.now().isoformat(timespec="milliseconds"),

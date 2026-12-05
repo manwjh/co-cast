@@ -2,8 +2,7 @@
 """
 舞台状态 / 素材 / 场次 / 上传 / 链接 / SSE / 静态托管。
 
-从 server.py 抽出。依赖方向：http → turn → (audio, director)。
-这里不再 import server / live，反向依赖清零。
+依赖方向：http → turn → (audio, director)；这里不 import server / live。
 """
 
 from __future__ import annotations
@@ -11,11 +10,15 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import time
+import urllib.parse
+import urllib.request
 
 from aiohttp import web
 
@@ -30,13 +33,23 @@ from show import recorder
 
 # Vue 构建产物目录（frontend 下 `npm run build` 生成）。唯一页面源。
 DIST = HERE / "frontend" / "dist"
-PORT = cfg.stage_port
 
-# 舞台直接收的素材（拖进来 / 粘贴）。放在 .private，不污染仓库，也不进版本控制。
-MEDIA_DIR = HERE / ".private" / "media"
+# 舞台直接收的素材（拖进来 / 粘贴）。放在 state 目录（默认 .private），不进版本控制。
+MEDIA_DIR = cfg.state_file.parent / "media"
 MEDIA_MAX = 80 * 1024 * 1024
 MEDIA_VIDEO_EXT = (".mp4", ".webm", ".mov", ".m4v")
 MEDIA_IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif")
+
+# 文件名没带扩展名时按 Content-Type 补。只认白名单里的格式：
+# 存成任意扩展名会被同源静态托管当 HTML/SVG 执行。
+_MEDIA_CTYPE_EXT = {
+    "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov",
+    "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
+    "image/webp": ".webp", "image/avif": ".avif",
+}
+
+# 场次号只允许这些字符：挡住 `../` 之类的路径穿越。
+_SID_RE = re.compile(r"[0-9A-Za-z_-]{1,64}")
 
 # 静态兜底只放行这些扩展名，别把仓库里的 .py/.json 源码当静态文件泄出去。
 _STATIC_EXT = (".html", ".js", ".css", ".svg", ".ico", ".png", ".jpg", ".jpeg",
@@ -48,7 +61,7 @@ RUNDOWN_ACTIONS = ("add", "next", "prev", "close", "clear")
 # ---------------------------------------------------------------- 舞台状态
 # 页面渲染状态（scene/card/ai/camVisible…），和 show.state（phase/muted/work）是两回事。
 STATE = {"rev": int(time.time()) % 100000000, "cid": "", "state": {}, "ts": 0.0}
-REC = recorder.get("stage", "serve")
+REC = recorder.get("stage", "stage")
 PREV = {"state": None}
 
 
@@ -98,7 +111,7 @@ def _snapshot() -> dict:
     try:
         ss = _st.read()
         # phase/muted/work/title 是"场次级"状态；scene/media 是"版面级"，
-        # 现在都只有 show.state 一个真源，这里统一覆盖，重启也不丢。
+        # 都以 show.state 为真源，这里统一覆盖，重启也不丢。
         for k in ("phase", "muted", "work", "title", "subtitle", "scene",
                   "studio", "translate", "translateDir", "subtitle_ext", "floor",
                   "voice", "rate", "agc",
@@ -182,29 +195,27 @@ async def get_state(request):
         body["rev"] = max(int(body["rev"]), int(ss.get("rev") or 0))
         if not body.get("ts"):
             body["ts"] = ss.get("ts") or 0.0
-    except Exception:
-        pass
-    try:
-        ss = _st.read()
-        body["state"]["phase"] = ss["phase"]
-        body["state"]["scene"] = ss.get("scene") or "intro"
-        body["state"]["media"] = ss.get("media") or clean_media({})
-        body["state"]["rundown"] = ss.get("rundown") or []
-        body["state"]["rundownIndex"] = ss.get("rundownIndex", -1)
-        body["state"]["live_at"] = ss.get("live_at") or 0
-        body["state"]["hold"] = bool(ACT.get("hold_once"))
-        body["state"]["studio"] = ss.get("studio") or "talk"
-        body["state"]["translate"] = bool(ss.get("translate", True))
-        body["state"]["translateDir"] = ss.get("translateDir") or "en2zh"
-        body["state"]["subtitle_ext"] = bool(ss.get("subtitle_ext", True))
-        body["state"]["floor"] = ss.get("floor") or "auto"
-        body["state"]["voice"] = ss.get("voice") or ""
-        body["state"]["rate"] = float(ss.get("rate") or 1.0)
-        body["state"]["agc"] = bool(ss.get("agc", True))
-        body["state"]["muted"] = ss["muted"]
-        body["state"]["work"] = ss["work"]
-        body["state"]["title"] = ss["title"]
-        body["state"]["subtitle"] = ss["subtitle"]
+        body["state"].update({
+            "phase": ss["phase"],
+            "scene": ss.get("scene") or "intro",
+            "media": ss.get("media") or clean_media({}),
+            "rundown": ss.get("rundown") or [],
+            "rundownIndex": ss.get("rundownIndex", -1),
+            "live_at": ss.get("live_at") or 0,
+            "hold": bool(ACT.get("hold_once")),
+            "studio": ss.get("studio") or "talk",
+            "translate": bool(ss.get("translate", True)),
+            "translateDir": ss.get("translateDir") or "en2zh",
+            "subtitle_ext": bool(ss.get("subtitle_ext", True)),
+            "floor": ss.get("floor") or "auto",
+            "voice": ss.get("voice") or "",
+            "rate": float(ss.get("rate") or 1.0),
+            "agc": bool(ss.get("agc", True)),
+            "muted": ss["muted"],
+            "work": ss["work"],
+            "title": ss["title"],
+            "subtitle": ss["subtitle"],
+        })
         from show.version import VERSION
         body["state"]["version"] = VERSION
     except Exception:
@@ -217,7 +228,11 @@ async def get_state(request):
 async def post_state(request):
     from app import state as _st
     data = await request.json()
-    body_state = data.get("state", {}) if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return web.json_response({"ok": False, "why": "请求体必须是对象"}, status=400)
+    body_state = data.get("state") or {}
+    if not isinstance(body_state, dict):
+        body_state = {}
     # 白名单校验：只认 show.state 定义的值。坏值 400，别把状态写坏。
     scene = body_state.get("scene")
     if scene is not None and scene not in SCENES:
@@ -280,8 +295,10 @@ async def post_state(request):
             persist["rundownIndex"] = int(_ri) if isinstance(_ri, (int, float)) else -1
         if persist:
             _st.update(**persist)
-    except Exception:
-        pass
+    except Exception as e:
+        # 落盘失败只影响重启后的恢复；页面状态照常生效，但必须留痕，
+        # 否则「改了没生效」会被当成前端 bug 查半天。
+        log("状态落盘失败：%s", e, kind=KIND_ALERT, warn=True)
     STATE["rev"] += 1
     STATE["cid"] = data.get("cid", "")
     # 合并而不是替换：页面只回推自己管的那几个字段，
@@ -387,6 +404,8 @@ async def post_newshow(request):
         data = await request.json()
     except Exception:
         data = {}
+    if not isinstance(data, dict):
+        data = {}
     title = (data.get("title") or "").strip()
     subtitle = (data.get("subtitle") or "").strip()
     persona = (data.get("persona") or "").strip()
@@ -440,6 +459,15 @@ async def post_newshow(request):
                               "subtitle": subtitle, "phase": "prep"})
 
 
+def _copy_session_reuse(src, dst) -> None:
+    """把上一场可复用的准备件复制到新场次（阻塞 IO，调用方放线程里跑）。"""
+    for name in ("prep.jsonl", "brief.md", "cards.json", "hotwords.json"):
+        if (src / name).exists():
+            shutil.copy2(src / name, dst / name)
+    if (src / "files").is_dir():
+        shutil.copytree(src / "files", dst / "files", dirs_exist_ok=True)
+
+
 async def post_restart(request):
     """重开直播：复用指定场次（默认当前场）的准备/文件/简报，新建场次直接开播。
 
@@ -452,8 +480,12 @@ async def post_restart(request):
         data = await request.json()
     except Exception:
         data = {}
+    if not isinstance(data, dict):
+        data = {}
     from_sid = (data.get("from") or "").strip()
     if from_sid:
+        if not _SID_RE.fullmatch(from_sid):
+            return web.json_response({"ok": False, "why": "场次号不合法"}, status=400)
         src = SESSIONS / from_sid
         try:
             m = json.loads((src / "meta.json").read_text("utf-8"))
@@ -472,18 +504,26 @@ async def post_restart(request):
         persona = old.get("persona", "")
 
     was_live = current_phase() in ("live", "pause")
+
+    # 和「开始直播」走同一张过渡页：重开也是一次开播，不能一秒硬切。
+    from app.turn.core import _broadcast
+    _open_steps = ["确认本场身份", "接入上一场的准备", "连接引擎"]
+
+    async def _say_open(step: int, note: str = "") -> None:
+        await _broadcast({"type": "busy", "on": True, "text": "即将开始",
+                          "mode": "open", "steps": _open_steps,
+                          "step": step, "note": note})
+
+    await _say_open(0)
+    await asyncio.sleep(0.5)
     try:
         meta = start_session(title or "重开", persona)
         meta = set_identity(title, subtitle, persona)
         nid = meta["id"]
         dst = SESSIONS / nid
-        # 复用准备：brief.md 直接带走。**不再现场重新提炼** —— 那是 10–60s
-        # 的 DSH 慢活，按钮按下去会像死了一样。
-        for name in ("prep.jsonl", "brief.md", "cards.json", "hotwords.json"):
-            if (src / name).exists():
-                shutil.copy2(src / name, dst / name)
-        if (src / "files").is_dir():
-            shutil.copytree(src / "files", dst / "files", dirs_exist_ok=True)
+        # 复用准备：brief.md 直接带走。不现场重新提炼 —— 那是 10–60s 的
+        # DSH 慢活，按钮按下去会像死了一样。复制放线程，别堵事件循环。
+        await asyncio.to_thread(_copy_session_reuse, src, dst)
     except Exception as e:
         return web.json_response({"ok": False, "why": "重开失败：%s" % e}, status=500)
 
@@ -497,6 +537,8 @@ async def post_restart(request):
     if not (dst / "brief.md").exists():
         log("重开：没有可复用的 brief.md，这一场的 prompt 不带简报",
             kind=KIND_SESSION, warn=True)
+    await _say_open(1, "准备已带过来")
+    await asyncio.sleep(0.5)
 
     _st.update(phase="live", scene="dual", muted=False,
                work={"label": "", "started": 0.0, "steps": []},
@@ -513,6 +555,10 @@ async def post_restart(request):
     STATE["ts"] = time.time()
     await publish("state", _snapshot())
     await publish("prep", {"count": 0})
+    # 页面这一刻开麦建流；过渡页压住丢帧窗口再退场。
+    await _say_open(2, "正在接通声音")
+    await asyncio.sleep(2.4)
+    await _broadcast({"type": "busy", "on": False})
     return web.json_response({"ok": True, "id": nid, "phase": "live", "title": title})
 
 
@@ -764,6 +810,8 @@ def _summary():
 async def get_summary(request):
     sid = request.query.get("sid", "")
     if sid:
+        if not _SID_RE.fullmatch(sid):
+            return web.json_response({"ok": False, "why": "场次号不合法"}, status=400)
         from show.recorder import SESSIONS
         f = SESSIONS / sid / "summary.md"
         mf = SESSIONS / sid / "meta.json"
@@ -777,10 +825,11 @@ async def get_summary(request):
 
 
 def _read_doc(name: str, raw: bytes) -> str:
+    """把上传的文档抽成一段文字（阻塞；调用方放线程里跑）。"""
+    import io
     low = name.lower()
     try:
         if low.endswith(".pdf"):
-            import io
             import fitz
             doc = fitz.open(stream=raw, filetype="pdf")
             pages = [p.get_text() for p in doc[:20]]
@@ -788,13 +837,11 @@ def _read_doc(name: str, raw: bytes) -> str:
             text = "\n".join(pages).strip()
             return ("PDF %d 页：\n%s" % (len(pages), text[:1200])) if text else "PDF 里没提取到文字（可能是扫描件）"
         if low.endswith(".docx"):
-            import io
             import docx
             d = docx.Document(io.BytesIO(raw))
             text = "\n".join(p.text for p in d.paragraphs if p.text.strip())
             return ("Word %d 段：\n%s" % (len(d.paragraphs), text[:1200])) if text else "Word 里没有正文"
         if low.endswith(".xlsx"):
-            import io
             import openpyxl
             wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
             out = []
@@ -817,11 +864,20 @@ async def post_upload(request):
     import time as _t
     try:
         data = await request.json()
+        if not isinstance(data, dict):
+            return web.json_response({"ok": False, "why": "请求体必须是对象"}, status=400)
         sid = current_session()["id"]
+        if not sid:
+            return web.json_response({"ok": False, "why": "先开一场再上传"}, status=400)
         d = recorder.SESSIONS / sid / "files"
         d.mkdir(parents=True, exist_ok=True)
-        name = (data.get("name") or "file").replace("/", "_")[:80]
+        name = os.path.basename(
+            str(data.get("name") or "file").replace("\\", "/")).strip()[:80]
+        if name in ("", ".", ".."):
+            name = "file"
         raw = base64.b64decode(data.get("data", "") or "")
+        if len(raw) > MEDIA_MAX:
+            return web.json_response({"ok": False, "why": "文件太大（上限 80MB）"}, status=413)
         sha = hashlib.sha1(raw).hexdigest()
 
         # 去重：内容相同的文件只记一次，避免同一份传两次出现两条
@@ -837,7 +893,6 @@ async def post_upload(request):
             # 主 agent 有视觉：直接把图交给它，让导演知道“这是什么”
             try:
                 from show.director import describe_image
-                from show import prep as _pp
                 from show.distill import render
                 m = current_session()
                 ctx = "本场：%s（%s）\n%s" % (m.get("title", ""), m.get("subtitle", ""),
@@ -848,7 +903,8 @@ async def post_upload(request):
                 summary = "图片：%s（%d KB，看图失败：%s）" % (
                     name, max(1, len(raw) // 1024), e)
         else:
-            summary = _read_doc(name, raw)
+            # PDF/Word/Excel 解析是 CPU 活，别堵事件循环
+            summary = await asyncio.to_thread(_read_doc, name, raw)
         _prep_append({"who": "王哥", "kind": "file", "name": name,
                       "text": summary, "note": "上传于 %s · sha:%s" % (_t.strftime("%H:%M"), sha[:12])})
 
@@ -896,17 +952,23 @@ async def post_media_file(request):
             return web.json_response({"ok": False, "why": "空文件"}, status=400)
         if len(raw) > MEDIA_MAX:
             return web.json_response({"ok": False, "why": "文件太大（上限 80MB）"}, status=413)
-        name = (data.get("name") or "media").strip()
+        name = str(data.get("name") or "media").strip()
         ext = os.path.splitext(name)[1].lower()
-        ctype = (data.get("type") or "").lower()
-        if ext in MEDIA_VIDEO_EXT or ctype.startswith("video/"):
+        ctype = str(data.get("type") or "").lower().split(";")[0].strip()
+        if ext in MEDIA_VIDEO_EXT:
             kind = "video"
-        elif ext in MEDIA_IMAGE_EXT or ctype.startswith("image/"):
+        elif ext in MEDIA_IMAGE_EXT:
             kind = "image"
         else:
-            return web.json_response({"ok": False, "why": "只收图片或视频"}, status=400)
-        if not ext:
-            ext = ".mp4" if kind == "video" else ".png"
+            # 名字没给扩展名（或给了白名单外的扩展名）：按 Content-Type 补。
+            # 白名单外一律拒收，否则 .svg/.html 会被同源托管当页面执行。
+            ext = _MEDIA_CTYPE_EXT.get(ctype, "")
+            if ext in MEDIA_VIDEO_EXT:
+                kind = "video"
+            elif ext in MEDIA_IMAGE_EXT:
+                kind = "image"
+            else:
+                return web.json_response({"ok": False, "why": "只收图片或视频"}, status=400)
         fn = hashlib.sha1(raw).hexdigest()[:16] + ext
         MEDIA_DIR.mkdir(parents=True, exist_ok=True)
         (MEDIA_DIR / fn).write_bytes(raw)
@@ -916,7 +978,7 @@ async def post_media_file(request):
 
 
 async def media_file(request):
-    """站内素材播放：只允许 .private/media 下的文件，防目录穿越。"""
+    """站内素材播放：只允许 MEDIA_DIR 下的文件，防目录穿越。"""
     name = request.match_info["name"]
     root = MEDIA_DIR.resolve()
     target = (root / name).resolve()
@@ -941,16 +1003,63 @@ async def static_file(request):
     raise web.HTTPNotFound()
 
 
+def _link_host_ok(host: str) -> bool:
+    """只放行解析到公网地址的主机：内网/回环/链路本地/元数据地址一律拒绝。"""
+    if not host:
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            return False
+        if not ip.is_global:
+            return False
+    return True
+
+
+class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
+    """重定向的每一跳都重新过公网校验，否则一个 302 就能打到内网。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        host = urllib.parse.urlsplit(newurl).hostname or ""
+        if not _link_host_ok(host):
+            raise ValueError("重定向到非公网地址，拒绝")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _fetch_link(url: str) -> str:
+    """抓外链 HTML（阻塞 IO；调用方放线程里跑）。只接受公网 http(s)。"""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("不是 http(s) 链接")
+    if not _link_host_ok(parts.hostname):
+        raise ValueError("只允许抓公网地址")
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0 (Macintosh)"})
+    opener = urllib.request.build_opener(_GuardedRedirect())
+    with opener.open(req, timeout=8) as r:
+        return r.read(400_000).decode("utf-8", errors="replace")
+
+
 async def post_link(request):
-    import urllib.request as _ur
-    data = await request.json()
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
     url = (data.get("url") or "").strip()
     if not re.match(r"^https?://", url):
         return web.json_response({"ok": False, "why": "不是 http(s) 链接"})
     try:
-        req = _ur.Request(url, headers={"User-Agent": "Mozilla/5.0 (Macintosh)"})
-        with _ur.urlopen(req, timeout=8) as r:
-            html = r.read(400_000).decode("utf-8", errors="replace")
+        # 同步抓取会卡死整个事件循环（SSE/音频都在这个循环里），必须放线程
+        html = await asyncio.to_thread(_fetch_link, url)
     except Exception as e:
         return web.json_response({"ok": False, "why": "抓取失败：%s" % e})
     title = ""
@@ -1011,6 +1120,21 @@ async def events(request):
     return resp
 
 
+def _tail_lines(path, n: int) -> list:
+    """取文件最后 n 行（阻塞 IO；从文件尾按块回溯，不把整个日志读进内存）。"""
+    block = 64 * 1024
+    data = b""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        while size > 0 and data.count(b"\n") <= n:
+            step = min(block, size)
+            size -= step
+            f.seek(size)
+            data = f.read(step) + data
+    return data.decode("utf-8", errors="replace").splitlines()[-n:]
+
+
 async def tail_log(request):
     """GET /__tail?n=200 —— agentic-rtc.log 尾部 N 行（观测台专用，只读）。
 
@@ -1024,8 +1148,8 @@ async def tail_log(request):
     n = max(1, min(2000, n))
     path = cfg.state_file.parent / "agentic-rtc.log"
     try:
-        data = path.read_text("utf-8", errors="replace")
+        # 日志会一直长；整份读进事件循环既慢又占内存，所以只回溯尾部。
+        lines = await asyncio.to_thread(_tail_lines, path, n)
     except Exception:
         return web.json_response({"lines": []})
-    lines = data.splitlines()[-n:]
     return web.json_response({"lines": lines})

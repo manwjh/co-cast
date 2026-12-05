@@ -34,6 +34,45 @@ jobs:
           VOICE_ENGINE: "xknot://wss://example.invalid/rtc?token=x"
         run: python tests/test_flow.py
 
+      - name: 纯逻辑回归（引擎契约 / 波形 / 提示词 / 资料 / 导演客户端）
+        env:
+          VOICE_ENGINE: "xknot://wss://example.invalid/rtc?token=x"
+        run: |
+          python tests/test_engine.py
+          python tests/test_peaks.py
+          python tests/test_prompts.py
+          python tests/test_research.py
+          python tests/test_director_client.py
+          python tests/test_vision.py
+          python tests/test_state_cache.py
+          python tests/test_jsonl_tail.py
+
+      - name: 轮次 / lane 回归（各自起沙盒服务）
+        env:
+          VOICE_ENGINE: "xknot://wss://example.invalid/rtc?token=x"
+        run: |
+          python tests/test_conversation.py
+          python tests/test_lanes.py
+          python tests/test_none_silent.py
+          python tests/test_replaced.py
+          python tests/test_idle_turn.py
+          python tests/test_delegate_detach.py
+          python tests/test_nudge_live.py
+          python tests/test_multi_client.py
+          python tests/test_busy.py
+          python tests/test_speech_text.py
+          python tests/test_delta_keepalive.py
+          python tests/test_reconnect_watchdog.py
+
+      - name: 音频 E2E（mock，9 场景）
+        run: python tools/audio_e2e.py --engine mock
+
+      - name: RTC cassette（record / replay / fault）
+        run: python tests/test_cassette.py
+
+      - name: 音频 E2E（cassette 回放）
+        run: python tools/audio_e2e.py --engine cassette
+
       - name: 语音协议一致性（模拟引擎）
         run: |
           python -m agentic_rtc.mock_server 8099 &

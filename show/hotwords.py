@@ -5,8 +5,8 @@ ASR 热词表。
 错在哪儿：ASR 丢字不会丢，**错基本都错在专有名词上**——
 公司名、产品名、英文缩写、行业黑话。而这些名字在准备阶段就已经全说过了。
 
-服务端暂时没有热词接口（文档里没有，session.config 里塞 hotwords 会被忽略），
-所以现在分两层用：
+当前服务端没有热词配置接口（session.config 里塞 hotwords 会被忽略），
+所以分两层用：
 
   1) 进 prompt：告诉模型"这些是正式写法"，转写里出现近音错词时按这个理解
   2) 留在盘上：等服务端支持了，直接喂过去
@@ -60,6 +60,8 @@ def extract(sid: str | None = None) -> list[str]:
     宁少勿多 —— 热词表塞进一堆泛词，模型反而会被带偏。
     """
     sid = sid or current_session()["id"]
+    if not sid:
+        return []
     text = "\n".join((r.get("text") or "") for r in _rows(sid))
     text += "\n" + _brief_text(sid)
 
@@ -95,6 +97,8 @@ def extract(sid: str | None = None) -> list[str]:
 
 def save(sid: str | None = None) -> list[str]:
     sid = sid or current_session()["id"]
+    if not sid:
+        return []
     terms = extract(sid)
     d = SESSIONS / sid
     d.mkdir(parents=True, exist_ok=True)
@@ -105,6 +109,8 @@ def save(sid: str | None = None) -> list[str]:
 
 def load(sid: str | None = None) -> list[str]:
     sid = sid or current_session()["id"]
+    if not sid:
+        return []
     f = SESSIONS / sid / "hotwords.json"
     if not f.exists():
         return save(sid)

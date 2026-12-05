@@ -2,19 +2,15 @@
 """
 麦克风帧的入口与体检（MicIngest）。
 
-这条链上原来只有一个"看得见"的东西：`_mic_ring` —— 一个**全局**的 10 秒环，
-只在 ASR 出怪话时才落盘。结果是：多标签/重连重叠会互相污染，而且出了问题
-只能靠"她说话了"来触发，永远拿不到正常时段的数据。
-
-现在收成一条入口：所有上行音频先过这里，它做四件事，**一个字节都不改**。
+所有上行音频先过这里。它做四件事，**一个字节都不改**：
 
   1 拆帧头（协商后才生效）：magic + seq + flags，剥掉再往下送
   2 校验：长度、序号空洞、全零帧 —— 丢帧第一次可被发现
   3 体检：5 秒一个窗口，算零帧率/中位电平/空洞数，异常才出声
-  4 留证：按连接隔离的诊断环，异常时自动落 wav
+  4 留证：按连接隔离的 10 秒诊断环，调用方要盯现场时再落 wav
 
-关键的诚实之处：**这里的帧头只是观测，不是协议**。没协商的老客户端发裸 PCM，
-照原样透传；拆帧失败也退化成原样透传，绝不吞音频。宁可少一次观测，不能少一帧声音。
+帧头只是观测，不是协议：没协商的老客户端发裸 PCM，照原样透传；拆帧失败
+也退化成原样透传，绝不吞音频。宁可少一次观测，不能少一帧声音。
 
     python3 -m app.audio.mic --in .private/last-mic.wav     # 体检一段录音
 """
@@ -28,8 +24,9 @@ from typing import Optional
 import numpy as np
 
 from .peaks import PeakRing
+from .vad import rms
 
-# 帧头：magic(1) + seq_lo(1) + seq_hi(1) + flags(1)
+# 帧头：magic(1) + seq_lo(1) + seq_hi(1) + flags(1)，seq 小端
 MAGIC = 0xA7
 HEADER = 4
 
@@ -38,10 +35,9 @@ FRAME_MS = 20
 FRAME_SAMPLES = SR * FRAME_MS // 1000        # 320
 FRAME_BYTES = FRAME_SAMPLES * 2              # 640
 
-# flags 位。客户端报的"我看到这帧是零"，和服务端看到的零对不上时，
-# 就能判断零是发送端产生的还是链路产生的 —— 这正是这次要先分清的。
+# flags 位：客户端自报「我看到这帧是零」。和服务端看到的零对不上时，
+# 就能判断零是发送端产生的还是链路产生的。
 FLAG_CLIENT_ZERO = 0x01
-FLAG_MIC_MUTED = 0x02
 
 # 5 秒一个窗口。太短会天天告警，太长看不出交替。
 WINDOW_FRAMES = 250
@@ -51,9 +47,8 @@ ZERO_RATIO_BAD = 0.35
 LOW_LEVEL_DBFS = -45.0
 # 回滞：落回这个值以上才算"恢复"。只用单一阈值时，电平在 -45 附近
 # 上下抖动会让状态反复翻转，日志里连出好几对"过低/恢复"——
-# 那还是在刷屏，只是换了样子。
-# 实测王哥「说话 -26~-40 / 停顿时底噪 -50」会跨越 3dB 回滞反复翻转，
-# 放宽到 10dB（-35 才算恢复）：只有真的把音量拉够才报恢复，中间带不再抖。
+# 那还是在刷屏，只是换了样子。放宽到 10dB（-35 才算恢复）：只有真的把
+# 音量拉够才报恢复，中间带不再抖。
 LOW_LEVEL_OK_DBFS = -35.0
 # 同类告警最短间隔，避免刷屏。
 EMIT_GAP = 10.0
@@ -90,8 +85,9 @@ class MicIngest:
         self.client_zero = 0
         self.last_seq: Optional[int] = None
 
-        # 波形环：观测台把最近 5 秒画成上下行对照。和 _ring（留证 wav 用）分开 ——
-        # 那个只存字节、没有时间戳，画波形对不齐时间轴。
+        # 波形环：观测台画最近 5 秒的上下行对照；这里留 12 秒，断流/切页
+        # 回来还能补上。和 _ring（留证 wav 用）分开 —— 那个只存字节、
+        # 没有时间戳，画波形对不齐时间轴。
         self.peaks = PeakRing(12.0)
 
         self._events = []
@@ -118,9 +114,10 @@ class MicIngest:
     # ------------------------------------------------------------ 入口
 
     def push(self, data: bytes) -> Optional[bytes]:
-        """收一帧。返回要往下游送的 PCM；拆不开就返回 None（这一帧只该被记一笔）。
+        """收一帧，返回要往下游送的 PCM。
 
-        **绝不因为帧头可疑就丢音频**：拆不开就记 bad 再原样透传。
+        帧头可疑时记一笔 bad 后**原样透传**，不丢音频；只有空帧和奇数字节
+        （拼不成 int16）才返回 None。
         """
         if not data:
             self._count_bad()
@@ -178,10 +175,9 @@ class MicIngest:
         a = np.frombuffer(pcm, dtype=np.int16)
         self.peaks.add_array(a, SR)
         if a.size:
-            v = a.astype(np.float32) / 32768.0
-            rms = float(np.sqrt(np.mean(np.square(v)) + 1e-12))
-            self._w_db.append(20.0 * float(np.log10(max(rms, 1e-8))))
-            self._now_ring.append(rms)
+            level = rms(a)
+            self._w_db.append(20.0 * float(np.log10(max(level, 1e-8))))
+            self._now_ring.append(level)
             if len(self._now_ring) > self._now_n:
                 self._now_ring.pop(0)
         else:
@@ -213,8 +209,7 @@ class MicIngest:
                        frames=n, client_zero=self._w_client_zero)
         if self._w_gaps > 10:
             self._emit("seq_gap", gaps=self._w_gaps, frames=n)
-        # 电平是"状态类"：正常→过低报一次，过低→恢复也报一次，中间不重复。
-        # 之前每 5 秒一条 low_level，连发十几条，把真正的新问题淹了。
+        # 电平是"状态类"：正常→过低报一次，过低→恢复也报一次，中间不重复；
         # 进出用两个阈值（回滞），否则电平在门槛上抖动会反复翻转、照样刷屏。
         self._last_mid = mid
         low = self._low_state

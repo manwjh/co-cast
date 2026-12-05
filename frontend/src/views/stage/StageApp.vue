@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // 舞台页（直播前台）根组件。
-// F3c：摄像头 + 准备/对词 + 主画面 + 卡片 + 快捷键 + 控制台，全量对齐 app.js。
+// 摄像头 + 准备/对词 + 主画面 + 卡片 + 快捷键 + 控制台。
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useStageStore } from '@/stores/stage'
 import { useVoice } from '@/composables/useVoice'
 import { mount as mountFace, type FaceHandle } from '@/lib/face'
-import { createWave, type WaveHandle } from '@/lib/wave'
+import { createPresence, type PresenceHandle } from '@/lib/presence'
+import { mountAudioDisplay, type AudioDisplayHandle } from '@/lib/audio-display'
 import { embedUrl, mediaKindOf } from '@/lib/media'
 
 interface Card { kicker: string; title: string; body: string; media?: string; src?: string }
@@ -25,9 +26,14 @@ const transparent = P.get('bg') === 'transparent'
 
 const voice = useVoice(isControl)
 
+// 调试页（?debug）把语音客户端暴露给 tests/test_ui.py 对拍电平/上行状态。
+if (P.has('debug')) {
+  ;(window as unknown as Record<string, unknown>).__voice = voice.client
+}
+
 // ---------------------------------------------------------------- 状态
 // 场次态（scene/phase/media/rundown…）从 store（/__state + SSE）来，
-// 页面自持的（mirror/guides/ai…）在这里合并，和 app.js 的 S 一个语义。
+// 页面自持的（mirror/guides/ai…）在这里合并。
 const S = reactive<Record<string, any>>({
   scene: 'blank',
   phase: 'prep',
@@ -66,6 +72,33 @@ watch(
   (v) => voice.client.setRate(Number(v) || 1),
 )
 
+// ---------------- 收播过程卡：走秒 + 不骗人的进度条
+// 收播是一次 9–14s 的模型调用，页面不能只是黑着转圈：把步骤摆出来，
+// 当前步走秒，进度条按「典型耗时」往前爬，到该步 90% 就停住等下一步。
+const busySec = ref(0)
+let busyTimer: ReturnType<typeof setInterval> | null = null
+watch(
+  () => voice.busy.value,
+  (on) => {
+    if (busyTimer) { clearInterval(busyTimer); busyTimer = null }
+    busySec.value = 0
+    if (!on) return
+    busyTimer = setInterval(() => {
+      const t0 = voice.busySince.value
+      busySec.value = t0 ? Math.max(0, Math.round((Date.now() - t0) / 1000)) : busySec.value + 1
+    }, 200)
+  },
+)
+onUnmounted(() => { if (busyTimer) clearInterval(busyTimer) })
+
+const busyPct = computed(() => {
+  const n = voice.busySteps.value.length
+  if (!n) return 0
+  const i = Math.min(voice.busyStep.value, n - 1)
+  const within = Math.min(0.9, busySec.value / 12)
+  return Math.min(96, Math.round(((i + within) / n) * 100))
+})
+
 const cards = ref<Card[]>([])
 const work = reactive<WorkState>({ label: '', started: 0, steps: [] })
 const summary = ref<{ title: string; minutes: number; lines: { who: string; text: string; head?: boolean }[]; cards: Card[] } | null>(null)
@@ -94,7 +127,8 @@ const prepSeen = new Set<string>()
 // 摄像头 / 元素
 const camEl = ref<HTMLVideoElement | null>(null)
 const faceEl = ref<HTMLElement | null>(null)
-const waveEl = ref<HTMLElement | null>(null)
+const aiMeterEl = ref<HTMLElement | null>(null)
+const hostMeterEl = ref<HTMLElement | null>(null)
 const haloEl = ref<HTMLElement | null>(null)
 const aiBodyEl = ref<HTMLElement | null>(null)
 const camInputEl = ref<HTMLInputElement | null>(null)
@@ -102,13 +136,33 @@ const typingOpen = ref(false)
 const prepFileEl = ref<HTMLInputElement | null>(null)
 const feedText = ref('')
 let face: FaceHandle | null = null
-let wave: WaveHandle | null = null
+let presence: PresenceHandle | null = null
+let hostMeter: AudioDisplayHandle | null = null
+let aiMeter: AudioDisplayHandle | null = null
 let stream: MediaStream | null = null
 let faceScale = Number(P.get('face')) || 1
+
+// 两个窗口各画各的：王哥 = 麦克风采集，半拍 = 她自己的下行播放。
+// 电平必须分来源，否则她说话时波形画的是王哥的麦克风（或反过来）。
+function hostLevels(): number[] | null {
+  return voice.client ? voice.client.ambientLevels() : null
+}
+function aiLevels(): number[] | null {
+  const vc = voice.client
+  // 队列里预排、还没响的块不算「播放」：只画真的进了喇叭的声音。
+  return vc && vc.playing ? vc.downLevels() : null
+}
+// ambientLevels 在客户端已乘 8 做过显示补偿；downLevels 是原始幅度。
+// 用 8 把两边拉到同一视觉尺度，两个窗口的条高才可比。
+const HOST_METER_GAIN = 1
+const AI_METER_GAIN = 8
 const camPhText = ref(camHold ? '你的画面' : '摄像头待开启')
 const camPhHint = ref(camHold ? '' : '按 C')
 let lastHeard = ''
 let workTimer: ReturnType<typeof setInterval> | null = null
+let prepTimer: ReturnType<typeof setInterval> | null = null
+let micTimer: ReturnType<typeof setTimeout> | null = null
+let offSse: (() => void) | null = null
 let outroLoaded = false
 const workTick = ref(0)
 
@@ -118,16 +172,20 @@ watch(voice.hostCaption, (t) => {
 })
 
 // ---------------------------------------------------------------- body 属性
+const bodyOrient = ref('')
 function applyBodyAttrs() {
   document.body.dataset.scene = scene.value
   document.body.dataset.phase = phase.value
+  let o: string
   if (forcedOrient) {
     document.body.dataset.fit = forcedOrient
-    document.body.dataset.orient = forcedOrient
+    o = forcedOrient
   } else {
     delete document.body.dataset.fit
-    document.body.dataset.orient = window.innerHeight >= window.innerWidth ? 'portrait' : 'landscape'
+    o = window.innerHeight >= window.innerWidth ? 'portrait' : 'landscape'
   }
+  document.body.dataset.orient = o
+  bodyOrient.value = o
   document.body.classList.toggle('control', isControl)
   document.body.classList.toggle('transparent', transparent)
   document.body.classList.toggle('cam-hold', camHold)
@@ -135,8 +193,8 @@ function applyBodyAttrs() {
 }
 watch([scene, phase], applyBodyAttrs)
 
-// 高频视觉：wave 的 mode 由 voice 事件驱动，同步到 Wave（命令式）。
-watch(voice.waveMode, (m) => wave?.setMode(m))
+// 高频视觉：presence 的 mode 由 voice 事件驱动，同步到 Presence（命令式）。
+watch(voice.waveMode, (m) => presence?.setMode(m))
 
 // 竖屏同台：文字区按浏览器高度撑满，内容多了自动滚到最新一句。
 async function scrollAiBody() {
@@ -155,7 +213,8 @@ watch(scene, (s) => {
 
 // ---------------------------------------------------------------- 摄像头
 async function camOn() {
-  if ((S.phase || 'prep') === 'prep') return
+  const ph = S.phase || 'prep'
+  if (ph === 'prep' || ph === 'end') return
   if (stream || camDisabled || !navigator.mediaDevices) return
   try {
     stream = await navigator.mediaDevices.getUserMedia({
@@ -443,7 +502,37 @@ function submitCamInput() {
 }
 
 // ---------------------------------------------------------------- 快捷键
+// ---------------- 开播的唯一入口（准备页这一颗）
+// 控制台那边的「开始直播」已经撤掉：开播只在准备页发生，一次点完。
+const going = ref(false)
+const goErr = ref('')
+
+async function goLive() {
+  if (going.value || (S.phase || 'prep') !== 'prep') return
+  going.value = true
+  goErr.value = ''
+  try {
+    const r = await fetch('/__phase', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phase: 'live' }),
+    })
+    const j = await r.json().catch(() => ({}))
+    if (!j.ok) goErr.value = j.why || '没开成'
+  } catch (e) {
+    goErr.value = String(e)
+  } finally {
+    going.value = false
+  }
+}
+
 function onKeydown(e: KeyboardEvent) {
+  // 准备阶段：⌘↵ 开播，在输入框里也生效
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && (S.phase || 'prep') === 'prep') {
+    e.preventDefault()
+    void goLive()
+    return
+  }
   if (isControl) return
   const tag = (e.target as HTMLElement).tagName || ''
   if (tag === 'INPUT' || tag === 'TEXTAREA') return
@@ -540,6 +629,16 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 // ---------------------------------------------------------------- 拖放 / 粘贴
+// 不拦 dragover 浏览器就不认这个 drop，会直接打开文件/链接
+function onDragOver(e: DragEvent) {
+  const dt = e.dataTransfer
+  if (!dt) return
+  const types = Array.from(dt.types || [])
+  if (!types.includes('Files') && !types.includes('text/uri-list') && !types.includes('text/plain')) return
+  e.preventDefault()
+  dt.dropEffect = 'copy'
+}
+
 function onDrop(e: DragEvent) {
   const dt = e.dataTransfer
   if (!dt) return
@@ -614,12 +713,24 @@ function ctlPush(status: string) {
 // ---------------------------------------------------------------- 启动
 onMounted(async () => {
   applyBodyAttrs()
-  store.startSync()
+  offSse = store.startSync()
   await store.refresh()
 
   face = mountFace(faceEl.value, { name: '半拍' })
   face?.setScale(faceScale)
-  if (waveEl.value) wave = createWave(waveEl.value, haloEl.value, face, () => voice.client)
+  presence = createPresence(haloEl.value, face, () => voice.client)
+  hostMeter = mountAudioDisplay(hostMeterEl.value, {
+    name: 'host',
+    label: '王哥的麦克风电平',
+    levels: hostLevels,
+    gain: HOST_METER_GAIN,
+  })
+  aiMeter = mountAudioDisplay(aiMeterEl.value, {
+    name: 'ai',
+    label: '半拍的播放电平',
+    levels: aiLevels,
+    gain: AI_METER_GAIN,
+  })
 
   await voice.start()
 
@@ -636,22 +747,37 @@ onMounted(async () => {
 
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('drop', onDrop)
+  window.addEventListener('dragover', onDragOver)
+  window.addEventListener('resize', applyBodyAttrs)
   document.addEventListener('paste', onPaste)
-  const prepTimer = setInterval(() => {
+  prepTimer = setInterval(() => {
     if ((S.phase || 'prep') === 'prep') prepPoll()
   }, 1500)
 
   if (!isControl && S.camVisible && !camHold) camOn()
   // 准备阶段只申请权限、不开采集；到 live 由下面的 phase watcher 正式开麦。
-  if (!isControl) setTimeout(() => void voice.client.setMic((S.phase || 'prep') === 'live'), 500)
+  if (!isControl) micTimer = setTimeout(() => void voice.client.setMic((S.phase || 'prep') === 'live'), 500)
+})
 
-  onUnmounted(() => {
-    window.removeEventListener('keydown', onKeydown)
-    window.removeEventListener('drop', onDrop)
-    document.removeEventListener('paste', onPaste)
-    clearInterval(prepTimer)
-    if (workTimer) clearInterval(workTimer)
-  })
+onUnmounted(() => {
+  offSse?.()
+  voice.client.stop()
+  presence?.destroy()
+  hostMeter?.destroy()
+  aiMeter?.destroy()
+  face?.destroy()
+  if (micTimer) clearTimeout(micTimer)
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('drop', onDrop)
+  window.removeEventListener('dragover', onDragOver)
+  window.removeEventListener('resize', applyBodyAttrs)
+  document.removeEventListener('paste', onPaste)
+  if (prepTimer) clearInterval(prepTimer)
+  if (workTimer) clearInterval(workTimer)
+  if (stream) {
+    stream.getTracks().forEach((t) => t.stop())
+    stream = null
+  }
 })
 
 // phase=end 时加载结束页
@@ -666,8 +792,8 @@ watch(phase, (p) => {
     // 开播才开麦；准备/收场关掉，暂停保持原样（服务端在 pause 本来就不收帧）。
     if (p === 'live') void voice.client.setMic(true)
     else if (p === 'prep' || p === 'end') void voice.client.setMic(false)
-    if (p === 'prep') camOff()
-    else if (S.camVisible && !camDisabled) camOn()
+    if (p === 'prep' || p === 'end') camOff()
+    else if (S.camVisible && !camDisabled && !camHold) camOn()
   }
 })
 
@@ -678,7 +804,7 @@ const titleParts = computed(() => {
   return { warm: '', cool: '', hasPlus: false, plain: t }
 })
 
-const orientText = computed(() => document.body.dataset.orient || '')
+const orientText = computed(() => bodyOrient.value)
 </script>
 
 <template>
@@ -691,9 +817,44 @@ const orientText = computed(() => document.body.dataset.orient || '')
     <div class="drop-sub">图片、视频、链接都行</div>
   </div>
 
-  <div class="busy-veil" :hidden="!voice.busy.value">
-    <div class="busy-spin"></div>
-    <div class="busy-text">{{ voice.busyText.value }}</div>
+  <div class="busy-veil" :hidden="!voice.busy.value"
+       :class="{ 'is-open': voice.busyMode.value === 'open' }">
+    <div v-if="voice.busyMode.value === 'open'" class="opening">
+      <p class="op-kicker">即将开始</p>
+      <h1 class="op-title">{{ S.title || '这一场' }}</h1>
+      <p class="op-sub" v-if="S.subtitle">{{ S.subtitle }}</p>
+      <ol class="op-steps">
+        <li v-for="(st, i) in voice.busySteps.value" :key="st"
+            :class="{ 'is-done': i < voice.busyStep.value, 'is-now': i === voice.busyStep.value }">
+          <span class="op-dot"></span>
+          <span class="op-label">{{ st }}</span>
+          <span class="op-tick">{{ i < voice.busyStep.value ? '✓' : (i === voice.busyStep.value ? busySec + 's' : '') }}</span>
+        </li>
+      </ol>
+      <p class="op-note">{{ voice.busyNote.value }}</p>
+      <div class="op-bar"><i :style="{ width: busyPct + '%' }"></i></div>
+    </div>
+    <div v-else-if="voice.busySteps.value.length" class="rx">
+      <div class="rx-head">
+        <span class="rx-kicker">收播</span>
+        <span class="rx-clock">{{ busySec }}s</span>
+      </div>
+      <h2 class="rx-title">{{ voice.busyText.value }}</h2>
+      <ol class="rx-steps">
+        <li v-for="(s, i) in voice.busySteps.value" :key="s"
+            :class="{ 'is-done': i < voice.busyStep.value, 'is-now': i === voice.busyStep.value }">
+          <span class="rx-dot"></span>
+          <span class="rx-label">{{ s }}</span>
+          <span class="rx-tick">{{ i < voice.busyStep.value ? '✓' : (i === voice.busyStep.value ? busySec + 's' : '') }}</span>
+        </li>
+      </ol>
+      <p class="rx-note">{{ voice.busyNote.value }}</p>
+      <div class="rx-bar"><i :style="{ width: busyPct + '%' }"></i></div>
+    </div>
+    <template v-else>
+      <div class="busy-spin"></div>
+      <div class="busy-text">{{ voice.busyText.value }}</div>
+    </template>
   </div>
 
   <div class="pause-veil" :hidden="phase !== 'pause'">
@@ -746,6 +907,12 @@ const orientText = computed(() => document.body.dataset.orient || '')
         </div>
       </div>
     </div>
+    <div class="prep-go">
+      <span class="go-err" v-if="goErr">{{ goErr }}</span>
+      <button class="go-live" :disabled="going" @click="goLive">
+        {{ going ? '开播中…' : '开始直播' }}<kbd>⌘↵</kbd>
+      </button>
+    </div>
     <form class="prep-form" autocomplete="off" @submit.prevent="prepSend(($event.target as HTMLFormElement).prepText.value); ($event.target as HTMLFormElement).prepText.value = ''">
       <input ref="prepFileEl" type="file" multiple hidden @change="onPrepFileChange" />
       <button type="button" class="prep-btn" title="加文件、图片" @click="triggerPrepFile">＋</button>
@@ -763,6 +930,7 @@ const orientText = computed(() => document.body.dataset.orient || '')
     </div>
     <div class="outro-roll">
       <div class="outro-lines">
+        <!-- 复制一份列表：.outro-lines 上移 -50% 做无缝滚动 -->
         <template v-for="(l, i) in (summary?.lines || []).concat(summary?.lines || [])" :key="i">
           <div v-if="l.head" class="outro-line head"><span class="say">{{ l.text }}</span></div>
           <div v-else class="outro-line"><span class="who">{{ l.who }}</span><span class="say">{{ l.text }}</span></div>
@@ -814,6 +982,7 @@ const orientText = computed(() => document.body.dataset.orient || '')
       <span class="nameplate">王哥</span>
       <span class="mic-off" :hidden="voice.micOn.value">麦已关</span>
       <video ref="camEl" autoplay muted playsinline></video>
+      <div ref="hostMeterEl" class="cam-meter"></div>
       <div class="cam-ph" :hidden="!camPhText">
         <span>{{ camPhText }}</span><em :hidden="!camPhHint">{{ camPhHint }}</em>
       </div>
@@ -829,7 +998,7 @@ const orientText = computed(() => document.body.dataset.orient || '')
       <span ref="haloEl" class="halo"></span>
       <div ref="faceEl" class="face" title="点我打字" @click="onFaceClick"></div>
       <span class="nameplate">{{ faceLabel }}</span>
-      <div ref="waveEl" class="wave"></div>
+      <div ref="aiMeterEl" class="ai-meter"></div>
       <div ref="aiBodyEl" class="ai-body" :class="{ transcript: listening, empty: !listening && !voice.aiText.value, 'idle-ph': !listening && !voice.aiText.value && !voice.thinking.value }">
         <template v-if="!listening">{{ voice.aiText.value }}</template>
         <template v-else>

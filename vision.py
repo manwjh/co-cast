@@ -2,6 +2,9 @@
 """
 本地视觉：只用本机 OpenCV，画面不出这台机器。
 
+已停用：摄像头 → 画面描述链路已从生产链路拆除，本模块只保留给离线工具和
+tests/test_vision.py 使用，生产代码不得 import。
+
 原则——**只说确定的事**。
 人脸在不在、在画面哪个位置、离镜头远近、有没有正对镜头、画面动没动。
 不做情绪、年龄、性别、衣着，那些靠不住，而且一旦说错，当场就露馅。
@@ -9,8 +12,8 @@
 模型是 OpenCV 自带的 Haar 级联，不下载、不联网、一帧约 10ms。
 
 输出分两层：
-- 结构化 dict（observe 返回）：给程序/模型用，字段用英文枚举。
-- 中文文本（render / lines / render_delta）：给人看、给日志、给前端。
+- 结构化 dict（observe 返回）：字段用英文枚举，给程序/模型用。
+- 中文文本（render / lines / render_delta）：给人看、给日志。
 """
 
 from __future__ import annotations
@@ -71,7 +74,7 @@ def observe(jpeg: bytes) -> dict:
         "ok": True,
         "ts": time.time(),
         "w": W, "h": H,
-        "faces": int(len(faces)),          # 人数（向后兼容布尔判断用）
+        "faces": int(len(faces)),          # 人数，等于 len(persons)
         "scene": {"caption": None, "motion": None, "people": int(len(faces))},
         "persons": [],                     # 每张脸一个对象，按面积降序
         "focus": None,                     # 主脸在 persons 里的下标（最靠前那张）
@@ -95,8 +98,8 @@ def observe(jpeg: bytes) -> dict:
             "vy": vy,
             "dist": dist,
             "facing": facing,
-            "gaze": "unknown",             # 待接入（MediaPipe / VLM）
-            "expression": {"label": None, "conf": 0.0},  # 待接入
+            "gaze": "unknown",             # 预留字段，未实现（MediaPipe / VLM）
+            "expression": {"label": None, "conf": 0.0},  # 预留字段，未实现
         })
 
     out["focus"] = 0                       # persons 已按面积降序，0 号即主脸
@@ -217,8 +220,8 @@ class VisionState:
 
 def delta(a: dict | None, b: dict) -> dict | None:
     """
-    无迟滞的即时 diff（保留给测试/简单场景）。生产用 VisionState.update，
-    它有迟滞去抖。程序侧拿 kind/from/to 做判断，中文交给 render_delta。
+    无迟滞的即时 diff（给测试/简单场景）。带迟滞去抖的版本是
+    VisionState.update。程序侧拿 kind/from/to 做判断，中文交给 render_delta。
     """
     if not b.get("ok"):
         return None

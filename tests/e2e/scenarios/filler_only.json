@@ -1,0 +1,16 @@
+{
+  "id": "filler_only",
+  "title": "音频回归 · 语气词",
+  "subtitle": "只有「嗯」不应开回合",
+  "audio": { "kind": "filler" },
+  "tail_ms": 900,
+  "mock_env": { "MOCK_ASR_TEXT": "嗯", "MOCK_NONE": "1" },
+  "settle_ms": 1800,
+  "expect": {
+    "turns": 0,
+    "no_audio": true,
+    "finish_text": true,
+    "log_contains": ["语气词"],
+    "no_error_log": true
+  }
+}

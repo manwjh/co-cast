@@ -30,7 +30,7 @@ def problems(meta: dict | None) -> list[str]:
     tps = m.get("topics") or []
     if tps and not isinstance(tps, list):
         bad.append("话题格式不对：应该是列表")
-    if tps and len(tps) > 6:
+    elif tps and len(tps) > 6:
         bad.append("话题太多：平台一般 3-5 个就够")
 
     if m.get("id") and not m.get("started_at"):

@@ -41,6 +41,8 @@ def suggest(sid: str | None = None) -> tuple[list[str], str]:
     from .recorder import current_session
 
     sid = sid or current_session()["id"]
+    if not sid:
+        return [], "闲聊"
     text = ""
     try:
         text = "\n".join((r.get("text") or "") for r in prep_rows(sid))

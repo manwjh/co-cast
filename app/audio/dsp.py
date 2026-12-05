@@ -2,7 +2,7 @@
 """
 上行音频的 DSP 工具 + 按连接持有的帧级噪声门。
 
-  rms        复用 app.audio.vad 的实现，不在别处重复造轮子
+  rms        归一化 RMS（复用 app.audio.vad 的实现）
   resample   非整数倍重采样（scipy resample_poly 优先，numpy 线性插值兜底）
   frame_dbfs 一帧 PCM 的电平（dBFS）
   NoiseGate  带迟滞/拖尾的帧级静音门：低于阈值填零（防「幽灵」转写）
@@ -36,6 +36,9 @@ def resample(x, num, den):
         n = int(round(len(x) * int(num) / int(den)))
         y = np.interp(np.linspace(0, len(x) - 1, n),
                       np.arange(len(x)), x.astype(np.float32))
+    if x.dtype == np.int16:
+        # 插值/滤波会过冲，int16 直接 astype 会绕回反相（听感上是一声咔哒）
+        y = np.clip(y, -32768, 32767)
     return y.astype(x.dtype)
 
 

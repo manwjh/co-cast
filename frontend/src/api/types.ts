@@ -1,17 +1,19 @@
 // 与后端契约对齐的 TS 类型。
 //
-// 字段以 server.py `_snapshot()`、audio_server.py `emit()`/`_broadcast()`、
-// app.js / voice-client.js 的既有用法为准——这里只做「翻译」，不发明新接口。
+// 字段以 app/http/stage.py `_snapshot()` / `get_state()`、
+// app/turn/ws.py `emit()` 和 app/turn/core.py `_broadcast()` 的实际 JSON 为准 ——
+// 这里只做「翻译」，不发明新接口。
 
 // ---------------------------------------------------------------- 场次状态
-// 对齐 server.py `_snapshot()` 返回的 body 字段。
+// 对齐 `_snapshot()` 返回的 body（SSE `state` 事件）；GET /__state 外面还包一层
+// StateEnvelope，见下。
 
 export type Studio = 'talk' | 'listen'
 export type TranslateDir = 'en2zh' | 'zh2en'
 export type Floor = 'auto' | 'human'
 
 export interface MediaState {
-  kind: string // none / image / video / audio / link
+  kind: string // none / image / video / embed（app/state.py 的 MEDIA_KINDS）
   url: string
   title: string
   sound: boolean
@@ -20,12 +22,12 @@ export interface MediaState {
 
 export interface StageState {
   rev: number
-  phase: string // prep / live / pause / outro ...
+  phase: string // app/state.py 的 PHASES：prep / live / pause / end
   muted: boolean
   work: unknown
   title: string
   subtitle: string
-  scene: string
+  scene: string // app/state.py 的 SCENES：intro / solo / dual / ai / card / blank / media / outro
   studio: Studio
   translate: boolean
   translateDir: TranslateDir
@@ -33,7 +35,7 @@ export interface StageState {
   floor: Floor
   voice: string
   rate: number
-  agc: unknown
+  agc: boolean
   media: MediaState
   rundown: unknown[]
   rundownIndex: number
@@ -44,19 +46,46 @@ export interface StageState {
   ai?: { text?: string; status?: string; since?: number } // 舞台上 AI 最后一句（跨页同步）
 }
 
+/**
+ * GET /__state 的外层信封：`state` 是 `_snapshot()` 同款字段的子集，
+ * rev 只在信封上（`state.rev` 不存在）。
+ */
+export interface StateEnvelope {
+  rev: number
+  cid: string
+  state: Partial<StageState>
+  ts: number
+}
+
+/** POST /__state 只回 rev（合并写入，不回整份快照）。 */
+export interface StateWriteResp {
+  rev: number
+}
+
+/** POST /__stage 回整份舞台态，前端据此就地更新。 */
+export interface StageWriteResp {
+  ok: boolean
+  state: Partial<StageState>
+  rev: number
+}
+
 // ---------------------------------------------------------------- SSE 事件（/__events）
 // 事件名由 bus.publish(ev, payload) 的 ev 决定。
 // 引擎事件（asr/ai_text/ai_done/turn/translation/say/log）经
 // ws.py `emit()` 同时 publish 进 SSE，观测台/控制台才能看到语音链路本身。
 
 export type SseEventName =
-  | 'state' | 'prep' | 'busy' | 'stop_play' | 'directive' | 'mic'
+  | 'state' | 'prep' | 'busy' | 'stop_play' | 'directive' | 'mic' | 'levels'
   | 'asr' | 'ai_text' | 'ai_done' | 'turn' | 'translation'
   | 'say' | 'log' | 'role' | 'director'
 
 export interface SseBusyPayload {
   on: boolean
   text?: string
+  mode?: 'open' | 'end'
+  steps?: string[]
+  step?: number
+  note?: string
 }
 
 export interface SseDirectivePayload {
@@ -77,22 +106,24 @@ export interface SseLevelsPayload {
   out?: number | null
   spk?: number | null
   gate?: number | null
+  ngate?: number | null // 静音门的瞬时占空比（app/http/voice.py 的 levels 推送）
   // 上下行 20ms 峰值增量：[[epoch_ms, min, max], ...]，int16 原值。
   // 和电平同事件采样，观测台据此画出「什么时候有声」。
   wave?: { up?: number[][]; down?: number[][] }
 }
 
 // ---------------------------------------------------------------- WS 下行事件（/ws）
-// 对齐 audio_server.py `emit(...)` / `_broadcast(...)` 的 type 字段。
+// 对齐 app/turn/ws.py `emit(...)` 与 app/turn/core.py `_broadcast(...)` 的 type 字段。
 
 export interface AsrEvent {
   type: 'asr'
   text: string
   final: boolean
   filler?: boolean
-  who?: string
+  who?: string | null // OPEN 归属（聆听）没有具体人名
   known?: boolean
   label?: string
+  basis?: string // 归属依据，show/attribution.py 的 as_event()
 }
 
 export interface AiTextEvent {
@@ -160,6 +191,12 @@ export interface BusyEvent {
   type: 'busy'
   on: boolean
   text?: string
+  /** 过程卡：步骤名 + 当前步（0 起）。收播这种长动作靠它让人看见进度。 */
+  mode?: 'open' | 'end'
+  steps?: string[]
+  step?: number
+  /** 当前步的脚注，比如「写完了，正在归档」。 */
+  note?: string
 }
 
 export interface SubtitleEvent {
@@ -169,11 +206,6 @@ export interface SubtitleEvent {
 
 export interface MicEvent {
   type: 'mic'
-  on: boolean
-}
-
-export interface MutedEvent {
-  type: 'muted'
   on: boolean
 }
 
@@ -190,6 +222,10 @@ export interface DirectorEvent {
   state: 'start' | 'ok' | 'timeout' | 'cancelled' | 'empty' | 'failed'
   ms?: number
   chars?: number
+  /** 这次问的是什么（委托内容 / 准备分节名）。调用方没给就不带。 */
+  task?: string
+  /** 结论原文（ok 事件带；超长时服务端截断，chars 仍是全文字数）。 */
+  text?: string
   msg?: string
 }
 
@@ -208,7 +244,6 @@ export type StageEvent =
   | BusyEvent
   | SubtitleEvent
   | MicEvent
-  | MutedEvent
   | LogEvent
   | DirectorEvent
   | { type: 'say'; text: string; [k: string]: unknown }
@@ -218,7 +253,26 @@ export type StageEvent =
 // ---------------------------------------------------------------- 准备材料（/__prep）
 
 export interface PrepRow {
+  who?: string
+  text?: string
+  kind?: string
+  name?: string
+  note?: string
+  done?: boolean
+  t?: number
   [k: string]: unknown
+}
+
+/** GET /__prep 的返回：带场次抬头 + 增量行 + 最新游标。 */
+export interface PrepSnapshot {
+  sid: string
+  title: string
+  subtitle: string
+  topics: string[]
+  category: string
+  rows: PrepRow[]
+  total: number
+  last: number
 }
 
 // ---------------------------------------------------------------- 通用 HTTP 包装

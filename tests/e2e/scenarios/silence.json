@@ -1,0 +1,13 @@
+{
+  "id": "silence",
+  "title": "音频回归 · 纯静音",
+  "subtitle": "静音不触发端点、不开回合",
+  "audio": { "kind": "silence", "seconds": 2.5 },
+  "tail_ms": 0,
+  "settle_ms": 1500,
+  "expect": {
+    "turns": 0,
+    "no_audio": true,
+    "no_error_log": true
+  }
+}

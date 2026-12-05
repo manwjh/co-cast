@@ -1,0 +1,17 @@
+{
+  "id": "none_decision",
+  "title": "音频回归 · none 决策",
+  "subtitle": "有转写、无应答：不开假回合",
+  "audio": { "kind": "speech", "seconds": 1.2, "amp": 0.25 },
+  "tail_ms": 800,
+  "timeout": 6,
+  "mock_env": { "MOCK_ASR_TEXT": "今天天气怎么样", "MOCK_NONE": "1" },
+  "expect": {
+    "turns": 0,
+    "no_audio": true,
+    "decide": true,
+    "finish_text": true,
+    "log_contains": ["服务端未应答"],
+    "no_error_log": true
+  }
+}

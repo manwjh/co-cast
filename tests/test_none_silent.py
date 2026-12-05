@@ -85,8 +85,7 @@ async def main():
         "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc" % MOCK_PORT,
         "LIVE_ECHO": "0",
         "VAD_BACKEND": "energy",
-        "LIVE_HANDOFF": "0",
-        # 把假卡死加速：老代码 3 秒就会报「没有出声」。
+        # 把假卡死加速：none 决策若被误判成回合，3 秒就会报「没有出声」。
         "LIVE_TURN_TIMEOUT": "3",
         "LIVE_DECISION_GRACE": "0.8",
     })

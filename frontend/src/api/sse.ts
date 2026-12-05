@@ -1,5 +1,5 @@
 // SSE 客户端：订阅 /__events，按事件名分发。
-// EventSource 自带重连；真断了（readyState=CLOSED）由调用方退回轮询。
+// EventSource 自带重连；首帧快照之外的状态可用 HTTP /__state 兜底。
 
 import type {
   AsrEvent,

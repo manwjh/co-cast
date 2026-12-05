@@ -9,11 +9,12 @@
 
 列：时间 / 级别(INFO|WARN|ERROR) / 服务 / 类别(kind) / 消息。
 
-· 级别：真实日志级别，告警必须走 WARN/ERROR，不再用 "!!" 文本前缀冒充。
+· 级别：用真实 logging 级别；告警走 WARN/ERROR，不用文本前缀伪装级别。
 · 类别(kind)：语义分类（听/视/警/导/话/会/委/流…），观测台据此渲染标签；
   无类别时占位 "-"。
 
-同时写 stdout 和 `.private/<svc>.log`（轮转，留 5 份，每份 2MB）。
+同时写 stdout 和 state 目录下的 `<svc>.log`（默认 `.private/`；轮转，留 5 份，
+每份 2MB）。
 """
 from __future__ import annotations
 

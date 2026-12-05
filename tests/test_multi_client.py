@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""多舞台页：一个 leader 跑引擎，跟随页同步文本/阶段但不出声。
+
+  python3 tests/test_multi_client.py
+"""
+
+import asyncio
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from tests.e2e.audio import make_audio  # noqa: E402
+from tests.e2e.client import StageClient  # noqa: E402
+from tests.e2e.support import Services  # noqa: E402
+
+OK, BAD = [], []
+
+
+def ok(m, e=""):
+    OK.append(m)
+    print("  ✓ " + m + (("  " + e) if e else ""))
+
+
+def bad(m, e=""):
+    BAD.append(m)
+    print("  ✗ " + m + (("  " + e) if e else ""))
+
+
+async def main():
+    sandbox = Path(tempfile.mkdtemp(prefix="multi-client-"))
+    svc = Services({"id": "multi", "title": "多页", "subtitle": "同步"}, sandbox, engine="mock")
+    a = b = None
+    try:
+        svc.start()
+        st, d = await svc.post("/__newshow", {"title": "多页", "subtitle": "同步"})
+        if st != 200 or not d.get("ok"):
+            bad("建场", str(d))
+            return 1
+        # 先连 A（leader），再连 B（跟随页）；随后再切 live。
+        a = StageClient(svc.srv_port)
+        await a.connect()
+        b = StageClient(svc.srv_port)
+        await b.connect()
+        st, d = await svc.post("/__phase", {"phase": "live"})
+        (ok if st == 200 and d.get("ok") else bad)("切 live", str(d)[:60])
+        await svc.wait_stream(timeout=20)
+
+        (ok if a.count("role", leader=True) == 1 else bad)(
+            "A 是 leader", str([e for e in a.events if e.get("type") == "role"]))
+        (ok if b.count("role", leader=False) == 1 else bad)(
+            "B 是跟随页", str([e for e in b.events if e.get("type") == "role"]))
+
+        await a.stream(make_audio({"kind": "speech", "seconds": 1.2}),
+                       tail_ms=800)
+        got_a = await a.wait_for(
+            lambda ev: any(e.get("type") == "ai_done" for e in ev), 12)
+        got_b = await b.wait_for(
+            lambda ev: "替身回答" in "".join(
+                e.get("text") or "" for e in ev if e.get("type") == "ai_text"), 12)
+        (ok if got_a else bad)("leader 收到 ai_done")
+        (ok if got_b else bad)("跟随页收到 ai_text")
+        (ok if "替身回答" in b.text() else bad)("跟随页文本一致", b.text()[:40])
+        (ok if b.count("ai_done") >= 1 else bad)("跟随页收到 ai_done", str(b.count("ai_done")))
+        (ok if any(e.get("type") == "asr" and e.get("final") for e in b.events)
+         else bad)("跟随页收到定稿转写")
+        (ok if len(b.down) == 0 else bad)("跟随页不播音频", "%d 字节" % len(b.down))
+        (ok if any(e.get("type") == "directive" and e.get("name") == "phase"
+                   for e in b.events) else bad)("跟随页收到阶段提示")
+        (ok if a.text() == b.text() else bad)("两页文本完全一致",
+                                             "%r vs %r" % (a.text()[:20], b.text()[:20]))
+    except Exception as e:
+        bad("多页同步", "%s: %s" % (type(e).__name__, e))
+    finally:
+        for c in (a, b):
+            if c is not None:
+                try:
+                    await c.close()
+                except Exception:
+                    pass
+        await svc.stop()
+        shutil.rmtree(sandbox, ignore_errors=True)
+
+    print("-" * 56)
+    print("%d 通过，%d 失败" % (len(OK), len(BAD)))
+    return 0 if not BAD else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))

@@ -36,6 +36,8 @@ _MODEL_URL = (
     "https://github.com/snakers4/silero-vad/raw/master/"
     "src/silero_vad/data/silero_vad.onnx"
 )
+# 模型实际约 2MB；给足余量，但拒绝无限大的响应体。
+_MODEL_MAX_BYTES = 20 * 1024 * 1024
 
 
 @dataclass
@@ -51,7 +53,6 @@ class VadConfig:
     threshold: float = 0.5           # 语音概率阈值（Silero 用；Energy 忽略）
     min_speech_ms: int = 100         # 连续多少毫秒判语音才 speech_started
     min_silence_ms: int = 550        # 连续多少毫秒静音才 speech_stopped
-    prefix_padding_ms: int = 300     # 前置缓冲（音频透传架构下仅作语义保留）
     max_speech_s: float = 20.0       # 单段语音上限，超过强制断句
     hop_ms: int = FRAME_MS           # 每个布尔判决的时长；由实际后端决定
 
@@ -109,7 +110,8 @@ class EnergyVad(FrameVad):
                  noise_floor: float = 0.0008) -> None:
         self._attack = attack_ratio
         self._release = release_ratio
-        self._floor = noise_floor
+        self._floor = float(noise_floor)
+        self._floor0 = float(noise_floor)   # reset 回到构造时的底噪，不是写死的默认值
         self._speech = False
         self._buf = bytearray()
         self._frame_bytes = FRAME_SAMPLES * 2
@@ -137,7 +139,7 @@ class EnergyVad(FrameVad):
 
     def reset(self) -> None:
         self._buf.clear()
-        self._floor = 0.0008
+        self._floor = self._floor0
         self._speech = False
 
 
@@ -203,7 +205,7 @@ def _resample(pcm: bytes, src: int, dst: int) -> bytes:
     n = int(round(len(a) * dst / src))
     if n <= 0:
         return b""
-    idx = np.linspace(0, len(a) - 1, n) if len(a) > 1 else np.zeros(n)
+    idx = np.linspace(0, len(a) - 1, n)
     y = np.interp(idx, np.arange(len(a)), a)
     return y.astype(np.int16).tobytes()
 
@@ -300,10 +302,15 @@ class TurnDetector:
 def ensure_silero_model() -> Optional[str]:
     """返回本地 silero_vad.onnx 路径；没有就下载，失败返回 None。
 
-    不会抛异常：上层拿到 None 就降级 EnergyVad。下载带 5s 超时——断网时
-    不能把服务启动/第一次调用卡死在网络请求上。下载失败负缓存 30 分钟，
-    避免每个新会话都重试一次（阻塞的）下载。
+    不会抛异常：上层拿到 None 就降级 EnergyVad。下载写临时文件、校验大小后
+    再原子改名，中途失败不会留下半截模型被当成可用文件。
+
+    模型未缓存时这里是同步下载（最长约 5s）。调用点都在事件循环里，由
+    server.py 启动阶段用 run_in_executor 预热 resolve_backend()，第一条
+    连接时命中已解析结果或本地文件。失败负缓存 30 分钟，避免每个新会话
+    都重试一次（阻塞的）下载。
     """
+    import tempfile
     try:
         os.makedirs(_MODEL_DIR, exist_ok=True)
         path = os.path.join(_MODEL_DIR, "silero_vad.onnx")
@@ -315,13 +322,22 @@ def ensure_silero_model() -> Optional[str]:
         import urllib.request
 
         req = urllib.request.Request(_MODEL_URL, headers={"User-Agent": "xknot"})
-        with urllib.request.urlopen(req, timeout=5.0) as resp, open(path, "wb") as f:
-            f.write(resp.read())
-        if os.path.getsize(path) > 1024:
+        fd, tmp = tempfile.mkstemp(dir=_MODEL_DIR, suffix=".part")
+        os.close(fd)
+        try:
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                data = resp.read(_MODEL_MAX_BYTES + 1)
+            if len(data) > _MODEL_MAX_BYTES:
+                raise ValueError("silero 模型超过 %d 字节" % _MODEL_MAX_BYTES)
+            if len(data) <= 1024:
+                raise ValueError("模型文件不完整")
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, path)
             return path
-        with open(stamp, "w") as f:
-            f.write("unavailable")
-        return None
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
     except Exception:
         try:
             with open(os.path.join(_MODEL_DIR, ".unavailable"), "w") as f:

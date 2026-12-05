@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """回归：conversation_id 会话续接（/rtc v5 §9.7）。
 
-长直播里断线/刷新/NAT 超时是常态。以前重连只能靠 prompt 里补「最近几轮」，
-现在服务端按 conversation_id 把 config/history 接上：
+长直播里断线/刷新/NAT 超时是常态。服务端按 conversation_id 把 config/history
+接上，客户端不必在 prompt 里补「最近几轮」：
 
   · 客户端每场直播生成一个稳定的 conversation_id（UUID，存场次 meta）；
   · 握手里带上去，服务端回 resumed/history_turns；
@@ -94,7 +94,6 @@ async def main():
         "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc" % MOCK_PORT,
         "LIVE_ECHO": "0",
         "VAD_BACKEND": "energy",
-        "LIVE_HANDOFF": "0",
     })
     logf = open(os.path.join(sandbox, "srv.out"), "w")
     srv = subprocess.Popen([sys.executable, "server.py"], env=env,

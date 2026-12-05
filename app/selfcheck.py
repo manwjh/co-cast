@@ -1,14 +1,11 @@
 # -*- coding: utf-8 -*-
-"""
-启动自检：关键入口清单的唯一真源。
+"""启动自检：关键入口清单的唯一真源。
 
-原来这些检查散在 `audio_server.py` 的 re-export 壳里（`audio_server as A`
-再 `hasattr(A, ...)`）。壳删掉后，检查收敛到这里：一份「模块路径 → 关键名字」
-清单，用 importlib 惰性 import —— 不 import 厂商 SDK，也不参与
-http → turn → core 的单向依赖，避免循环。
+一份「模块路径 → 关键名字」清单，用 importlib 惰性 import：
+不 import 厂商 SDK，也不参与 http → turn → core 的单向依赖，避免循环。
 
-`server.py` 启动自检、`audit.py` 第 4 节、`tests/test_flow.py` 的 `test_surface`
-三处都调 `missing()`，不再各自维护一份清单。
+server.py 启动自检、audit.py 第 4 节、tests/test_flow.py 的 test_surface
+三处都调 missing()，不再各自维护一份清单。
 """
 
 from __future__ import annotations

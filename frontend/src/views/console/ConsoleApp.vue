@@ -1,11 +1,8 @@
 <script setup lang="ts">
-// 导演台（控制台）—— 从 console.html 一比一迁移到 Vue 3。
+// 导演台（控制台）：阶段 / 版面 / 声音 / 准备 / 场次历史。
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { useStageStore } from '@/stores/stage'
 import { connectSse } from '@/api/sse'
 import type { StageState } from '@/api/types'
-
-const store = useStageStore()
 
 const S = reactive<Partial<StageState>>({
   scene: '',
@@ -32,6 +29,23 @@ const histList = ref<any[]>([])
 const histCur = ref('')
 const histTotal = ref('')
 const statusText = ref('')
+// 收播过程卡：和舞台页同一份 SSE busy 事件，导演台也得看得见「到哪一步了」。
+const busy = ref(false)
+const busyText = ref('')
+const busyMode = ref('')
+const busySteps = ref<string[]>([])
+const busyStep = ref(0)
+const busyNote = ref('')
+const busySec = ref(0)
+let busyTimer: ReturnType<typeof setInterval> | null = null
+let busyT0 = 0
+const busyPct = computed(() => {
+  const n = busySteps.value.length
+  if (!n) return 0
+  const i = Math.min(busyStep.value, n - 1)
+  const within = Math.min(0.9, busySec.value / 12)
+  return Math.min(96, Math.round(((i + within) / n) * 100))
+})
 const newTitle = ref('')
 const newSub = ref('')
 const personaList = ref<any[]>([])
@@ -77,19 +91,11 @@ function applyState(s: Partial<StageState>) {
   }
 }
 
-async function loadStage(preset?: Partial<StageState>) {
+async function loadStage() {
   try {
-    let s: Partial<StageState> | undefined = preset
-    if (!s) {
-      const r = await fetch('/__state', { cache: 'no-store' })
-      const d = await r.json()
-      s = (d && d.state) || {}
-    }
-    if (!s) return
-    applyState(s)
-    const r2 = await fetch('/__state', { cache: 'no-store' })
-    const d2 = await r2.json()
-    if (d2 && d2.state && d2.state.version) S.version = d2.state.version
+    const r = await fetch('/__state', { cache: 'no-store' })
+    const env = await r.json()
+    if (env && env.state) applyState(env.state)
   } catch {
     /* ignore */
   }
@@ -106,7 +112,12 @@ async function setStage(patch: Record<string, unknown>, msg: string) {
 }
 
 // ---------------------------------------------------------------- 准备 · 导演
+// SSE prep 事件和 3 秒轮询会同时触发；用重入锁避免同一批行被 push 两次。
+let prepBusy = false
+
 async function loadPrep() {
+  if (prepBusy) return
+  prepBusy = true
   try {
     const r = await fetch('/__prep?since=' + prepLast, { cache: 'no-store' })
     const d = await r.json()
@@ -119,6 +130,8 @@ async function loadPrep() {
     prepCnt.value = String(typeof d.total === 'number' ? d.total : rows.length)
   } catch {
     /* ignore */
+  } finally {
+    prepBusy = false
   }
 }
 
@@ -173,33 +186,37 @@ async function loadHist() {
   }
 }
 
-// 重开直播：WKWebView 没实现 runJavaScriptConfirmPanel，window.confirm() 直接返回
-// false —— 点了等于没点。改成页内两段确认，任何环境都能用。
 const restartArm = ref(false)
 let restartArmTimer: ReturnType<typeof setTimeout> | null = null
 
+// 重开直播：复用一场的准备，直接开一场新的。
+// 弹层里点 = 弹层本身就是确认；场次历史里那一列小按钮 = 要点两次（防误触，
+// 也绕开 WKWebView 里 window.confirm 直接返回 false 的坑）。
 async function restartSession(from?: string) {
-  if (!restartArm.value) {
+  if (from && !restartArm.value) {
     restartArm.value = true
-    toast(from ? '再按一次确认：复用「' + from + '」的准备，立刻开新场'
-               : '再按一次确认：结束当前这场，复用准备立刻开新场')
+    toast('再按一次确认：复用「' + from + '」的准备，立刻开新场')
     if (restartArmTimer) clearTimeout(restartArmTimer)
     restartArmTimer = setTimeout(() => { restartArm.value = false }, 5000)
     return
   }
   if (restartArmTimer) { clearTimeout(restartArmTimer); restartArmTimer = null }
   restartArm.value = false
-  toast('重开中…')
+  newBusy.value = true
+  newErr.value = ''
   try {
     const r = await post('/__restart', from ? { from } : {})
-    if (!r.ok) {
-      toast('重开失败：' + (r.why || ''))
+    if (!r || !r.ok) {
+      newErr.value = (r && r.why) || '重开失败'
       return
     }
+    newOpen.value = false
     toast('已重开，进入直播')
     setTimeout(() => location.reload(), 500)
   } catch (e) {
-    toast('重开失败：' + e)
+    newErr.value = '重开失败：' + e
+  } finally {
+    newBusy.value = false
   }
 }
 
@@ -215,24 +232,58 @@ async function doPhase(ph: string) {
   }
 }
 
+// ---------------------------------------------------------------- 新开一场
+// 一个入口：阶段栏那颗按钮。弹层里决定「先对词」还是「直接开播」。
+const newOpen = ref(false)
+const newPrepFirst = ref(true)
+const newErr = ref('')
+const newBusy = ref(false)
+
+const suggestTitle = computed(() => {
+  const d = new Date()
+  const n = (histList.value?.length || 0) + 1
+  return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')} · 第 ${n} 场`
+})
+const canNew = computed(() => !!newTitle.value.trim() && !!newSub.value.trim())
+
+function openNew() {
+  if (S.phase === 'live' || S.phase === 'pause') return
+  newErr.value = ''
+  newOpen.value = true
+  if (!newTitle.value.trim()) newTitle.value = suggestTitle.value
+  nextTick(() => document.querySelector<HTMLInputElement>('.ns input')?.focus())
+}
+
 async function newShow() {
-  const title = newTitle.value.trim()
+  const title = newTitle.value.trim() || suggestTitle.value
   const subtitle = newSub.value.trim()
   if (!title || !subtitle) {
-    toast('标题和副标题都要填')
+    newErr.value = '标题和副标题都要填'
     return
   }
-  const r = await post('/__newshow', { title, subtitle, persona: personaSel.value })
-  if (!r || !r.ok) {
-    toast('没开成：' + ((r && r.why) || '服务没应'))
-    return
+  newBusy.value = true
+  newErr.value = ''
+  try {
+    const r = await post('/__newshow', { title, subtitle, persona: personaSel.value })
+    if (!r || !r.ok) {
+      newErr.value = (r && r.why) || '服务没应'
+      return
+    }
+    newOpen.value = false
+    newTitle.value = ''
+    newSub.value = ''
+    loadStage()
+    loadHist()
+    loadPersonas()
+    if (newPrepFirst.value) {
+      toast('新的一场已建好 · 进准备')
+    } else {
+      toast('新的一场已建好 · 开播')
+      await doPhase('live')
+    }
+  } finally {
+    newBusy.value = false
   }
-  toast('新的一场已建好 · 进入准备')
-  newTitle.value = ''
-  newSub.value = ''
-  loadStage()
-  loadHist()
-  loadPersonas()
 }
 
 // ---------------------------------------------------------------- 人设 · AI 主播
@@ -376,6 +427,7 @@ async function voiceApply() {
 async function voiceTry() {
   const voice = voiceId.value.trim()
   const rate = Number(rateVal.value) || 1
+  let actx: AudioContext | null = null
   try {
     const r = await fetch('/__voice/preview', {
       method: 'POST',
@@ -389,7 +441,7 @@ async function voiceTry() {
     }
     const bytes = await r.arrayBuffer()
     const Ctx = window.AudioContext || (window as any).webkitAudioContext
-    const actx = new Ctx()
+    actx = new Ctx()
     const buf = await actx.decodeAudioData(bytes)
     const src = actx.createBufferSource()
     src.buffer = buf
@@ -397,7 +449,7 @@ async function voiceTry() {
     src.connect(actx.destination)
     src.onended = () => {
       try {
-        actx.close()
+        actx?.close()
       } catch {
         /* ignore */
       }
@@ -405,6 +457,12 @@ async function voiceTry() {
     src.start()
     toast('试听：' + (voice || '服务默认') + ' · ' + rate.toFixed(2) + 'x')
   } catch (e) {
+    // 解码/播放失败时也要回收 AudioContext（正常路径由 onended 关）
+    try {
+      actx?.close()
+    } catch {
+      /* ignore */
+    }
     toast('试听失败：' + ((e && (e as Error).message) || e))
   }
 }
@@ -591,7 +649,6 @@ function onDragEnd() {
 
 // ---------------------------------------------------------------- 生命周期
 onMounted(() => {
-  store.startSync()
   loadStage()
   loadPrep()
   loadHist()
@@ -610,23 +667,110 @@ onMounted(() => {
       applyState(s)
     },
     prep: () => loadPrep(),
+    busy: (b) => {
+      busy.value = !!b.on
+      if (b.on && b.text) busyText.value = b.text
+      if (!b.on) {
+        busyNote.value = ''
+        if (busyTimer) { clearInterval(busyTimer); busyTimer = null }
+        busySec.value = 0
+        return
+      }
+      busyMode.value = b.mode || ''
+      busySteps.value = b.steps || []
+      busyStep.value = Math.max(0, Number(b.step) || 0)
+      busyNote.value = b.note || ''
+      if (busySteps.value.length && !busyTimer) {
+        busyT0 = Date.now()
+        busySec.value = 0
+        busyTimer = setInterval(() => {
+          busySec.value = Math.max(0, Math.round((Date.now() - busyT0) / 1000))
+        }, 200)
+      }
+    },
   })
 
+  // 准备中点 ⌘↵ = 开播（和舞台页那颗按钮是同一个动作，这里只是快捷键）
+  window.addEventListener('keydown', onKey)
   prepTimer = setInterval(loadPrep, 3000)
   histTimer = setInterval(loadHist, 10000)
   rtcTimer = setInterval(loadRtcCfg, 2000)
 })
 
+function onKey(e: KeyboardEvent) {
+  if (!(e.metaKey || e.ctrlKey) || e.key !== 'Enter') return
+  if (S.phase !== 'prep') return
+  e.preventDefault()
+  void doPhase('live')
+}
+
 onUnmounted(() => {
+  window.removeEventListener('keydown', onKey)
   offSse?.()
+  if (busyTimer) clearInterval(busyTimer)
   if (prepTimer) clearInterval(prepTimer)
   if (histTimer) clearInterval(histTimer)
   if (rtcTimer) clearInterval(rtcTimer)
   if (toastTimer) clearTimeout(toastTimer)
+  if (restartArmTimer) clearTimeout(restartArmTimer)
 })
 </script>
 
 <template>
+  <div v-if="busy" class="rx-veil">
+    <div class="rx">
+      <div class="rx-head">
+        <span class="rx-kicker">{{ busyMode === 'open' ? '开播' : '收播' }}</span>
+        <span class="rx-clock" v-if="busySteps.length">{{ busySec }}s</span>
+      </div>
+      <h2 class="rx-title">{{ busyText || (busyMode === 'open' ? '即将开始' : '正在收播') }}</h2>
+      <ol class="rx-steps" v-if="busySteps.length">
+        <li v-for="(st, i) in busySteps" :key="st"
+            :class="{ 'is-done': i < busyStep, 'is-now': i === busyStep }">
+          <span class="rx-dot"></span>
+          <span class="rx-label">{{ st }}</span>
+          <span class="rx-tick">{{ i < busyStep ? '✓' : (i === busyStep ? busySec + 's' : '') }}</span>
+        </li>
+      </ol>
+      <p class="rx-note">{{ busyNote }}</p>
+      <div class="rx-bar" v-if="busySteps.length"><i :style="{ width: busyPct + '%' }"></i></div>
+      <div v-else class="rx-spin"></div>
+    </div>
+  </div>
+
+  <div v-if="newOpen" class="ns-veil" @click.self="newOpen = false">
+    <div class="ns">
+      <div class="ns-head">
+        <span class="ns-kicker">新开一场</span>
+        <button class="ns-x" aria-label="关闭" @click="newOpen = false">✕</button>
+      </div>
+      <label class="ns-field">
+        <span>标题</span>
+        <input v-model="newTitle" :placeholder="suggestTitle" aria-label="标题" enterkeyhint="next" />
+      </label>
+      <label class="ns-field">
+        <span>副标题</span>
+        <input v-model="newSub" placeholder="一句话说明这期聊什么" aria-label="副标题" enterkeyhint="go" />
+      </label>
+      <label class="ns-field">
+        <span>AI 主播</span>
+        <select v-model="personaSel" aria-label="AI 主播">
+          <option value="">默认「半拍」</option>
+          <option v-for="p in personaList" :key="p.id" :value="p.id">{{ p.name }} · {{ p.tag }}</option>
+        </select>
+      </label>
+      <label class="ns-check">
+        <input type="checkbox" v-model="newPrepFirst" />
+        先进准备，跟导演对完词再开播
+      </label>
+      <div class="ns-err" v-if="newErr">{{ newErr }}</div>
+      <button class="ns-go" :disabled="!canNew || newBusy" @click="newShow">
+        {{ newBusy ? '建场中…' : (newPrepFirst ? '开新场 · 进准备' : '开新场 · 直接开播') }}
+      </button>
+      <button class="ns-reuse" :disabled="newBusy" @click="restartSession()">复用上一场的准备，直接开播</button>
+    </div>
+  </div>
+
   <h1>导演台</h1>
 
   <div class="now" id="nowStrip">{{ nowStrip }}</div>
@@ -637,23 +781,13 @@ onUnmounted(() => {
   <!-- 左列：阶段 / 新场 / 工作 / 聆听 / 版面 -->
   <div class="block" data-block-id="phase" data-order="1">
     <div class="sec-h"><span>阶段</span><span id="phaseNow">{{ phaseLabel }}</span></div>
-    <div class="grid2">
-      <button id="go" class="ph" @click="doPhase('live')">开始直播</button>
-      <button id="end" class="ph" @click="doPhase('end')">结束</button>
-    </div>
+    <button class="ph newshow-go" :disabled="S.phase === 'live' || S.phase === 'pause'" @click="openNew">
+      新开一场
+    </button>
+    <div class="phase-sub" v-if="S.title">{{ histCur }} · {{ S.title }}</div>
+    <div class="phase-hint" v-if="S.phase === 'prep'">到舞台页点「开始直播」，或按 ⌘↵</div>
+    <div class="phase-hint" v-else-if="S.phase === 'live' || S.phase === 'pause'">收播在「工作」栏的红色按钮</div>
   </div>
-
-  <details class="newshow" data-block-id="newshow" data-order="2">
-    <summary>新的一场</summary>
-    <input v-model="newTitle" placeholder="标题：这一场叫什么" aria-label="新场标题" enterkeyhint="next" />
-    <input v-model="newSub" placeholder="副标题：一句话说明这期聊什么" aria-label="新场副标题" enterkeyhint="go" @keydown.enter.prevent="newShow" />
-    <select v-model="personaSel" class="newshow-sel" aria-label="AI 主播">
-      <option value="">AI 主播 · 默认「半拍」</option>
-      <option v-for="p in personaList" :key="p.id" :value="p.id">{{ p.name }} · {{ p.tag }}</option>
-    </select>
-    <button class="ph" @click="newShow">开新场 · 进准备</button>
-    <button class="ph" :class="{ on: restartArm }" @click="restartSession()"><template v-if="restartArm">再按一次 · 确认重开</template><template v-else>重开直播 <small>保留准备</small></template></button>
-  </details>
 
   <div class="block" data-block-id="work" data-order="3">
     <div class="sec-h"><span>工作</span><span id="studioNow">{{ studioLabel }}</span></div>
@@ -661,8 +795,9 @@ onUnmounted(() => {
       <button class="ph" :class="{ on: phaseLive && S.studio === 'listen' }" :disabled="S.phase === 'prep' || S.phase === 'end'" @click="workMode('listen')">聆听</button>
       <button class="ph" :class="{ on: phaseLive && S.studio === 'talk' }" :disabled="S.phase === 'prep' || S.phase === 'end'" @click="workMode('talk')">对话</button>
       <button class="ph" :class="{ on: S.phase === 'pause' }" :disabled="S.phase === 'prep' || S.phase === 'end'" @click="workMode('pause')">暂停</button>
+      <button id="end" class="ph stop" :disabled="S.phase !== 'live' && S.phase !== 'pause'" @click="doPhase('end')">结束</button>
     </div>
-    <div class="media-hint">聆听：她只记；对话：她参与；暂停：都离开。</div>
+    <div class="media-hint">聆听：她只记；对话：她参与；暂停：都离开；结束：收这场（会生成总结）。</div>
   </div>
 
   <div class="block" id="listenBlock" data-block-id="listen" data-order="4">
@@ -978,6 +1113,52 @@ h1::after {
   display: grid;
   grid-template-columns: 1fr 1fr 1fr;
   gap: 10px;
+}
+/* 工作栏四颗：聆听 / 对话 / 暂停 / 结束 */
+#workRow {
+  grid-template-columns: repeat(4, 1fr);
+}
+/* 阶段：只有一颗「新开一场」，它就是主按钮 */
+.newshow-go {
+  width: 100%;
+  font-weight: 700;
+  font-size: clamp(15px, 4.2vw, 19px);
+  padding: 18px 10px;
+  letter-spacing: 0.1em;
+  background: linear-gradient(180deg, rgba(255, 122, 69, 0.2), rgba(255, 122, 69, 0.09));
+  border-color: rgba(255, 122, 69, 0.55);
+  color: #ffd9c7;
+}
+.newshow-go:hover:not(:disabled) {
+  border-color: var(--warm);
+}
+.phase-sub {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--dim);
+  letter-spacing: 0.04em;
+  word-break: break-all;
+}
+.phase-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--dim);
+  opacity: 0.72;
+  line-height: 1.5;
+}
+/* 结束是警示：红色，走收播过程卡 */
+.ph.stop {
+  background: rgba(255, 77, 61, 0.14);
+  border-color: rgba(255, 77, 61, 0.55);
+  color: #ff6b5a;
+}
+.ph.stop:hover:not(:disabled) {
+  background: rgba(255, 77, 61, 0.26);
+  border-color: var(--stop);
+  color: #ff8579;
+}
+.ph.stop:disabled {
+  opacity: 0.4;
 }
 .grid2 {
   display: grid;
@@ -1624,5 +1805,242 @@ h1::after {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* 收播过程卡（导演台）：点击「结束」后不再是一屏静止 —— 步骤、走秒、进度 */
+.rx-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(6, 6, 7, 0.86);
+  backdrop-filter: blur(8px);
+}
+.rx {
+  width: min(460px, 92vw);
+  padding: 26px 26px 22px;
+  background: var(--panel, #151518);
+  border: 1px solid var(--line-hi, rgba(232, 220, 200, 0.22));
+  border-radius: 16px;
+  box-shadow: 0 28px 90px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.rx-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.rx-kicker {
+  font-size: 11px;
+  letter-spacing: 0.34em;
+  color: var(--warm, #ff7a45);
+}
+.rx-clock {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--dim, #8e887b);
+}
+.rx-title {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: 0.08em;
+}
+.rx-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rx-steps li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  color: var(--dim, #8e887b);
+  transition: color 0.2s;
+}
+.rx-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(232, 220, 200, 0.22);
+  flex: none;
+}
+.rx-steps li.is-done .rx-dot {
+  background: var(--cool, #3fe0ff);
+}
+.rx-steps li.is-done {
+  color: rgba(232, 220, 200, 0.55);
+}
+.rx-steps li.is-now {
+  color: var(--ink, #e8dfd0);
+}
+.rx-steps li.is-now .rx-dot {
+  background: var(--warm, #ff7a45);
+  box-shadow: 0 0 0 4px rgba(255, 122, 69, 0.16);
+  animation: rx-pulse 1.15s ease-in-out infinite;
+}
+.rx-label {
+  flex: 1;
+}
+.rx-tick {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  min-width: 34px;
+  text-align: right;
+  color: var(--cool, #3fe0ff);
+}
+.rx-note {
+  margin: 0;
+  min-height: 1.1em;
+  font-size: 12px;
+  color: var(--dim, #8e887b);
+}
+.rx-bar {
+  height: 2px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: rgba(232, 220, 200, 0.12);
+}
+.rx-bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: linear-gradient(90deg, var(--warm, #ff7a45), var(--cool, #3fe0ff));
+  transition: width 0.35s ease;
+}
+.rx-spin {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid rgba(232, 220, 200, 0.14);
+  border-top-color: var(--cool, #3fe0ff);
+  animation: rx-spin 0.9s linear infinite;
+  align-self: center;
+}
+@keyframes rx-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@keyframes rx-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ---------- 新开一场：一个弹层，一次填完 ---------- */
+.ns-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 62;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(6, 6, 7, 0.82);
+  backdrop-filter: blur(8px);
+}
+.ns {
+  width: min(460px, 94vw);
+  padding: 24px;
+  background: var(--panel, #151518);
+  border: 1px solid var(--line-hi, rgba(232, 220, 200, 0.22));
+  border-radius: 16px;
+  box-shadow: 0 28px 90px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ns-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.ns-kicker {
+  font-size: 12px;
+  letter-spacing: 0.28em;
+  color: var(--warm, #ff7a45);
+}
+.ns-x {
+  background: transparent;
+  border: 1px solid var(--line, rgba(232, 220, 200, 0.1));
+  border-radius: 8px;
+  color: var(--dim, #8e887b);
+  font-size: 12px;
+  padding: 4px 8px;
+}
+.ns-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ns-field > span {
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  color: var(--dim, #8e887b);
+}
+.ns-field input,
+.ns-field select {
+  width: 100%;
+  font: inherit;
+  font-size: 15px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-hi, rgba(232, 220, 200, 0.22));
+  background: var(--panel-2, #1b1b1f);
+  color: var(--ink, #e8dfd0);
+  outline: 0;
+}
+.ns-field input:focus,
+.ns-field select:focus {
+  border-color: var(--cool, #3fe0ff);
+}
+.ns-check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  color: var(--dim, #8e887b);
+  cursor: pointer;
+}
+.ns-check input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--warm, #ff7a45);
+}
+.ns-err {
+  font-size: 12px;
+  color: #ff6b5a;
+}
+.ns-go {
+  font: inherit;
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: 0.08em;
+  padding: 14px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 122, 69, 0.6);
+  color: #0b0b0c;
+  background: linear-gradient(135deg, #ffb08a, #ff7a45);
+}
+.ns-go:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ns-reuse {
+  font: inherit;
+  font-size: 12px;
+  padding: 8px;
+  background: transparent;
+  border: 0;
+  color: var(--dim, #8e887b);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ns-reuse:hover {
+  color: var(--ink, #e8dfd0);
 }
 </style>

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-全面自检。把"检查"固化成脚本，不靠记性。
+全面自检。把「检查」固化成脚本，不靠记性。
 
   python3 audit.py
 
@@ -11,10 +11,18 @@
   3 死函数、未用 import
   4 关键入口（缺一个就是半条命）
   5 重复分支
-  6 端点矩阵
+  6 端点矩阵（服务在跑时才查）
   7 运行时日志里的异常
 """
-import ast, builtins, subprocess, sys, urllib.request, json, re
+import ast
+import builtins
+import json
+import re
+import socket
+import subprocess
+import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -40,12 +48,15 @@ def pyfiles():
     return list(ROOT.glob("*.py")) + list((ROOT / "app").rglob("*.py")) + \
            list((ROOT / "show").glob("*.py")) + \
            list((ROOT / "agentic_rtc").rglob("*.py")) + \
-           list((ROOT / "tests").glob("*.py")) + \
+           list((ROOT / "tests").rglob("*.py")) + \
            list((ROOT / "tools").glob("*.py"))
 
 
 def defined_names(tree):
     d = set(dir(builtins))
+    # 模块级 dunder 不是赋值语句，但运行时一定存在。
+    d.update({"__file__", "__name__", "__doc__", "__package__", "__spec__",
+              "__loader__", "__builtins__", "__annotations__", "__class__"})
     for n in ast.walk(tree):
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             d.add(n.name)
@@ -61,52 +72,80 @@ def defined_names(tree):
     return d
 
 
+def referenced_names(trees):
+    """所有被引用的标识符 + 字符串常量。
+
+    字符串常量单独收：有些入口是通过 getattr/清单字符串引用的
+    （例如 server 的 need 列表），按纯 AST 引用会被误判成死代码。
+    """
+    used = set()
+    for tree, _ in trees:
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Name):
+                used.add(n.id)
+            elif isinstance(n, ast.Attribute):
+                used.add(n.attr)
+            elif isinstance(n, ast.Constant) and isinstance(n.value, str):
+                used.add(n.value)
+    return used
+
+
 def main():
-    # 1 语法
-    section("1 语法")
+    sources = []
     for f in pyfiles():
         try:
-            ast.parse(f.read_text("utf-8"))
-        except SyntaxError as e:
-            bad("%s 语法" % f.name, "第 %s 行 %s" % (e.lineno, e.msg))
-    if not BAD:
+            sources.append((ast.parse(f.read_text("utf-8")), f))
+        except SyntaxError:
+            sources.append((None, f))
+
+    # 1 语法
+    section("1 语法")
+    before = len(BAD)
+    for tree, f in sources:
+        if tree is None:
+            bad("%s 语法" % f.name)
+    if len(BAD) == before:
         ok("python 全部通过")
-    for js in ("voice-client.js",):
+    js_files = ["voice-client.js"]
+    for js in js_files:
         r = subprocess.run(["node", "--check", str(ROOT / js)], capture_output=True)
         (ok if r.returncode == 0 else bad)("%s 语法" % js)
 
     # 2 未定义
     section("2 调用了但没定义")
-    for f in pyfiles():
-        tree = ast.parse(f.read_text("utf-8"))
+    before = len(BAD)
+    for tree, f in sources:
+        if tree is None:
+            continue
         d = defined_names(tree)
+        # `Name` 的读取也要查：只查 Call 会漏掉「把拼错的名字当变量用」
+        # （例如注释换行把赋值吞掉后，运行到那一行才 NameError）。
         miss = {}
         for n in ast.walk(tree):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id not in d:
                 miss.setdefault(n.func.id, n.lineno)
+            elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in d:
+                miss.setdefault(n.id, n.lineno)
         if miss:
             bad("%s" % f.name, str(miss))
-    if not any(b.startswith(("audio", "serve", "live", "show/", "agentic_rtc/")) or True for b in BAD):
+    if len(BAD) == before:
         ok("没有未定义调用")
 
     # 3 死代码 / 未用 import
     section("3 死函数、未用 import")
-    blob = "\n".join(p.read_text("utf-8", errors="replace") for p in pyfiles())
-    blob += "\n".join(p.read_text("utf-8", errors="replace")
-                      for p in ROOT.glob("*.js"))
+    trees = [(t, f) for t, f in sources if t is not None]
+    used = referenced_names(trees)
     dead = []
-    for f in pyfiles():
-        src = f.read_text("utf-8")
-        for n in ast.parse(src).body:
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith("__"):
-                if len(re.findall(r"\b%s\b" % re.escape(n.name), blob)) <= 1:
-                    dead.append("%s:%s" % (f.name, n.name))
+    for tree, f in trees:
+        for n in tree.body:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                    and not n.name.startswith("__") and n.name not in used:
+                dead.append("%s:%s" % (f.name, n.name))
     (ok if not dead else bad)("死函数", ", ".join(dead) if dead else "")
 
     unused = []
-    for f in pyfiles():
-        src = f.read_text("utf-8")
-        tree = ast.parse(src)
+    for tree, f in trees:
+        own = referenced_names([(tree, f)])
         imported = {}
         for n in ast.walk(tree):
             if isinstance(n, ast.Import):
@@ -119,7 +158,7 @@ def main():
         for name in imported:
             if name == "annotations":
                 continue
-            if len(re.findall(r"\b%s\b" % re.escape(name), src)) <= 1:
+            if name not in own:
                 unused.append("%s:%s" % (f.name, name))
     (ok if not unused else bad)("未用 import", ", ".join(unused) if unused else "")
 
@@ -147,10 +186,11 @@ def main():
 
     # 6 端点（只在服务活着时查 —— CI 里没有服务，跳过）
     section("6 端点")
-    import socket as _sock
+    from app.config import cfg
+
     def _up(port):
         try:
-            with _sock.create_connection(("127.0.0.1", port), 0.5):
+            with socket.create_connection(("127.0.0.1", port), 0.5):
                 return True
         except OSError:
             return False
@@ -166,13 +206,16 @@ def main():
             return e.code
         except Exception:
             return 0
-    want = [("http://localhost:8765/__state", "GET", None, 200),
-            ("http://localhost:8765/__prep", "GET", None, 200),
-            ("http://localhost:8765/__work", "GET", None, 200),
-            ("http://localhost:8765/console", "GET", None, 200),
-            ("http://localhost:8765/__health", "GET", None, 200),
-            ("http://localhost:8765/__phrases", "GET", None, 404)]
-    if _up(8765):
+
+    port = cfg.stage_port
+    base = "http://localhost:%d" % port
+    want = [(base + "/__state", "GET", None, 200),
+            (base + "/__prep", "GET", None, 200),
+            (base + "/__work", "GET", None, 200),
+            (base + "/console", "GET", None, 200),
+            (base + "/__health", "GET", None, 200),
+            (base + "/__phrases", "GET", None, 404)]
+    if _up(port):
         for url, m, b, expect in want:
             got = code(url, m, b)
             (ok if got == expect else bad)("%s %s" % (m, url.replace("http://localhost", "")),
@@ -182,18 +225,16 @@ def main():
 
     # 7 日志异常
     section("7 运行时日志")
-    log = ROOT / ".private" / "agentic-rtc.log"
+    log = cfg.state_file.parent / "agentic-rtc.log"
     if log.exists():
         txt = log.read_text("utf-8", errors="replace").replace("\x00", "")
         # 只看最近一次启动之后
         idx = txt.rfind("已启动")
         tail = txt[idx:] if idx > 0 else txt
-        # 只抓"代码坏了"：Traceback / 名字错误 / 自检失败。
-        # "连接失败 / 预连失败 / 常开流异常退出"是网络抖动，会被 supervisor 重连救回来 —— 不算 bug。
+        # 只抓「代码坏了」；网络抖动会被 supervisor 重连救回来，不算 bug。
         code_bad = ("Traceback", "NameError", "AttributeError", "TypeError",
                     "SyntaxError", "KeyError", "启动自检失败")
-        errs = [l for l in tail.splitlines()
-                if any(k in l for k in code_bad)]
+        errs = [l for l in tail.splitlines() if any(k in l for k in code_bad)]
         (ok if not errs else bad)("语音日志无异常", " | ".join(errs[:3]) if errs else "")
 
     print("\n" + "=" * 56)

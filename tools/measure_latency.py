@@ -40,7 +40,6 @@ def speech16k(text):
 async def drain_quiet(eng, quiet_within=0.6, hard_cap=6.0):
     """把上一轮剩下的帧排空，直到安静下来。"""
     t0 = asyncio.get_event_loop().time()
-    last = t0
     while asyncio.get_event_loop().time() - t0 < hard_cap:
         try:
             ev = await eng.recv_event(quiet_within)
@@ -48,7 +47,6 @@ async def drain_quiet(eng, quiet_within=0.6, hard_cap=6.0):
             return
         if ev is None:
             return            # 安静够久了
-        last = asyncio.get_event_loop().time()
 
 
 async def one_turn(eng, question):

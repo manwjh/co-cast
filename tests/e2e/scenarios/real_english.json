@@ -1,0 +1,18 @@
+{
+  "id": "real_english",
+  "tier": "real",
+  "title": "真实引擎 · 英文提问",
+  "subtitle": "系统 TTS 语料 → 真实 /rtc",
+  "audio": { "kind": "wav", "path": "tests/e2e/fixtures/audio/english_question.wav" },
+  "tail_ms": 1200,
+  "timeout": 60,
+  "expect": {
+    "turn_min": 1,
+    "ai_done_min": 1,
+    "audio_bytes_min": 2000,
+    "finish_text": true,
+    "turn_state_after": "listening",
+    "max_asr_to_turn_ms": 10000,
+    "no_error_log": true
+  }
+}

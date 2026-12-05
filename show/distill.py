@@ -22,12 +22,14 @@ MAX_INPUT = 6000        # 准备记录太长会挤爆上下文，截断
 
 
 async def _brain(prompt: str) -> str:
-    """慢活统一入口：DSH → RTC PLAN。准备阶段，预算给足。"""
+    """慢活统一入口：DSH → RTC PLAN，不设截止。"""
     from app.brain import ask
     return await ask(prompt, purpose="prep")
 
 
 def prep_rows(sid: str) -> list[dict]:
+    if not sid:
+        return []
     p = SESSIONS / sid / "prep.jsonl"
     if not p.exists():
         return []
@@ -89,9 +91,26 @@ def cards_from_brief(brief: str) -> list[dict]:
 # 下播后写本场总结的模板，外置到 prompts/tasks/distill_summary.md，占位符 {content}。
 
 
-async def summarize_show(sid: str | None = None) -> dict:
-    """下播后跑一次：把整场对白压成本场总结。"""
+async def summarize_show(sid: str | None = None, *, on_stage=None) -> dict:
+    """下播后跑一次：把整场对白压成本场总结。
+
+    ``on_stage`` 是给「收播过程卡」用的进度回调，事件名 ``read`` / ``generate`` /
+    ``save``。收播是十几秒的静默活，外面靠它把进度说给人听；不传就什么都不变。
+    回调失败绝不影响总结本身。
+    """
     sid = sid or current_session()["id"]
+    if not sid:
+        return {"ok": False, "why": "没有当前场次"}
+
+    async def _stage(name: str) -> None:
+        if on_stage is None:
+            return
+        try:
+            await on_stage(name)
+        except Exception:
+            pass
+
+    await _stage("read")
     rows = []
     f = SESSIONS / sid / "audio.jsonl"
     if f.exists():
@@ -114,10 +133,12 @@ async def summarize_show(sid: str | None = None) -> dict:
     if len(content) < 40:
         return {"ok": False, "why": "这一场几乎没有对白，跳过总结"}
 
+    await _stage("generate")
     text = await _brain(director_task("distill_summary").replace("{content}", content))
     if not text:
         return {"ok": False, "why": "模型没有返回内容"}
 
+    await _stage("save")
     (SESSIONS / sid / "summary.md").write_text(text, "utf-8")
     return {"ok": True, "chars": len(text), "text": text}
 
@@ -125,6 +146,8 @@ async def summarize_show(sid: str | None = None) -> dict:
 async def distill(sid: str | None = None) -> dict:
     """把准备阶段压成简报。返回 {ok, chars, cards}。"""
     sid = sid or current_session()["id"]
+    if not sid:
+        return {"ok": False, "why": "没有当前场次", "chars": 0, "cards": 0}
     rows = prep_rows(sid)
     content = render(rows)
     if len(content) < 20:

@@ -2,13 +2,13 @@
 """
 轮次/导演/路由共享的运行时与纯函数。
 
-从 audio_server.py 抽出。这里只放「共享状态 + 无副作用的判定/拼装」，
-不 import rtc / director / http —— 依赖方向永远往下（core 是基层）。
+这里只放「共享状态 + 无副作用的判定/拼装」，不 import rtc / director / http
+（core 是基层，依赖方向只能往下）。
 
 持有：
-  · 常驻语音引擎 ENGINE 与 TTS 串行锁
+  · 引擎实例 ENGINE 与 TTS 串行锁
   · 活状态别名 ACT / SHOW（真身在 app.runtime.CTX）
-  · 各类缓存（记忆 / 简报 / 专名 / 导演主线 / 递话）
+  · 各类缓存（记忆 / 简报 / 专名 / 准备记录）
   · prompt 拼装、语气词、归属、模式判定、广播等纯函数
 """
 
@@ -48,7 +48,7 @@ VOICE = cfg.say_voice
 KIND_HEARD = "听"      # ASR 转写 / 听到
 KIND_ALERT = "警"      # 告警（配 warn/error 级别）
 KIND_DIRECTOR = "导"   # 导演
-KIND_CUE = "话"        # 递话 / 自述
+KIND_CUE = "话"        # 主动自述
 KIND_SESSION = "会"    # 会话 / 引擎生命周期
 KIND_TOOL = "委"       # 委托 / 工具调用
 KIND_STREAM = "流"     # 连接 / 上行 / 握手
@@ -58,7 +58,7 @@ def log(fmt, *a, kind="", warn=False, error=False):
     """结构化日志。落可解析的 5 列（时间/级别/服务/类别/消息）。
 
     kind：语义类别，见 KIND_* 常量；空 = 普通日志（观测台占位 "-"）。
-    warn/error：真实日志级别，告警必须走这里，不再用 "!!" 文本前缀。
+    warn/error：真实日志级别（观测台按级别着色）。
     """
     if error:
         lvl = logging.ERROR
@@ -72,9 +72,9 @@ def log(fmt, *a, kind="", warn=False, error=False):
         print("[audio] " + (fmt % a if a else fmt), flush=True)
 
 
-# 人设即 prompt：它自己 + 它对面的那个人。缺一半，它就是个不认识你的空壳。
+# 人设即 prompt：它自己 + 它对面的那个人。缺一半，它就不认识对面是谁。
 def _load_prompt():
-    """两份文件拼成一份 prompt，但必须划清边界（已收敛到 show/compose.py）。"""
+    """默认人设 + 主播人设拼成一份 prompt（实现在 show/compose.py）。"""
     from show.compose import load_roles
     return load_roles()
 
@@ -99,22 +99,16 @@ def tts_lock():
     """TTS 串行锁的实时读取。它在 main() 里才被赋成真锁，别 import 时绑定。"""
     return _TTS_LOCK
 
-# 活状态住在 app/runtime.py 里：有主人、能重置、带单会话守卫。
-# 这里只是两个别名 —— 调用点保持原样，所有权变清楚。
+# 活状态住在 app/runtime.py（有主人、能重置、带单会话守卫），这里只做别名。
 ACT = _CTX.act
 SHOW = _CTX.show
 
-IDLE_KICK = cfg.idle_kick      # 0 = 关
-MAX_KICKS = cfg.max_kicks
-
 _MEM = {"ts": 0.0, "text": ""}
 _SHOW = {"ts": 0.0, "text": ""}
-_HANDOFF = {"task": None}
 
-_QUALITY_LOG = HERE / ".private" / "audio-quality.jsonl"
+_QUALITY_LOG = cfg.state_file.parent / "audio-quality.jsonl"
 
-# 常见虚拟声卡的识别：本机默认输入曾经被设成 TFFAudio，整段变成静音。
-# 放在服务端也留一份 —— 客户端报上来的设备名要能被认出来并告警。
+# 常见虚拟声卡：没被喂数据时整段静音。客户端报上来的设备名要能被认出来并告警。
 VR_MIC_RE = re.compile(
     r"virtual|虚拟|TFFAudio|tranScreen|BlackHole|Soundflower|Loopback|"
     r"Parrot|MAXHUB|VB-?Cable|Aggregate|聚合", re.I)
@@ -140,8 +134,7 @@ def _memory() -> str:
         return _MEM["text"]
     _MEM["ts"] = now
     try:
-        from show.recorder import SESSIONS
-        f = SESSIONS.parent / ".private" / "memory.md"
+        f = cfg.state_file.parent / "memory.md"
         _MEM["text"] = f.read_text("utf-8").strip() if f.exists() else ""
     except Exception:
         _MEM["text"] = ""
@@ -166,14 +159,10 @@ def _hotwords_block() -> str:
 
 
 def _prep_context(limit: int = 20) -> str:
-    """
-    准备阶段的记录。
+    """把准备阶段最近的记录拼进 prompt。
 
-    为什么要有这个：准备期的对话走两条路 ——
-    一条写 prep.jsonl（给开播前的提炼用），一条发给语音服务（让模型听见）。
-    第二条一旦失败（比如页面正在重连），模型就永远不知道你说了什么。
-    把记录直接拼进 prompt，打字和说话就等价了。
-    只在还没提炼出简报时拼 —— 提炼之后 live 阶段读的是简报，不需要全量记录。
+    准备期的打字只写 prep.jsonl，不一定到得了语音服务；直接拼进 prompt，
+    打字和说话对模型就等价了。只在还没有简报时拼。
     """
     try:
         from show.distill import prep_rows
@@ -229,10 +218,9 @@ def is_echo(said: str, last_ai: str) -> bool:
 
 
 def is_filler(text: str) -> bool:
-    """这句话是不是只是"嗯"了一声。
+    """这句话是不是只是「嗯」了一声。
 
-    主播清嗓子、点头附和，都不该算一轮 —— 算了一轮，她就会接一句废话。
-    流式路径和兜底路径都必须调用它。
+    主播清嗓子、点头附和都不该算一轮 —— 算了，她就会接一句废话。
     """
     t = (text or "").strip()
     if not t:
@@ -274,7 +262,7 @@ def is_watching() -> bool:
     """
     try:
         from app import state as _st
-        return _watching(_st.read())
+        return _watching(_st.cached())
     except Exception:
         return False
 
@@ -283,7 +271,7 @@ def is_muted(sess) -> bool:
     """静默：只听不说 / 观看模式。状态存在 show.state，会话上的 mode 是兜底。"""
     try:
         from app import state as _st
-        s = _st.read()          # 热路径：只读一次，别 muted 读一次 watching 再读一次
+        s = _st.cached()        # 热路径：100ms 只读快照；写状态会立刻失效
         if (s.get("studio") or "talk") != "talk":
             return True         # 聆听：窗口在记，不出声
         if s.get("muted") or _watching(s):
@@ -296,8 +284,8 @@ def is_muted(sess) -> bool:
 def _hold() -> bool:
     """「这一轮别接」：按一次只挡下一轮。
 
-    本地 VAD 和云端 finish_text 是同一轮的两条触发路径，都要挡；
-    所以第一次命中后留 4 秒 guard，让第二条路径也安静。
+    第一次命中后留 4 秒 guard：同一声「说完」可能从本地 VAD 与云端
+    finish_text 两条路径先后到达，要一起挡住。
     """
     now = time.monotonic()
     if ACT.get("hold_once"):
@@ -361,8 +349,7 @@ def _translate_prompt(src: str, tgt: str) -> str:
 def _spoken_lang(text: str) -> str:
     """粗判这句话是什么语言：中日韩字符占比高就是 zh，否则算 en。
 
-    只用来发现「配置方向和实际说话不符」这件事，不参与任何判定，
-    所以不需要模型，字面统计就够。
+    只用来发现「配置方向和实际说话不符」，不参与任何判定。
     """
     if not text:
         return ""
@@ -373,9 +360,8 @@ def _spoken_lang(text: str) -> str:
 def _warn_dir_mismatch(sess, said: str, src: str, tgt: str) -> None:
     """方向和实际语言不符时提醒一次。
 
-    不符的时候（配 en→zh，说的是中文）提示词会把中文"翻"成中文：
-    不报错、不出声、字幕照旧 —— 最容易被当成"翻译坏了"查半天。
-    所以让它在日志里说清楚，并给出该改的那条命令。
+    不符时提示词会把中文「翻」成中文：不报错、不出声、字幕照旧，
+    最容易被当成「翻译坏了」查半天。让日志直接说清该改哪个方向。
     """
     if getattr(sess, "_dir_warned", False):
         return
@@ -388,14 +374,6 @@ def _warn_dir_mismatch(sess, said: str, src: str, tgt: str) -> None:
         "想真正翻译请切方向：python3 live.py direction %s",
         _LANG_CN.get(src, src), _LANG_CN.get(tgt, tgt), _LANG_CN.get(got, got), want,
         kind=KIND_ALERT, warn=True)
-
-
-def is_notes_mode() -> bool:
-    """聆听：记下的字进 notes（素材），不进对话。
-
-    和 is_listen_mode 是同一件事的两个历史名字，数据源都收在 attribution。
-    """
-    return _studio() == "listen"
 
 
 def _attribution_now():
@@ -416,9 +394,8 @@ def _typed_attr():
 async def _emit_asr(emit, text, final, attr, filler=None):
     """`asr` 事件的唯一构造函数。
 
-    对话常开流和聆听专职会话本来是各写一遍 emit，字段不一致 ——
-    聆听那条漏了 filler，前端「语气词不进转录」在聆听路上从未生效。
-    两条路必须同一份字段，否则前端按一条路写的行为会在另一条路上静默失效。
+    对话常开流和聆听会话共用同一份字段；否则前端按一条路写的行为
+    （例如「语气词不进转录」）会在另一条路上静默失效。
     """
     if filler is None:
         filler = is_filler(text) if final else False
@@ -431,7 +408,7 @@ async def _emit_asr(emit, text, final, attr, filler=None):
 def _record_said(said: str, rec=None, attr=None) -> None:
     """他说的话落记录：正常进对话；聆听只进本场笔记。
 
-    attr 是归属。不给就当场求一次 —— 但判定只在 attribution 里做。
+    attr 是归属；不给就当场求一次（判定只在 attribution 里做）。
     """
     if not said:
         return
@@ -444,7 +421,7 @@ def _record_said(said: str, rec=None, attr=None) -> None:
         else:
             if rec is None:
                 from show.recorder import get as _rec
-                rec = _rec("audio", "audio_server")
+                rec = _rec("audio", "agentic-rtc")
             rec.emit("user.said", text=said, who=attr.who,
                      known=attr.known, basis=attr.basis)
     except Exception:
@@ -452,7 +429,7 @@ def _record_said(said: str, rec=None, attr=None) -> None:
 
 
 def current_phase() -> str:
-    """现在哪个阶段。直接读状态文件，不走 HTTP、不缓存。"""
+    """现在哪个阶段。控制面信号，直接读文件，不经过热路径缓存。"""
     try:
         from app import state as _st
         return _st.phase() or "prep"
@@ -497,20 +474,20 @@ def _research_block() -> str:
 def persona_prompt():
     """本场人设 prompt：按本场 meta.json 选的 persona 拼 persona + host。
 
-    这是「base」的唯一来源。比 ENGINE.prompt（启动时固定）多一层：每场可选人设。
+    这是「base」的唯一来源；ENGINE.prompt 是启动时的兜底。
     """
     try:
         from show.compose import current_roles
         return current_roles()
     except Exception:
-        return ENGINE.prompt or ""
+        return (getattr(ENGINE, "prompt", "") or "") if ENGINE is not None else ""
 
 
 def build_prompt(sess, base):
-    """本场 prompt 只放本场的东西：本场简报 / 本场素材 / 本场专名 / 镜头。
+    """本场 prompt 只放本场的东西：本场简报 / 素材 / 专名 / 笔记 / 资料。
 
-    上一场的记忆不在这里——它只走 delegate 的显式召回。
-    状态 skill 由 compose.skills_for 按 state 挂载（当前默认关闭，见 compose.SKILLS_ENABLED）。
+    上一场的记忆不在这里 —— 它只走 delegate 的显式召回。
+    状态 skill 由 compose.skills_for 按 state 挂载。
     """
     from show.compose import skills_for, assemble
 
@@ -541,7 +518,7 @@ def build_prompt(sess, base):
 
     hots = _hotwords_block()
     if hots:
-        parts.append("【本场专名】\n" + hots)
+        parts.append(hots)
 
     notes = _notes_block()
     if notes:
@@ -555,16 +532,21 @@ def build_prompt(sess, base):
 
 
 async def _broadcast(obj):
-    """把一条消息发给台上那一页（leader），同时推给 SSE。"""
+    """把事件发给所有舞台页，同时推给 SSE。
+
+    多标签时只有一个 leader 跑引擎/开麦/出声；但对话文本、阶段提示、
+    turn 状态属于所有舞台页共享的「画面」，必须一起收到，否则第二个
+    页面看起来像另一条流。音频二进制仍只发给 leader。
+    """
     ok = False
-    ws = ACT.get("leader")
-    if ws is not None and not getattr(ws, "closed", False):
+    for cws in list((ACT.get("clients") or {}).keys()):
+        if getattr(cws, "closed", False):
+            continue
         try:
-            await ws.send_json(obj)
+            await cws.send_json(obj)
             ok = True
         except Exception:
             pass
-    # 关键：同时进 SSE，控制台/多页面才能即时刷新，而不是等轮询
     try:
         from app.bus import publish
         await publish(str(obj.get("type") or "prep"), obj)
@@ -574,11 +556,10 @@ async def _broadcast(obj):
 
 
 # 最近的麦克风原始音频（10 秒）。出怪话时存成 wav，一听就知道是哪儿来的。
-# 环现在挂在 Session 上（按连接隔离）；这里只保留落盘的路径与写法。
+# 环挂在 Session 上（按连接隔离）；这里只保留落盘的路径与写法。
 def _mic_dump(sess=None, out=None) -> str:
     """把这条连接最近 10 秒的上行音频存成 wav，返回路径。"""
-    from show.recorder import ROOT as _R
-    out = out or (_R / ".private" / "last-mic.wav")
+    out = out or (cfg.state_file.parent / "last-mic.wav")
     try:
         if sess is not None and getattr(sess, "mic", None) is not None:
             return sess.mic.dump_wav(out)
@@ -590,8 +571,7 @@ def _mic_dump(sess=None, out=None) -> str:
 def _mic_event(sess, ev: dict) -> None:
     """上行体检告警：打一条日志 + 落一行 JSONL。
 
-    这是这次重构最要紧的一件：以前只有"她说了怪话"才会留证，
-    50% 静音这种问题根本等不到那个触发点。
+    除了「她说了怪话」，持续静音/丢帧这类问题也要留证，所以入口处就记。
     """
     ev_kind = ev.get("kind", "?")
     detail = " ".join("%s=%s" % (k, v) for k, v in ev.items()
@@ -612,18 +592,17 @@ def _mic_event(sess, ev: dict) -> None:
         pass
     if cfg.audio_debug:
         try:
-            p = HERE / ".private" / "debug" / ("mic-%d.wav" % int(ev["at"]))
+            p = cfg.state_file.parent / "debug" / ("mic-%d.wav" % int(ev["at"]))
             _mic_dump(sess, p)
         except Exception:
             pass
 
 
 class _SafeLock:
-    """
-    带超时的锁。
+    """带超时的锁。
 
-    锁被一条卡住的回合占着，后来的回合就会永远阻塞，而且连日志都不打 ——
-    表现就是"输入了没反应"。等 8 秒拿不到就放弃并记一笔：
+    锁被一条卡住的回合占着，后来的回合会永远阻塞且不打日志 ——
+    表现就是「输入了没反应」。等 8 秒拿不到就放弃并记一笔：
     宁可这句没回声，也不能整条管道装死。
     """
     def __init__(self, lock, name="lock"):
@@ -649,8 +628,3 @@ class _SafeLock:
             except Exception:
                 pass
         return False
-
-
-class _null_lock:
-    async def __aenter__(self): return self
-    async def __aexit__(self, *a): return False

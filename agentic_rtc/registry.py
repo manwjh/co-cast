@@ -1,20 +1,22 @@
 # -*- coding: utf-8 -*-
 """
-引擎注册表：**唯一**决定"用哪个模型"的地方。
+引擎注册表：**唯一**决定「用哪个模型」的地方。
 
-应用代码里不该出现 "xknot" 这个词。换模型只改配置：
+应用代码里不该出现厂商名。换模型只改配置：
 
     VOICE_ENGINE=xknot
-    VOICE_URI=ws://39.106.162.120:8090/v1/tools/rtc
+    VOICE_URI=ws://host:8090/v1/tools/rtc
     VOICE_TOKEN=sk-...
     VOICE_LANGUAGE=zh
     VOICE_VOICE=vivian
 
 或者一行字：
 
-    VOICE_ENGINE=xknot://ws://39.106.162.120:8090/v1/tools/rtc?token=sk-...
+    VOICE_ENGINE=xknot://ws://host:8090/v1/tools/rtc?token=sk-...
 
 新增一个模型 = 在 _FACTORIES 里加一行，其它什么都不用动。
+
+本模块是装配点，允许读 app.config；ports / protocol 仍是零依赖纯接口。
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ def _from_env() -> VoiceEngine:
         language=cfg.language,
         prompt=cfg.prompt,
         voice=cfg.voice,
+        speech_text=cfg.speech_text,
     )
 
 
@@ -53,6 +56,7 @@ def _from_url(spec: str) -> VoiceEngine:
         language=cfg.language,
         prompt=cfg.prompt,
         voice=cfg.voice,
+        speech_text=cfg.speech_text,
     )
 
 
@@ -68,9 +72,7 @@ _FACTORIES: dict[str, Callable[[str | None], VoiceEngine]] = {
 
 
 def build(spec: str | None = None) -> VoiceEngine:
-    """
-    spec 为空时读环境变量 VOICE_ENGINE（默认 local）。
-    """
+    """spec 为空时读 VOICE_ENGINE（默认 local）。"""
     spec = spec or cfg.engine
     name = spec.split("://", 1)[0].split(":", 1)[0]
     factory = _FACTORIES.get(name)
@@ -78,4 +80,3 @@ def build(spec: str | None = None) -> VoiceEngine:
         raise EngineError(
             f"未知引擎 {name!r}；已注册：{', '.join(_FACTORIES)}")
     return factory(spec if "://" in spec else None)
-

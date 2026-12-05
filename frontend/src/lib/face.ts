@@ -1,11 +1,11 @@
 // AI 脸：一个独立组件（一个圆、一圈刻度、一段绕圈的亮弧）。
-// 从 face.js 一比一迁移。不读全局状态、不碰别人的 DOM，自己跑自己的帧。
+// 不读全局状态、不碰别人的 DOM，自己跑自己的帧。
 // 颜色、光晕、呼吸全在 CSS 里按 .face[data-state] 走。
 //
 // 状态语义：头像讲的是「半拍的心思」（RTC 话轮决策），不是音量。
-// 电平（音量）交给 .wave 波形条，别在头像上重复表达。
+// 电平（音量）交给 audio-display 的声带，按窗口分开取源，别在头像上重复表达。
 // 状态由服务端 app/turn/rtc.py 的引擎事件透传 → useVoice.waveMode →
-// wave.setMode → face.setState 逐层驱动。持续态 / 瞬态：
+// presence.setMode → face.setState 逐层驱动。持续态 / 瞬态：
 //
 //   idle        待机（无活动，默认）
 //   listen      聆听王哥（ai_done 后 / session.state.phase=listening）
@@ -36,6 +36,7 @@ export interface FaceHandle {
   setLevel: (v: number) => void
   setScale: (k: number) => number
   setName: (t: string) => void
+  destroy: () => void
   el: HTMLElement
   _draw: (now: number) => void
 }
@@ -169,8 +170,11 @@ export function mount(host: HTMLElement | null, opts: FaceOptions = {}): FaceHan
   setState(opts.state || 'idle')
 
   let last = 0
+  let raf = 0
+  let alive = true
   function loop(now: number) {
-    requestAnimationFrame(loop)
+    if (!alive) return
+    raf = requestAnimationFrame(loop)
     if (now - last < 1000 / FPS) return
     last = now
     try {
@@ -179,9 +183,14 @@ export function mount(host: HTMLElement | null, opts: FaceOptions = {}): FaceHan
       /* 画不出来也不能把舞台带停 */
     }
   }
-  requestAnimationFrame(loop)
+  raf = requestAnimationFrame(loop)
 
-  return { setState, setLevel, setScale, setName, el, _draw: draw }
+  function destroy() {
+    alive = false
+    cancelAnimationFrame(raf)
+  }
+
+  return { setState, setLevel, setScale, setName, destroy, el, _draw: draw }
 }
 
 export const Face = { mount }

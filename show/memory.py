@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 
-
+from app.config import cfg
 from .recorder import SESSIONS, current_session
 
 
@@ -38,6 +38,8 @@ def _clip(s: str, n: int = 42) -> str:
 
 def digest(sid: str) -> str:
     """把一场直播压成一段可以塞进 prompt 的话。"""
+    if not sid:
+        return ""
     rows = _rows(sid)
     said = [r for r in rows if r.get("type") == "user.said"]
     ans = [r for r in rows if r.get("type") == "ai.said"]
@@ -47,14 +49,20 @@ def digest(sid: str) -> str:
 
     meta = {}
     try:
-        meta = json.loads((SESSIONS / ".current.json").read_text("utf-8"))
+        meta = json.loads((SESSIONS / sid / "meta.json").read_text("utf-8"))
     except Exception:
-        pass
+        # 本场没有 meta 时只认「指针正好指向这一场」，别拿当前场的标题冒充历史场。
+        try:
+            cur = json.loads((SESSIONS / ".current.json").read_text("utf-8"))
+            if cur.get("id") == sid:
+                meta = cur
+        except Exception:
+            pass
 
     lines = []
     title = meta.get("title") or ""
     dur = int((rows[-1].get("t", 0)) // 60) if rows else 0
-    # 用第三人称写：第一/第二人称在 prompt 里会被模型搞混（实测它会把"你"当成自己）
+    # 用第三人称写：第一/第二人称在 prompt 里会被模型搞混（它会把"你"当成自己）
     lines.append("上一场《%s》，大约 %d 分钟。王哥说了 %d 次，你（半拍）答了 %d 次。"
                  % (title, dur, len(said), len(ans)))
 
@@ -86,10 +94,12 @@ def digest(sid: str) -> str:
 
 
 def previous_session() -> str | None:
-    """当前场次之前的那一场。"""
+    """当前场次之前的那一场。没有当前场次时返回 None。"""
     if not SESSIONS.exists():
         return None
     cur = current_session()["id"]
+    if not cur:
+        return None
     dirs = sorted(d.name for d in SESSIONS.iterdir() if d.is_dir())
     before = [d for d in dirs if d < cur]
     return before[-1] if before else None
@@ -97,7 +107,7 @@ def previous_session() -> str | None:
 
 def write_memory_file(prev_id: str | None = None) -> str:
     """
-    开播时调用：把**刚结束的那一场**（也就是当前场次）提炼成 .private/memory.md。
+    开播时调用：把**刚结束的那一场**（也就是当前场次）提炼成 state 目录下的 memory.md。
     注意不是"上一场"——开播那一刻，current 正是刚讲完的那一场。
     它没内容时才往前一场找。
     """
@@ -114,20 +124,23 @@ def write_memory_file(prev_id: str | None = None) -> str:
         if text:
             found = sid
             break
-    if text:
-        # 这段要写成"你的记忆"，不能写成"上一场的记录"——
-        # 后者模型会当成别人的东西，直接不认。
-        text = ("【你记得的事】以下内容你亲身经历过，是你自己记得的，不是别人转述：\n"
-                + text
-                + "\n细节记不清就直说记不清，但不要否认这些事发生过。"
-                + "\n不要复述你并不确定的原话——宁可不提。")
+    if not text:
+        # 没有任何可记的内容时不要把上一份记忆覆盖成空。
+        return ""
+    # 这段要写成"你的记忆"，不能写成"上一场的记录"——
+    # 后者模型会当成别人的东西，直接不认。
+    text = ("【你记得的事】以下内容你亲身经历过，是你自己记得的，不是别人转述：\n"
+            + text
+            + "\n细节记不清就直说记不清，但不要否认这些事发生过。"
+            + "\n不要复述你并不确定的原话——宁可不提。")
     # 场次归档：这份记忆属于刚才那一场
     if found:
         own = SESSIONS / found / "memory.md"
         own.parent.mkdir(parents=True, exist_ok=True)
         own.write_text(text, "utf-8")
-    # 全局指针：只保留“最后一场”的记忆，给 delegate 召回
-    p = SESSIONS.parent / ".private" / "memory.md"
-    p.parent.mkdir(exist_ok=True)
+    # 全局指针：只保留「最后一场」的记忆，给 delegate 召回。
+    # 跟 cfg.state_file 走，沙盒测试重定向 state 目录时记忆也隔离。
+    p = cfg.state_file.parent / "memory.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text, "utf-8")
     return text

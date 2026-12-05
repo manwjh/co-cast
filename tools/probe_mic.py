@@ -43,7 +43,7 @@ HEADER = 4
 
 def free_port() -> int:
     """让内核给一个空端口。写死端口会在上次 Chrome 没退干净时连到旧实例上，
-    表现就是「抓到 0 帧」—— 这个坑踩过一次。"""
+    表现就是「抓到 0 帧」。"""
     import socket
     s = socket.socket()
     try:

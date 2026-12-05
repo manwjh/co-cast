@@ -2,11 +2,10 @@
 # -*- coding: utf-8 -*-
 """回归：一场直播里每条 lane 只对应一个 conversation_id（/rtc §9.7 + 中台路由）。
 
-问题现场（2026-12-04）：
-  · 直播前台每刷新一次，云端看板就多一张「可续 59.9m」的会话卡片；
-  · 原因是聆听/翻译那条会话**裸连**（没有 conversation_id），
-    v5 又允许一把 key 同时跑多场，于是服务端每连一次就新建一个会话；
-  · 主对话有 conversation_id，刷新是续接，不新建 —— 所以问题只在旁路。
+旁路（聆听/翻译）如果裸连、不带 conversation_id，而 v5 又允许一把 key
+同时跑多场，服务端每连一次就新建一个会话：前台刷新一次，云端看板就多
+一张「可续」的会话卡片。主对话有 conversation_id，刷新是续接，不新建 ——
+所以问题只在旁路。
 
 本测试验证：
   · 聆听会话带 `-listen` 后缀的稳定 id（= 场次 conversation_id + "-listen"）；
@@ -121,7 +120,6 @@ async def main():
         "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc?token=test" % MOCK_PORT,
         "LIVE_ECHO": "0",
         "VAD_BACKEND": "energy",
-        "LIVE_HANDOFF": "0",
     })
     logf = open(os.path.join(sandbox, "srv.out"), "w")
     srv = subprocess.Popen([sys.executable, "server.py"], env=env,

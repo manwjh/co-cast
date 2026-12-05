@@ -10,7 +10,6 @@
   python3 live.py media <url>       # 观看版面：主画面放视频/图片/嵌入（默认 AI 只看不说）
   python3 live.py media <url> --talk  # 同上，但允许 AI 接话讨论
   python3 live.py media off         # 收掉主画面，回经典
-  python3 live.py focus host|ai|none # 旧命令，已并进版面：host=看人 ai=看她
   python3 live.py dual              # 简写：intro / solo / dual / blank
   python3 live.py say "要显示的一句话"
   python3 live.py say --now "不要打字机效果"
@@ -21,12 +20,11 @@
   python3 live.py tail              # 看最近几轮对话（我和它说了什么）
   python3 live.py tell "……"         # 带外插话：不改场景，直接给它一句指令
   python3 live.py hush              # 打断它正在说的话
-  python3 live.py nudge             # 让它自己接一句（不经过你的话）
+  python3 live.py nudge             # 让它自己接一句（不经过你的话；直播中走 session.inject）
   python3 live.py prep "素材…"      # 开播前喂素材（可多次）
   python3 live.py prep --file 路径   # 从文件读素材
   python3 live.py brief             # 看已经喂了什么
   python3 live.py discard           # 丢掉暂存素材
-  python3 live.py feed 音频路径      # 准备一段外部音源（新闻/视频音轨）
   python3 live.py phase prep|live|pause|end   # 切换直播阶段
   python3 live.py distill           # 把准备阶段的对话提炼成本场简报
   python3 live.py hotwords          # 看/重建本场 ASR 热词表
@@ -224,18 +222,6 @@ def cmd_yield():
         die("没接上：%s" % e)
 
 
-def cmd_focus(args):
-    """旧命令，留着只为别断掉手边的脚本：现在它就是切版面。"""
-    if not args or args[0] not in ("host", "ai", "none"):
-        die("用法：live.py focus host|ai|none（= 看人 / 看她 / 观看）")
-    scene = {"host": "solo", "ai": "ai", "none": "media"}[args[0]]
-    s = get_state()
-    s["scene"] = scene
-    post_state(s)
-    print("✓ 版面 → %s（侧重已并进版面）"
-          % {"solo": "看人", "ai": "看她", "media": "观看"}[scene])
-
-
 def cmd_rundown(args):
     if not args:
         die("用法：live.py rundown add <url> [--kind video|image|embed] [--title 标题] "
@@ -318,16 +304,13 @@ def _port_open(port, timeout=1.0):
 
 
 def _page_alive():
-    """页面在吗？靠它 400ms 一次的轮询推断，不用问人。"""
-    import time
+    """页面在吗：看服务端有没有已接管的 WS 连接。"""
     try:
-        with urllib.request.urlopen(BASE + "/__meta", timeout=2) as r:
-            meta = json.loads(r.read().decode("utf-8"))
-        age = time.time() - (meta.get("last_get") or 0)
-        return age < 10
+        with urllib.request.urlopen(BASE + "/__health", timeout=2) as r:
+            h = json.loads(r.read().decode("utf-8"))
+        return bool(h.get("leader") or (h.get("clients") or 0) > 0)
     except Exception:
         return False
-
 
 
 def cmd_doctor(args):
@@ -347,39 +330,28 @@ def cmd_start(args):
         die('还缺副标题。一场直播必须能一句话说清聊什么：\n'
             '  python3 live.py start "%s" "AI 对就业的影响"' % title)
 
-    # 开播 = 一套固定动作，不是"按个按钮"。
-    # 先自检，任何一项不过就先说清楚，别让直播带着病上线。
-    from show.recorder import start_session
+    # 开播 = 一套固定动作。先自检，任何一项不过就先说清楚，
+    # 别让直播带着病上线。
+    from show import brief as _brief
+    from show.recorder import label as _label
+    from show.recorder import peek_current, set_identity, start_session
 
     problems = []
-    if not _port_open(8765):
-        problems.append("舞台服务没跑（8765）")
-    if not _port_open(8765):
-        problems.append("服务没跑（8765）—— 画面和声音都出不来")
-    page = _page_alive()
-    if not page:
+    if not _port_open(cfg.stage_port):
+        problems.append("服务没跑（%d）—— 画面和声音都出不来" % cfg.stage_port)
+    if not _page_alive():
         problems.append("浏览器还没打开页面（听不到你说话，你也看不到画面更新）")
-
-    # 标题优先级：命令行 > 素材里写的 > 默认
-    brief_title = ""
-    try:
-        from show import brief as _brief
-        brief_title = (_brief.get_meta() or {}).get("title") or ""
-    except Exception:
-        pass
 
     # 先记下上一场（只读指针，不创建），再开新场 ——
     # 顺序反了会顺手创建出一个空场次，编号白白跳一号。
-    from show.recorder import peek_current
     prev = peek_current()
 
     meta = start_session(title)
     if subtitle:
-        from show.recorder import set_identity
         meta = set_identity(title, subtitle)
 
-    # 新场次必须从「准备」开始。
-    # 不重置的话，阶段会停上一场的 end —— 耳朵开着，它就会乱搭话。
+    # 新场次必须从「准备」开始：不重置的话，阶段会停上一场的 end，
+    # 耳朵开着它就会乱搭话。
     from app import state as _st
     _st.update(phase="prep", scene="intro", muted=False,
                work={"label": "", "started": 0.0, "steps": []},
@@ -396,7 +368,6 @@ def cmd_start(args):
     except Exception as e:
         print("  ! 记忆提炼失败（不影响开播）：%s" % e)
 
-
     try:
         consumed = _brief.consume(meta["id"])
         if consumed["chars"]:
@@ -407,19 +378,18 @@ def cmd_start(args):
     s["scene"] = "intro"
     post_state(s)
 
-    from show.recorder import label as _label
     print("✓ 开播  %s" % _label(meta))
     if problems:
         for p in problems:
             print("  ! " + p)
     else:
-        print("  ✓ 页面在线  ✓ 服务 8765（舞台 + 语音同进程）")
+        print("  ✓ 页面在线  ✓ 服务 %d（舞台 + 语音同进程）" % cfg.stage_port)
     print("  记录 %s" % (meta["id"]))
     return 0 if not problems else 1
 
 
 def _creds():
-    """带外凭据：优先读音频服务写下的本机私有文件。"""
+    """带外凭据：优先读服务写下的本机私有文件。"""
     p = cfg.state_file.parent / "rtc.json"
     try:
         with open(p, "r", encoding="utf-8") as f:
@@ -496,14 +466,17 @@ def cmd_title(args):
         die('用法：live.py title "主标题" "副标题"')
     t = args[0]
     sub = " ".join(args[1:]) if len(args) > 1 else None
-    m = set_identity(t, sub)
+    try:
+        m = set_identity(t, sub)
+    except ValueError as e:
+        die(str(e))
     print("✓ %s" % label(m))
     if m.get("subtitle"):
         print("  副标题：%s" % m["subtitle"])
 
 
 def cmd_prune(args):
-    """删空场次。读一次就建一场的毛病，靠这个收拾。"""
+    """删空场次（读状态时不再顺手建场次，这里只清理历史遗留）。"""
     from show.recorder import prune_empty, peek_current
     keep = (peek_current() or {}).get("id", "")
     gone = prune_empty(keep=keep)
@@ -514,7 +487,7 @@ def cmd_prune(args):
 
 
 def cmd_retitle(args):
-    """给历史场次补标题。早期那些场次没存过身份。"""
+    """给历史场次补标题。"""
     if len(args) < 2:
         die('用法：live.py retitle 0003 "主标题" "副标题"')
     sid = args[0].strip()
@@ -540,13 +513,16 @@ def cmd_retitle(args):
 def cmd_topics(args):
     from show import topics as _tp
     from show.recorder import set_taxonomy
-    if not args:
-        t, c = _tp.suggest()
-        m = set_taxonomy(topics=t, category=c)
-        print("✓ 自动提了话题：%s   分类：%s" % ("、".join(m["topics"]), m["category"]))
-        return
-    items = [x.strip() for x in " ".join(args).replace("，", ",").split(",") if x.strip()]
-    m = set_taxonomy(topics=items)
+    try:
+        if not args:
+            t, c = _tp.suggest()
+            m = set_taxonomy(topics=t, category=c)
+            print("✓ 自动提了话题：%s   分类：%s" % ("、".join(m["topics"]), m["category"]))
+            return
+        items = [x.strip() for x in " ".join(args).replace("，", ",").split(",") if x.strip()]
+        m = set_taxonomy(topics=items)
+    except ValueError as e:
+        die(str(e))
     print("✓ 话题：%s" % "、".join(m["topics"]))
 
 
@@ -554,7 +530,10 @@ def cmd_category(args):
     from show.recorder import set_taxonomy
     if not args:
         die('用法：live.py category "财经 · 闲聊"')
-    m = set_taxonomy(category=" ".join(args))
+    try:
+        m = set_taxonomy(category=" ".join(args))
+    except ValueError as e:
+        die(str(e))
     print("✓ 分类：%s" % m["category"])
 
 
@@ -647,6 +626,15 @@ def cmd_distill():
     print("  已写入 sessions/<id>/brief.md（live 阶段读这个）")
 
 
+def _post(path, body, timeout=20):
+    """给本地服务发一个 JSON POST，回解析后的 dict。"""
+    import urllib.request as ur
+    req = ur.Request(BASE + path, data=json.dumps(body).encode(),
+                     headers={"Content-Type": "application/json"})
+    with ur.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode() or "{}")
+
+
 def _busy(on, text=""):
     """让台上那页弹/收遮罩。CLI 触发时，浏览器里也该看得见。"""
     import urllib.request as ur
@@ -682,7 +670,15 @@ def cmd_phase(args):
             die("这一场已经在「%s」，回不到准备阶段。\n"
                 "  要重新准备，就新建一场：python3 live.py start \"标题\"" % cur)
     if ph == "end":
-        # 下播：先把整场压成总结，结束页滚的是总结，不是流水账
+        # 下播：先把整场压成总结，结束页滚的是总结，不是流水账。
+        # 服务在跑就交给 /__phase —— 页面才能弹出「收播过程卡」；
+        # 服务没起（离线收尾）再本地兜底，别把一场总结丢了。
+        try:
+            r = _post("/__phase", {"phase": "end"}, timeout=180)
+            print("✓ 已收播%s" % ("（总结已生成）" if r.get("ok") else ""))
+            return
+        except Exception:
+            pass
         try:
             import asyncio as _aio
             from show.distill import summarize_show
@@ -707,8 +703,8 @@ def cmd_phase(args):
             print("  ! 提炼失败（不影响开播）：%s" % e)
         finally:
             _busy(False)
-    # state 是整体替换，必须先取回当前状态再合并，
-    # 否则 camVisible 之类的字段会被一起冲掉（画面会跳回默认场景）。
+    # 先读当前状态再合并：update 只覆盖传入字段，但 scene 的默认值
+    # 依赖当前版面（暂停要保留原画面）。
     import time as _t
     from app import state as _st
     cur = _st.read()
@@ -725,27 +721,6 @@ def cmd_phase(args):
     print("✓ 阶段 → %s（%s）" % (ph, scene))
 
 
-def cmd_feed(args):
-    import subprocess
-    from pathlib import Path
-    if not args:
-        die("用法：live.py feed 音频路径")
-    src = Path(args[0]).expanduser()
-    if not src.exists():
-        die("文件不存在：%s" % src)
-    dst = Path(".private/feed.wav")
-    dst.parent.mkdir(exist_ok=True)
-    r = subprocess.run(["ffmpeg", "-v", "quiet", "-y", "-i", str(src),
-                        "-ac", "1", "-ar", "24000", "-acodec", "pcm_s16le", str(dst)],
-                       capture_output=True)
-    if r.returncode != 0:
-        die("转码失败：%s" % r.stderr.decode()[:200])
-    import wave
-    with wave.open(str(dst)) as w:
-        sec = w.getnframes() / w.getframerate()
-    print("✓ 音源就绪 %.1f 秒 → %s" % (sec, dst))
-
-
 def cmd_discard():
     from show import brief
     brief.discard()
@@ -753,7 +728,7 @@ def cmd_discard():
 
 
 def _rtc():
-    """从音频服务拿到引擎的会话信息和 HTTP 基地址。"""
+    """从舞台服务拿引擎的会话信息和 HTTP 基地址。"""
     try:
         with urllib.request.urlopen(BASE + "/__session", timeout=3) as r:
             return json.loads(r.read().decode("utf-8"))
@@ -899,10 +874,6 @@ def main():
         cmd_phase(args)
         return
 
-    if cmd == "feed":
-        cmd_feed(args)
-        return
-
     if cmd == "discard":
         cmd_discard()
         return
@@ -988,10 +959,6 @@ def main():
 
     if cmd == "yield":
         cmd_yield()
-        return
-
-    if cmd == "focus":
-        cmd_focus(args)
         return
 
     if cmd in SHORTCUTS or cmd == "scene":

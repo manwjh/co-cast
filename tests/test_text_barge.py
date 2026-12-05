@@ -77,7 +77,29 @@ async def collect(ws, seconds=6.0):
     return "".join(texts), audio, done, cuts
 
 
+def check_playback_gate():
+    """打断闸门：cancel 之后服务端开的新轮必须恢复播放。
+
+    回归：``response.canceled`` 曾把 ``sess.cut`` 置 True，而 barge-in 的新轮
+    是服务端在同一个决策里直接开的 —— 不经过 ``finish_text`` / ``_start_text``
+    （那两处才会复位 cut）。于是新轮的每个 AudioChunk 都被 rtc_loop 当成
+    「上一轮还没放完的尾音」丢掉，页面只剩 llm.delta 的文字，没有声音。
+    """
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from app.turn.session import Session
+
+    s = Session()
+    s.cut = True                      # 客户端刚请求打断 / 服务端回 canceled
+    s.begin_turn()                    # 服务端开新轮
+    (ok if not s.cut else bad)("打断后新轮恢复播放", "cut=%s" % s.cut)
+    s.end_turn()
+    s.begin_turn()
+    (ok if not s.cut else bad)("正常轮结束再开轮不受影响", "cut=%s" % s.cut)
+
+
 async def main():
+    check_playback_gate()
     sandbox = tempfile.mkdtemp(prefix="text-")
     env = dict(os.environ)
     env.update({
@@ -85,7 +107,7 @@ async def main():
         "LIVE_SESSIONS_DIR": os.path.join(sandbox, "sessions"),
         "LIVE_STAGE_PORT": str(SRV),
         "VOICE_ENGINE": f"xknot://ws://127.0.0.1:{MOCK}/v1/tools/rtc",
-        "VAD_BACKEND": "energy", "LIVE_ECHO": "0", "LIVE_HANDOFF": "0",
+        "VAD_BACKEND": "energy", "LIVE_ECHO": "0",
     })
     mock = subprocess.Popen([sys.executable, "-m", "agentic_rtc.mock_server", str(MOCK)],
                             cwd=str(ROOT), stdout=subprocess.DEVNULL,
@@ -102,6 +124,15 @@ async def main():
         async with aiohttp.ClientSession() as s:
             async with s.ws_connect(f"http://127.0.0.1:{SRV}/ws?role=stage") as ws:
                 await asyncio.sleep(0.8)
+                # 平台：input=audio / text / both。直播常开流必须是 both，
+                # 键盘和麦克风并行 —— 否则文字轮要切模式，麦克风会聋一段。
+                h = json.loads(urllib.request.urlopen(
+                    f"http://127.0.0.1:{SRV}/__health", timeout=3).read())
+                ep = h.get("engine_protocol") or {}
+                (ok if (ep.get("configure") or {}).get("input") == "both"
+                 else bad)("常开流用 input=both 建", str((ep.get("configure") or {}).get("input")))
+                (ok if (ep.get("applied") or {}).get("input") == "both"
+                 else bad)("引擎接受了 input=both", str((ep.get("applied") or {}).get("input")))
                 await ws.send_str(json.dumps({
                     "type": "user_text", "text": "空闲时文字输入，请回答。"}))
                 text, audio, done, _ = await collect(ws, 6)

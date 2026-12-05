@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-WS 通道：浏览器上行帧/文本/视觉 + 下行音频（TTS/流式/say）。
-打断已收敛到云端语义判定，端侧不再上行 interrupt。
+WS 通道：浏览器上行帧/文本 + 下行音频（TTS/流式/say）。
+打断收敛到云端语义判定，端侧不再上行 interrupt。
 
-从 audio_server.py 抽出。依赖方向：turn → (voice, brain, show)。
-leader 选举、半双工门控、上行前处理都发生在这里。
+leader 选举、半双工门控、上行前处理都在这里。
+依赖方向：turn → (audio, brain, show)。
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from app.config import cfg
 from app.turn.core import (
     ACT, ENGINE, KIND_ALERT, KIND_SESSION, KIND_STREAM, SHOW, SR_OUT,
     VOICE, VR_MIC_RE,
-    _SafeLock, _mic_event, current_phase, log, tts_lock,
+    _SafeLock, _broadcast, _mic_event, current_phase, log, tts_lock,
 )
 from app.turn.hub import HUB
 from app.turn.rtc import rtc_loop, translate_loop
@@ -36,9 +36,9 @@ from app.audio.vad import resolve_backend
 
 
 async def stream_engine_tts(ws, text):
-    """
-    按端口取音频并**边收边发**。
-    等整段合成完再发，首包延迟会等于总时长 —— 这正是 TTS 最容易踩的坑。
+    """按端口取音频并**边收边发**。
+
+    等整段合成完再发，首包延迟会等于总时长。
     返回是否发出了音频；没发就让调用方回退。
     """
     if ENGINE is None or not ENGINE.caps.supports("tts"):
@@ -99,7 +99,7 @@ async def preview_voice(text: str, voice: str = "") -> bytes:
 
 
 def render_say(text):
-    """系统 say → 48k mono int16。占位 TTS，接口来了整体替换这一个函数。"""
+    """系统 say → 48k mono int16。无云端引擎时的本地 TTS 兜底。"""
     with tempfile.TemporaryDirectory() as d:
         aiff = os.path.join(d, "a.aiff")
         cmd = ["say", "-o", aiff]
@@ -124,7 +124,7 @@ async def stream_pcm(ws, pcm16, chunk_ms=50):
 async def ws_handler(request):
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=4 * 1024 * 1024)
     await ws.prepare(request)
-    REC = recorder.get("audio", "audio_server")
+    REC = recorder.get("audio", "agentic-rtc")
     sess = Session()
     ACT["cid"] = ACT.get("cid", 0) + 1
     sess.cid = ACT["cid"]
@@ -153,28 +153,20 @@ async def ws_handler(request):
     if sess.noise_gate is not None:
         log("上行静音门：< %.0f dBFS 填零（回滞 3dB / 拖尾 100ms）",
             cfg.noise_gate_db, kind=KIND_STREAM)
-    last_vad = 0.0
     log("client connected from %s", request.remote, kind=KIND_STREAM)
 
     async def emit(obj):
-        await ws.send_str(json.dumps(obj, ensure_ascii=False))
-        # 引擎事件同时进 SSE：观测台/控制台要看「听到什么、答了什么」，
-        # 没有这一步它们只能看到导演台操作，语音链路本身是黑的。
-        try:
-            from app.bus import publish
-            await publish(str(obj.get("type") or "prep"), obj)
-        except Exception:
-            pass
+        # 引擎事件广播给所有舞台页（leader 与跟随页），并进 SSE。
+        # 音频二进制不在这里，仍只发给 leader。
+        await _broadcast(obj)
 
-    # ws / sess / emit 只指向 leader：打断、递话、静音都该打到跑引擎的那一页。
-    # 第二个页面连上来只同步画面，不能把这三个指针换掉。
+    # ws / sess / emit 只指向 leader：打断、静音、手动自述都该打到跑引擎的那一页。
+    # 跟随页同步事件与画面（经 _broadcast），但 leader 指针不能换。
     ACT["last"] = time.monotonic()
     ACT.setdefault("clients", {})[ws] = (sess, emit)
 
     # 多标签只允许一个客户端跑引擎会话。
-    # 否则每个页面各开一条，你开两个窗口就会有两张嘴同时说话。
-    loop_task = None
-
+    # 否则每个页面各开一条，开两个窗口就会有两张嘴同时说话。
     async def _rtc_supervisor(ws=ws, sess=sess, emit=emit, REC=REC):
         """常开流守护：断了重连；换场次/收场就掐掉旧流。"""
         n = 0
@@ -185,15 +177,16 @@ async def ws_handler(request):
                 released = False
                 while (current_phase() not in ("live", "pause")
                        and ACT.get("leader") is ws):
-                    # 离开直播阶段就把会话还回去。以前这里只是干等，旧会话
-                    # 一直被留在云端，靠平台空闲超时回收 —— 面板上多一条
-                    # 谁都不用的僵尸会话，换场次再建一条，越攒越多。
+                    # 离开直播阶段就把会话还回去，别让云端留一条没人用的
+                    # 僵尸会话，换场次再建一条越攒越多。
                     if not released:
                         eng = SHOW.get("eng")
                         if eng is not None and getattr(eng, "stream_ready",
                                                        lambda: False)():
                             try:
                                 await HUB.release("talk", eng)
+                                if SHOW.get("eng") is eng:
+                                    SHOW["eng"] = None
                                 log("已离开直播阶段，会话归还", kind=KIND_SESSION)
                             except Exception:
                                 pass
@@ -212,6 +205,16 @@ async def ws_handler(request):
                         task.cancel()
                         break
                     if current_phase() not in ("live", "pause"):
+                        task.cancel()
+                        break
+                    # 建流看门狗：流迟迟建不起来（rtc_q 仍是 None）且超过时限，
+                    # 说明 rtc_loop 卡在拨号/握手，不是正常慢 —— 强制 cancel
+                    # 再重试。否则 supervisor 会永远卡在这个等待循环里，音频
+                    # 通道就此永久冻结（服务器重启期最容易踩到）。
+                    if (getattr(sess, "rtc_q", None) is None
+                            and time.monotonic() - started > cfg.rtc_setup_deadline):
+                        log("建流超时（%.0fs 未建起），强制重连",
+                            time.monotonic() - started, kind=KIND_ALERT, warn=True)
                         task.cancel()
                         break
                     try:
@@ -241,12 +244,11 @@ async def ws_handler(request):
                         warn=True)
                     return
                 # 换阶段（收场/回准备）不是掉线：会话在上面那个等待循环里
-                # 归还，这里别按重连记账、也别告警退避 —— 否则每次下播都
-                # 会在观测台上刷一条「常开流重连」的假告警。
+                # 归还，这里别按重连记账、也别告警。
                 if current_phase() not in ("live", "pause"):
                     continue
                 # 退避只在「抖动」时才有意义。连接活过 30s 就说明链路健康，
-                # 退出是主动续期或平台例行到期——计数器归位，0.6s 快重连，
+                # 退出是主动续期或平台例行到期 —— 计数器归位，0.6s 快重连，
                 # 且不打告警（rtc_loop 已用 INFO 记了原因）。
                 # 只有 30s 内就断（真抖动）才计数 + 告警 + 退避。
                 lived = time.monotonic() - started
@@ -307,7 +309,7 @@ async def ws_handler(request):
         ACT["tr_task"] = asyncio.create_task(_tr_supervisor())
         log("这一页接管引擎（leader）", kind=KIND_STREAM)
         try:
-            await emit({"type": "role", "leader": True})
+            await ws.send_str(json.dumps({"type": "role", "leader": True}))
         except Exception:
             pass
         return True
@@ -322,11 +324,11 @@ async def ws_handler(request):
         log("同一页面重连，接管 leader（cid=%s）", sess.client_id, kind=KIND_STREAM)
         await become_leader(force=True)
     else:
-        log("已有一页在跑，这一页只同步画面", kind=KIND_STREAM)
+        log("已有一页在跑，这一页只同步事件、不开麦", kind=KIND_STREAM)
         # 告诉它别开麦：这不只是省带宽，macOS 上两个标签页同抢输入时，
         # 后拿到的那一路常常只收到静音，会把诊断搅乱。
         try:
-            await emit({"type": "role", "leader": False})
+            await ws.send_str(json.dumps({"type": "role", "leader": False}))
         except Exception:
             pass
 
@@ -340,6 +342,17 @@ async def ws_handler(request):
             _mode_cache["mode"] = _studio()
             _mode_cache["t"] = now
         return _mode_cache["mode"]
+
+    # 阶段缓存：每个二进制帧都读 state.json 同样会打满磁盘。
+    # 100ms 足够跟手，开播瞬间最多丢 5 帧（客户端此时也刚开麦）。
+    _phase_cache = {"t": 0.0, "phase": "prep"}
+
+    def _phase_now():
+        now = time.monotonic()
+        if now - _phase_cache["t"] > 0.1:
+            _phase_cache["phase"] = current_phase()
+            _phase_cache["t"] = now
+        return _phase_cache["phase"]
 
     # AGC 开关缓存：控制台切「自动增益」→ state.agc 落盘，这里 0.5 秒内跟上。
     _agc_cache = {"t": 0.0, "on": True}
@@ -355,12 +368,12 @@ async def ws_handler(request):
     try:
         async for msg in ws:
             if msg.type == WSMsgType.BINARY:
-                # 准备阶段：它没有耳朵。
-                # 不是"听见但不说"，是根本不收 —— 这时候它只跟打字和后台打交道。
-                if current_phase() == "prep":
+                # 准备阶段：它没有耳朵 —— 不是「听见但不说」，是根本不收。
+                _ph = _phase_now()
+                if _ph == "prep":
                     continue
                 # 暂停阶段同理：遮罩只是给人看的，麦克风还开着就白暂停了。
-                if current_phase() == "pause":
+                if _ph == "pause":
                     continue
                 # 上一页刚断开：这一帧就把引擎接过来。
                 # **必须在「非 leader 丢弃」之前**，否则新页面永远接不了班。
@@ -375,8 +388,8 @@ async def ws_handler(request):
                         log("连接 %d 不是 leader，忽略它的上行音频（这一页只同步画面）",
                             getattr(sess, "cid", 0), kind=KIND_STREAM)
                     continue
-                # 上行的唯一入口：拆帧头、体检、留证。返回的 PCM 和以前一字不差，
-                # 所以下游（引擎/队列）完全不用改。拆不开的帧记账后原样透传。
+                # 上行的唯一入口：拆帧头、体检、留证。返回的 PCM 原样透传，
+                # 下游（引擎/队列）不用感知帧头；拆不开的帧记账后原样送。
                 pcm = sess.mic.push(msg.data)
                 for ev in sess.mic.take_events():
                     _mic_event(sess, ev)
@@ -494,15 +507,17 @@ async def ws_handler(request):
                         log("浏览器音频处理：AEC=%s NS=%s AGC=%s（NS 在服务端 VAD 之前）",
                             _on(caps["aec"]), _on(caps["ns"]), _on(caps["agc"]),
                             kind=KIND_STREAM)
-                    await emit({"type": "config_ack", "mic": ver,
-                                "micProbe": cfg.audio_debug})
+                    # 逐连接回执：帧头版本是这一条连接握手的结果，不能广播。
+                    await ws.send_str(json.dumps(
+                        {"type": "config_ack", "mic": ver,
+                         "micProbe": cfg.audio_debug}))
                     log("客户端握手：帧头 v%s，探针 %s", ver,
                         "开" if cfg.audio_debug else "关", kind=KIND_STREAM)
                     continue
 
                 if t == "mic_gain":
-                    # 兼容旧探针客户端（voice-client.js）里的浏览器 AGC。
-                    # 生产 TS 客户端已不发：AGC 在服务端，增益看 enhance.agc_db。
+                    # 探针客户端可能上报浏览器侧增益；生产客户端不做 AGC，
+                    # 服务端增益看 enhance.stats 的 agc_db。
                     try:
                         sess.mic_gain_db = round(float(cmd.get("db")), 1)
                     except (TypeError, ValueError):
@@ -528,9 +543,7 @@ async def ws_handler(request):
 
                 if t == "mic_stat":
                     # 客户端自报的发送侧统计。和 sess.mic.stats 一比，
-                    # 就能分清"零"是发送端产生的还是链路产生的。
-                    # gainDb 是客户端增益级的实际倍率 —— 电平还低的时候，
-                    # 这一项能立刻分出"没放大"还是"放大了但信号本身不行"。
+                    # 就能分清「零」是发送端产生的还是链路产生的。
                     got = {"posts": cmd.get("posts"), "zero": cmd.get("zero"),
                            "rawZero": cmd.get("rawZero"), "rawRms": cmd.get("rawRms"),
                            "preRms": cmd.get("preRms"), "upRms": cmd.get("upRms"),
@@ -551,7 +564,7 @@ async def ws_handler(request):
                     text = (cmd.get("text") or "").strip()
                     if not text:
                         continue
-                    # 打字只给导演，两个阶段都一样：半拍只听麦克风。
+                    # 打字一律落准备记录；准备阶段交给导演，直播阶段进主会话。
                     REC.emit("user.said", text=text, via="text")
                     try:
                         from show import prep as _pp
@@ -562,9 +575,9 @@ async def ws_handler(request):
                     await _emit_asr(emit, text, True, _typed_attr())
                     if current_phase() == "prep":
                         log("准备阶段打字：交给导演", kind=KIND_STREAM)
-                        t = ACT.get("director_task")
-                        if t is not None and not t.done():
-                            t.cancel()
+                        _dt = ACT.get("director_task")
+                        if _dt is not None and not _dt.done():
+                            _dt.cancel()
                         from app.director.orchestrate import _director_reply
                         ACT["director_task"] = asyncio.create_task(_director_reply())
                     else:
@@ -586,10 +599,11 @@ async def ws_handler(request):
                                 "" if ready else "（引擎连接中，已排队）",
                                 kind=KIND_STREAM)
                         else:
-                            # 引擎没就绪（重连/未连上）：先交给导演，别丢字。
+                            # 引擎不支持/未就绪：字已落准备记录，不另起导演任务
+                            # （导演在直播中不被自动触发）。
                             await emit({"type": "directive", "name": "note",
-                                        "state": "on", "label": "引擎未就绪，已交给导演"})
-                            log("直播阶段文字输入：引擎未就绪，交给导演",
+                                        "state": "on", "label": "引擎未就绪，已记下"})
+                            log("直播阶段文字输入：引擎未就绪，仅记入准备记录",
                                 kind=KIND_STREAM, warn=True)
 
                 elif t == "play":
@@ -654,11 +668,6 @@ async def ws_handler(request):
         log("ws error: %s", e, kind=KIND_ALERT, warn=True)
     finally:
         log("client disconnected", kind=KIND_STREAM)
-        try:
-            if loop_task is not None:
-                loop_task.cancel()
-        except Exception:
-            pass
         ACT.get("clients", {}).pop(ws, None)
         if ACT.get("leader") is ws:
             ACT["leader"] = None

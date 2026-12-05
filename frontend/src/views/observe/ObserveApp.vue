@@ -1,11 +1,12 @@
 <script setup lang="ts">
-// 观测台（只读）：从 observe.html + observe.js 一比一迁移到 Vue 3。
+// 观测台（只读）。
 // 图表用 canvas 自绘（不引入 chart.js 依赖），数据源三个：
 //   GET /__health（1s，徽章/帧率/metric 慢信号）
 //   GET /__events（SSE，其中 `levels` 100ms 推电平，快信号不走轮询）
 //   GET /__tail（2s）
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { connectSse } from '@/api/sse'
+import type { DirectorEvent } from '@/api/types'
 
 // x 轴时间窗口（毫秒）：图表只显示最近这么长的时间，按真实时间戳滚动，
 // 不随采样点数压缩。采样频率（SSE `levels` 100ms / pollHealth 1s）与窗口解耦。
@@ -164,9 +165,8 @@ class LineChart {
 
   private axisRange(right: boolean): [number, number] {
     // 轴归属：right=true 的系列走右轴，其余（含 right=undefined）走左轴。
-    // 必须用 !!(s.right) 归一化 —— 老代码 s.right === right 严格相等，
-    // undefined === false 为 false，左轴系列（未设 right 的 dBFS 线）全被跳过，
-    // 左轴退化成 [0,1]，dBFS 数据被压出绘图区底部 =「贴地飞行」的根因。
+    // 必须归一化 —— 用 s.right === right 的话，undefined === false 为 false，
+    // 没设 right 的 dBFS 线会被跳过，左轴退化成 [0,1]，数据全被压出绘图区。
     const match = (s: Series) => !!s.right === right
     // 显式范围优先（比例类用 [0, 1]；dBFS 不固定，交给下面自动缩放）
     for (const s of this.series) {
@@ -446,16 +446,34 @@ async function scrollBottom(el: HTMLElement | null) {
 }
 
 // ---------------------------------------------------------------- 信号流
-interface SignalRow { t: string; tag: string; cls: string; text: string }
+// detail：事件的具体内容（委托问的是什么、查回来什么）。太长时默认折三行，
+// 点「展开」看全文 —— 观测台要能读到原文，但 640 字的结论不能把整条流冲掉。
+interface SignalRow {
+  id: number
+  t: string
+  tag: string
+  cls: string
+  text: string
+  detail?: string
+  long?: boolean
+  open?: boolean
+}
 const signals = ref<SignalRow[]>([])
-function appendSignal(tag: string, text: string, cls: string) {
+let sigSeq = 0
+function appendSignal(tag: string, text: string, cls: string, detail?: string) {
   const d = new Date()
   const p = (n: number) => String(n).padStart(2, '0')
+  const body = detail && detail.trim() ? detail.trim() : undefined
   signals.value.push({
+    id: ++sigSeq,
     t: p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()),
     tag,
     cls,
     text,
+    detail: body,
+    // 3 行以内能读完的不给「展开」按钮，点开没变化只会让人以为坏了。
+    long: !!body && body.length > 120,
+    open: false,
   })
   if (signals.value.length > 200) signals.value.shift()
   scrollBottom(sigEl.value)
@@ -463,27 +481,34 @@ function appendSignal(tag: string, text: string, cls: string) {
 
 // 导演/委托（DSH）实时活动 → 事件流。观测台要服务「整个系统」，第二脑
 // 不能只在日志里翻：开始/完成/超时/取消一眼看到，慢不慢有 ms 佐证。
-function appendDirector(d: { purpose?: string; state?: string; ms?: number; chars?: number; msg?: string }) {
+// 委托还要能读到原文：task = 问的是什么，text = 查回来什么（ok 事件）。
+function appendDirector(d: DirectorEvent) {
   const label = DIR_PURPOSE[d.purpose || ''] || d.purpose || '导演'
   const cost = d.ms != null ? (d.ms >= 1000 ? (d.ms / 1000).toFixed(1) + 's' : d.ms + 'ms') : ''
+  const ask = (d.task || '').trim()
+  const answer = (d.text || '').trim()
+  const body = [
+    ask ? '问：' + ask : '',
+    answer ? '答：' + answer : '',
+  ].filter(Boolean).join('\n')
   switch (d.state) {
     case 'start':
-      appendSignal('导演', label + ' · 开始', 'sig')
+      appendSignal('导演', label + ' · 开始', 'sig', body)
       break
     case 'ok':
-      appendSignal('导演', label + ' · ' + cost + ' · ' + (d.chars ?? 0) + '字', 'sig')
+      appendSignal('导演', label + ' · ' + cost + ' · ' + (d.chars ?? 0) + '字', 'sig', body)
       break
     case 'timeout':
-      appendSignal('导演', label + ' · 超时 ' + cost, 'warn')
+      appendSignal('导演', label + ' · 超时 ' + cost, 'warn', body)
       break
     case 'cancelled':
-      appendSignal('导演', label + ' · 已取消', 'sig')
+      appendSignal('导演', label + ' · 已取消', 'sig', body)
       break
     case 'empty':
-      appendSignal('导演', label + ' · 空回答 ' + cost, 'warn')
+      appendSignal('导演', label + ' · 空回答 ' + cost, 'warn', body)
       break
     case 'failed':
-      appendSignal('导演', label + ' · 失败' + (d.msg ? ' ' + d.msg : ''), 'err')
+      appendSignal('导演', label + ' · 失败' + (d.msg ? ' ' + d.msg : ''), 'err', body)
       break
   }
 }
@@ -624,7 +649,7 @@ async function pollHealth() {
     const enh = h.enhance || {}
     const cl = h.client_levels || {}
     const dl = h.downlink || {}
-    // 实时电平（100ms 窗口）优先；老服务端没这个字段时回退到 5 秒窗口的中位数。
+    // 实时电平（100ms 窗口）优先；缺失时回退到 5 秒窗口的中位数。
     // 电平曲线已改走 SSE `levels`（100ms），这里只保留 metric 需要的当前值。
     const dbfs = mic.dbfs_now != null ? mic.dbfs_now : mic.dbfs_median != null ? mic.dbfs_median : null
 
@@ -655,8 +680,8 @@ async function pollHealth() {
     metric('dbfs', '收包', dbfs != null ? dbfs + 'dB' : '—', mic.low_level ? 'drop' : '')
     metric('out', '前处理后', enh.out_dbfs_now != null ? enh.out_dbfs_now + 'dB' : '—', '')
     metric('spk', '播放', dl.spk_dbfs != null ? dl.spk_dbfs + 'dB' : '—', '')
-    // AGC 已移到服务端：增益在 enhance.stats.agc_db，旧的 mic.gain_db 只留给
-    // 早期客户端（它还会发 mic_gain 消息）。两者都没有时显示 —。
+    // AGC 增益在 enhance.stats.agc_db（服务端做）；mic.gain_db 只在客户端
+    // 还会上报 mic_gain 时存在。两者都没有时显示 —。
     const agcDb = enh.agc_db != null ? enh.agc_db : mic.gain_db
     metric('gain', 'AGC 增益', agcDb != null ? (agcDb > 0 ? '+' : '') + agcDb + 'dB' : '—', '')
     metric('floor', '噪声底', enh.floor != null ? (20 * Math.log10(enh.floor)).toFixed(0) + 'dB' : '—', '')
@@ -696,6 +721,11 @@ let healthTimer: ReturnType<typeof setInterval> | null = null
 let logTimer: ReturnType<typeof setInterval> | null = null
 let clockTimer: ReturnType<typeof setInterval> | null = null
 
+function onResize() {
+  uplinkChart?.resize()
+  levelChart?.resize()
+}
+
 onMounted(() => {
   tickClock()
   clockTimer = setInterval(tickClock, 1000)
@@ -721,10 +751,7 @@ onMounted(() => {
         range: [0, 1], area: true, fill: 'rgba(255,122,69,.28)', pct: true },
     ], 5000) // 电平 5s 窗口：快信号，看起伏；左轴自适应撑满，波动可见
 
-  window.addEventListener('resize', () => {
-    uplinkChart?.resize()
-    levelChart?.resize()
-  })
+  window.addEventListener('resize', onResize)
 
   offSse = connectSse({
     // ---- 语音引擎事件：观测台最该看到的东西 ----
@@ -820,6 +847,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   offSse?.()
+  window.removeEventListener('resize', onResize)
   if (healthTimer) clearInterval(healthTimer)
   if (logTimer) clearInterval(logTimer)
   if (clockTimer) clearInterval(clockTimer)
@@ -847,8 +875,8 @@ onUnmounted(() => {
     </div>
     <div class="card">
       <h2>系统事件流</h2>
-      <!-- 固定一行：听到 / 回答 / 翻译三路实时信号同排常驻，标签永远在、只有活跃的那路撑开。
-           以前每路各自 v-if，高度在 0/1/2/3 行之间切，下面的列表会整体上下跳。 -->
+      <!-- 固定一行：听到 / 回答 / 翻译三路实时信号同排常驻，标签永远在、只有活跃的那路撑开，
+           避免每路各自 v-if 时高度在 0/1/2/3 行之间切换、下面的列表整体上下跳。 -->
       <div class="live">
         <span class="live-seg asr" :class="{ on: !!liveAsr }">
           <em>▸ 听到</em><b>{{ liveAsr }}</b>
@@ -861,8 +889,10 @@ onUnmounted(() => {
         </span>
       </div>
       <div class="body"><div ref="sigEl" class="stream">
-        <div v-for="(s, i) in signals" :key="i" class="row">
+        <div v-for="s in signals" :key="s.id" class="row" :class="{ 'has-detail': s.long }">
           <span class="t">{{ s.t }}</span><span class="tag" :class="s.cls">{{ s.tag }}</span><span class="msg">{{ s.text }}</span>
+          <span v-if="s.long" class="more" :title="s.open ? '收起全文' : '展开全文'" @click="s.open = !s.open">{{ s.open ? '收起' : '展开' }}</span>
+          <div v-if="s.detail" class="detail" :class="{ open: s.open }" :title="s.long && !s.open ? '点「展开」看全文' : ''">{{ s.detail }}</div>
         </div>
       </div></div>
     </div>
@@ -1216,6 +1246,41 @@ canvas {
 .stream .msg.dim {
   color: var(--dim);
 }
+/* 事件的具体内容（委托问的是什么 / 查回来什么）：默认折三行，
+   点「展开」看全文。沿用等宽字体和左侧细线，和摘要行分得开又不抢眼。 */
+.stream .row .more {
+  display: inline-block;
+  font-size: 10px;
+  line-height: 1.4;
+  padding: 0 5px;
+  margin-left: 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--dim);
+  cursor: pointer;
+  user-select: none;
+  vertical-align: 1px;
+}
+.stream .row .more:hover {
+  color: var(--cool);
+  border-color: var(--cool);
+}
+.stream .row .detail {
+  margin: 2px 0 3px;
+  padding: 2px 0 2px 8px;
+  border-left: 2px solid var(--line);
+  color: var(--ink);
+  opacity: 0.9;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+.stream .row .detail.open {
+  display: block;
+}
 .metrics {
   flex: 0 0 auto;
   display: flex;
@@ -1265,9 +1330,8 @@ canvas {
     /* 上面两张图（数据流 / 电平链路）比下面两条文字流更吃高度，多分一点 */
     grid-template-rows: 1.25fr 1.25fr 1fr 1fr;
   }
-  /* 指标条：竖屏窄，原来 3 列 × 4 行，白白占掉一大块屏高。
-     改成 5 列 × 2 行、格子收紧 —— 数字照样一眼能读，高度砍掉一半多，
-     省下的全给上面的图表。 */
+  /* 指标条：竖屏窄，5 列 × 2 行，格子收紧 —— 数字照样一眼能读，
+     省下的高度全给上面的图表。 */
   .metrics {
     display: grid;
     grid-template-columns: repeat(5, 1fr);
@@ -1290,8 +1354,7 @@ canvas {
   }
 }
 
-/* 手机宽度（<520px）改成 4 列 × 3 行：5 列时 "-53.4dB" 这种值会顶出格子。
-   3 行仍比原来的 4 行矮一档，省下的高度还是给上面的图。 */
+/* 手机宽度（<520px）用 4 列 × 3 行：5 列时 "-53.4dB" 这种值会顶出格子。 */
 @media (orientation: portrait) and (max-width: 520px) {
   .metrics {
     grid-template-columns: repeat(4, 1fr);

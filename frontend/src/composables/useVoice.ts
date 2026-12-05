@@ -1,13 +1,13 @@
 // 语音状态 composable：把 voice-client 的命令式回调转成响应式状态。
 // 只承接「低频事件」（文字 / 转录 / 遮罩 / 字幕 / 提示），
-// 高频电平仍由 Wave 直接读 client 的电平表，不进这里。
+// 高频电平仍由 audio-display 直接读 client 的电平表，不进这里。
 //
-// 与 app.js 的语音路由一一对应：聆听转录、主播字幕（talk）、
-// 准备阶段导演流式回复、思考/说话波形模式切换。
+// 路由：聆听转录、主播字幕（talk）、准备阶段导演流式回复、
+// 思考/说话在场感模式切换。
 
-import { ref, watch, type Ref } from 'vue'
+import { onScopeDispose, ref, watch, type Ref } from 'vue'
 import { createVoiceClient, type VoiceClient } from '@/lib/voice-client'
-import type { WaveMode } from '@/lib/wave'
+import type { PresenceMode } from '@/lib/presence'
 import { useStageStore } from '@/stores/stage'
 
 export interface TranscriptLine {
@@ -29,12 +29,18 @@ export interface VoiceState {
   transcriptLiveLabel: Ref<string>
   busy: Ref<boolean>
   busyText: Ref<string>
+  /** 过程卡：步骤、当前步、脚注、起始时刻（做计时用）。mode=open 走开播过渡页。 */
+  busyMode: Ref<string>
+  busySteps: Ref<string[]>
+  busyStep: Ref<number>
+  busyNote: Ref<string>
+  busySince: Ref<number>
   subtitle: Ref<string>
   micOn: Ref<boolean>
   muted: Ref<boolean>
   sysChip: Ref<{ label: string; state: string; transient?: boolean } | null>
-  waveMode: Ref<WaveMode>
-  // talk 模式：主播说话的字幕（半拍的方框里是它自己的话，主播的话在他自己的方框）
+  waveMode: Ref<PresenceMode>
+  // talk 模式：主播说话的字幕
   hostCaption: Ref<string>
   hostCaptionOn: Ref<boolean>
   // 字幕是否处于「识别中」（ASR partial 草稿，还没定稿）
@@ -55,11 +61,16 @@ export function useVoice(isControl: boolean): VoiceState {
   const transcriptLiveLabel = ref('')
   const busy = ref(false)
   const busyText = ref('正在准备')
+  const busyMode = ref('')
+  const busySteps = ref<string[]>([])
+  const busyStep = ref(0)
+  const busyNote = ref('')
+  const busySince = ref(0)
   const subtitle = ref('')
   const micOn = ref(true)
   const muted = ref(false)
   const sysChip = ref<{ label: string; state: string; transient?: boolean } | null>(null)
-  const waveMode = ref<WaveMode>('idle')
+  const waveMode = ref<PresenceMode>('idle')
   const hostCaption = ref('')
   const hostCaptionOn = ref(false)
   const hostCaptionPending = ref(false)
@@ -71,8 +82,8 @@ export function useVoice(isControl: boolean): VoiceState {
   const scene = () => store.state?.scene ?? 'blank'
   const translateDir = () => store.state?.translateDir ?? 'en2zh'
 
-  // 闭环：muted 唯一真源是 state.json（服务端只在 /__mute 里写它，从不推
-  // WS `muted` 消息）。这里直接订阅 state，别指望 onMuted 回调 —— 那是死路径。
+  // 闭环：muted 唯一真源是 state.json（服务端只在 /__mute 里写它，不发 WS
+  // `muted` 消息）。这里直接订阅 state。
   watch(
     () => store.state?.muted,
     (v) => {
@@ -85,6 +96,18 @@ export function useVoice(isControl: boolean): VoiceState {
   let decideTimer: ReturnType<typeof setTimeout> | null = null
   let interruptTimer: ReturnType<typeof setTimeout> | null = null
   let proactiveTimer: ReturnType<typeof setTimeout> | null = null
+
+  onScopeDispose(() => {
+    for (const t of [
+      hostCaptionTimer,
+      chipTimer,
+      decideTimer,
+      interruptTimer,
+      proactiveTimer,
+    ]) {
+      if (t) clearTimeout(t)
+    }
+  })
 
   function showHostCaption(text: string, final: boolean) {
     hostCaption.value = text
@@ -100,7 +123,7 @@ export function useVoice(isControl: boolean): VoiceState {
     }
   }
 
-  function renderTranscript(text: string, final: boolean, m: { who?: string; known?: boolean; label?: string }) {
+  function renderTranscript(text: string, final: boolean, m: { who?: string | null; known?: boolean; label?: string }) {
     const who = m.who ? m.who : null
     const known = !!m.known
     const label = m.label || (known ? who || '' : '现场')
@@ -238,15 +261,22 @@ export function useVoice(isControl: boolean): VoiceState {
     onBusy: (m) => {
       busy.value = !!m.on
       if (m.on && m.text) busyText.value = m.text
+      if (m.on) {
+        // 有步骤就是一卡「过程」，没步骤还是老样子：一个转圈 + 一句话。
+        busyMode.value = m.mode || ''
+        busySteps.value = m.steps || []
+        busyStep.value = Math.max(0, Number(m.step) || 0)
+        busyNote.value = m.note || ''
+        busySince.value = busySteps.value.length ? Date.now() : 0
+      } else {
+        busyNote.value = ''
+      }
     },
     onSubtitle: (m) => {
       subtitle.value = m.text || ''
     },
     onMic: (on) => {
       micOn.value = on
-    },
-    onMuted: (m) => {
-      muted.value = !!(m && m.on)
     },
     onDirective: (m) => {
       if (!m.label || m.state === 'off') {
@@ -278,6 +308,11 @@ export function useVoice(isControl: boolean): VoiceState {
     transcriptLiveLabel,
     busy,
     busyText,
+    busyMode,
+    busySteps,
+    busyStep,
+    busyNote,
+    busySince,
     subtitle,
     micOn,
     muted,

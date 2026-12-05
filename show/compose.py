@@ -68,7 +68,7 @@ def _persona_name(content: str, fallback: str = "半拍") -> str:
 def load_roles(persona: str | None = None) -> str:
     """两份人设拼成一份角色 prompt，中间划清边界。
 
-    不划线，模型会把自己和对面的人混成一个（实测：它自称「王哥」）。
+    不划线，模型会把自己和对面的人混成一个（它会自称「王哥」）。
     persona 为空 / 「banpai」时用默认「半拍」，否则读 prompts/personas/<id>.md。
     """
     me = _read(_persona_path(persona))
@@ -99,7 +99,7 @@ def _persona_info(pid: str, path: Path) -> dict:
             voice = s.split("：", 1)[1].strip()
         elif s.startswith("> 我是"):
             intro = s[2:].strip()
-    if pid == DEFAULT_PERSONA and not tag:
+    if pid == DEFAULT_PERSONA and tag in ("", "人设"):
         tag = "冷幽默 · 较真 · 慢半拍"
     return {"id": pid, "name": name, "tag": tag, "voice": voice,
             "intro": intro, "chars": len(content), "builtin": pid == DEFAULT_PERSONA,
@@ -115,11 +115,6 @@ def list_personas() -> list[dict]:
                 continue
             out.append(_persona_info(f.stem, f))
     return out
-
-
-def load_persona(pid: str) -> str:
-    """读某个人设的原始正文（给编辑器）。"""
-    return _read(_persona_path(pid))
 
 
 def save_persona(pid: str, content: str) -> str:
@@ -169,8 +164,7 @@ def director_task(name: str) -> str:
     """导演类任务 = director.md 人设 + 任务指令。
 
     身份（你是谁、你怎么判断、你不上台）由人设统一提供，
-    任务模板只给「这一件具体要做什么」。消除 director/distill/answer
-    里各自手写「你是导演/策划」造成的身份分裂。
+    任务模板只给「这一件具体要做什么」。
     """
     role = load_director()
     task = load_task(name)
@@ -185,8 +179,9 @@ _TASK_CACHE: dict[str, str] = {}
 
 
 def load_task(name: str) -> str:
-    """加载一个任务 prompt 模板（带缓存）。占位符统一用 {content} / {context}。
+    """加载一个任务 prompt 模板（带缓存）。
 
+    占位符：{content} / {context} / {task} / {name} / {kb} / {src} / {tgt}。
     措辞外置为 prompts/tasks/*.md，改话术不碰代码。
     """
     if name not in _TASK_CACHE:
@@ -196,7 +191,7 @@ def load_task(name: str) -> str:
 
 # ---------------------------------------------------------------- 状态 skill
 
-# 状态 → 行为 的声明式挂载表。谓词吃 state.json 的全量 dict（见 show/state.py）。
+# 状态 → 行为 的声明式挂载表。谓词吃 state.json 的全量 dict（见 app/state.py）。
 # 挂载顺序 = 预算优先级：角色永在 → 状态 skill → 本场动态块。
 # 谓词用「最小、互斥」的状态判据，别在正常 talk 模式误挂。
 SKILLS = [
@@ -210,7 +205,7 @@ SKILLS = [
      SKILLS_DIR / "muted.md"),
 ]
 
-# Phase 5 打开：基线已建（test_prompts.py，RUN_DSH=1）。状态 skill 按 state 挂载。
+# 状态 skill 默认挂载；置 False 可整体停用（排查用）。
 SKILLS_ENABLED = True
 
 

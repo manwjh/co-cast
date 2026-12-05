@@ -91,7 +91,7 @@ def test_tasks():
          and "{kb}" in compose.load_task("director_describe_image")
          and "{context}" in compose.load_task("director_describe_image"))
 
-    # 身份声明已从任务模板剥离，改由 director.md 统一提供
+    # 身份声明只在 director.md，任务模板不带
     for n in ("director_mainline", "director_paragraphs", "director_fill",
               "director_questions", "distill_brief",
               "director_answer"):
@@ -129,7 +129,7 @@ def test_skills():
     case("media 显式参与不挂 watching",
          "watching" not in preds({"studio": "talk", "scene": "media",
                                   "media": {"mute_ai": False}}))
-    # Phase 5 已打开（基线已建）
+    # 状态 skill 总开关
     case("SKILLS_ENABLED 已打开", compose.SKILLS_ENABLED is True)
 
 

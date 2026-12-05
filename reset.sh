@@ -25,7 +25,7 @@ RESTART=1
 case "${1:-}" in
   --no-restart) RESTART=0 ;;
   -h|--help)
-    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
     exit 0 ;;
 esac
 

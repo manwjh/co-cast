@@ -2,8 +2,7 @@
 """
 一条连接的半双工门控状态。
 
-从 audio_server.py 抽出。这里只放「状态 + 门控判定」，不放任何
-引擎 / 网络 / 状态文件的逻辑，保持无循环依赖（不 import audio_server）。
+这里只放「状态 + 门控判定」，不放引擎 / 网络 / 状态文件逻辑。
 """
 
 from __future__ import annotations
@@ -19,9 +18,8 @@ from app.audio.pushtap import PushTap
 class Session:
     """一条连接的状态。
 
-    门控只靠两个事实：
-      · 她说话时麦克风不听（所以不需要回声消除）
-      · 主播想插话，按控制台上的「打断」
+    门控只靠一个事实：她说话时麦克风不听（所以不需要回声消除）。
+    想插话按控制台上的「打断」，由服务端 cancel 事件终止。
     信号处理不参与判断，只有一个布尔量。
     """
 
@@ -29,7 +27,7 @@ class Session:
         self.cid = 0                 # 连接号：日志和 /__health 用它区分是哪一页
         self.speaking = False        # 她正在说话 → 麦克风不听
         self.cut = False             # 刚被打断：这一轮剩下的音频全部丢弃
-        # 播放时钟：给 protocol v2 的 cancel.played_ms 用。
+        # 播放时钟：给 cancel.played_ms 用。
         # play_started_at = 本轮第一次出声；play_deadline = 客户端报的队尾。
         self.play_started_at = 0.0
         self.play_deadline = 0.0
@@ -41,6 +39,11 @@ class Session:
         self.audio_started_at = 0.0
         self.audio_end_ms = 0
         self.dropped_input_ms = 0
+        # 最近一次 cancel 的服务端回执（response.canceled 字段）
+        self.cancel_requested_ms = None
+        self.cancel_estimate_ms = None
+        self.cancel_buffered_ms = None
+        self.cancel_clamped = False
         self.rtc_q = None            # 常开流的送音队列
         self.rtc_stop = False        # 被 replaced 接管：本页不再自动重连
         self.tr_q = None             # 翻译会话的送音队列（转录/翻译模式）
@@ -50,7 +53,7 @@ class Session:
         self.mode = "talk"           # talk / external / silent
         self.subtitle_ext = True     # 外部音源的字幕
         # 上行的唯一入口：拆帧头、体检、留证。按连接隔离，不跨页共享 ——
-        # 之前那个全局环会被第二个标签页/重连重叠污染，证据天生不可信。
+        # 共享的环会被第二个标签页/重连重叠污染，证据不可信。
         self.mic = MicIngest()
         # 下行波形环：每发出去一块音频就记 20ms 峰值，观测台画「她在说什么」。
         # 和上行分开存 —— 两条流同时有声音才是异常（回声），混在一起就看不出来。
@@ -70,8 +73,8 @@ class Session:
         self.client_raw_dbfs = None
         self.client_up_dbfs = None
         self.spk_dbfs = None
-        # 上行送引擎的账本。之前只统计「收到多少帧」，但「送没送出去、
-        # 引擎回没回话」没有数 —— 没转写的时候这两件事分不开。
+        # 上行送引擎的账本：收到多少帧、送出去多少、丢了多少、门掉多少。
+        # 「没转写」时先看这几个数，才能分清是没送到还是引擎没回话。
         self.up_pushed = 0            # 真正 push 给引擎的帧数
         self.up_drops = 0             # 队列满被丢的帧数（静默丢帧最难查）
         self.up_gated = 0             # 她说话时按设计丢掉的帧（不是故障）
@@ -117,14 +120,20 @@ class Session:
 
     # --- 门控 ---
     #
-    # 只有一个状态：她**正在不在说话**。
-    #   在说 → 麦克风不听（所以不需要回声消除）
-    #   不在说 → 麦克风直接进引擎
-    # 主播想插话就按「打断」，这一下立刻把 speaking 置 false。
+    # 两个布尔量：
+    #   speaking  她正在说话 → 麦克风不听
+    #   cut       刚被打断 → 这一轮剩下的下行音频全部丢弃
     def begin_turn(self):
-        """本地 VAD 或云端 finish_text 扣了扳机：进入 waiting。"""
+        """服务端开轮（session.state responding / response.created）：进入 waiting。
+
+        新轮开始必须关掉上一轮的「丢尾音」闸门。``cut`` 只用来挡住客户端
+        自己发起 cancel 之后、服务端确认之前仍在路上的旧轮音频；服务端既然
+        已经开了新的一轮，之后到达的音频就都是新轮的。忘了复位会让新轮的
+        每个 AudioChunk 被 rtc_loop 当旧轮尾音丢掉 —— 页面上有字、没有声音。
+        """
         self.turn_state = "waiting"
         self.speaking = False
+        self.cut = False
 
     def mark_responding(self):
         """引擎确认 response.created / 开始出音频。"""
@@ -154,7 +163,8 @@ class Session:
         if ms > 0:
             self.play_deadline = now + ms / 1000.0
 
-    def play_end(self, force=False):
+    def play_end(self):
+        """本轮播放结束（正常收尾、打断或异常）：立刻清零播放时钟。"""
         self.speaking = False
         self.play_started_at = 0.0
         self.play_deadline = 0.0
@@ -174,4 +184,5 @@ class Session:
         return int(round(played * 1000.0))
 
     def gated(self):
+        """麦克风是否应被闭住（她正在出声）。"""
         return getattr(self, "speaking", False)

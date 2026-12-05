@@ -1,0 +1,17 @@
+{
+  "id": "cassette_busy",
+  "tier": "cassette",
+  "title": "cassette · busy",
+  "subtitle": "busy 并发拒绝",
+  "cassette": "tests/e2e/fixtures/cassette/busy.jsonl",
+  "audio": { "kind": "silence", "seconds": 0.5 },
+  "settle_ms": 2500,
+  "expect": {
+    "turns": 0,
+    "no_audio": true,
+    "no_stream": true,
+    "log_contains": ["busy", "本页停止自动重连"],
+    "log_not_contains": ["常开流重连"],
+    "no_error_log": false
+  }
+}

@@ -86,7 +86,6 @@ async def main():
         "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc" % MOCK_PORT,
         "LIVE_ECHO": "0",
         "VAD_BACKEND": "energy",
-        "LIVE_HANDOFF": "0",
     })
     logf = open(os.path.join(sandbox, "srv.out"), "w")
     srv = subprocess.Popen([sys.executable, "server.py"], env=env,

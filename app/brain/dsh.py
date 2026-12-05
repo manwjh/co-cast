@@ -2,18 +2,14 @@
 """
 主 agent = DSH 本体。
 
-不另装 Python SDK，直接用 Desktop 自带的 dsh CLI 的 headless 模式：
-跑一个任务、拿最终回答、退出。默认模型就是官方 deepseek-flash。
+不装 Python SDK，直接用 Desktop 自带的 dsh CLI headless 模式：
+跑一个任务、拿最终回答、退出。默认模型是官方 deepseek-flash。
 
-这里同时是**唯一**的 DSH 入口：
-  · ask()   一次问答（可取消、有截止、统一记账）——上层只认这个
-
-CLI 传输是「冷启动」的一种；将来换成常驻 sidecar 时，只替换 ask() 的实现，
-调用方（app/brain/__init__.py）和契约（deadline / purpose / stats）都不用动。
+这里是**唯一**的 DSH 入口：ask() 一次问答（可取消、可传截止、统一记账）。
 
 环境：
   - DSH_NODE_EXECUTABLE / DSH_INSTALL_DIR 优先用环境变量，否则用 Desktop 默认路径
-  - DSH_DIRECTOR_PROFILE 默认 headless（换成 sdk/sidecar 时在这里改）
+  - DSH_DIRECTOR_PROFILE 默认 headless
   - key 从 ~/.dsh-cocast.env 读（不打印、不进仓库）
   - DSH_HOME 固定在 .private/dsh-home，不碰用户的 ~/.dsh
 """
@@ -39,6 +35,16 @@ PROFILE = os.environ.get("DSH_DIRECTOR_PROFILE") or "headless"
 # 一次调用的账本。/__health 和观测台直接读它，别再靠 stdout 猜。
 STATS = {"calls": 0, "ok": 0, "empty": 0, "timeouts": 0,
          "cancelled": 0, "failed": 0, "last_ms": 0, "last_purpose": ""}
+
+# 事件里带内容的长度上限：观测台要读原文，但 SSE 不能被一份长简报塞死。
+# 超了截断加「…」；字数仍报全文长度（chars），不让人误以为就这么多。
+BRIEF_MAX = 2000
+TEXT_MAX = 4000
+
+
+def _clip(s: str, n: int) -> str:
+    s = (s or "").strip()
+    return s if len(s) <= n else s[:n] + "…"
 
 
 class DshError(RuntimeError):
@@ -110,9 +116,7 @@ def _log(msg: str, warn: bool = False) -> None:
 async def _pub(ev: dict) -> None:
     """导演活动推给 SSE `director` 事件（观测台实时看，不用等日志轮询）。
 
-    观测台现在是「整个系统运行状态」的看板，导演/委托这条第二脑链
-    必须有实时事件，不能只有 STATS 账本 + 日志。失败绝不影响主流程：
-    查资料比观测台重要。
+    失败绝不影响主流程：查资料比观测台重要。
     """
     try:
         from app.bus import publish
@@ -134,20 +138,26 @@ async def _kill(proc) -> None:
 
 
 async def ask(task: str, *, deadline: float | None = None,
-              purpose: str = "ask") -> str:
+              purpose: str = "ask", brief: str | None = None) -> str:
     """跑一次 DSH，返回最终文本。
 
-    · **默认不设超时**：直播里最贵的是「查到一半被杀」，不是多等几十秒。
-      真要收口，由调用方显式传 deadline（会杀进程并抛 DshTimeout）；
+    · **默认不设超时**：直播里最贵的是「查到一半被杀」，不是多等几十秒；
+    · 调用方显式传 deadline 时会杀进程并抛 DshTimeout；
     · 调用方 cancel 时杀进程，不留下继续烧 token 的孤儿；
-    · 成败都记一笔（STATS + 一条 agentic-rtc.log），观测台能回答「这次为什么慢」。
+    · 成败都记一笔（STATS + agentic-rtc.log），观测台能回答「这次为什么慢」；
+    · ``brief`` 是给观测台看的「委托内容」（原始问题，不是包好人设/上下文的
+      prompt）。事件里原样带出；结论也在 ok 事件里带 text。不传就只报
+      标签/耗时/字数 —— 准备阶段的长 prompt 不该灌进事件流。
     """
     if not (task or "").strip():
         return ""
     t0 = time.monotonic()
     STATS["calls"] += 1
     STATS["last_purpose"] = purpose
-    await _pub({"purpose": purpose, "state": "start"})
+    base = {"purpose": purpose}
+    if brief:
+        base["task"] = _clip(brief, BRIEF_MAX)
+    await _pub({**base, "state": "start"})
 
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -158,7 +168,7 @@ async def ask(task: str, *, deadline: float | None = None,
     except Exception as e:
         STATS["failed"] += 1
         _log("DSH[%s] 起不来：%s" % (purpose, e), warn=True)
-        await _pub({"purpose": purpose, "state": "failed", "msg": str(e)[:120]})
+        await _pub({**base, "state": "failed", "msg": str(e)[:120]})
         raise DshError("DSH 起不来：%s" % e) from e
 
     try:
@@ -174,14 +184,13 @@ async def ask(task: str, *, deadline: float | None = None,
         STATS["last_ms"] = int(dt * 1000)
         _log("DSH[%s] 超时 %.1fs（预算 %.1fs），已杀掉" % (purpose, dt, deadline),
              warn=True)
-        await _pub({"purpose": purpose, "state": "timeout",
-                    "ms": int(dt * 1000)})
+        await _pub({**base, "state": "timeout", "ms": int(dt * 1000)})
         raise DshTimeout("DSH[%s] 超时 %.1fs" % (purpose, dt)) from None
     except asyncio.CancelledError:
         await _kill(proc)
         STATS["cancelled"] += 1
         _log("DSH[%s] 被取消，进程已杀" % purpose, warn=True)
-        await _pub({"purpose": purpose, "state": "cancelled"})
+        await _pub({**base, "state": "cancelled"})
         raise
 
     dt = time.monotonic() - t0
@@ -192,7 +201,7 @@ async def ask(task: str, *, deadline: float | None = None,
     if proc.returncode != 0 and not out:
         STATS["failed"] += 1
         _log("DSH[%s] 退出码 %s：%s" % (purpose, proc.returncode, err[-200:]), warn=True)
-        await _pub({"purpose": purpose, "state": "failed",
+        await _pub({**base, "state": "failed",
                     "msg": "退出码 %s" % proc.returncode})
         return ""
 
@@ -200,12 +209,11 @@ async def ask(task: str, *, deadline: float | None = None,
     if text:
         STATS["ok"] += 1
         _log("DSH[%s] %.1fs %d字" % (purpose, dt, len(text)))
-        await _pub({"purpose": purpose, "state": "ok",
-                    "ms": int(dt * 1000), "chars": len(text)})
+        await _pub({**base, "state": "ok", "ms": int(dt * 1000),
+                    "chars": len(text), "text": _clip(text, TEXT_MAX)})
     else:
         STATS["empty"] += 1
         _log("DSH[%s] %.1fs 空回答（退出码 %s）" % (purpose, dt, proc.returncode),
              warn=True)
-        await _pub({"purpose": purpose, "state": "empty",
-                    "ms": int(dt * 1000)})
+        await _pub({**base, "state": "empty", "ms": int(dt * 1000)})
     return text.strip()

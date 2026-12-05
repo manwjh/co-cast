@@ -8,7 +8,7 @@
   3. 你什么都不给 → 空手，现场发挥
 
 素材存两处：
-  .private/next/brief.md   开播前的暂存区（可以反复追加、随时丢弃）
+  <state>/next/brief.md    开播前的暂存区（默认 .private；可反复追加、随时丢弃）
   <场次>/brief.md          开播后冻结的副本（这一场的依据）
 
 重要：素材不光是给观众看的卡片，**它也要进 prompt**——
@@ -21,9 +21,11 @@ import json
 import re
 from pathlib import Path
 
-from .recorder import SESSIONS, ROOT
+from app.config import cfg
+from .recorder import SESSIONS
 
-NEXT = ROOT / ".private" / "next"
+# 暂存区跟 state 目录走：沙盒测试重定向时不会碰真实仓库的 .private/next。
+NEXT = cfg.state_file.parent / "next"
 BRIEF = NEXT / "brief.md"
 META = NEXT / "meta.json"
 MAX_CARDS = 8
@@ -33,7 +35,7 @@ def _ensure() -> None:
     NEXT.mkdir(parents=True, exist_ok=True)
 
 
-def add(text: str, kind: str = "note") -> int:
+def add(text: str) -> int:
     """追加一段素材。返回当前素材总字数。"""
     _ensure()
     text = (text or "").strip()
@@ -50,7 +52,7 @@ def add_file(path: str) -> int:
         raise FileNotFoundError(path)
     body = p.read_text("utf-8", errors="replace")
     name = p.name
-    return add("### 素材：%s\n%s" % (name, body.strip()), "file")
+    return add("### 素材：%s\n%s" % (name, body.strip()))
 
 
 def read() -> str:
@@ -160,6 +162,8 @@ def consume(sid: str) -> dict:
 
 
 def cards_for(sid: str) -> list[dict]:
+    if not sid:
+        return []
     try:
         return json.loads((SESSIONS / sid / "cards.json").read_text("utf-8"))
     except Exception:
