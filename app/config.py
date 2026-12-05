@@ -148,7 +148,9 @@ class Config:
     @property
     def features(self) -> str:
         """连接时协商的 features（逗号分隔）。"""
-        return os.environ.get("VOICE_FEATURES", "assist").strip()
+        return os.environ.get(
+            "VOICE_FEATURES",
+            "assist,assist.pull,clock,hold").strip()
 
     @property
     def max_tokens(self) -> int:

@@ -23,8 +23,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.audio.mic import (FLAG_CLIENT_ZERO, FRAME_BYTES, HEADER, MicIngest,
-                       analyze_pcm)
+from app.audio.mic import (FLAG_CLIENT_ZERO, FRAME_BYTES, HEADER, HEADER_V2,
+                       MicIngest, analyze_pcm)
 
 SR = 16000
 
@@ -101,6 +101,30 @@ def main():
     out = ing.push(MicIngest.wrap(pcm, seq=1))
     check("自动识别帧头", out == pcm and ing.framed,
           "out=%d framed=%s" % (len(out or b""), ing.framed))
+
+    # 5c v2 帧头：多 4 字节采集时刻，剥头后 PCM 一致，时刻留给上游
+    ing = MicIngest()
+    ing.enable_framed(2)
+    pcm = tone(amp=0.25, phase=0.9)
+    framed = MicIngest.wrap(pcm, seq=3, cap_ms=123456)
+    check("v2 帧头长度", len(framed) == len(pcm) + HEADER_V2,
+          "%d+%d=%d" % (len(pcm), HEADER_V2, len(framed)))
+    out = ing.push(framed)
+    check("v2 剥头后 PCM 一致", out == pcm)
+    check("v2 采集时刻留下", ing.last_cap_ms == 123456, str(ing.last_cap_ms))
+    check("v2 版本认出来", ing.stats["hdr"] == 2, str(ing.stats["hdr"]))
+    check("v2 seq 照常", ing.last_seq == 3, str(ing.last_seq))
+
+    # 5d v2 里 cap_ms=0 是合法值（页面刚打开），不能被当成「没有时刻」
+    out = ing.push(MicIngest.wrap(tone(), seq=4, cap_ms=0))
+    check("cap_ms=0 保留", out is not None and ing.last_cap_ms == 0,
+          str(ing.last_cap_ms))
+
+    # 5e 一条连接里 v1/v2 混着来：按每帧长度认，别把帧头当音频
+    out1 = ing.push(MicIngest.wrap(pcm, seq=5))
+    check("混用：v1 仍按 4 字节剥", out1 == pcm and ing.last_cap_ms is None)
+    out2 = ing.push(MicIngest.wrap(pcm, seq=6, cap_ms=9))
+    check("混用：v2 仍带时刻", out2 == pcm and ing.last_cap_ms == 9)
 
     # 6 隔离：两个实例互不影响
     a, b = MicIngest(), MicIngest()

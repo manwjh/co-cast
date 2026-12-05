@@ -32,15 +32,18 @@ from aiohttp import WSMsgType, web
 
 from app.config import cfg as _cfg
 from agentic_rtc.protocol import (
-    EV_AGENT_THINKING, EV_ASSIST_REQUEST, EV_ASSIST_RESULT, EV_CANCEL,
-    EV_CANCEL_ACK, EV_FINISH, EV_FINISH_AUDIO, EV_FINISH_TEXT, EV_INPUT_IGNORED,
+    EV_AGENT_THINKING, EV_ASSIST_CANCELED, EV_ASSIST_CONTENT, EV_ASSIST_DONE,
+    EV_ASSIST_FETCH, EV_ASSIST_FETCH_FAILED, EV_ASSIST_REQUEST, EV_ASSIST_RESULT,
+    EV_AUDIO_META, EV_CANCEL,
+    EV_CANCEL_ACK, EV_CLOCK_ACK, EV_CLOCK_HELLO, EV_CLOCK_PING, EV_CLOCK_PONG,
+    EV_FINISH, EV_FINISH_AUDIO, EV_FINISH_TEXT, EV_INPUT_IGNORED,
     EV_LLM_DELTA, EV_RESPONSE_AUDIO_STARTED, EV_RESPONSE_CANCELED,
     EV_RESPONSE_CREATED, EV_RESPONSE_DONE, EV_SESSION_CONFIG_PATCH,
     EV_SESSION_CONFIG_PATCHED, EV_SESSION_CONFIGURE, EV_SESSION_CREATED,
     EV_SESSION_INJECT, EV_SESSION_READY, EV_SPEECH_TEXT, EV_TEXT, FEATURE_ASSIST,
-    FEATURE_AUDIO_STARTED, FEATURE_CANCEL_ACK, FEATURE_INPUT_IGNORED,
-    FEATURE_PLAYED_MS_TRUNCATE, FEATURE_SEQ, FEATURE_TURN_ID, FINISH_REPLACED,
-    FINISH_SUCCESS,
+    FEATURE_AUDIO_STARTED, FEATURE_CANCEL_ACK, FEATURE_CLOCK, FEATURE_HOLD,
+    FEATURE_INPUT_IGNORED, FEATURE_PLAYED_MS_TRUNCATE, FEATURE_SEQ, FEATURE_TURN_ID,
+    FINISH_REPLACED, FINISH_SUCCESS, FEATURE_ASSIST_PULL,
 )
 
 TOKEN = _cfg.mock_api_key   # 只从环境变量来
@@ -54,11 +57,24 @@ _CFG_FIELDS = {
 }
 _FEATURES = [FEATURE_TURN_ID, FEATURE_SEQ, FEATURE_CANCEL_ACK,
              FEATURE_PLAYED_MS_TRUNCATE, FEATURE_INPUT_IGNORED,
-             FEATURE_AUDIO_STARTED, FEATURE_ASSIST]
+             FEATURE_AUDIO_STARTED, FEATURE_ASSIST, FEATURE_CLOCK, FEATURE_HOLD]
+
+# 测试用：clock.hello / ping / audio.meta / finish_text 切点字段的接收记录。
+_CLOCK: dict[str, dict] = {}
 
 # 测试用：每轮先发一次 assist.request，等 assist.result 再继续。
 # 走编排层的委托分支（异步、预算、回传），默认关。
 ASSIST = os.environ.get("MOCK_ASSIST") == "1"
+# 测试用：按 pull 契约回（assist.done / fetch / content）。
+PULL = os.environ.get("MOCK_ASSIST_PULL") == "1"
+# 摘要之后强制走一次 fetch（验证 fetch 路径本身）。
+PULL_FETCH = os.environ.get("MOCK_ASSIST_FETCH") == "1"
+# 委托一发出就 fetch（应当拿到 not_ready）。
+PULL_EARLY_FETCH = os.environ.get("MOCK_ASSIST_EARLY_FETCH") == "1"
+# 委托发出后这么久发 assist.canceled（验证显式取消会停任务并回 done）。
+PULL_CANCEL_MS = int(os.environ.get("MOCK_ASSIST_CANCEL_MS") or 0)
+if PULL:
+    _FEATURES.append(FEATURE_ASSIST_PULL)
 # 测试用：模拟 v5 的 reply_mode=none —— 只回 ASR 定稿，然后什么都不发。
 NONE = os.environ.get("MOCK_NONE") == "1"
 # 测试用：固定 ASR 定稿文本（语气词/指定问题都靠它，默认用序号占位）。
@@ -141,6 +157,11 @@ async def rtc(request):
     dropped_ms = 0
     last_canceled = ""
     cur = {"turn_id": "", "answer": "", "sent_ms": 0}
+    # features=clock：这条连接收到的时钟/段元数据，测试从 /__clock 读。
+    clock_info = {"hello": None, "pings": [], "metas": [], "finish_texts": [],
+                  "acks": 0, "pongs": 0, "last_seg": None}
+    _CLOCK[sid] = clock_info
+    t_server0 = time.monotonic()
 
     async def send(event: str, *, no_seq: bool = False, **fields):
         nonlocal seq
@@ -222,8 +243,12 @@ async def rtc(request):
 
         # 真实引擎在音频送完后会先回 ASR 定稿；键盘提交没有 ASR 这一帧。
         if via == "audio" and not cfg.get("bypass_llm"):
-            await send(EV_FINISH_TEXT, text=ASR_TEXT or "（替身转写 %d）" % turn_no,
-                       turn_id=tid, request_id=tid)
+            asr = {"text": ASR_TEXT or "（替身转写 %d）" % turn_no,
+                   "turn_id": tid, "request_id": tid}
+            # 服务端把 seg 挂到同一段的 ASR 回包上（clock 协商后）。
+            if clock_info["last_seg"] is not None:
+                asr["seg"] = clock_info["last_seg"]
+            await send(EV_FINISH_TEXT, **asr)
         if NONE and not cfg.get("bypass_llm"):
             # v5：none 决策不发任何事件。客户端必须保持聆听、不能自造回合。
             return
@@ -240,18 +265,66 @@ async def rtc(request):
 
         # 委托分支：真实引擎在 response 进行中发 assist.request。
         # 这里必须放在 response.created 之后 —— 编排层要靠它认这一轮。
+        async def _collect_assist(cid: str, slot: dict) -> str:
+            if PULL and PULL_CANCEL_MS:
+                await asyncio.sleep(PULL_CANCEL_MS / 1000.0)
+                await send(EV_ASSIST_CANCELED, id=cid, reason="user_canceled",
+                           turn_id=tid, request_id=tid)
+                try:
+                    m = await asyncio.wait_for(slot["canceled"], 3.0)
+                    print("MOCK_CANCELED", m.get("status"), flush=True)
+                except Exception:
+                    print("MOCK_CANCELED", "timeout", flush=True)
+                return "已取消"
+            try:
+                done = await asyncio.wait_for(slot["done"], 12.0)
+            except Exception:
+                return "（委托没回来）"
+            if not PULL:
+                return str(done)[:60]
+            status = done.get("status") if isinstance(done, dict) else ""
+            summary = (done.get("summary") or "") if isinstance(done, dict) else ""
+            print("MOCK_DONE", status, len(summary), flush=True)
+            if status != "ok":
+                return "%s:%s" % (status, summary)
+            if PULL_FETCH or not summary:
+                fid = "f-" + uuid.uuid4().hex[:6]
+                await send(EV_ASSIST_FETCH, id=cid, fetch_id=fid,
+                           max_bytes=8192, offset=0, turn_id=tid)
+                try:
+                    content = await asyncio.wait_for(slot["content"], 5.0)
+                except Exception:
+                    try:
+                        why = await asyncio.wait_for(slot["failed"], 1.0)
+                    except Exception:
+                        why = "timeout"
+                    return "fetch失败:%s" % why
+                print("MOCK_CONTENT", len(content), flush=True)
+                return content
+            print("MOCK_SUMMARY_ONLY", len(summary), flush=True)
+            return summary
+
         if ASSIST and not cfg.get("bypass_llm"):
             cid = "call-" + uuid.uuid4().hex[:8]
-            fut = asyncio.get_running_loop().create_future()
-            pending[cid] = fut
+            loop = asyncio.get_running_loop()
+            slot = {"done": loop.create_future(), "content": loop.create_future(),
+                    "failed": loop.create_future(), "canceled": loop.create_future()}
+            pending[cid] = slot
             await send(EV_ASSIST_REQUEST, id=cid, task="替身委托：查一下天气",
-                       deadline_ms=15000, turn_id=tid, request_id=tid)
-            try:
-                got = await asyncio.wait_for(fut, 8.0)
-            except Exception:
-                got = "（委托没回来）"
+                       deadline_ms=15000,
+                       result_mode=("pull" if PULL else "inline"),
+                       turn_id=tid, request_id=tid)
+            if PULL and PULL_EARLY_FETCH:
+                await send(EV_ASSIST_FETCH, id=cid, fetch_id="f-early",
+                           max_bytes=4096, offset=0, turn_id=tid)
+                try:
+                    why = await asyncio.wait_for(slot["failed"], 3.0)
+                except Exception:
+                    why = "timeout"
+                print("MOCK_EARLY_FETCH", why, flush=True)
+            got = await _collect_assist(cid, slot)
             pending.pop(cid, None)
-            answer = answer + "｜委托：" + str(got)[:60]
+            answer = answer + "｜委托：" + str(got)[:80]
             cur["answer"] = answer
         if not cfg.get("bypass_llm"):
             for piece in [answer[:6], answer[6:12], answer[12:]]:
@@ -354,10 +427,51 @@ async def rtc(request):
             await send(EV_SESSION_CONFIG_PATCHED, applied=applied,
                        unsupported=unsupported, effective_at="next_turn",
                        request_id="cfg-%d" % (seq + 1))
+        elif ev == EV_CLOCK_HELLO:
+            clock_info["hello"] = {k: m.get(k) for k in
+                                   ("clock_id", "origin_epoch_ms",
+                                    "origin_mono_ms", "client_mono_ms")}
+            clock_info["acks"] += 1
+            await send(EV_CLOCK_ACK, clock_id=m.get("clock_id"),
+                       client_mono_ms=m.get("client_mono_ms"),
+                       server_mono_ms=int((time.monotonic() - t_server0) * 1000),
+                       server_origin_epoch_ms=int(t_server0 * 1000),
+                       boot_id="mock")
+        elif ev == EV_CLOCK_PING:
+            clock_info["pings"].append({"id": m.get("id"),
+                                        "client_mono_ms": m.get("client_mono_ms")})
+            clock_info["pongs"] += 1
+            await send(EV_CLOCK_PONG, id=m.get("id"),
+                       client_mono_ms=m.get("client_mono_ms"),
+                       server_mono_ms=int((time.monotonic() - t_server0) * 1000),
+                       server_origin_epoch_ms=int(t_server0 * 1000))
+        elif ev == EV_AUDIO_META:
+            meta = {k: m.get(k) for k in
+                    ("phase", "seg", "t0_ms", "t1_ms", "frames",
+                     "played_ms", "src")}
+            clock_info["metas"].append(meta)
+            if meta.get("phase") == "start":
+                clock_info["last_seg"] = meta.get("seg")
         elif ev == EV_ASSIST_RESULT:
-            fut = pending.get(m.get("id") or "")
-            if fut is not None and not fut.done():
-                fut.set_result(m.get("content") or "")
+            slot = pending.get(m.get("id") or "")
+            if slot is not None and not slot["done"].done():
+                slot["done"].set_result(m.get("content") or "")
+        elif ev == EV_ASSIST_DONE:
+            slot = pending.get(m.get("id") or "")
+            if slot is not None:
+                if (m.get("status") or "") == "canceled":
+                    if not slot["canceled"].done():
+                        slot["canceled"].set_result(m)
+                elif not slot["done"].done():
+                    slot["done"].set_result(m)
+        elif ev == EV_ASSIST_CONTENT:
+            slot = pending.get(m.get("id") or "")
+            if slot is not None and not slot["content"].done():
+                slot["content"].set_result(m.get("content") or "")
+        elif ev == EV_ASSIST_FETCH_FAILED:
+            slot = pending.get(m.get("id") or "")
+            if slot is not None and not slot["failed"].done():
+                slot["failed"].set_result(m.get("reason") or "?")
         elif ev == EV_TEXT:
             # input=text / both 才收键盘；默认 audio 时按协议静默忽略。
             if cfg.get("input") not in ("text", "both"):
@@ -368,6 +482,9 @@ async def rtc(request):
             # 各自按 input 模式开关；一次提交只触发一次决策。
             if ev == EV_FINISH_TEXT and cfg.get("input") not in ("text", "both"):
                 continue
+            if ev == EV_FINISH_TEXT:
+                clock_info["finish_texts"].append(
+                    {k: m.get(k) for k in ("client_time_ms", "played_ms")})
             if ev == EV_FINISH_AUDIO and cfg.get("input") not in ("audio", "both"):
                 continue
             if current is not None and not current.done():
@@ -422,10 +539,16 @@ async def handshakes(request):
                               "conversations": _CONVS})
 
 
+async def clock_dump(request):
+    """测试用：看客户端有没有按 features=clock 发 hello/ping/audio.meta。"""
+    return web.json_response({"sessions": _CLOCK})
+
+
 def make_app():
     app = web.Application()
     app.router.add_get("/healthz", healthz)
     app.router.add_get("/__handshakes", handshakes)
+    app.router.add_get("/__clock", clock_dump)
     app.router.add_get("/v1/tools/rtc", rtc)
     return app
 

@@ -398,6 +398,14 @@ async def ws_handler(request):
                 pcm = sess.mic.push(msg.data)
                 for ev in sess.mic.take_events():
                     _mic_event(sess, ev)
+                # 这一帧在场上落在第几毫秒：优先客户端采集时刻（帧头 v2），
+                # 没有就用收到的时刻。之后它跟着音频一起进队列，VAD 段落
+                # 的起止就有绝对时间了（show/clock.py）。
+                try:
+                    from show import clock as _clock
+                    t_ms = _clock.audio_ms(sess.mic.last_cap_ms, sess)
+                except Exception:
+                    t_ms = 0
                 if pcm is None:
                     continue
                 raw_db = frame_dbfs(pcm) if pcm else None
@@ -445,13 +453,14 @@ async def ws_handler(request):
                         try:
                             sess.push_tap.add(pcm, "tr_" + kind, raw_db, out_db,
                                               seq=getattr(sess.mic, "last_seq", None))
-                            sess.tr_q.put_nowait(pcm)
+                            sess.tr_q.put_nowait((pcm, t_ms))
+                            sess.up_queued = getattr(sess, "up_queued", 0) + 1
                         except asyncio.QueueFull:
                             sess.up_drops += 1     # 静默丢帧：一定要记账
                         continue
                     if not hasattr(sess, "tr_pre"):
                         sess.tr_pre = []
-                    sess.tr_pre.append(pcm)
+                    sess.tr_pre.append((pcm, t_ms))
                     if len(sess.tr_pre) > 90:
                         sess.tr_pre.pop(0)
                     continue
@@ -459,7 +468,8 @@ async def ws_handler(request):
                     try:
                         sess.push_tap.add(pcm, kind, raw_db, out_db,
                                           seq=getattr(sess.mic, "last_seq", None))
-                        sess.rtc_q.put_nowait(pcm)
+                        sess.rtc_q.put_nowait((pcm, t_ms))
+                        sess.up_queued = getattr(sess, "up_queued", 0) + 1
                     except asyncio.QueueFull:
                         sess.up_drops += 1
                     continue
@@ -470,7 +480,7 @@ async def ws_handler(request):
                     # 不退回旧断句路径：那条路没有热词、没有委托、语气词也不滤。
                     if not hasattr(sess, "rtc_pre"):
                         sess.rtc_pre = []
-                    sess.rtc_pre.append(pcm)
+                    sess.rtc_pre.append((pcm, t_ms))
                     if len(sess.rtc_pre) > 250:       # 250 * 20ms ≈ 5 秒
                         sess.rtc_pre.pop(0)
                     continue
@@ -490,7 +500,7 @@ async def ws_handler(request):
                     except (TypeError, ValueError):
                         ver = 0
                     if ver >= 1:
-                        sess.mic.enable_framed()
+                        sess.mic.enable_framed(ver)
                     dev = str(cmd.get("device") or "").strip()
                     if dev:
                         sess.mic_device = dev

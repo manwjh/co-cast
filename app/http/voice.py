@@ -213,6 +213,13 @@ async def health_endpoint(request):
                               if getattr(sess, "up_last_push", 0) else None),
             "engine_events": getattr(sess, "eng_events", 0),
             "turn_state": getattr(sess, "turn_state", "listening"),
+            # 上行帧头版本与最近一帧的采集时刻（v2 才有采集时刻）。
+            "mic_hdr": (sess.mic.stats.get("hdr") if sess is not None else None),
+            "mic_frames": (sess.mic.frames if sess is not None else None),
+            "queued": (getattr(sess, "up_queued", 0) if sess is not None else None),
+            "mode": (getattr(sess, "mode", None) if sess is not None else None),
+            "mic_cap_ms": (sess.mic.last_cap_ms if sess is not None else None),
+            "last_seg": getattr(sess, "last_seg", None),
             "busy": bool(sess.busy()),
             "last_event": getattr(sess, "eng_last_name", "") or None,
             "last_event_age": (round(time.monotonic() - sess.eng_last_at, 1)

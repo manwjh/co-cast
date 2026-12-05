@@ -36,7 +36,7 @@
 
 | | 王哥的委托（准备） | 半拍的委托（直播） |
 | --- | --- | --- |
-| 产物 | 四节展开建议，写回 `prep.jsonl` 给人看 | 一段客观事实，回传 `assist.result`，并落 `research.jsonl`（本轮知识库）先供下一问、再给下一轮引用 |
+| 产物 | 四节展开建议，写回 `prep.jsonl` 给人看 | 一段客观事实。旧契约回传 `assist.result`；pull 契约（`features=assist.pull`）正文存 `delegations/`、只回 `assist.done` 摘要，按 `assist.fetch` 取正文。两种都落 `research.jsonl`（本轮知识库） |
 | 收口 | 不杀在跑的；连发的多条并成一次，跑完再带最新快照补一次 | 不杀进程，转后台查完为止（§4 硬约束 3） |
 | 入口 | 打字 / 上传 / 链接 → `app/director/orchestrate.dispatch()` | `assist.request` → `app/turn/rtc.py::_run_assist` |
 
@@ -65,6 +65,45 @@ PLAN 时代（单次 ~300 字上限）的遗留，DSH 主路径没有这个限�
 
 降级边界：库读失败/写失败都不阻断委托与直播——这一次只是没有库可用。
 库里已有的结论在本地兜底（`app/brain/local.py`）也优先于「查不了」。
+
+### 1.4 委托 pull：正文留端侧，按需取
+
+`/rtc` 的委托有两种收口方式，端侧按协商结果二选一（旧路径永不删）：
+
+- **inline（旧）**：`assist.result {id, content}` —— 正文直接回给 /rtc；
+- **pull（新）**：`assist.done {id, status, summary, size_bytes, expires_at}` 只回
+  有界摘要；正文写 `sessions/<id>/delegations/<id>.txt`，索引写 `delegations.jsonl`，
+  /rtc 要细节时发 `assist.fetch`，端侧按 `offset/max_bytes` 切一段
+  `assist.content`（3 秒内必回，快路径不排长任务后面）。
+
+几条硬规则：
+
+- **先落库再 done**：索引写成功才算「可取」；
+- **显式 canceled 才是终态**：停任务 + 删正文 + 回 `done(canceled, revision+1)`；
+  turn 结束/打断/超时照旧不杀任务；
+- **重连补报**：最近 10 分钟未过期的 done 重发，/rtc 按 id+revision 去重；
+- **正文不进日志**：只打 id/status/字数/字节数。
+
+详见 [`rtc-protocol.md` §5.1](rtc-protocol.md)。
+
+### 1.3 全场时钟与语音段落
+
+音频、转写、日志、记录要能对轴，靠两条：
+
+- **原点固定**：场次开播时刻（`meta.started`）。`show/clock.py` 用 monotonic 推进，
+  不受校时跳变影响；对外给 `t_ms()`（相对开播毫秒）、`now()`、`rel()`，`/__state`
+  的 `clock` 是同一把尺子（`live_ms` 标出第一次进 live 的位置）。
+- **帧带时刻**：客户端帧头 v2 = `magic|seq|flags|cap_ms`（页面 monotonic 毫秒），
+  服务端首帧对齐到全场时钟，之后按帧长换算。VAD 收口时 `show/speech.py` 把这段
+  写进 `sessions/<id>/speech.jsonl`，`user.said` 行带同一区间——「这句话对应哪段
+  音频」可以直接反查。
+- **随包给 /rtc**：`features=clock,hold` 协商成功后，端侧把同一把尺子交给网关
+  ——`clock.hello`（`origin_epoch_ms` + `client_mono_ms`）、15s `clock.ping`、
+  每段 VAD 的 `audio.meta start/end`。服务端据此做打断切点（`played_ms`）和
+  开口即停声（`hold`）。没回显时一个时间帧都不发。
+
+音频仍然是裸 PCM（帧内没有元数据位）；时间轴走同一条 WS 的控制帧，细节见
+[`audio-timestamps.md`](audio-timestamps.md)。
 
 ---
 
@@ -111,7 +150,7 @@ Live/
 │   ├── director/          # 导演编排（准备阶段展开）
 │   └── http/              # 路由：stage.py（状态/素材/场次）· voice.py（语音控制端点）
 │
-├── show/                  # 数据与 prompt 侧：recorder/brief/distill/knowledge/memory/notes/…
+├── show/                  # 数据与 prompt 侧：recorder/clock/speech/brief/knowledge/memory/…
 ├── prompts/               # 人设/任务/skill（措辞改文件，不碰代码）
 ├── frontend/              # Vue 3 前端：stage（舞台）/console（控制台）/observe（观测台）
 └── docs/                  # 本文档

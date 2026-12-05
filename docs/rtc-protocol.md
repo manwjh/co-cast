@@ -101,6 +101,10 @@ AWAITING   → RESPONDING            （求助返回）
 代价是真打断约有 **~1s 判定延迟**（判定期间继续播）。**Live 侧因此删除本地 VAD 抢切流**：
 只在用户按「打断」或收到服务端 `response.canceled` 时才切流。
 
+`features=hold` 时，判定期间不再继续播：用户开口（`audio.meta phase=start` 且
+`played_ms ≥ 150`）先暂停下行音频；判 backchannel/noise 则恢复，判实质打断则用
+端侧 `played_ms` 截断。
+
 ### 3.4 空转累积（`turn_buffer`）
 
 用户分段说完一个意图（「嗯…那个…」→「就是我想问…」→「今天天气怎么样」），前面几段
@@ -118,10 +122,13 @@ AWAITING   → RESPONDING            （求助返回）
 
 | 事件 | 说明 |
 | --- | --- |
-| 二进制音频 | PCM s16le 16k 单声道，持续发不补静音，说完发 `finish_audio` |
+| 二进制音频 | PCM s16le 16k 单声道，持续发不补静音，说完发 `finish_audio`。**帧内没有时间字段**：端侧帧头 v2（`magic/seq/flags/cap_ms`）只到网关；`features=clock` 时用下面的 `clock.*` / `audio.meta` 把时间轴随包给 /rtc（[`audio-timestamps.md`](audio-timestamps.md)） |
+| `clock.hello` | `features=clock`：`{clock_id, origin_epoch_ms, origin_mono_ms:0, client_mono_ms}`，绑定端侧时钟域（场次开播 = 原点）；控制事件，configure 前后都受理，每连接一次 |
+| `clock.ping` | `features=clock`：`{id, client_mono_ms}`，周期同步（15s，重连立即一次），服务端回 `clock.pong` |
+| `audio.meta` | `features=clock`：VAD 段元数据。`phase:"start"` 在该段第一帧 PCM 之前带 `{seg,t0_ms,played_ms,src}`；`phase:"end"` 在 `finish_audio` 之前带 `{seg,t1_ms,frames}`。`features=hold` 时 start 会让服务端先暂停下行 |
 | `session.configure` | 一次性必填（`prompt` 必填），回 `session.ready`；`speech_text:true` 开启下行逐段朗读文本回声（默认关，Live 侧对应 `VOICE_SPEECH_TEXT`）；`input` 见 §4.3 |
 | `session.config.patch` | 就绪后增量，`effective_at:"next_turn"` |
-| `text` + `finish_text` | 键盘文本输入（`input` 为 `text`/`both` 时）；一次提交 = 一或多个 `text` + 一个 `finish_text`，见 §4.3 |
+| `text` + `finish_text` | 键盘文本输入（`input` 为 `text`/`both` 时）；一次提交 = 一或多个 `text` + 一个 `finish_text`，见 §4.3。回答期间的 `finish_text` 可带 `client_time_ms`/`played_ms` 作为打断切点（`features=clock`） |
 | `finish_audio` | 结束聆听轮 |
 | `cancel` | `{reason, played_ms}`；`played_ms` 强烈建议传（否则 best-effort 截断） |
 | `assist.result` | 回传委托结果 `{id, content}` |
@@ -157,6 +164,9 @@ AWAITING   → RESPONDING            （求助返回）
 | --- | --- |
 | `session.created` | `session_id`/`conversation_id`/`resumed`/`history_turns`/`protocol_version:5`/`server_version`/`features` |
 | `session.ready` | `{ready, applied, unsupported}` |
+| `clock.ack` | `features=clock`：确认时钟域绑定，带 `client_mono_ms/server_mono_ms/server_origin_epoch_ms/boot_id` |
+| `clock.pong` | `features=clock`：回 `clock.ping` 的同一 `id` + 服务端时刻 |
+| `t_server_ms` | `features=clock` 时所有下行事件都带（服务端会话单调毫秒）；排序仍只认 `seq` |
 | `text` / `finish_text` | ASR 草稿 / 定稿（可多次） |
 | `response.created` | 回答生命周期起点 |
 | `agent.thinking` | 仅 `enable_thinking` 时，`phase:"deep"` |
@@ -173,6 +183,10 @@ AWAITING   → RESPONDING            （求助返回）
 
 > `server_version` 是服务端**产品版本**（如 `0.3.0`），只用于排查，不参与能力协商；
 > wire 协议号仍是 **5**。产品版本与协议号分离，新增字段/事件走 `features`。
+>
+> `features` 是加法能力：`assist`、`assist.pull`、`clock`、`hold`（`hold` 依赖 `clock`）。
+> Live 默认协商 `assist,assist.pull,clock,hold`；服务端没回显的那一项自动降级，
+> `clock` 没回显时一个时间帧都不发，老网关零感知。
 
 ### 4.3 finish code
 
@@ -206,6 +220,38 @@ AWAITING   → RESPONDING            （求助返回）
 
 ---
 
+## 5.1 pull 契约（`features=assist.pull`）
+
+协商成功（`session.created.features` 含 `assist.pull`）后，委托可以走 pull：
+**正文留端侧，/rtc 只收有界摘要，需要细节时再 fetch。**
+
+| 方向 | 帧 | 说明 |
+| --- | --- | --- |
+| 下行 | `assist.request` `{id, task, result_mode:"pull", deadline_ms}` | 端侧执行 |
+| 上行 | `assist.done` `{id, status, summary, has_content, content_type, size_bytes, expires_at, revision}` | `summary` ≤200 字，只写事实 |
+| 下行 | `assist.fetch` `{id, fetch_id, offset, max_bytes}` | 3 秒内必须回 |
+| 上行 | `assist.content` `{id, fetch_id, content, content_type, encoding, total_bytes, truncated, next_offset}` | 有界切片，`max_bytes` 是硬上限 |
+| 上行 | `assist.fetch.failed` `{id, fetch_id, reason}` | `not_found / not_ready / expired / internal` |
+
+端侧规则（`app/turn/rtc.py::_run_assist`）：
+
+1. `result_mode="pull"` **且** 协商到 `assist.pull` 才走 pull；否则保持旧 `assist.result`，
+   旧路径一条不删（网关灰度期混跑必须两种都能答）。
+2. **先落库再 done**：正文写 `sessions/<id>/delegations/<id>.txt`，索引写
+   `delegations.jsonl`；写失败回 `done(status="error")`，不发可取。
+3. `fetch` 是快路径：查索引 + 切片 + 回包，不排长任务后面；`done` 之前来的 fetch 回
+   `not_ready`，过期回 `expired`，取消/不存在回 `not_found`。
+4. 显式 `assist.canceled` 是终态：停任务（杀 DSH）、删正文、回
+   `done(status="canceled", revision+1)`。turn 结束/打断/超时**不发** canceled，
+   任务继续（和旧契约一致，见 §5）。
+5. 重连：最近 10 分钟、未过期、**尚未被 fetch 取回**的 `done` 重发一遍
+   （取回即标记，避免重复表达）；/rtc 按 `id+revision` 去重。
+6. 并发上限 8（和 /rtc 单 conversation 上限对齐），超了立即回
+   `done(status="error", summary="当前任务排队已满")`，不静默丢。
+7. 日志只打 id/status/字数/字节数，不打正文（契约 §12）；正文文件权限 0600。
+
+---
+
 ## 6. 会话续接（`conversation_id`）
 
 `session_id` 属于连接，`conversation_id` 属于对话。详见 [`sessions-and-state.md`](sessions-and-state.md)
@@ -231,6 +277,9 @@ AWAITING   → RESPONDING            （求助返回）
   `finish_text` 只记转写并进 `_pending_decision`（`LIVE_DECISION_GRACE` 默认 2.5s），
   **轮次由服务端开启**（`session.state responding` / `response.created` 才 `begin_turn`）；
   `session.state awaiting` → `turn_state=awaiting` 保持 busy，等 `assist.result`。
+  `features=clock` 的接线也在这里：`session.ready` 后 `clock.hello`，收到 ack 后立即
+  ping 一次、之后每 15s；音频泵在 VAD 段第一帧前发 `audio.meta start`、在
+  `finish_audio` 前发 `end`；键盘提交的 `finish_text` 带 `client_time_ms/played_ms`。
 
 ---
 
@@ -240,6 +289,11 @@ AWAITING   → RESPONDING            （求助返回）
 # 下播后（直播中会拒绝）
 python3 tools/rtc_probe.py --out /tmp/rtc-golden.jsonl
 python3 tools/rtc_probe.py --diff /tmp/rtc-golden.jsonl
+
+# 全局时间：clock.hello/ack + ping/pong + audio.meta + 打断切点
+python3 tools/rtc_clock_probe.py --wav /tmp/clock-probe.wav
+# 直播页在跑但网关允许并发会话时，用独立 conversation 探：
+python3 tools/rtc_clock_probe.py --allow-live
 ```
 
 重点看三件事：`none` 之后有没有 `session.state listening`；`response.created` 与

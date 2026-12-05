@@ -27,13 +27,16 @@ from ..ports import (
     SessionOpened, SessionState, TextDelta, Thinking, TurnRequest, VoiceEngine,
 )
 from ..protocol import (
-    EV_AGENT_THINKING, EV_ASSIST_CANCELED, EV_ASSIST_REQUEST, EV_ASSIST_RESULT,
-    EV_CANCEL, EV_CANCEL_ACK, EV_DONE, EV_FINISH, EV_FINISH_AUDIO,
+    EV_AGENT_THINKING, EV_ASSIST_CANCELED, EV_ASSIST_CONTENT, EV_ASSIST_DONE,
+    EV_ASSIST_FETCH_FAILED, EV_ASSIST_REQUEST, EV_ASSIST_RESULT,
+    EV_AUDIO_META, EV_CANCEL, EV_CANCEL_ACK, EV_CLOCK_HELLO, EV_CLOCK_PING,
+    EV_DONE, EV_FINISH, EV_FINISH_AUDIO,
     EV_FINISH_TEXT, EV_INPUT_IGNORED, EV_LLM_DELTA, EV_RESPONSE_AUDIO_STARTED,
     EV_RESPONSE_CANCELED, EV_RESPONSE_CREATED, EV_RESPONSE_DONE, EV_SESSION_CONFIG,
     EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCH, EV_SESSION_CONFIG_PATCHED,
     EV_SESSION_CONFIGURE, EV_SESSION_CREATED, EV_SESSION_READY, EV_SESSION_STATE,
-    EV_SPEECH_TEXT, EV_TEXT, FEATURE_AUDIO_STARTED, FINISH_BUSY, FINISH_CONFIG_REQUIRED,
+    EV_SPEECH_TEXT, EV_TEXT, FEATURE_AUDIO_STARTED, FEATURE_CLOCK,
+    FINISH_BUSY, FINISH_CONFIG_REQUIRED,
     FINISH_INVALID_INPUT, FINISH_NORMAL, FINISH_RATE_LIMITED, FINISH_REPLACED,
     FINISH_SERVICE_ERROR,
 )
@@ -162,6 +165,8 @@ class XknotRTC(VoiceEngine):
         self.audio_active = False
         self.dropped_audio_frames = 0   # audio_started 之前被丢的二进制帧（可观测）
         self.finish_code = ""
+        # features=clock：本条连接是否已经发过 clock.hello（重连要重发）。
+        self.clock_bound = False
 
     # ---------------- 连接 ----------------
 
@@ -270,6 +275,7 @@ class XknotRTC(VoiceEngine):
         self.current_turn_id = ""
         self.dropped_audio_frames = 0
         self.finish_code = ""
+        self.clock_bound = False
         if self.protocol_version >= 5:
             _adapter_log().info("RTC protocol v%d features=%s",
                                 self.protocol_version, sorted(self.features))
@@ -360,6 +366,90 @@ class XknotRTC(VoiceEngine):
 
     def has_feature(self, name: str) -> bool:
         return name in self.features
+
+    # ---------------- 全局时间（features=clock） ----------------
+    # 端侧时钟域以**场次开播**为原点：origin_mono_ms 恒为 0，
+    # client_mono_ms 就是 show/clock.t_ms()（开播后第几毫秒）。
+    # 服务端用 origin_epoch_ms 把它映射到 UTC，用 hello/ping 估 monotonic 偏移。
+
+    def clock_ok(self) -> bool:
+        """服务端是否回显了 clock。没回显就当老网关：一个时间帧都不发。"""
+        return FEATURE_CLOCK in self.features
+
+    async def clock_hello(self, clock_id: str, origin_epoch_ms: int,
+                          client_mono_ms: int) -> bool:
+        """绑定端侧时钟域（每连接一次；configure 前后都受理）。"""
+        if not self.clock_ok() or not clock_id:
+            return False
+        try:
+            await self._send({
+                "event": EV_CLOCK_HELLO,
+                "clock_id": str(clock_id)[:128],
+                "origin_epoch_ms": max(0, int(origin_epoch_ms)),
+                "origin_mono_ms": 0,
+                "client_mono_ms": max(0, int(client_mono_ms)),
+            })
+            return True
+        except Exception as e:
+            _adapter_log().warning("clock.hello 发送失败 %s", e)
+            return False
+
+    async def clock_ping(self, ping_id: str, client_mono_ms: int) -> bool:
+        """周期同步（建议 15s，重连后立即一次）；服务端回 clock.pong。"""
+        if not self.clock_ok() or not self.clock_bound:
+            return False
+        try:
+            await self._send({
+                "event": EV_CLOCK_PING,
+                "id": str(ping_id or ""),
+                "client_mono_ms": max(0, int(client_mono_ms)),
+            })
+            return True
+        except Exception as e:
+            _adapter_log().warning("clock.ping 发送失败 %s", e)
+            return False
+
+    async def audio_meta_start(self, seg: int, t0_ms: int,
+                               played_ms: int = 0, src: str = "vad") -> bool:
+        """VAD 段第一帧 PCM **之前**发：服务端据此做声学 hold / 打断切点。"""
+        if not self.clock_ok():
+            return False
+        try:
+            await self._send({
+                "event": EV_AUDIO_META, "phase": "start", "seg": int(seg),
+                "t0_ms": max(0, int(t0_ms)),
+                "played_ms": max(0, int(played_ms or 0)),
+                "src": src,
+            })
+            return True
+        except Exception as e:
+            _adapter_log().warning("audio.meta start 发送失败 %s", e)
+            return False
+
+    async def audio_meta_end(self, seg: int, t1_ms: int, frames: int) -> bool:
+        """段尾、finish_audio **之前**发：把区间和帧数带给服务端。"""
+        if not self.clock_ok():
+            return False
+        try:
+            await self._send({
+                "event": EV_AUDIO_META, "phase": "end", "seg": int(seg),
+                "t1_ms": max(0, int(t1_ms)),
+                "frames": max(0, int(frames)),
+            })
+            return True
+        except Exception as e:
+            _adapter_log().warning("audio.meta end 发送失败 %s", e)
+            return False
+
+    async def finish_text(self, *, client_time_ms: int | None = None,
+                          played_ms: int | None = None) -> None:
+        """键盘提交定稿。回答期间可带切点字段（clock 协商后服务端才用）。"""
+        obj = {"event": EV_FINISH_TEXT}
+        if client_time_ms is not None:
+            obj["client_time_ms"] = max(0, int(client_time_ms))
+        if played_ms is not None:
+            obj["played_ms"] = max(0, int(round(float(played_ms))))
+        await self._send(obj)
 
     def _track_seq(self, m: dict) -> None:
         seq = m.get("seq")
@@ -489,7 +579,8 @@ class XknotRTC(VoiceEngine):
     async def assist_result(self, call_id: str, content: str) -> bool:
         """回传某次 delegate 委托（assist.request）的结果（in-band）。
 
-        委托回传只走这一条 WS。
+        旧契约（features 里没有 assist.pull）：正文直接回传。
+        pull 契约用 assist_done / assist_content，正文留在端侧。
         """
         if not call_id:
             return False
@@ -499,6 +590,61 @@ class XknotRTC(VoiceEngine):
             return True
         except Exception as e:
             _adapter_log().warning("assist.result 发送失败 %s", e)
+            return False
+
+    async def assist_done(self, call_id: str, *, status: str, summary: str,
+                          has_content: bool, content_type: str = "text/plain",
+                          size_bytes: int = 0, expires_at: float = 0,
+                          revision: int = 1) -> bool:
+        """pull 契约：报「做完了」+ 有界摘要（≤200 字），正文不出端侧。"""
+        if not call_id:
+            return False
+        try:
+            await self._send({
+                "event": EV_ASSIST_DONE, "id": call_id, "status": status,
+                "summary": summary, "has_content": bool(has_content),
+                "content_type": content_type,
+                "size_bytes": int(size_bytes or 0),
+                "expires_at": float(expires_at or 0),
+                "revision": int(revision or 1),
+            })
+            return True
+        except Exception as e:
+            _adapter_log().warning("assist.done 发送失败 %s", e)
+            return False
+
+    async def assist_content(self, call_id: str, fetch_id: str, *,
+                             content: str, content_type: str = "text/plain",
+                             encoding: str = "utf-8", total_bytes: int = 0,
+                             truncated: bool = False,
+                             next_offset: int | None = None) -> bool:
+        """pull 契约：按 assist.fetch 回一段有界切片（3 秒内必须回）。"""
+        if not call_id or not fetch_id:
+            return False
+        try:
+            await self._send({
+                "event": EV_ASSIST_CONTENT, "id": call_id, "fetch_id": fetch_id,
+                "content": content, "content_type": content_type,
+                "encoding": encoding, "total_bytes": int(total_bytes or 0),
+                "truncated": bool(truncated),
+                "next_offset": (int(next_offset) if next_offset is not None else None),
+            })
+            return True
+        except Exception as e:
+            _adapter_log().warning("assist.content 发送失败 %s", e)
+            return False
+
+    async def assist_fetch_failed(self, call_id: str, fetch_id: str,
+                                  reason: str) -> bool:
+        """pull 契约：取不到正文时回失败原因（not_found / not_ready / expired…）。"""
+        if not call_id or not fetch_id:
+            return False
+        try:
+            await self._send({"event": EV_ASSIST_FETCH_FAILED, "id": call_id,
+                              "fetch_id": fetch_id, "reason": reason})
+            return True
+        except Exception as e:
+            _adapter_log().warning("assist.fetch.failed 发送失败 %s", e)
             return False
 
     async def recv_event(self, timeout: float = 30.0):

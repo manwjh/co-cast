@@ -43,6 +43,9 @@ jobs:
           python tests/test_prompts.py
           python tests/test_research.py
           python tests/test_knowledge.py
+          python tests/test_clock.py
+          python tests/test_speech.py
+          python tests/test_delegation.py
           python tests/test_director_client.py
           python tests/test_prep_delegate.py
           python tests/test_vision.py
@@ -59,6 +62,9 @@ jobs:
           python tests/test_replaced.py
           python tests/test_idle_turn.py
           python tests/test_delegate_detach.py
+          python tests/test_audio_clock.py
+          python tests/test_clock_protocol.py
+          python tests/test_assist_pull.py
           python tests/test_nudge_live.py
           python tests/test_multi_client.py
           python tests/test_busy.py

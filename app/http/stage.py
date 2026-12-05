@@ -191,6 +191,11 @@ async def get_state(request):
     body = {"rev": STATE["rev"], "cid": STATE["cid"],
             "state": dict(STATE["state"]), "ts": STATE["ts"]}
     try:
+        from show import clock as _clock
+        body["clock"] = _clock.info()      # 全场时钟：t0 / 已经过的毫秒 / live 起点
+    except Exception:
+        pass
+    try:
         ss = _st.read()
         body["rev"] = max(int(body["rev"]), int(ss.get("rev") or 0))
         if not body.get("ts"):

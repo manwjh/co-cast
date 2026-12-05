@@ -76,6 +76,10 @@ class Services:
         st, d = await self._request("GET", "/__health", timeout=3)
         return d if st == 200 and isinstance(d, dict) else {}
 
+    async def get(self, path: str, timeout: float = 3) -> dict:
+        st, d = await self._request("GET", path, timeout=timeout)
+        return d if st == 200 and isinstance(d, dict) else {}
+
     # ---------------- 生命周期 ----------------
     def env(self) -> dict:
         env = dict(os.environ)

@@ -20,9 +20,10 @@ from .audio import FRAME_MS, SR, frames
 
 class StageClient:
     def __init__(self, port: int, *, framed: bool = True, play_reports: bool = True,
-                 drop_every: int = 0, dup_every: int = 0):
+                 drop_every: int = 0, dup_every: int = 0, mic_ver: int = 1):
         self.port = port
         self.framed = framed
+        self.mic_ver = int(mic_ver or 1)    # 2 = 帧头带采集时刻（v2）
         self.play_reports = play_reports
         self.drop_every = int(drop_every or 0)
         self.dup_every = int(dup_every or 0)
@@ -47,7 +48,8 @@ class StageClient:
             max_msg_size=2 ** 24)
         self._reader = asyncio.create_task(self._read_loop())
         await self._send_text({
-            "type": "config", "mic": 1 if self.framed else 0,
+            "type": "config",
+            "mic": (self.mic_ver if self.framed else 0),
             "device": "e2e", "aec": False, "ns": False, "agc": False,
         })
         # 等 config_ack，确保后续帧按约定解析
@@ -115,7 +117,10 @@ class StageClient:
         pcm = np.asarray(pcm, dtype=np.int16)
         if tail_ms > 0:
             pcm = np.concatenate([pcm, np.zeros(int(SR * tail_ms / 1000), dtype=np.int16)])
-        fs = frames(pcm, framed=self.framed)
+        fs = frames(
+            pcm, framed=self.framed,
+            cap0_ms=(round(time.monotonic() * 1000) if self.mic_ver >= 2 else None),
+        )
         if not fs:
             return
         t0 = time.monotonic()

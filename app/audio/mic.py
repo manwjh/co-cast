@@ -27,8 +27,15 @@ from .peaks import PeakRing
 from .vad import rms
 
 # 帧头：magic(1) + seq_lo(1) + seq_hi(1) + flags(1)，seq 小端
+#
+# v2 在 flags 后面加 cap_ms(4，小端)：客户端采集这一帧的时刻（页面 monotonic
+# 毫秒）。它不带协议语义，只是给服务端算「这帧在场上落在第几毫秒」——服务端
+# 首帧对齐后写进全场时钟，VAD 段落边界就都有了绝对时间。v1 帧照旧收，两种
+# 混着来也能按帧长认出来。
 MAGIC = 0xA7
 HEADER = 4
+HEADER_V2 = 8
+CAP_MAX = 0xFFFFFFFF
 
 SR = 16000
 FRAME_MS = 20
@@ -60,6 +67,8 @@ class MicIngest:
     def __init__(self, ring_seconds: float = 10.0,
                  window_frames: int = WINDOW_FRAMES) -> None:
         self._framed = False          # 协商前按裸 PCM 处理
+        self._hdr = 0                 # 认出来的帧头长度（4=v1 / 8=v2）
+        self.last_cap_ms: Optional[int] = None   # 最近一帧的采集时刻（v2 才有）
         self._seq: Optional[int] = None
         self._ring = []               # 只放 PCM（剥掉帧头）
         self._ring_bytes = 0
@@ -97,18 +106,30 @@ class MicIngest:
 
     # ------------------------------------------------------------ 帧头
 
-    def enable_framed(self) -> None:
-        """客户端说了它要带帧头。老客户端不说，就一直是裸 PCM。"""
+    def enable_framed(self, ver: int = 1) -> None:
+        """客户端说了它要带帧头。老客户端不说，就一直是裸 PCM。
+
+        `ver` 只用于日志/观测：真实帧长每帧都会核（v1=4 / v2=8），
+        客户端说错了也不会把音频读歪。
+        """
         self._framed = True
+        self._hdr = HEADER_V2 if int(ver or 0) >= 2 else HEADER
 
     @property
     def framed(self) -> bool:
         return self._framed
 
     @staticmethod
-    def wrap(pcm: bytes, seq: int, flags: int = 0) -> bytes:
-        """给一帧加上帧头（客户端和服务端共用同一份定义，测试也用它）。"""
+    def wrap(pcm: bytes, seq: int, flags: int = 0,
+             cap_ms: int | None = None) -> bytes:
+        """给一帧加上帧头（客户端和服务端共用同一份定义，测试也用它）。
+
+        `cap_ms` 给了就是 v2（8 字节头），不给保持 v1（4 字节头）——老客户端
+        和既有测试一个字都不用改。
+        """
         head = bytes([MAGIC, seq & 0xFF, (seq >> 8) & 0xFF, flags & 0xFF])
+        if cap_ms is not None:
+            head += (int(cap_ms) & CAP_MAX).to_bytes(4, "little")
         return head + pcm
 
     # ------------------------------------------------------------ 入口
@@ -124,22 +145,29 @@ class MicIngest:
             return None
 
         pcm = data
-        seq = flags = None
-        if self._framed:
-            if len(data) > HEADER and data[0] == MAGIC:
-                seq = data[1] | (data[2] << 8)
-                flags = data[3]
-                pcm = data[HEADER:]
-            else:
-                # 协商了帧头却收到裸帧：记一笔，但照旧送下去
-                self._count_bad()
-        elif len(data) == FRAME_BYTES + HEADER and data[0] == MAGIC:
+        seq = flags = cap = None
+        hdr = 0
+        if len(data) > HEADER and data[0] == MAGIC:
+            if len(data) == FRAME_BYTES + HEADER_V2:
+                hdr = HEADER_V2       # v2：整帧 648，长度和首字节都对得上
+            elif len(data) == FRAME_BYTES + HEADER:
+                hdr = HEADER          # v1：整帧 644
+            elif self._framed:
+                hdr = self._hdr or HEADER   # 帧长不标准：沿用这条连接认过的版本
+        if hdr:
             # 没来得及协商、但长度和首字节都只可能是带帧头的帧：直接认下来。
-            # 否则那 4 个字节会被当成音频送进引擎 —— 观测可以少，音频不能脏。
+            # 否则帧头会被当成音频送进引擎 —— 观测可以少，音频不能脏。
             self._framed = True
+            self._hdr = hdr
             seq = data[1] | (data[2] << 8)
             flags = data[3]
-            pcm = data[HEADER:]
+            if hdr == HEADER_V2:
+                cap = int.from_bytes(data[4:8], "little")
+            pcm = data[hdr:]
+        elif self._framed:
+            # 协商了帧头却收到裸帧：记一笔，但照旧送下去
+            self._count_bad()
+        self.last_cap_ms = cap
 
         if not pcm or len(pcm) % 2:
             self._count_bad()
@@ -252,6 +280,8 @@ class MicIngest:
             "client_zero": self.client_zero,
             "framed": self._framed,
             "last_seq": self.last_seq,
+            "hdr": 2 if self._hdr == HEADER_V2 else 1,
+            "cap_ms": self.last_cap_ms,
         }
 
     # ------------------------------------------------------------ 留证

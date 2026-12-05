@@ -123,8 +123,12 @@ def make_audio(spec: dict) -> np.ndarray:
 
 
 def frames(pcm: np.ndarray, *, framed: bool = True,
-           start_seq: int = 0) -> list[bytes]:
-    """切成 20ms 帧；framed=True 时加 magic+seq 帧头。"""
+           start_seq: int = 0, cap0_ms: int | None = None) -> list[bytes]:
+    """切成 20ms 帧；framed=True 时加 magic+seq 帧头。
+
+    cap0_ms 给了就是 v2 帧头（多 4 字节采集时刻，逐帧 +20ms），
+    不给保持 v1 —— 老用例一个字都不用改。
+    """
     raw = np.asarray(pcm, dtype=np.int16).tobytes()
     out = []
     seq = start_seq
@@ -132,6 +136,9 @@ def frames(pcm: np.ndarray, *, framed: bool = True,
         body = raw[i:i + FRAME_BYTES]
         if framed:
             head = bytes([MAGIC, seq & 0xFF, (seq >> 8) & 0xFF, 0])
+            if cap0_ms is not None:
+                head += ((int(cap0_ms) + (i // FRAME_BYTES) * FRAME_MS)
+                         & 0xFFFFFFFF).to_bytes(4, "little")
             out.append(head + body)
         else:
             out.append(body)

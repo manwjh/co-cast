@@ -30,6 +30,9 @@ const N_DOWN = 3
 // 帧头常量必须和服务端 app/audio/mic.py 一致：magic / seq / flags。
 const MIC_MAGIC = 0xa7
 const MIC_FLAG_ZERO = 0x01
+// 帧头 v2：magic/seq/flags 后面加 4 字节采集时刻（页面 monotonic 毫秒）。
+// 服务端首帧对齐到全场时钟，VAD 段落就能落到「第几毫秒到第几毫秒」。
+const MIC_HDR = 8
 
 // 同一个标签页内保持稳定：服务端据此区分「同一页断线重连」和「第二个标签页」。
 // 重连时带同一个 cid，服务端可以直接把 leader 接过去；否则新连接会被当成
@@ -385,12 +388,19 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         if (upRms === 0) micUpZero++
       }
       if (ws && ws.readyState === 1 && micOn) {
-        const buf = new Uint8Array(4 + up.byteLength)
+        const buf = new Uint8Array(MIC_HDR + up.byteLength)
         buf[0] = MIC_MAGIC
         buf[1] = micSeq & 0xff
         buf[2] = (micSeq >> 8) & 0xff
         buf[3] = upRms === 0 ? MIC_FLAG_ZERO : 0
-        buf.set(new Uint8Array(up.buffer), 4)
+        // 采集时刻 = 这一块音频进回调的时刻（工作线程没有自己的时基，
+        // 用主线程 monotonic 足够：误差在毫秒级，远小于 20ms 帧长）。
+        const capMs = Math.round(performance.now()) >>> 0
+        buf[4] = capMs & 0xff
+        buf[5] = (capMs >>> 8) & 0xff
+        buf[6] = (capMs >>> 16) & 0xff
+        buf[7] = (capMs >>> 24) & 0xff
+        buf.set(new Uint8Array(up.buffer), MIC_HDR)
         micSeq = (micSeq + 1) & 0xffff
         ws.send(buf.buffer)
         upLevels[upIndex] = Math.min(1, upRms * 8)
@@ -435,7 +445,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         JSON.stringify({
           type: 'config',
           echo: true,
-          mic: 1,
+          mic: 2,
           device: deviceLabel || '',
           aec: devCaps.aec,
           ns: devCaps.ns,

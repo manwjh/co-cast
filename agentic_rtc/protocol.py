@@ -30,6 +30,14 @@ EV_LLM_REASONING = "llm.reasoning"   # 仅 send_reasoning=true 时下发
 EV_AGENT_THINKING = "agent.thinking"
 EV_ASSIST_REQUEST = "assist.request"
 EV_ASSIST_CANCELED = "assist.canceled"
+# pull 契约（features=assist.pull）：端侧存正文、只报摘要，/rtc 按需拉。
+EV_ASSIST_DONE = "assist.done"
+EV_ASSIST_FETCH = "assist.fetch"
+EV_ASSIST_CONTENT = "assist.content"
+EV_ASSIST_FETCH_FAILED = "assist.fetch.failed"
+# 全局时间（features=clock）：时钟域握手、周期同步、VAD 段元数据。
+EV_CLOCK_ACK = "clock.ack"
+EV_CLOCK_PONG = "clock.pong"
 EV_CANCEL_ACK = "cancel.ack"
 EV_INPUT_IGNORED = "input.ignored"
 EV_DONE = "done"          # 兼容收尾帧：某些路径补发 done 而非 response.done
@@ -47,6 +55,10 @@ EV_ASSIST_RESULT = "assist.result"
 EV_ASSIST_PROGRESS = "assist.progress"          # 委托进行中的进度事实（Live 暂未发送）
 EV_SESSION_INJECT = "session.inject"
 EV_SESSION_INTERRUPT = "session.interrupt"
+# 全局时间（features=clock）：控制事件，configure 之前也受理。
+EV_CLOCK_HELLO = "clock.hello"
+EV_CLOCK_PING = "clock.ping"
+EV_AUDIO_META = "audio.meta"                     # VAD 段起止（phase=start/end）
 
 # ---------------------------------------------------------------- finish code（会话终止原因）
 
@@ -65,6 +77,9 @@ FINISH_NORMAL = frozenset({FINISH_SUCCESS, FINISH_INPUT_TIMEOUT})
 # ---------------------------------------------------------------- features（连接时 ?features= 协商）
 
 FEATURE_ASSIST = "assist"                          # 反向求助 + in-band 控制面
+FEATURE_ASSIST_PULL = "assist.pull"                # 委托结果留端侧，摘要 + 按需 fetch
+FEATURE_CLOCK = "clock"                            # 全局时间：clock.hello/ping + audio.meta
+FEATURE_HOLD = "hold"                              # 用户开口即暂停下行音频（依赖 clock）
 FEATURE_AUDIO_STARTED = "audio_started"            # response.audio_started 音频门
 FEATURE_TURN_ID = "turn_id"
 FEATURE_SEQ = "seq"
@@ -89,6 +104,7 @@ KNOWN_EVENTS = frozenset({
     EV_SPEECH_TEXT, EV_RESPONSE_DONE, EV_RESPONSE_CANCELED, EV_DONE,
     EV_TEXT, EV_FINISH_TEXT, EV_LLM_DELTA, EV_LLM_REASONING, EV_AGENT_THINKING,
     EV_ASSIST_REQUEST, EV_ASSIST_CANCELED,
+    EV_CLOCK_ACK, EV_CLOCK_PONG,
     EV_CANCEL_ACK, EV_INPUT_IGNORED, EV_FINISH, EV_ERROR,
 })
 

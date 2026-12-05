@@ -422,8 +422,18 @@ def _record_said(said: str, rec=None, attr=None) -> None:
             if rec is None:
                 from show.recorder import get as _rec
                 rec = _rec("audio", "agentic-rtc")
+            extra = {}
+            # 这句话对应哪段音频：VAD 收口时挂在连接上的 last_seg（show/speech.py）。
+            # 只认 60 秒内的，避免把上一段的区间贴到后来的文字输入上。
+            seg = getattr(ACT.get("sess"), "last_seg", None)
+            try:
+                if isinstance(seg, dict) and \
+                        time.time() - float(seg.get("at") or 0) < 60:
+                    extra = {"t0_ms": int(seg["t0_ms"]), "t1_ms": int(seg["t1_ms"])}
+            except Exception:
+                extra = {}
             rec.emit("user.said", text=said, who=attr.who,
-                     known=attr.known, basis=attr.basis)
+                     known=attr.known, basis=attr.basis, **extra)
     except Exception:
         pass
 
