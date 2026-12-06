@@ -157,6 +157,10 @@ export function useVoice(isControl: boolean): VoiceState {
         return
       }
       if (m.filler) return
+      // 感知优化：转写一被服务端定稿就进入「在想」，不等开轮。
+      // 真实链路里 ASR 定稿 → 服务端开轮要 2s，这段时间原来没有任何反馈；
+      // 服务端判 none 时 onDecide / onPhase(listening) 会把状态收回聆听。
+      if (m.final && m.text && !muted.value) waveMode.value = 'think'
       // talk 模式：主播的话进他自己的方框（字幕），不进 AI 面板
       if (m.text) showHostCaption(m.text, m.final)
     },
