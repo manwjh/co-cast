@@ -813,3 +813,30 @@ pump 新增会被误判成「新增静默失败」。改成：**总量不许涨*
 冒行为风险。
 
 **回滚点**：`git revert` 本次提交。
+
+---
+
+## 迭代 27 · 部署 v0.34.23 与验证
+
+**日期**：2026-12-06  
+**方式**：`cocast --stop` → `cocast --start`（不清历史，未用 `reset.sh`；
+部署前确认 8765 无 client、无 stream，处于空闲）。
+
+**部署前**：8765 跑的是 **0.34.22**，`/__health` 里没有 `mem_mb`、`recorders`
+——旧代码。
+
+**部署后**：
+
+- `/__health` version **0.34.23**，`mem_mb=72.2`，`recorders={"stage":{"broken":false,"rows":0}}`
+  ——新代码的两个观测点都在；
+- 8 个入口全部 200：`/`、`/console`、`/observe`、`/__state`、`/__session`、
+  `/__prep`、`/__work`、`/__health`；
+- 启动后日志无 `Traceback/ERROR/失败`（历史日志里的引擎握手超时在重启前，已确认行号分界）；
+- 场次状态保留：phase=live、sessions/0002 未被清。
+
+**验证（沙盒，同一份代码）**：
+
+- full 门禁 **22/22**（含 10 个音频场景、cassette、assist pull、reuse e2e）
+- 手动门禁：舞台页 **18/18**、控制台 **73/73**、Chrome 假麦克风上行 **6/6**
+
+**回滚**：`git revert 29c83fb` 后 `cocast --stop/--start` 回到 0.34.22 行为。
