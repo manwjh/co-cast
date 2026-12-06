@@ -678,3 +678,33 @@ headless Chrome 以跟随者身份开舞台页，连跑 40 回合；每 5/10/21/
 docs/loop-methodology.md docs/architecture.md docs/rtc-protocol.md docs/audio-pipeline.md
 app/turn/session.py requirements.txt`；`git checkout HEAD~1 -- vision.py
 tests/test_vision.py docs/audio-timestamps.md docs/sessions-and-state.md`。
+
+---
+
+## 迭代 23 · Phase 1 第一块：音频泵从 rtc_loop 里搬出来
+
+**日期**：2026-12-06  
+**目标**：`rtc_loop` 1337 行，先搬最独立的一块——音频泵（VAD 段、预卷、
+`audio.meta`、`finish_audio`）。纯移动，不改行为。
+
+**改动**：
+
+- 新增 `app/turn/pump.py`：`AudioPump`，依赖通过构造参数传入
+  （队列/VAD/引擎/会话 + `note_speech`、`get_answering`、`set_finish_sent`），
+  泵只读 `answering`、只写 `finish_sent`，状态机仍留在 `rtc_loop`；
+- `rtc.py` 删掉内联 `_close_seg` + `pump()`（约 140 行），改为创建
+  `AudioPump(...).run()`；
+- `_next_seg`/`_SEG_SEQ` 一并搬进 `pump.py`（段号语义不变：进程内单调）；
+- 目录树文档补 `pump.py`。
+
+**结构护栏顺带修的一处**：`except: pass` 原来按文件计数，搬代码时 rtc 减少、
+pump 新增会被误判成「新增静默失败」。改成：**总量不许涨** + 老文件按文件冻结，
+搬家和真新增就分得开了。
+
+**验证**（行为等价）：
+
+- 音频 E2E **10/10**（含 frame_loss/dup、muted、none、stall）
+- fast **11/11**、full **20/20**
+- `rtc.py` 1944 → **1804** 行；`pump.py` 180 行；`rtc_loop` 单函数减少约 140 行
+
+**回滚点**：`git revert` 本次提交即可（pump.py 与 rtc.py 一起回退）。

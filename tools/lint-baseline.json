@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-06T09:20:10",
+ "generated_at": "2026-12-06T09:33:46",
  "files": {
   "server.py": 200,
   "live.py": 1054,
@@ -29,7 +29,8 @@
   "app/turn/core.py": 644,
   "app/turn/engine.py": 49,
   "app/turn/hub.py": 109,
-  "app/turn/rtc.py": 1945,
+  "app/turn/pump.py": 181,
+  "app/turn/rtc.py": 1805,
   "app/turn/session.py": 213,
   "app/turn/ws.py": 699,
   "show/__init__.py": 1,
@@ -66,7 +67,7 @@
   "tools/audio_e2e.py": 63,
   "tools/bench_hotpath.py": 135,
   "tools/bench_turns.py": 137,
-  "tools/lint_gate.py": 175,
+  "tools/lint_gate.py": 179,
   "tools/live_hold_check.py": 272,
   "tools/make_audio_fixtures.py": 85,
   "tools/measure_latency.py": 145,
@@ -89,10 +90,10 @@
   "app/http/stage.py::post_restart": 92,
   "app/http/voice.py::phase_endpoint": 123,
   "app/http/voice.py::health_endpoint": 152,
-  "app/turn/rtc.py::rtc_loop": 1337,
+  "app/turn/pump.py::run": 113,
+  "app/turn/rtc.py::rtc_loop": 1206,
   "app/turn/rtc.py::translate_loop": 156,
   "app/turn/rtc.py::_run_assist": 89,
-  "app/turn/rtc.py::pump": 118,
   "app/turn/ws.py::ws_handler": 575,
   "app/turn/ws.py::_rtc_supervisor": 107,
   "agentic_rtc/adapters/xknot_rtc.py::open": 89,
@@ -123,7 +124,8 @@
   "app/turn/core.py": 9,
   "app/turn/engine.py": 2,
   "app/turn/hub.py": 1,
-  "app/turn/rtc.py": 30,
+  "app/turn/pump.py": 4,
+  "app/turn/rtc.py": 26,
   "app/turn/ws.py": 8,
   "show/brief.py": 2,
   "show/compose.py": 1,
@@ -149,6 +151,7 @@
   "tools/rtc_probe.py": 1,
   "tools/ui_longrun.py": 1
  },
+ "except_pass_total": 134,
  "imports": {
   "agentic_rtc/adapters/local_say.py": [
    "agentic_rtc/adapters/local_say.py → app.config（协议层必须零业务依赖）"

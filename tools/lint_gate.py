@@ -125,10 +125,14 @@ def check(snap: dict, base: dict) -> int:
         else:
             warns.append("%s 仍是 %d 行（已冻结，待拆）" % (key.replace("::", " "), size))
 
+    # 允许「搬家」：总量不许涨；老文件按文件冻结，新文件靠总量兜住。
+    total = sum(snap["except_pass"].values())
+    base_total = sum(bpass.values())
+    if total > base_total:
+        fails.append("except: pass 总数从 %d 涨到 %d" % (base_total, total))
     for f, n in sorted(snap["except_pass"].items()):
-        old = bpass.get(f, 0)
-        if n > old:
-            fails.append("%s 新增 except: pass（%d → %d）" % (f, old, n))
+        if f in bpass and n > bpass[f]:
+            fails.append("%s 新增 except: pass（%d → %d）" % (f, bpass[f], n))
 
     bimp = base.get("imports") or {}
     for f, bad in sorted(snap["imports"].items()):
@@ -159,6 +163,7 @@ def main() -> int:
         data = {"generated_at": datetime.now().isoformat(timespec="seconds"),
                 "files": snap["files"], "functions": snap["functions"],
                 "except_pass": snap["except_pass"],
+                "except_pass_total": sum(snap["except_pass"].values()),
                 "imports": snap["imports"]}
         BASELINE.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n",
                             "utf-8")
