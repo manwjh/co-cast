@@ -588,6 +588,9 @@ def _mic_event(sess, ev: dict) -> None:
                       if k not in ("kind", "at"))
     if ev_kind == "low_level_ok":
         log("上行电平恢复（%s）", detail, kind=KIND_STREAM)
+    elif ev_kind == "long_silence":
+        log("上行连续静默 %ss（麦克风可能关了/断了）—— 这一段不会有声音",
+            ev.get("seconds", "?"), kind=KIND_ALERT, warn=True)
     elif ev_kind == "low_level":
         log("上行电平过低（%s）—— ASR 可能判不出人声："
             "拉高输入音量、关掉系统降噪、靠近麦克风", detail,

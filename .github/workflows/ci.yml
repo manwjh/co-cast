@@ -29,6 +29,9 @@ jobs:
       - name: 静态审计（语法 / 未定义名字 / 死代码 / 关键入口）
         run: python audit.py
 
+      - name: 门禁清单防漂移（CI / opt_loop / tests 三方对齐）
+        run: python tests/test_loop_manifest.py
+
       - name: 逻辑测试
         env:
           VOICE_ENGINE: "xknot://wss://example.invalid/rtc?token=x"
@@ -52,6 +55,7 @@ jobs:
           python tests/test_vision.py
           python tests/test_state_cache.py
           python tests/test_jsonl_tail.py
+          python tests/test_recorder.py
 
       - name: 轮次 / lane 回归（各自起沙盒服务）
         env:
@@ -73,6 +77,7 @@ jobs:
           python tests/test_speech_text.py
           python tests/test_delta_keepalive.py
           python tests/test_reconnect_watchdog.py
+          python tests/test_reuse_e2e.py
 
       - name: 音频 E2E（mock，9 场景）
         run: python tools/audio_e2e.py --engine mock

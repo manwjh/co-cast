@@ -227,6 +227,21 @@ async def handle_delegate(task: str, sid: str = "",
         n_kb = knowledge.size(sid)
     except Exception as e:
         log("本轮知识库读取失败（照常委托）：%s", e, kind=KIND_DIRECTOR, warn=True)
+
+    # 同问复用：现场「刚才不是查过吗」很常见，窗口内不再花几十秒重新联网。
+    if sid and cfg.research_reuse_s > 0:
+        try:
+            from show import knowledge as _kb
+            _hit = _kb.recent(task, sid=sid, within=cfg.research_reuse_s)
+        except Exception as e:
+            _hit = None
+            log("知识库同问查询失败（照常委托）：%s", e,
+                kind=KIND_DIRECTOR, warn=True)
+        if _hit:
+            log("同问复用（%.1f 分钟前查过 · 库 %d 条）：%s",
+                _hit["age"] / 60.0, n_kb, task[:40], kind=KIND_DIRECTOR)
+            return str(_hit["text"]).strip(), "cache"
+
     try:
         from show import director
         ctx = ""
@@ -838,7 +853,8 @@ async def rtc_loop(ws, sess, emit, R):
                     continue
                 why = "没有出声"
             else:
-                last = ACT.get("last_audio", _turn_first_audio)
+                last = max(ACT.get("last_audio", _turn_first_audio),
+                           ACT.get("last_user_speech", 0.0))
                 if now - last <= TURN_STALL:
                     continue
                 why = "音频停了 %.1fs" % (now - last)
@@ -1021,6 +1037,10 @@ async def rtc_loop(ws, sess, emit, R):
                 events = list(vad.feed(data)) if vad is not None else []
                 started = "speech_started" in events
                 stopped = "speech_stopped" in events
+                # 用户在说话时，下行本来就该停（features=hold）。看门狗要认这个
+                # 事实，否则「用户插话超过 TURN_STALL 秒」会被误判成引擎卡死。
+                if vad is not None and (started or stopped or vad.in_speech):
+                    ACT["last_user_speech"] = time.monotonic()
                 if vad is None:
                     _push = True
                 else:
@@ -1429,8 +1449,11 @@ async def rtc_loop(ws, sess, emit, R):
                         _finish_sent = True
                         try:
                             await eng.trigger()
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            # 触发器失败 = 这句不会有人接。以前静默吞掉，日志里
+                            # 只剩用户说了一句、然后没有下文——排查时完全断线。
+                            log("开轮失败（文本转写）：%s", e,
+                                kind=KIND_ALERT, warn=True)
                     # 记下“已交给服务端”的这句，重复上报时能认出来。
                     ACT["last_trigger_text"] = said
                     ACT["last_trigger_at"] = time.monotonic()
@@ -1756,8 +1779,10 @@ async def translate_loop(ws, sess, emit, R):
                             answering = True
                             try:
                                 await eng.trigger()
-                            except Exception:
-                                pass
+                            except Exception as e:
+                                answering = False
+                                log("开轮失败（语音说完）：%s", e,
+                                    kind=KIND_ALERT, warn=True)
                             _note_speech(sess, _seg, t_ms, data)
                             _seg = None
 

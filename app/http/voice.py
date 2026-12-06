@@ -148,6 +148,25 @@ async def phase_endpoint(request):
     return web.json_response({"ok": bool(ok), "phase": ph})
 
 
+def _mem_mb() -> float:
+    """进程常驻内存（峰值）。直播跑久了看它有没有一路涨。"""
+    try:
+        import resource
+        import sys as _sys
+        v = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return round(v / (1024 * 1024) if _sys.platform == "darwin" else v / 1024, 1)
+    except Exception:
+        return 0.0
+
+
+def _recorder_status() -> dict:
+    try:
+        from show import recorder
+        return recorder.status()
+    except Exception:
+        return {}
+
+
 async def health_endpoint(request):
     """一眼看清语音通道死活。直播时排查用。"""
     sess = ACT.get("sess")
@@ -188,6 +207,8 @@ async def health_endpoint(request):
         "lanes": HUB.snapshot(),
         "phase": current_phase(),
         "version": _VERSION,
+        "mem_mb": _mem_mb(),
+        "recorders": _recorder_status(),
         "config": cfg.dump(),
         "reconnects": ACT.get("rtc_reconnects", 0),
         # 导演（DSH）调用账本：成功/超时/取消/最近耗时。观测台据此判断

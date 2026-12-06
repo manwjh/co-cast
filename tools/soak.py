@@ -29,13 +29,18 @@ def wait_port(port, timeout=15):
     return False
 
 
-async def main(n):
+async def main(n, chaos=0):
     import aiohttp
     sandbox = tempfile.mkdtemp(prefix="soak-")
-    mock = subprocess.Popen([sys.executable, "-m", "agentic_rtc.mock_server", str(MOCK)],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            cwd=str(ROOT))
-    wait_port(MOCK)
+
+    def start_mock():
+        p = subprocess.Popen(
+            [sys.executable, "-m", "agentic_rtc.mock_server", str(MOCK)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=str(ROOT))
+        wait_port(MOCK)
+        return p
+
+    mock = start_mock()
     env = dict(os.environ)
     env.update({"LIVE_STATE_FILE": os.path.join(sandbox, "state.json"),
                 "LIVE_SESSIONS_DIR": os.path.join(sandbox, "sessions"),
@@ -62,10 +67,36 @@ async def main(n):
 
     ok = 0
     lat = []
+    rss = []
+    fails_after_chaos = []      # 每次重启引擎后，隔几个回合才恢复
+    conv_fail = -1              # -1 = 当前不在「重启后恢复」区间
+
+    def _rss_mb():
+        try:
+            with urllib.request.urlopen(
+                    "http://127.0.0.1:%d/__health" % SRV, timeout=2) as r:
+                return float(json.loads(r.read() or b"{}").get("mem_mb") or 0)
+        except Exception:
+            return 0.0
+
+    rss.append(_rss_mb())
     try:
         async with aiohttp.ClientSession() as s:
             for i in range(n):
-                async with s.ws_connect("http://127.0.0.1:%d/ws" % SRV) as ws:
+                if chaos and i and i % chaos == 0:
+                    # 混沌：引擎整个重启，验证 supervisor 的重连与退避。
+                    mock.terminate()
+                    try:
+                        mock.wait(timeout=5)
+                    except Exception:
+                        mock.kill()
+                    time.sleep(0.4)
+                    mock = start_mock()
+                    conv_fail = 0
+                # 只有舞台页（?role=stage）能接管 leader；脚本连接默认不抢，
+                # 不带这个参数会一直「非舞台连接」，音频根本进不了回合。
+                url = "http://127.0.0.1:%d/ws?role=stage&cid=soak-%d" % (SRV, i)
+                async with s.ws_connect(url) as ws:
                     got = {"t": None, "text": 0}
                     async def drain():
                         async for msg in ws:
@@ -92,6 +123,12 @@ async def main(n):
                     if got["t"] is not None and got["text"]:
                         ok += 1
                         lat.append((got["t"] - t0) * 1000)
+                        if chaos and conv_fail >= 0:
+                            fails_after_chaos.append(conv_fail)
+                            conv_fail = -1
+                    elif chaos and conv_fail >= 0:
+                        conv_fail += 1
+                rss.append(_rss_mb())
                 await asyncio.sleep(0.3)
     finally:
         srv.terminate(); mock.terminate()
@@ -102,6 +139,14 @@ async def main(n):
     if lat:
         print("  延迟：中位 %.0f ms  p90 %.0f ms  最快 %.0f  最慢 %.0f" % (
             lat[len(lat)//2], lat[int(len(lat)*0.9)], lat[0], lat[-1]))
+    if chaos:
+        real = [x for x in fails_after_chaos if x >= 0]
+        print("  混沌：每 %d 回合重启引擎；断后恢复 %d 次，最多丢 %d 回合" % (
+            chaos, len(real), max(real) if real else 0))
+    if rss and rss[0]:
+        rss_sorted = sorted(rss)
+        print("  内存：起 %.0fMB  中位 %.0fMB  峰值 %.0fMB  末 %.0fMB" % (
+            rss[0], rss_sorted[len(rss_sorted) // 2], max(rss), rss[-1]))
     errs = [l for l in open("/tmp/soak_srv.log", errors="replace").read().splitlines()
             if "失败" in l or "Traceback" in l or "Error" in l]
     print("  错误：%d 条" % len(errs))
@@ -110,4 +155,9 @@ async def main(n):
 
 
 if __name__ == "__main__":
-    asyncio.run(main(int(sys.argv[1]) if len(sys.argv) > 1 else 20))
+    args = sys.argv[1:]
+    n = int(args[0]) if args and args[0].isdigit() else 20
+    chaos = 0
+    if "--chaos" in args:
+        chaos = int(args[args.index("--chaos") + 1])
+    asyncio.run(main(n, chaos))

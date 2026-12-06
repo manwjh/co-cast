@@ -212,19 +212,6 @@ def phase() -> str:
     return read().get("phase") or "prep"
 
 
-def scene() -> str:
-    return read().get("scene") or "intro"
-
-
-def muted() -> bool:
-    return bool(read().get("muted"))
-
-
-def media() -> dict:
-    m = read().get("media")
-    return m if isinstance(m, dict) else dict(DEFAULT["media"])
-
-
 def work() -> dict:
     return read().get("work") or {"label": "", "started": 0.0, "steps": []}
 

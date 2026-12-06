@@ -215,9 +215,22 @@ class Config:
         return _float("LIVE_TURN_TIMEOUT", 20.0)
 
     @property
+    def research_reuse_s(self) -> float:
+        """同一问题在这个窗口内重复问，直接复用知识库结论（0 = 关闭）。
+
+        一场里「刚才不是查过吗」很常见；实测 14 次委托有 3 次逐字重复，
+        白花 45–147s。窗口内天气/股价这类时效数据仍算新鲜；窗口外重新查。
+        """
+        return _float("LIVE_RESEARCH_REUSE_S", 600.0)
+
+    @property
     def turn_stall(self) -> float:
-        """出声之后音频停多久算卡住（秒）。"""
-        return _float("LIVE_TURN_STALL", 12.0)
+        """出声之后音频停多久算卡住（秒）。
+
+        6 秒：流式 TTS 的块间隔远小于这个数；用户自己说话的时间会被
+        `last_user_speech` 扣掉，不会误伤 hold。
+        """
+        return _float("LIVE_TURN_STALL", 6.0)
 
     @property
     def decision_grace(self) -> float:

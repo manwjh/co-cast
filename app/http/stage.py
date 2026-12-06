@@ -28,6 +28,18 @@ from app.director.orchestrate import dispatch
 from app.state import FLOORS, PHASES, SCENES, STUDIOS, TRANSLATE_DIRS, clean_media
 from app.turn.core import ACT, HERE, KIND_ALERT, KIND_SESSION, current_phase, log
 from app.turn.rtc import reset_context, yield_floor
+
+_LAST_PERSIST_WARN = [0.0]
+
+
+def _warn_persist(what: str, e: Exception) -> None:
+    """状态落盘失败要让人知道：页面显示已保存、重启后却没了的坑在这里。"""
+    now = time.time()
+    if now - _LAST_PERSIST_WARN[0] < 30.0:
+        return
+    _LAST_PERSIST_WARN[0] = now
+    log("状态落盘失败（%s）：%s —— 控制台/版面改动重启后会丢", what, e,
+        kind=KIND_ALERT, warn=True)
 from app.turn.ws import preview_voice
 from show import recorder
 
@@ -312,8 +324,8 @@ async def post_state(request):
     STATE["ts"] = time.time()
     try:
         record(STATE["state"])
-    except Exception:
-        pass
+    except Exception as e:
+        _warn_persist("页面状态", e)
     return web.json_response({"rev": STATE["rev"]})
 
 
@@ -384,15 +396,15 @@ async def post_stage(request):
     if persist:
         try:
             _st.update(**persist)   # 一次写落盘，重启后版面/素材不丢
-        except Exception:
-            pass
+        except Exception as e:
+            _warn_persist("版面/素材", e)
     STATE["state"] = s
     STATE["rev"] += 1
     STATE["ts"] = time.time()
     try:
         record(s)
-    except Exception:
-        pass
+    except Exception as e:
+        _warn_persist("页面状态", e)
     await publish("state", _snapshot())
     return web.json_response({"ok": True, "state": s, "rev": STATE["rev"]})
 
@@ -688,8 +700,8 @@ async def post_rundown(request):
     STATE["ts"] = time.time()
     try:
         record(s)
-    except Exception:
-        pass
+    except Exception as e:
+        _warn_persist("页面状态", e)
     await publish("state", _snapshot())
     return web.json_response({"ok": True, "rundown": lst, "index": idx,
                               "media": media, "scene": scene})

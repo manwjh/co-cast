@@ -84,10 +84,6 @@ class EngineHub:
             except Exception:
                 pass
 
-    async def release_all(self) -> None:
-        for lane in list(self._live):
-            await self.release(lane)
-
     # ---------------- 观测 ----------------
     def snapshot(self) -> dict:
         """给 /__health：每条 lane 有没有连上、用的是哪个 conversation。"""

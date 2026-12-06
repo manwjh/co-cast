@@ -77,6 +77,12 @@ def main():
     case("只多了空白的也不重存",
          knowledge.remember("美元汇率", " 美元兑人民币 7.12 ") is False)
     case("空答案不存", knowledge.remember("查询汇率", "   ") is False)
+
+    hit = knowledge.recent("查询上证指数")
+    case("同问可复用", bool(hit) and "3636.71" in hit["text"],
+         "age=%.0fs" % (hit["age"] if hit else -1))
+    case("不同问题不复用", knowledge.recent("查询黄金价格") is None)
+    case("窗口外不复用", knowledge.recent("查询上证指数", within=0) is None)
     case("条数没变", knowledge.size() == 4, str(knowledge.size()))
 
     rs = research.rows(limit=10)

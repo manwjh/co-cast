@@ -270,6 +270,37 @@ def best(query: str, *, sid: str = "", min_score: float = 0.3) -> dict | None:
     return None
 
 
+def recent(query: str, *, sid: str = "", within: float = 600.0,
+           min_score: float = 0.9) -> dict | None:
+    """同问在 ``within`` 秒内已经查过 → 返回那条，直接复用，不再委托。
+
+    实测一场 14 次委托里有 3 次是逐字重复（各花 45–147s）。时间窗内复用是
+    安全的；窗口外（天气/股价会变）仍重新查。``within=0`` 等于关闭。
+    """
+    if within <= 0:
+        return None
+    q = _terms(query)
+    if not q:
+        return None
+    now = time.time()
+    best = None
+    for e in _entries(sid):
+        if e.get("kind") != "查":
+            continue
+        age = now - float(e.get("ts") or 0)
+        if age < 0 or age > within:
+            continue
+        qt = _terms(e.get("task") or "")
+        if len(q & qt) < 2:
+            continue
+        cov = len(q & qt) / max(1, len(q))
+        if cov < min_score:
+            continue
+        if best is None or cov > best["score"]:
+            best = dict(e, score=round(cov, 3), age=round(age, 1))
+    return best
+
+
 # ---------------------------------------------------------------- 存
 
 def _norm(s: str) -> str:

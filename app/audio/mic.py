@@ -48,8 +48,12 @@ FLAG_CLIENT_ZERO = 0x01
 
 # 5 秒一个窗口。太短会天天告警，太长看不出交替。
 WINDOW_FRAMES = 250
-# 零帧率超过这个比例就不是"安静"，是"坏"。
+# 体检报告里"数字静音占比"的参考线（只看累计统计，不触发告警）。
 ZERO_RATIO_BAD = 0.35
+# 连续这么多帧全零才算"麦克风没了"（20ms/帧 → 10 秒）。
+# 正常说话的空隙、思考停顿都在几秒内，不该报警——旧规则按 5 秒窗口的
+# 零帧率报警，一场直播刷出几百条，把真正的异常全埋了。
+LONG_SILENCE_FRAMES = 500
 # 语音带 20ms 的中位电平低于这个值，说明增益严重不足（不是噪声大）。
 LOW_LEVEL_DBFS = -45.0
 # 回滞：落回这个值以上才算"恢复"。只用单一阈值时，电平在 -45 附近
@@ -76,6 +80,8 @@ class MicIngest:
 
         self._win_n = window_frames
         self._w_frames = 0            # 当前窗口
+        self._zero_run = 0            # 连续全零帧（跨窗口累计）
+        self._silence_reported = False
         self._w_zeros = 0
         self._w_gaps = 0
         self._w_client_zero = 0
@@ -200,6 +206,10 @@ class MicIngest:
         if zero:
             self.zeros += 1
             self._w_zeros += 1
+            self._zero_run += 1
+        else:
+            self._zero_run = 0
+            self._silence_reported = False
         a = np.frombuffer(pcm, dtype=np.int16)
         self.peaks.add_array(a, SR)
         if a.size:
@@ -232,9 +242,14 @@ class MicIngest:
         # 形状类（零帧/坏帧/丢帧）是"计数就报"，因为它们的出现本身是事实。
         if self._w_bad:
             self._emit("bad_frame", bad=self._w_bad, frames=n)
-        if ratio >= ZERO_RATIO_BAD:
-            self._emit("zero_ratio", ratio=round(ratio, 3), zeros=self._w_zeros,
-                       frames=n, client_zero=self._w_client_zero)
+        # 零帧率只记录，不报警：安静不是异常。只有「连续 10 秒全零」才意味着
+        # 麦克风被关掉/链路断了，且同一个静默段只报一次。
+        if self._zero_run >= LONG_SILENCE_FRAMES and not self._silence_reported:
+            self._silence_reported = True
+            # 同一静默段已用 _silence_reported 去重，这里不再叠加时间节流：
+            # 否则「恢复说话后再次静默」会被上一次的时间戳挡住。
+            self._emit("long_silence", gap=0.0,
+                       seconds=round(self._zero_run * FRAME_MS / 1000))
         if self._w_gaps > 10:
             self._emit("seq_gap", gaps=self._w_gaps, frames=n)
         # 电平是"状态类"：正常→过低报一次，过低→恢复也报一次，中间不重复；
@@ -254,9 +269,9 @@ class MicIngest:
         self._w_bad = self._w_client_zero = 0
         self._w_db = []
 
-    def _emit(self, kind: str, **kw) -> None:
+    def _emit(self, kind: str, gap: float = EMIT_GAP, **kw) -> None:
         now = time.time()
-        if now - self._last_emit.get(kind, 0.0) < EMIT_GAP:
+        if now - self._last_emit.get(kind, 0.0) < gap:
             return
         self._last_emit[kind] = now
         ev = {"kind": kind, "at": round(now, 3)}

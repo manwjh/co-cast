@@ -1,0 +1,16 @@
+{
+  "id": "engine_stall",
+  "tier": "l1",
+  "title": "引擎卡住",
+  "subtitle": "出声后停住，看门狗收尾",
+  "mock_env": {"MOCK_STALL_AFTER_MS": "200"},
+  "env": {"LIVE_TURN_STALL": "2"},
+  "timeout": 15,
+  "audio": {"kind": "speech"},
+  "tail_ms": 900,
+  "expect": {
+    "turn_min": 1,
+    "ai_done_min": 1,
+    "log_contains": ["这一轮卡住", "重开"]
+  }
+}

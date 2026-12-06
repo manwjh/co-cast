@@ -98,6 +98,9 @@ REPLACED_AFTER_MS = int(os.environ.get("MOCK_REPLACED_AFTER_MS") or 0)
 # 测试用：configure 完过这么久直接断链（模拟网络掉线），验证客户端带着
 # 同一个 conversation_id 重连、服务端回 resumed=true。
 DROP_AFTER_MS = int(os.environ.get("MOCK_DROP_AFTER_MS") or 0)
+# 卡住：音频发到这个毫秒数就不再发，也不发 response.done（连接一直开着）。
+# 用来回归「引擎半边卡死」——本地看门狗该在多长时间内收尾。
+STALL_AFTER_MS = int(os.environ.get("MOCK_STALL_AFTER_MS") or 0)
 # 测试用：首次连接的 session.created 延迟这么久才发（模拟服务器重启期
 # 连接被半接受、首帧迟迟不来）。第二次连接起正常秒回，用于验证客户端的
 # 建流看门狗会强制重连并恢复。0 = 关。
@@ -356,6 +359,10 @@ async def rtc(request):
                         chunk = tone[i:i + step]
                         if current is not None and current.cancelled():
                             return
+                        if STALL_AFTER_MS and cur["sent_ms"] >= STALL_AFTER_MS:
+                            while current is None or not current.cancelled():
+                                await asyncio.sleep(0.1)
+                            return
                         await ws.send_bytes(chunk)
                         cur["sent_ms"] += (len(chunk) / 2) / SR_OUT * 1000.0
                         await asyncio.sleep(0.02)
@@ -366,6 +373,10 @@ async def rtc(request):
                 for i in range(0, len(tone), step):
                     chunk = tone[i:i + step]
                     if current is not None and current.cancelled():
+                        return
+                    if STALL_AFTER_MS and cur["sent_ms"] >= STALL_AFTER_MS:
+                        while current is None or not current.cancelled():
+                            await asyncio.sleep(0.1)
                         return
                     await ws.send_bytes(chunk)
                     cur["sent_ms"] += (len(chunk) / 2) / SR_OUT * 1000.0

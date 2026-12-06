@@ -81,7 +81,7 @@ def checks(engine_check: bool = False) -> list[tuple[str, str]]:
                     "核心依赖 %s" % name))
 
     # 3. 可选依赖
-    for mod, name in (("cv2", "视觉(opencv)"), ("fitz", "PDF(PyMuPDF)"),
+    for mod, name in (("fitz", "PDF(PyMuPDF)"),
                       ("docx", "Word"), ("openpyxl", "Excel"),
                       ("onnxruntime", "VAD(silero)")):
         out.append(("ok" if importlib.util.find_spec(mod) else "warn",

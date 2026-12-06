@@ -3,7 +3,7 @@
 WS 通道：浏览器上行帧/文本 + 下行音频（TTS/流式/say）。
 打断收敛到云端语义判定，端侧不再上行 interrupt。
 
-leader 选举、半双工门控、上行前处理都在这里。
+leader 选举、上行前处理、下行播放都在这里。
 依赖方向：turn → (audio, brain, show)。
 """
 

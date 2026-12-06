@@ -19,8 +19,6 @@ from __future__ import annotations
 import time
 from collections import deque
 
-import numpy as np
-
 HOP_MS = 20
 
 
@@ -45,11 +43,6 @@ class PeakRing:
             seg = a[i:i + step]
             end = now - dur + (i + seg.size) / float(sr)
             self._q.append((end, int(seg.min()), int(seg.max())))
-
-    def add_pcm(self, pcm: bytes, sr: int, t: float | None = None) -> None:
-        if not pcm:
-            return
-        self.add_array(np.frombuffer(pcm, dtype=np.int16), sr, t=t)
 
     def since(self, t: float) -> list:
         """t 之后的新峰值 → [[epoch_ms, lo, hi], ...]（lo/hi 是 int16 原值）。

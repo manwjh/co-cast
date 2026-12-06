@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""门禁清单防漂移：CI / opt_loop 裁判 / tests 目录三方对齐。
+
+为什么需要它：方法论里的门禁曾被抄成三份（文档 6 条、opt_loop 9 条、
+CI 40 条），升级后没人发现对不上。清单只留一份真源（tools/opt_loop.py），
+CI 和文档都从它对；这个测试负责在有人加测试/改门禁时当场报警。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CI = (ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8")
+TESTS = {p.stem for p in (ROOT / "tests").glob("test_*.py")}
+CI_TESTS = set(re.findall(r"tests/(test_[A-Za-z0-9_]+)\.py", CI))
+
+# 明确不进 CI 的测试：写清原因，别让它们悄悄烂掉。
+# 规矩：豁免项必须能在「直播窗口外」手动跑，且每场直播前至少跑一次。
+EXEMPT = {
+    "test_ui": "真开 Chrome 渲染舞台页，CI 无浏览器",
+    "test_console": "真开浏览器点控制台按钮",
+    "test_browser_audio": "Chrome 假麦克风 → 真实舞台页，需浏览器",
+    "test_clock_live_real": "接真 /rtc 网关，需真实 token（直播中共用会 busy）",
+    "test_cross_repo_contract": "读兄弟仓 xknot_tools_api 的协议真源，CI 无该仓",
+}
+
+fails: list[str] = []
+
+
+def check(ok: bool, msg: str) -> None:
+    print(("  ok   " if ok else "  FAIL ") + msg)
+    if not ok:
+        fails.append(msg)
+
+
+def load_gates() -> tuple[dict, dict]:
+    spec = importlib.util.spec_from_file_location("opt_loop", ROOT / "tools" / "opt_loop.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod.GATES_FAST, mod.GATES_FULL
+
+
+def main() -> int:
+    fast, full = load_gates()
+    print("门禁清单：fast=%d full=%d" % (len(fast), len(full)))
+
+    check(set(fast) <= set(full), "fast 是 full 的子集")
+    check(len(fast) == len(set(fast)) and len(full) == len(set(full)),
+          "门禁名不重复")
+
+    for name, cmd in {**fast, **full}.items():
+        script = Path(cmd[1])
+        exists = (ROOT / script).is_file()
+        check(exists, "门禁 %s 的脚本存在：%s" % (name, script))
+        if exists:
+            check(script.as_posix() in CI,
+                  "门禁 %s 的脚本在 CI 里有对应步骤：%s" % (name, script))
+
+    for t in sorted(TESTS - CI_TESTS - set(EXEMPT)):
+        check(False, "测试 %s 既不在 CI 也没写豁免原因" % t)
+
+    for t, why in EXEMPT.items():
+        check(t in TESTS, "豁免 %s 仍存在（%s）" % (t, why))
+
+    print("\n%s（CI 覆盖 %d / 测试 %d，豁免 %d）" % (
+        "通过" if not fails else "失败 %d 项" % len(fails),
+        len(CI_TESTS & TESTS), len(TESTS), len(EXEMPT)))
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

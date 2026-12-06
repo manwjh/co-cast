@@ -342,13 +342,27 @@ def lane_conversation_id(lane: str = "talk") -> str:
     return "%s-%s" % (base, lane)
 
 
+BROKEN_RETRY_S = 30.0     # 写失败后隔这么久再试：磁盘临时满/权限抖动不该丢整场记录
+
+
+def _log(msg: str, *a, warn: bool = False) -> None:
+    try:
+        from .logging_setup import get as _get
+        lg = _get("agentic-rtc")
+        (lg.warning if warn else lg.info)(msg, *a)
+    except Exception:
+        pass
+
+
 class Recorder:
-    """一条事件流。写失败就自动闭嘴，不抛异常。"""
+    """一条事件流。写失败不抛异常（不能打断直播），但必须留痕并自动重试。"""
 
     def __init__(self, stream: str, source: str):
         self.stream = stream
         self.source = source
         self.broken = False
+        self._retry_at = 0.0
+        self._warned = False
         self.n = 0
         self._last_check = 0.0
         self.session_id = ""
@@ -377,9 +391,10 @@ class Recorder:
         self.session_id = sid
 
     def emit(self, type_: str, **fields) -> None:
-        if self.broken:
-            return
         now = time.time()
+        # 写失败不是永久死亡：隔一会儿再试，否则磁盘/权限抖动一次就丢整场记录。
+        if self.broken and now < self._retry_at:
+            return
         if now - self._last_check > 2:        # 每 2 秒确认一次是否换了场次
             self._last_check = now
             try:
@@ -401,8 +416,23 @@ class Recorder:
                 with open(self.path, "a", encoding="utf-8") as f:
                     f.write(line + "\n")
                 self.n += 1
-        except Exception:
+            if self.broken:
+                self.broken = False
+                self._warned = False
+                _log("记录流已恢复：%s（%d 行）", self.stream, self.n)
+        except Exception as e:
             self.broken = True
+            self._retry_at = now + BROKEN_RETRY_S
+            if not self._warned:
+                self._warned = True
+                _log("记录流写不进去（%s：%s）；每 %.0fs 重试一次，不影响直播",
+                     self.stream, e, BROKEN_RETRY_S, warn=True)
+
+
+def status() -> dict:
+    """给 /__health：哪条记录流断了、写到第几行。"""
+    return {k: {"broken": r.broken, "rows": r.n}
+            for k, r in _recorders.items()}
 
 
 def get(stream: str, source: str | None = None) -> Recorder:

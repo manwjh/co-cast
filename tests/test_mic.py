@@ -9,7 +9,7 @@
   1 裸 PCM（老客户端）原样透传
   2 协商帧头后：剥头，PCM 一字节不差
   3 序号空洞被计数（第一次能发现丢帧）
-  4 全零帧被计数，并触发 zero_ratio 告警
+  4 全零帧被计数；连续 10 秒全零才告警（安静不是异常）
   5 拆不开的帧：记账，但音频照旧送下去
   6 诊断环按实例隔离（不共享全局环）
   7 环有上限，不会无限长
@@ -84,8 +84,25 @@ def main():
     check("零帧被计数", ing.zeros == 10, "zeros=%d" % ing.zeros)
     check("零率约 50%", abs(ing.stats["zero_ratio"] - 0.5) < 0.01,
           "ratio=%.3f" % ing.stats["zero_ratio"])
-    check("触发 zero_ratio 告警", "zero_ratio" in kinds, str(kinds))
+    check("零率不再报警（安静不是异常）", "zero_ratio" not in kinds, str(kinds))
     check("客户端自报零也计数", ing.client_zero == 10, "client_zero=%d" % ing.client_zero)
+
+    # 4b 连续 10 秒全零才报「麦克风没了」，同一个静默段只报一次
+    ing = MicIngest(window_frames=20)
+    ing.enable_framed()
+    for i in range(600):
+        ing.push(MicIngest.wrap(silence(), seq=i))
+    kinds = [e["kind"] for e in ing.take_events()]
+    check("连续静默告警一次", kinds.count("long_silence") == 1, str(kinds))
+
+    # 说话后再次静默：新的一段，应该再报
+    for i in range(30):
+        ing.push(MicIngest.wrap(tone(), seq=600 + i))
+    ing.take_events()
+    for i in range(600):
+        ing.push(MicIngest.wrap(silence(), seq=630 + i))
+    kinds = [e["kind"] for e in ing.take_events()]
+    check("新静默段再报一次", kinds.count("long_silence") == 1, str(kinds))
 
     # 5 拆不开的帧：不能吞音频
     ing = MicIngest()
