@@ -635,3 +635,46 @@ headless Chrome 以跟随者身份开舞台页，连跑 40 回合；每 5/10/21/
 | 资源/长场次 | 12, 15, 21 | 200 回合 200/200、内存平台；前端 40 回合 DOM 不涨 |
 | 静默失败 | 13, 17 | 记录流自愈；开轮/落盘失败留痕 |
 | 委托链路 | 14, 18, 20 | 本地 <1ms；同问复用省 247s/场，已有 e2e |
+
+---
+
+## 迭代 22 · Phase 0 结构护栏 + 死文件清理 + 文档合并
+
+**日期**：2026-12-06  
+**背景**：`rtc.py` 1944 行、`rtc_loop` 单函数 1337 行；靠自觉守不住「干净」，
+先把边界变成机器可检查的，再谈拆。
+
+### 22.1 结构护栏（`tools/lint_gate.py`）
+
+| 规则 | 处置 |
+| --- | --- |
+| 文件行数 | >900 行新文件失败；老文件按基线冻结（只许减不许增）；>600 告警 |
+| 函数长度 | >120 行失败；23 个超长函数按「文件::函数」冻结 |
+| `except: pass` | 按文件冻结 134 处，新增一处就失败 |
+| 导入方向 | app 不依赖 tools/tests；show 不反向依赖 app.turn；agentic_rtc 不依赖 app/show（5 处既有违规冻结，Phase 2 修） |
+
+自我验证：临时加一处 `except: pass`、临时建一个 902 行文件，门禁都按预期失败；
+恢复后通过。已进 CI 与 fast 门（fast **11 条**、full **20 条**）。
+
+### 22.2 死文件清理
+
+- `vision.py` + `tests/test_vision.py`：摄像头链路 `c2c3571` 已拆，模块只剩自己的
+  测试在引用，生产零调用；`opencv-python` 一并从 requirements 移除。
+- 顺带修正三处过期描述：`architecture.md` 目录树、`audio-pipeline.md` 的
+  「Live 是半双工」、`session.py` 的「麦克风不听」——v5 已是全双工。
+
+### 22.3 文档合并（两篇 → 两节）
+
+| 原文件 | 去处 |
+| --- | --- |
+| `audio-timestamps.md` | `rtc-protocol.md` §9（全局时间 features=clock,hold） |
+| `sessions-and-state.md` | `architecture.md` §5（会话 lane 与状态机，含 5.1–5.6） |
+
+合并时丢掉过期的「半双工门控」整节，其余内容保留；文档相对链接全量检查，无坏链。
+
+**验证**：audit 16/16、fast **11/11**、full **20/20**、manifest 通过（CI 覆盖 42 / 测试 47）。
+
+**回滚点**：`git checkout -- tools/opt_loop.py .github/workflows/ci.yml
+docs/loop-methodology.md docs/architecture.md docs/rtc-protocol.md docs/audio-pipeline.md
+app/turn/session.py requirements.txt`；`git checkout HEAD~1 -- vision.py
+tests/test_vision.py docs/audio-timestamps.md docs/sessions-and-state.md`。

@@ -79,8 +79,8 @@
 
 | 层 | 命令 | 规模 | 什么时候跑 |
 | --- | --- | --- | --- |
-| **fast** | `opt_loop.py gates --tier fast` | 10 条，≈15s | 每次候选、每轮评估 |
-| **full** | `opt_loop.py gates --tier full` | 19 条，≈2min（含 10 场景音频 E2E） | **接受前必跑**、合并前 |
+| **fast** | `opt_loop.py gates --tier fast` | 11 条，≈15s | 每次候选、每轮评估 |
+| **full** | `opt_loop.py gates --tier full` | 20 条，≈2min（含 10 场景音频 E2E） | **接受前必跑**、合并前 |
 | **real** | `tools/audio_e2e.py --engine real`、`tests/test_clock_live_real.py` | 真网关 | 改到 rtc/clock/session 时；**直播窗口外、token 不共用** |
 
 判定：
@@ -98,6 +98,8 @@
   `tests/` 下每个测试要么进 CI，要么在豁免表里写明原因。
 - 加测试的规矩：加 `tests/test_x.py` 的同时进 CI（或写豁免），否则 manifest
   测试失败——门禁不过，任何候选都不能接受。
+- 结构护栏 `tools/lint_gate.py`（Phase 0）：文件行数、函数长度、`except: pass`
+  按基线冻结（只许减不许增），并检查导入方向；它保证「优雅」不会随新改动倒退。
 
 ### 2.2 豁免（不进 CI，但直播前要跑）
 

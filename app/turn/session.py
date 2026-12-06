@@ -25,7 +25,7 @@ class Session:
 
     def __init__(self):
         self.cid = 0                 # 连接号：日志和 /__health 用它区分是哪一页
-        self.speaking = False        # 她正在说话 → 麦克风不听
+        self.speaking = False        # 她正在出声（v5 全双工：不等同于闭麦）
         self.cut = False             # 刚被打断：这一轮剩下的音频全部丢弃
         # 播放时钟：给 cancel.played_ms 用。
         # play_started_at = 本轮第一次出声；play_deadline = 客户端报的队尾。

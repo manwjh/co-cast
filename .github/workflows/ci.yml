@@ -29,6 +29,9 @@ jobs:
       - name: 静态审计（语法 / 未定义名字 / 死代码 / 关键入口）
         run: python audit.py
 
+      - name: 结构护栏（行数 / 函数长度 / except pass / 导入边界）
+        run: python tools/lint_gate.py
+
       - name: 门禁清单防漂移（CI / opt_loop / tests 三方对齐）
         run: python tests/test_loop_manifest.py
 
@@ -52,7 +55,6 @@ jobs:
           python tests/test_delegation.py
           python tests/test_director_client.py
           python tests/test_prep_delegate.py
-          python tests/test_vision.py
           python tests/test_state_cache.py
           python tests/test_jsonl_tail.py
           python tests/test_recorder.py

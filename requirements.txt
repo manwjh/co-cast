@@ -10,8 +10,5 @@ PyMuPDF>=1.20         # PDF
 python-docx>=0.8      # Word
 openpyxl>=3.0         # Excel
 
-# ── 可选：本地视觉（vision.py 已停用，仅离线工具/测试用）──
-opencv-python>=4.5
-
 # ── 可选：VAD 端点检测（不装会自动退回 energy 后端）──
 onnxruntime>=1.15

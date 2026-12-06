@@ -103,7 +103,7 @@ PLAN 时代（单次 ~300 字上限）的遗留，DSH 主路径没有这个限�
   开口即停声（`hold`）。没回显时一个时间帧都不发。
 
 音频仍然是裸 PCM（帧内没有元数据位）；时间轴走同一条 WS 的控制帧，细节见
-[`audio-timestamps.md`](audio-timestamps.md)。
+[`rtc-protocol.md`](rtc-protocol.md) §9。
 
 ---
 
@@ -139,7 +139,7 @@ Live/
 │   ├── turn/              # 轮次编排（对话引擎核心）
 │   │   ├── rtc.py         #   rtc_loop：一条常开流 + 回合/委托
 │   │   ├── ws.py          #   ws_handler：接入与上下行
-│   │   ├── session.py     #   半双工门控 Session + gated()
+│   │   ├── session.py     #   回合状态 Session + gated()
 │   │   ├── engine.py      #   引擎实例按场次常驻
 │   │   ├── core.py        #   emit/广播/字幕等共用
 │   │   └── hub.py         #   会话 lane 路由：进程内所有引擎连接唯一出口
@@ -221,22 +221,128 @@ Live/
 
 ---
 
-## 5. 会话 lane
+## 5. 会话 lane 与状态机
 
 `app/turn/hub.py` 是进程内所有引擎连接的**唯一出口**。一场直播不是一条会话，而是按用途分的
-多条 lane，每条带稳定派生的 `conversation_id`。详见 [`sessions-and-state.md`](sessions-and-state.md)。
+多条 lane，每条带稳定派生的 `conversation_id`。
 
-| lane | conversation_id | 用途 |
-| --- | --- | --- |
-| `talk` | 本场 `meta.conversation_id`（UUID） | 主对话（rtc_loop） |
-| `listen` | `<conversation_id>-listen` | 聆听/翻译（translate_loop） |
-| `plan` | `<conversation_id>-plan` | 文本提炼（brain/rtc_plan） |
-| `say` | `<conversation_id>-say` | 临时 TTS / 手动自述 |
-| `preview` | `<conversation_id>-preview` | 音色试听 |
+| lane | conversation_id | 用途 | 生命周期 |
+| --- | --- | --- | --- |
+| `talk` | 本场 `meta.conversation_id`（UUID） | 主对话（`rtc_loop`） | 按场次常驻，换场才关 |
+| `listen` | `<conversation_id>-listen` | 聆听/翻译（`translate_loop`） | 跟随连接，刷新即续接 |
+| `plan` | `<conversation_id>-plan` | 文本提炼（`brain/rtc_plan`） | 一次调用 |
+| `say` | `<conversation_id>-say` | 临时 TTS / 手动自述 | 复用模块引擎 |
+| `preview` | `<conversation_id>-preview` | 音色试听 | 一次调用 |
+
+### 5.1 状态的三个层次
+
+| 层 | 位置 | 形态 | 用途 |
+| --- | --- | --- | --- |
+| **场次态（真源）** | `app/state.py` → `.private/state.json` | `rev` 单调 + `fcntl` 锁 | phase/scene/muted/work/音色/翻译/话语权…，刷新/重启不丢 |
+| **连接态（进程内）** | `app/runtime.py` → `CTX` | 内存 dict，有 `reset` | leader、当前会话、引擎实例、lane 句柄 |
+| **页面视觉态（进程内）** | `app/http/stage.py` → `STATE` | 内存 dict，随进程消失 | camVisible / aiVisible / mirror / guides / cardIndex / ai 面板；刷新回默认 |
+
+规则：**场次态以磁盘为准**；页面视觉态不是真源，`get_state()` 每次用磁盘态覆盖同名业务字段
+（phase/scene/media/…），避免两份真源打架。
+
+热路径只读缓存：`app/state.py:cached()` 提供 100ms 读透缓存，供 `is_muted()` /
+`is_watching()` 这类每块音频都会问的数据面使用；`update()` 写完立即 `invalidate()`，
+本进程写立即可见，外部 CLI 写最多晚 100ms。`phase` 属控制面，不走缓存。
+
+### 5.2 回合状态机
+
+> **轮次由服务端开启**，本地只做「已确认在回答」的执行记录。
+
+```
+聆听 listening ──finish_text──▶ 交转写 + 进 _pending_decision（宽限 2.5s）
+                                    │
+                    ┌───────────────┼────────────────┐
+            none（静默）      session.state       response.created
+            服务端不发事件      responding          （兜底路径）
+                 │                │                  │
+                 ▼                ▼                  ▼
+            保持聆听，          begin_turn()      begin_turn()
+            不开假回合          mark_responding   mark_responding
+                                    │                  │
+                                    └────────┬─────────┘
+                                             ▼
+                                     answering = True
+                                     发文字(llm.delta) / 音频(AudioChunk)
+                                             │
+                              ┌──────────────┴──────────────┐
+                         response.done                response.canceled
+                         （正常收尾）                  （打断：truncated_text = 已播前缀）
+                              │                              ▼
+                              ▼                         emit(ai_cut) → end_turn()
+                         end_turn() / ai_done          （已播前缀保留在页面）
+```
+
+`Session.turn_state` 只有三个值：`listening` / `waiting` / `responding`。
+`waiting` 表示「已发 finish_audio、等服务端开轮」。`sess.busy()` 在等待/回答期间为真，
+但它挡的是「再扣一次扳机」，**不是上行**——v5 是全双工，回答期间仍持续上行，由服务端
+判定 barge-in（见 [`rtc-protocol.md`](rtc-protocol.md) §3.3）。
+
+关键点：
+
+- **`finish_text` ≠ 开一轮**：只记转写、发字幕、进 `_pending_decision`
+  （`LIVE_DECISION_GRACE` 默认 2.5s）。过了宽限没有开轮信号，就当这句是
+  `none`（空转/垫话），静默回到聆听。
+- **`session.state phase`**：`responding` → 开轮；`awaiting` → `turn_state=awaiting`
+  （保持 busy，等 `assist.result`）；`listening` → 收轮。
+- **本地 VAD 不抢切流**：`speech_started` 不置 `cut` / `stop_play`，只有用户按「打断」
+  或服务端 `response.canceled` 才切流（语义 barge-in）。
+
+### 5.3 lane 规则
+
+- 派生规则在 `show/recorder.py:lane_conversation_id()`：主对话用场次 meta 里的
+  `conversation_id`，其它 lane 加固定后缀。
+- **不带 `conversation_id` 的 `/rtc` 连接 = 云端新建一个会话**。新增旁路会话必须先
+  在 `hub.LANES` 登记，并走 `HUB.spawn()`。
+- 同一 `conversation_id` 只允许一条活连接，共用会互相 `replaced`（4001）。
+
+### 5.4 刷新 = 续接，不是新建
+
+```
+页面刷新 → WS 重连 → 新 leader
+        → talk   : 复用 SHOW["eng"]（stream_ready 就不重发配置）
+        → listen : 关闭旧连接 → 用同一个 <conversation_id>-listen 重新握手
+                   → 服务端回 session.created{resumed:true}
+```
+
+`/__health.lanes` 直接给出当前进程开着的每条 lane：
+
+```json
+"lanes": {
+  "talk":   {"conversation_id": "bfcb77a8…", "ready": true, "resumed": true},
+  "listen": {"conversation_id": "bfcb77a8…-listen", "ready": true, "resumed": true}
+}
+```
+
+查「看板上又多了一张卡片」时先看这里：如果 `listen` 的 id 不是 `<conversation_id>-listen`，
+就是有人绕过中台裸连了。
+
+### 5.5 已知约束
+
+- **平台侧** `rtc_conversation_ttl_s` 默认 3600s：客户端断开后会话在内存里留一小时。
+  这是设计（NAT 断线要能续），不是泄漏；id 稳定时看板上只有这一场的固定几条 lane。
+- **聆听模式下 talk 会话仍在线**：它不听不说但连接占着。彻底统一有两条路：只保留
+  active lane（切一次握手），或用 `session.config.patch` 把同一连接切成
+  `bypass_llm + output:text`（要重构收帧归属）。当前未决。
+- **页面视觉态不落盘**：刷新后摄像头/镜像/安全区/卡片序号回默认；有意如此。
+- **音频 JSONL 只尾部读**：补上下文、列笔记用 `show.recorder.tail_jsonl()`，不回读整场；
+  归纳/计数类仍全读。
+- **多舞台页**：先连上的一页是 leader（开麦、跑引擎、播音频）；后连的只是跟随页，
+  仍收到 `asr` / `ai_text` / `ai_done` / `turn` / `directive` 广播，文本与阶段一致，
+  但没有声音——音频不广播，避免双声与回声。
+
+### 5.6 回归
+
+`tests/test_lanes.py`（lane 身份与续接）、`tests/test_replaced.py`（replaced 不自动重连）、
+`tests/test_none_silent.py`（none 不开假回合）、`tests/test_conversation.py`（conversation 恢复）。
 
 ---
 
-## 5.5 半拍头像状态机（face）
+## 5.7 半拍头像状态机（face）
 
 舞台页的半拍头像（`frontend/src/lib/face.ts`）讲的是**「半拍的心思」——RTC 话轮决策**，
 不是音量；音量（电平）交给统一声带（`frontend/src/lib/audio-display.ts`）表达。
@@ -274,7 +380,6 @@ Live/
 ## 6. 文档索引
 
 - [`rtc-protocol.md`](rtc-protocol.md) —— /rtc v5 智能协议与话轮生命周期
-- [`sessions-and-state.md`](sessions-and-state.md) —— 状态机与会话 lane
 - [`audio-pipeline.md`](audio-pipeline.md) —— 音频链路与上行前处理
 - [`audio-e2e.md`](audio-e2e.md) —— 音频端到端回归（mock/真实引擎、场景与取证）
 - [`loop-methodology.md`](loop-methodology.md) —— 测试 → 评估 → 优化 → 评审 Loop 方法论

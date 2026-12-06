@@ -71,7 +71,8 @@
 - 后端：`silero`（512 samples = 32ms 判决，带 64 样本 context）/ `energy`（20ms）/ `off`。
 - 静音判定：`VAD_MIN_SILENCE_MS`（默认 550ms）连续静音才触发 `speech_stopped`；
   550ms 会被 hop 量化（silero 18×32ms = 576ms）。
-- `owns_vad=False`：Live 是半双工，本地 VAD 只做端点，不做回声/抢话。
+- `owns_vad=False`：Live 是全双工（v5）：上行不停，本地 VAD 只做端点判定；
+  抢话/打断由服务端语义判定，本地不抢先切流。
 
 后端在每条连接建立时用 `resolve_backend(cfg.vad_backend)` 解析一次（本进程缓存），
 门控 VAD 与端点 VAD 必须用同一个**实际**后端，否则判决会打架。
