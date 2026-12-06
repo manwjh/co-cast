@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from typing import AsyncIterator
 
 from ..ports import (
@@ -129,7 +130,8 @@ class XknotRTC(VoiceEngine):
     def __init__(self, uri: str, token: str, *, language: str = "zh",
                  prompt: str | None = None, voice: str | None = None,
                  speech_text: bool = False,
-                 timeout: float = 20.0, conversation_id: str = ""):
+                 timeout: float = 20.0, open_timeout: float | None = None,
+                 conversation_id: str = ""):
         self.uri = _with_features(uri)
         # /rtc v5 §9.7：conversation_id 是「对话」的身份，session_id 只是连接。
         # 一场直播一个 id，重连时带回来，服务端就能把 config/history 接上。
@@ -145,6 +147,12 @@ class XknotRTC(VoiceEngine):
         # speech_text:true，下行 speech.text 事件只记录日志、不参与业务。
         self.speech_text = bool(speech_text)
         self.timeout = timeout
+        # WSS 握手（TCP+TLS+Upgrade）单独一个超时：对 llmworld.net 实测正常
+        # 0.15–0.3s，但偶发 TLS 握手挂住（约 5%）。用 20s 的超时意味着一次
+        # 网络抖动就静音 20 秒；6s 足够覆盖慢链路，又能让 supervisor 快速重连。
+        self.open_timeout = float(
+            open_timeout if open_timeout is not None
+            else (os.environ.get("RTC_OPEN_TIMEOUT") or 6.0))
         self._ws = None
         self._streamed = False
         self.session_id = ""
@@ -206,12 +214,12 @@ class XknotRTC(VoiceEngine):
         try:
             self._ws = await ws_connect(
                 url, additional_headers=headers,
-                max_size=None, open_timeout=self.timeout,
+                max_size=None, open_timeout=self.open_timeout,
             )
         except TypeError:              # 旧版 websockets 用 extra_headers
             self._ws = await ws_connect(
                 url, extra_headers=headers,
-                max_size=None, open_timeout=self.timeout,
+                max_size=None, open_timeout=self.open_timeout,
             )
         except Exception as e:
             raise EngineError(f"连接失败 {url}: {e}") from e

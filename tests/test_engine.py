@@ -49,6 +49,11 @@ def static():
         (ok if name in adap else bad)("适配器映射 %s" % ev, name)
     print("  · adapter 忽略未知事件（response.created 等不致命）")
 
+    from agentic_rtc.adapters.xknot_rtc import XknotRTC
+    e = XknotRTC("wss://example.invalid/rtc", "t")
+    (ok if e.open_timeout <= 6.0 else bad)(
+        "WSS 握手超时 ≤ 6s（网络抖动时快速重连）", "%ss" % e.open_timeout)
+
     # 常开流的事件处理在 app/turn/rtc.py。
     for ev in ("finish_text", "llm.delta", "response.done", "response.canceled",
                "assist.request", "assist.canceled"):

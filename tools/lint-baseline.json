@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-06T10:39:00",
+ "generated_at": "2026-12-06T10:48:17",
  "files": {
   "server.py": 200,
   "live.py": 1054,
@@ -61,7 +61,7 @@
   "agentic_rtc/__init__.py": 15,
   "agentic_rtc/adapters/__init__.py": 1,
   "agentic_rtc/adapters/local_say.py": 73,
-  "agentic_rtc/adapters/xknot_rtc.py": 898,
+  "agentic_rtc/adapters/xknot_rtc.py": 906,
   "agentic_rtc/mock_server.py": 587,
   "agentic_rtc/ports.py": 205,
   "agentic_rtc/protocol.py": 113,
