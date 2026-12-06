@@ -195,10 +195,12 @@ async def ws_handler(request):
                 if ACT.get("leader") is not ws:
                     return
                 started = time.monotonic()
+                log("建流：第 %d 次尝试", n + 1, kind=KIND_STREAM)
                 task = asyncio.create_task(rtc_loop(ws, sess, emit, REC))
                 # 建流过没有：rtc_q 在 rtc_loop 的 finally 里会被清 None，
                 # 不记这个布尔，会话到点关闭那一下会被误报成「建流超时」。
                 ready_once = getattr(sess, "rtc_q", None) is not None
+                warned_slow = False
                 while not task.done():
                     try:
                         await asyncio.wait_for(asyncio.shield(task), 1.0)
@@ -216,6 +218,13 @@ async def ws_handler(request):
                     # 通道就此永久冻结（服务器重启期最容易踩到）。
                     if getattr(sess, "rtc_q", None) is not None:
                         ready_once = True
+                    elif (not warned_slow
+                          and time.monotonic() - started > 15):
+                        # 握手卡住时日志里一片空白，台上却已经没声了。
+                        warned_slow = True
+                        log("建流已等 %.0fs 仍未就绪（可能卡在 WSS 握手）",
+                            time.monotonic() - started,
+                            kind=KIND_ALERT, warn=True)
                     if (not ready_once and getattr(sess, "rtc_q", None) is None
                             and time.monotonic() - started > cfg.rtc_setup_deadline):
                         log("建流超时（%.0fs 未建起），强制重连",

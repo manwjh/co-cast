@@ -3,7 +3,8 @@
 """Phase 0 护栏：把「干净」变成可检查的硬指标。
 
   python3 tools/lint_gate.py            # 检查（CI / fast 门都用它）
-  python3 tools/lint_gate.py --update-baseline   # 只在清理提交里允许
+  python3 tools/lint_gate.py --update-baseline   # 只在「有意改冻结文件」时用，
+                                                 # 且提交信息里要写清为什么
 
 规则（先冻结，不重写）：
   1. 文件行数：> 900 行失败（新文件）；老文件按基线冻结，只许减不许增；
