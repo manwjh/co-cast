@@ -634,11 +634,11 @@ async def ws_handler(request):
                     ACT["last_play"] = time.monotonic()
                     if cmd.get("state") == "start":
                         if not sess.speaking:
-                            log("play start（她正在说话）", kind=KIND_STREAM)
+                            log("play start（开始出声）", kind=KIND_STREAM)
                         sess.play_start(max(0, int(cmd.get("ms") or 0)))
                     else:
                         if sess.speaking:
-                            log("play end（她没说话）", kind=KIND_STREAM)
+                            log("play end（结束出声）", kind=KIND_STREAM)
                         sess.play_end()
 
                 elif t == "player":

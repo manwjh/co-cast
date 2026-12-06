@@ -586,6 +586,19 @@ def _mic_event(sess, ev: dict) -> None:
     ev_kind = ev.get("kind", "?")
     detail = " ".join("%s=%s" % (k, v) for k, v in ev.items()
                       if k not in ("kind", "at"))
+    if ev_kind in ("low_level", "low_level_ok"):
+        # 「系统卡住了」最常见真因：麦克风几乎没声音 → 门控把上行全填零 →
+        # 本地 VAD 收不到语音段。台上必须看见，不能只写在日志里。
+        try:
+            if current_phase() in ("live", "pause"):
+                asyncio.get_running_loop().create_task(_broadcast({
+                    "type": "directive", "name": "mic",
+                    "state": "bad" if ev_kind == "low_level" else "on",
+                    "label": ("麦克风声音很低" if ev_kind == "low_level"
+                              else "麦克风已恢复"),
+                }))
+        except Exception:
+            pass
     if ev_kind == "low_level_ok":
         log("上行电平恢复（%s）", detail, kind=KIND_STREAM)
     elif ev_kind == "long_silence":

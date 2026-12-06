@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-06T11:16:00",
+ "generated_at": "2026-12-06T16:48:08",
  "files": {
   "server.py": 200,
   "live.py": 1068,
@@ -26,7 +26,7 @@
   "app/selfcheck.py": 53,
   "app/state.py": 247,
   "app/turn/__init__.py": 3,
-  "app/turn/core.py": 644,
+  "app/turn/core.py": 657,
   "app/turn/engine.py": 84,
   "app/turn/hub.py": 109,
   "app/turn/pump.py": 181,
@@ -123,7 +123,7 @@
   "app/http/stage.py": 9,
   "app/http/voice.py": 1,
   "app/state.py": 2,
-  "app/turn/core.py": 9,
+  "app/turn/core.py": 10,
   "app/turn/engine.py": 2,
   "app/turn/hub.py": 1,
   "app/turn/pump.py": 4,
@@ -153,7 +153,7 @@
   "tools/rtc_probe.py": 1,
   "tools/ui_longrun.py": 1
  },
- "except_pass_total": 134,
+ "except_pass_total": 135,
  "imports": {
   "agentic_rtc/adapters/local_say.py": [
    "agentic_rtc/adapters/local_say.py → app.config（协议层必须零业务依赖）"
