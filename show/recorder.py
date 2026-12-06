@@ -102,6 +102,30 @@ def prune_empty(keep: str = "") -> list[str]:
     return gone
 
 
+_TURNS_CACHE: dict[str, tuple] = {}
+
+
+def _turns(path: Path) -> int:
+    """数 ai.said 行。历史列表每 10s 轮询一次，长场次不能每次都整文件解析。"""
+    try:
+        st = path.stat()
+    except OSError:
+        return 0
+    hit = _TURNS_CACHE.get(str(path))
+    if hit and hit[0] == st.st_mtime and hit[1] == st.st_size:
+        return hit[2]
+    n = 0
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"type": "ai.said"' in line:
+                    n += 1
+    except OSError:
+        return 0
+    _TURNS_CACHE[str(path)] = (st.st_mtime, st.st_size, n)
+    return n
+
+
 def list_sessions(limit: int = 20) -> list[dict]:
     """所有场次，新的在前。读各自的 meta.json，没有就退回目录名。"""
     out = []
@@ -120,20 +144,8 @@ def list_sessions(limit: int = 20) -> list[dict]:
                     meta[k] = m[k]
         except Exception:
             pass
-        # 统计：几轮对白、有没有总结
-        try:
-            rows = (d / "audio.jsonl").read_text("utf-8", errors="replace").splitlines()
-            kinds = []
-            for r in rows:
-                if not r.strip():
-                    continue
-                try:
-                    kinds.append(json.loads(r).get("type"))
-                except Exception:
-                    continue          # 坏行跳过，不让一行毁掉整场统计
-            meta["turns"] = kinds.count("ai.said")
-        except Exception:
-            meta["turns"] = 0
+        # 统计：几轮对白（按文件 mtime/size 缓存，轮询不重复读长文件）
+        meta["turns"] = _turns(d / "audio.jsonl")
         if not meta.get("started_at"):
             try:
                 files = [f.stat().st_mtime for f in d.iterdir() if f.is_file()]

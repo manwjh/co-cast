@@ -848,7 +848,14 @@ async def get_sessions(request):
     rows = list_sessions(30)
     for m in rows:
         m["problems"] = _sc.problems(m)
-    return web.json_response({"current": cur, "sessions": rows})
+    try:
+        from show.recorder import SESSIONS
+        total = sum(1 for d in SESSIONS.iterdir()
+                    if d.is_dir() and d.name.isdigit())
+    except Exception:
+        total = len(rows)
+    return web.json_response({"current": cur, "sessions": rows,
+                              "total": total})
 
 
 def _summary():

@@ -31,7 +31,26 @@ let prepStick = true          // 贴着底部：新消息到了才自动滚；�
 let prepAutoAt = 0            // 上次程序滚动的时间：别把它当成「用户往上翻」
 const histList = ref<any[]>([])
 const histCur = ref('')
-const histTotal = ref('')
+const histTotalCount = ref(0)
+const histError = ref(false)
+const histTotal = computed(() => {
+  const n = histTotalCount.value || histList.value.length
+  if (!n) return ''
+  return n > histList.value.length ? `最近 ${histList.value.length} / ${n} 场` : `${n} 场`
+})
+
+function histTitle(m: any): string {
+  return String((m && m.title) || '').trim() || '未命名场次'
+}
+function histWhen(m: any): string {
+  return String((m && m.started_at) || '').replace('T', ' ').slice(5, 16)
+}
+function histTurns(m: any): number {
+  return Number((m && m.turns) || 0)
+}
+function histProblems(m: any): string[] {
+  return Array.isArray(m && m.problems) ? m.problems : []
+}
 const statusText = ref('')
 // 收播过程卡：和舞台页同一份 SSE busy 事件，导演台也得看得见「到哪一步了」。
 const busy = ref(false)
@@ -231,12 +250,14 @@ async function toggleSummary(m: any) {
 async function loadHist() {
   try {
     const r = await fetch('/__sessions', { cache: 'no-store' })
+    if (!r.ok) throw new Error(String(r.status))
     const d = await r.json()
     histList.value = (d && d.sessions) || []
     histCur.value = (d && d.current) || ''
-    histTotal.value = histList.value.length ? histList.value.length + ' 场' : ''
+    histTotalCount.value = Number((d && d.total) || histList.value.length)
+    histError.value = false
   } catch {
-    /* ignore */
+    histError.value = true          // 下次轮询自动重试，不覆盖已有列表
   }
 }
 
@@ -295,7 +316,7 @@ const newBusy = ref(false)
 
 const suggestTitle = computed(() => {
   const d = new Date()
-  const n = (histList.value?.length || 0) + 1
+  const n = (histTotalCount.value || histList.value?.length || 0) + 1
   return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')} · 第 ${n} 场`
 })
 const canNew = computed(() => !!newTitle.value.trim() && !!newSub.value.trim())
@@ -941,15 +962,27 @@ onUnmounted(() => {
 
   <div class="sec" data-block-id="hist" data-order="9">
     <div class="sec-h"><span>场次历史</span><span id="cnt">{{ histTotal }}</span></div>
-    <div id="hist">
-      <div v-if="!histList.length" class="h"><span class="no"></span><span class="ti">还没有场次</span><span class="me"></span></div>
-      <div v-for="m in histList" :key="m.id" class="h" :class="{ now: m.id === histCur }" @click="toggleSummary(m)">
-        <span class="no">第{{ m.no || m.id }}场</span>
-        <span class="ti">{{ m.title || '（未命名）' }}<i v-if="m.problems && m.problems.length">⚠ {{ m.problems[0] }}</i></span>
-        <button class="h-re" type="button" @click.stop="restartSession(m.id)">重开</button>
-        <span class="me">{{ [m.id === histCur ? '进行中' : '', (m.started_at || '').replace('T', ' ').slice(0, 16), m.turns ? m.turns + '轮' : ''].filter(Boolean).join(' · ') }}</span>
-        <div v-if="openedSummary[m.id]" class="body">{{ openedSummary[m.id] }}</div>
+    <div id="hist" :class="{ err: histError }">
+      <div v-if="histError && !histList.length" class="hist-empty">
+        <b>读不到场次历史</b><span>服务端没响应，稍后自动重试</span>
       </div>
+      <div v-else-if="!histList.length" class="hist-empty">
+        <b>还没有场次</b><span>点「新开一场」开始</span>
+      </div>
+      <article v-for="m in histList" :key="m.id" class="h" :class="{ now: m.id === histCur }" @click="toggleSummary(m)">
+        <div class="h-head">
+          <span class="h-no">第 {{ m.no || m.id }} 场</span>
+          <span class="h-ti" :title="histTitle(m)">{{ histTitle(m) }}</span>
+          <span v-if="m.id === histCur" class="h-cur">当前场</span>
+          <button class="h-re" :class="{ armed: restartArm }" type="button" @click.stop="restartSession(m.id)">{{ restartArm ? '再按确认' : '重开' }}</button>
+        </div>
+        <div class="h-meta">
+          <span v-if="histWhen(m)">{{ histWhen(m) }}</span>
+          <span>{{ histTurns(m) ? histTurns(m) + ' 轮' : '还没有对白' }}</span>
+          <span v-if="histProblems(m).length" class="h-warn" :title="histProblems(m).join('；')">缺 {{ histProblems(m).length }} 项</span>
+        </div>
+        <div v-if="openedSummary[m.id]" class="body">{{ openedSummary[m.id] }}</div>
+      </article>
     </div>
   </div>
 
@@ -1581,88 +1614,97 @@ h1 .obs:hover { color: var(--fg); border-color: var(--dim); }
   padding: 2px 2px 80px;
 }
 .h {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  gap: 3px 10px;
-  align-items: center;
-  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--panel-2);
   border: 1px solid var(--line);
   border-radius: 12px;
-  padding: 11px 12px;
-  transition: border-color 0.2s, transform 0.12s;
+  padding: 10px 12px;
+  cursor: pointer;
+  transition: border-color 0.18s, background 0.18s, transform 0.12s;
+}
+.h:hover {
+  border-color: var(--line-hi);
 }
 .h:active {
   transform: translateY(1px);
 }
 .h.now {
-  border-color: rgba(255, 122, 69, 0.55);
-  box-shadow: 0 0 0 1px rgba(255, 122, 69, 0.18), 0 0 16px rgba(255, 122, 69, 0.12);
+  border-color: rgba(255, 122, 69, 0.5);
+  background: linear-gradient(180deg, rgba(255, 122, 69, 0.07), var(--panel-2));
 }
-.h .no {
-  grid-column: 1;
-  grid-row: 1 / span 2;
-  align-self: start;
-  color: var(--dim);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
+.h-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
-.h .ti {
-  grid-column: 2;
-  grid-row: 1;
-  color: var(--ink);
-  font-size: clamp(13px, 3.4vw, 16px);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.h .ti i {
-  font-style: normal;
-  color: var(--dim);
-  font-size: 0.82em;
-  margin-left: 0.5em;
-}
-.h .me {
-  grid-column: 2 / 4;
-  grid-row: 2;
+.h-no {
+  flex: 0 0 auto;
   color: var(--dim);
   font-size: 12px;
-  white-space: nowrap;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+}
+.h.now .h-no {
+  color: var(--warm);
+}
+.h-ti {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 14px;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.h.now .no {
+.h-cur {
+  flex: 0 0 auto;
+  font-size: 11px;
   color: var(--warm);
+  border: 1px solid rgba(255, 122, 69, 0.45);
+  border-radius: 999px;
+  padding: 1px 7px;
 }
 .h-re {
-  grid-column: 3;
-  grid-row: 1;
-  align-self: center;
-  background: linear-gradient(180deg, var(--panel-3), var(--panel-2));
-  border: 1px solid rgba(255, 122, 69, 0.4);
+  flex: 0 0 auto;
+  background: transparent;
+  border: 1px solid var(--line-hi);
   border-radius: 8px;
-  color: var(--warm);
-  font: inherit;
-  font-size: 13px;
-  min-height: 44px;
-  min-width: 44px;
-  padding: 0 12px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: opacity 0.2s, box-shadow 0.2s;
-}
-.h-re:active {
-  opacity: 0.55;
-}
-.h-re:disabled {
-  opacity: 0.4;
   color: var(--dim);
-}
-.h {
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 9px;
   cursor: pointer;
+  transition: color 0.18s, border-color 0.18s;
+}
+.h-re:hover {
+  color: var(--warm);
+  border-color: rgba(255, 122, 69, 0.5);
+}
+.h-re.armed {
+  color: var(--warm);
+  border-color: var(--warm);
+}
+.h-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.h-meta > span + span::before {
+  content: '·';
+  margin-right: 8px;
+  opacity: 0.45;
+}
+.h-warn {
+  color: #f0b34a;
 }
 .h .body {
-  grid-column: 1 / -1;
-  margin-top: 8px;
+  margin-top: 4px;
   padding-top: 8px;
   border-top: 1px solid var(--line);
   color: var(--dim);
@@ -1672,8 +1714,23 @@ h1 .obs:hover { color: var(--fg); border-color: var(--dim); }
   max-height: 40vh;
   overflow-y: auto;
 }
-.h .body:empty {
-  display: none;
+.hist-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+  justify-content: center;
+  padding: 26px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  color: var(--dim);
+  font-size: 13px;
+  text-align: center;
+}
+.hist-empty b {
+  color: var(--ink);
+  font-weight: 500;
+  font-size: 14px;
 }
 #ver {
   position: fixed;
