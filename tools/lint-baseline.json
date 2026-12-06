@@ -1,8 +1,8 @@
 {
- "generated_at": "2026-12-06T11:08:02",
+ "generated_at": "2026-12-06T11:16:00",
  "files": {
   "server.py": 200,
-  "live.py": 1054,
+  "live.py": 1068,
   "app/__init__.py": 7,
   "app/audio/__init__.py": 3,
   "app/audio/dsp.py": 126,
@@ -21,7 +21,7 @@
   "app/director/orchestrate.py": 103,
   "app/http/__init__.py": 3,
   "app/http/stage.py": 1247,
-  "app/http/voice.py": 563,
+  "app/http/voice.py": 564,
   "app/runtime.py": 84,
   "app/selfcheck.py": 53,
   "app/state.py": 247,
@@ -86,11 +86,11 @@
   "tools/ui_longrun.py": 166
  },
  "functions": {
-  "live.py::main": 241,
+  "live.py::main": 244,
   "app/brain/dsh.py::ask": 82,
   "app/http/stage.py::post_state": 85,
   "app/http/stage.py::post_restart": 92,
-  "app/http/voice.py::phase_endpoint": 131,
+  "app/http/voice.py::phase_endpoint": 132,
   "app/http/voice.py::health_endpoint": 152,
   "app/turn/pump.py::run": 113,
   "app/turn/rtc.py::rtc_loop": 1184,

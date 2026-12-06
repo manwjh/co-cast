@@ -18,6 +18,7 @@
   python3 live.py reset             # 清场，回到开场（每场结束用）
   python3 live.py start "标题" "副标题"   # 开播（两个都必填）
   python3 live.py tail              # 看最近几轮对话（我和它说了什么）
+  python3 live.py transcript        # 导出 transcript.md（下播后切片原料）
   python3 live.py tell "……"         # 带外插话：不改场景，直接给它一句指令
   python3 live.py hush              # 打断它正在说的话
   python3 live.py nudge             # 让它自己接一句（不经过你的话；直播中走 session.inject）
@@ -49,6 +50,7 @@ import copy
 import json
 import os
 import sys
+from pathlib import Path
 import urllib.error
 import urllib.request
 
@@ -806,6 +808,15 @@ def cmd_tail(n=8):
         print("%02d:%02d  %s：%s" % (t // 60, t % 60, who, (d.get("text") or "")[:70]))
 
 
+def cmd_transcript(args):
+    import subprocess
+    r = subprocess.run([sys.executable, "-m", "show.transcript"] + list(args),
+                       cwd=str(Path(__file__).resolve().parent),
+                       capture_output=True, text=True)
+    sys.stdout.write((r.stdout or "") + (r.stderr or ""))
+    raise SystemExit(r.returncode)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.stdout.write(__doc__.strip() + "\n")
@@ -877,6 +888,9 @@ def main():
     if cmd == "discard":
         cmd_discard()
         return
+
+    if cmd == "transcript":
+        cmd_transcript(args)
 
     if cmd == "tail":
         cmd_tail(int(args[0]) if args else 8)

@@ -827,7 +827,7 @@ onUnmounted(() => {
     </div>
   </div>
 
-  <h1>导演台</h1>
+  <h1>导演台 <a class="obs" href="/observe" target="_blank" rel="noopener">观测台 ↗</a></h1>
 
   <div class="now" id="nowStrip">{{ nowStrip }}</div>
 
@@ -1068,6 +1068,17 @@ h1::after {
   height: 1px;
   background: linear-gradient(90deg, var(--line-hi), transparent);
 }
+h1 .obs {
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: var(--dim);
+  text-decoration: none;
+  border: 1px solid var(--line-hi);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-weight: 400;
+}
+h1 .obs:hover { color: var(--fg); border-color: var(--dim); }
 #stop {
   flex: 0 0 auto;
   height: 72px;

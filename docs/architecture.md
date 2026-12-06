@@ -113,7 +113,6 @@ PLAN 时代（单次 ~300 字上限）的遗留，DSH 主路径没有这个限�
 Live/
 ├── server.py              # 入口：aiohttp app 组装（只绑路由、起生命周期）
 ├── live.py                # CLI（导演/运维命令行，全走 HTTP）
-├── monitor.py             # 单场监控脚本（读 JSONL + 日志，写 monitor.md）
 ├── vision.py              # 本地视觉模块（当前未接入主链路，保留 + 单测）
 ├── audit.py               # 静态自检（语法/未定义/死代码/关键入口/端点/日志）
 │

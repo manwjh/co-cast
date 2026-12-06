@@ -65,20 +65,21 @@ async def phase_endpoint(request):
         except Exception as e:
             log("身份校验跳过：%s", e, kind=KIND_ALERT, warn=True)
 
+        open_note = ""
         await _say_open(0)
-        await asyncio.sleep(0.55)
+        await asyncio.sleep(0.15)      # 只留一帧，让页面画出第一步
         await _say_open(1)
         try:
             from show.distill import distill
             r = await distill()
             log("开播前提炼：%s", ("成功 %d 字" % r.get("chars", 0)) if r.get("ok") else r.get("why"), kind=KIND_SESSION)
             if not r.get("ok"):
-                await _say_open(1, "没有准备内容，这一场直接开播")
-                await asyncio.sleep(0.7)
+                open_note = "没有准备内容，这一场直接开播"
+                await _say_open(1, open_note)
         except Exception as e:
             log("提炼失败（继续开播）：%s", e, kind=KIND_ALERT, warn=True)
-            await _say_open(1, "简报没提炼出来，先开播")
-            await asyncio.sleep(0.7)
+            open_note = "简报没提炼出来，先开播"
+            await _say_open(1, open_note)
 
     if ph == "pause":
         sess = ACT.get("sess")
@@ -136,9 +137,9 @@ async def phase_endpoint(request):
     # 切到 live 之后——那时页面已经开麦，抖动就是「开播没声」。
     ready = False
     if ph == "live":
-        await _say_open(2, "正在接通声音")
         if ACT.get("leader") is not None:
             ready = await prewarm_show_stream()
+        await _say_open(2, open_note or "正在接通声音")
 
     ok = await set_phase(ph)
     await _broadcast({"type": "directive", "name": "phase",
