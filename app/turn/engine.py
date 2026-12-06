@@ -12,6 +12,41 @@ from app.turn.hub import HUB
 from agentic_rtc import registry
 
 
+async def prewarm_show_stream(timeout: float = 8.0) -> bool:
+    """开播过渡页用：phase 还是 prep 时先把常开流握上。
+
+    正常握手 ~0.5s，偶发 TLS 抖动 3s。放在过渡页里，用户看的是进度条，
+    而不是「已经开播却没声」；失败不抛——切 live 后 rtc_loop 会照常重试。
+    """
+    import asyncio
+    import time as _time
+
+    from app.turn.core import build_prompt, persona_prompt
+    try:
+        eng = await get_show_engine()
+    except Exception as e:
+        log("开播前预连：拿引擎失败（切 live 后重试）：%s", e,
+            kind=KIND_SESSION, warn=True)
+        return False
+    if eng is None:
+        return False
+    if getattr(eng, "stream_ready", lambda: False)():
+        return True
+    t0 = _time.monotonic()
+    try:
+        # 简报刚刚由过渡页第 2 步写好，这里拿到的就是本场最终 prompt。
+        base = build_prompt(None, persona_prompt())
+        await asyncio.wait_for(eng.open_stream(prompt=base, input="both"),
+                               timeout=timeout)
+        log("开播前预连：常开流已就绪（%.1fs）", _time.monotonic() - t0,
+            kind=KIND_SESSION)
+        return True
+    except Exception as e:
+        log("开播前预连失败（切 live 后照常重试）：%s", e,
+            kind=KIND_SESSION, warn=True)
+        return False
+
+
 async def get_show_engine():
     """直播会话属于**场次**，不属于连接。
 

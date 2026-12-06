@@ -19,6 +19,7 @@ from app.turn.core import (
     _SafeLock, _broadcast, current_phase, log, tts_lock,
 )
 from app.turn.hub import HUB
+from app.turn.engine import prewarm_show_stream
 from app.turn.rtc import nudge, set_phase
 from app.audio.peaks import WaveCursor
 
@@ -131,15 +132,23 @@ async def phase_endpoint(request):
             log("总结/记忆失败（不影响下播）：%s", e, kind=KIND_ALERT, warn=True)
             await _say(3, "这一步没过，直接翻页")
 
+    # 开播预连：把手握（正常 0.5s、偶发 TLS 抖动 3s）放进过渡页，而不是
+    # 切到 live 之后——那时页面已经开麦，抖动就是「开播没声」。
+    ready = False
+    if ph == "live":
+        await _say_open(2, "正在接通声音")
+        if ACT.get("leader") is not None:
+            ready = await prewarm_show_stream()
+
     ok = await set_phase(ph)
     await _broadcast({"type": "directive", "name": "phase",
                       "state": "on" if ok else "bad",
                       "label": labels[ph] if ok else "切换失败"})
     log("按钮切阶段：%s", ph, kind=KIND_SESSION)
     if ph == "live":
-        # 页面这一刻才开麦建流；过渡页再压 2.4s，等引擎接上、丢帧窗口过去。
-        await _say_open(2, "正在接通声音")
-        await asyncio.sleep(2.4)
+        # 预连成功：流已经在了，留一拍让页面画出直播态就收遮罩；
+        # 预连失败：沿用旧的 2.4s 兜底，等 rtc_loop 自己重试。
+        await asyncio.sleep(0.25 if ready else 2.4)
         await _broadcast({"type": "busy", "on": False})
     if ph == "end":
         # 先让结束页渲染出来，再收遮罩；否则会闪一下直播画面。
