@@ -58,6 +58,7 @@ jobs:
           python tests/test_state_cache.py
           python tests/test_jsonl_tail.py
           python tests/test_recorder.py
+          python tests/test_watchdog.py
 
       - name: 轮次 / lane 回归（各自起沙盒服务）
         env:

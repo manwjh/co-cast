@@ -26,6 +26,7 @@ from app.turn.core import (
 )
 from app.turn.engine import get_show_engine
 from app.turn.pump import AudioPump
+from app.turn.watchdog import TICK_S, stall_reason
 from app.turn.hub import HUB
 from agentic_rtc.ports import (AsrFinal, AsrPartial, AudioChunk, AudioStarted, Mode,
                          ResponseCanceled, ResponseDone, TextDelta, TurnRequest)
@@ -828,27 +829,20 @@ async def rtc_loop(ws, sess, emit, R):
         """这一轮卡住就强制收尾：不让 answering 把后面的轮次全吞掉。"""
         nonlocal answering, _turn_t0, _turn_first_audio, _turn_id
         while True:
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(TICK_S)
             if not answering or _turn_id != tid:
                 return
             now = time.monotonic()
-            if _assist_oldest() is not None or _awaiting_engine:
-                # 引擎在等 assist.result、或刚拿到结果正在写：静音是设计内的。
-                # 委托不设期限，引擎自己会在 agent_timeout_s 放弃（assist.canceled）。
+            why = stall_reason(
+                now=now, turn_t0=_turn_t0, first_audio=_turn_first_audio,
+                last_delta=_turn_last_delta,
+                last_audio=ACT.get("last_audio", _turn_first_audio),
+                last_user_speech=ACT.get("last_user_speech", 0.0),
+                assist_pending=_assist_oldest() is not None,
+                awaiting_engine=_awaiting_engine,
+                turn_stall=TURN_STALL, turn_timeout=TURN_TIMEOUT)
+            if why is None:
                 continue
-            if _turn_first_audio == 0:
-                # 正文还在流 → 引擎在干活，只是 TTS 还没跟上；从最后一个 delta
-                # 起算，避免把「长句生成慢」误判成死回合（数数/列举尤其明显）。
-                since = max(_turn_t0, _turn_last_delta)
-                if now - since <= TURN_TIMEOUT:
-                    continue
-                why = "没有出声"
-            else:
-                last = max(ACT.get("last_audio", _turn_first_audio),
-                           ACT.get("last_user_speech", 0.0))
-                if now - last <= TURN_STALL:
-                    continue
-                why = "音频停了 %.1fs" % (now - last)
             log("这一轮卡住（%s），重开：%0.1fs", why, now - _turn_t0, kind=KIND_ALERT, warn=True)
             _drop_assist("看门狗收尾")
             answering = False

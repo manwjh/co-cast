@@ -139,6 +139,7 @@ Live/
 │   ├── turn/              # 轮次编排（对话引擎核心）
 │   │   ├── rtc.py         #   rtc_loop：一条常开流 + 回合/委托
 │   │   ├── pump.py        #   音频泵：VAD 段 / audio.meta / finish_audio
+│   │   ├── watchdog.py    #   回合看门狗：只判「何时收尾」
 │   │   ├── ws.py          #   ws_handler：接入与上下行
 │   │   ├── session.py     #   回合状态 Session + gated()
 │   │   ├── engine.py      #   引擎实例按场次常驻

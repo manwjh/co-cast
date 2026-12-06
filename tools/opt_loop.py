@@ -42,6 +42,7 @@ GATES_FAST = {
     "mic": [sys.executable, "tests/test_mic.py"],
     "recorder": [sys.executable, "tests/test_recorder.py"],
     "lint": [sys.executable, "tools/lint_gate.py"],
+    "watchdog": [sys.executable, "tests/test_watchdog.py"],
     "knowledge": [sys.executable, "tests/test_knowledge.py"],
     "jsonl_tail": [sys.executable, "tests/test_jsonl_tail.py"],
     "busy_stop": [sys.executable, "tests/test_busy.py"],
