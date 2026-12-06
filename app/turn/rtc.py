@@ -26,6 +26,7 @@ from app.turn.core import (
 )
 from app.turn.engine import get_show_engine
 from app.turn.pump import AudioPump
+from app.turn.turnstate import TurnState
 from app.turn.watchdog import TICK_S, stall_reason
 from app.turn.hub import HUB
 from agentic_rtc.ports import (AsrFinal, AsrPartial, AudioChunk, AudioStarted, Mode,
@@ -501,15 +502,8 @@ async def rtc_loop(ws, sess, emit, R):
     if vad is not None:
         sess.vad_hop_ms = vad.hop_ms
 
-    answering = False
+    turn = TurnState()        # 回合状态（turn.answering/id/时钟/awaiting），见 turnstate.py
     _ans = []                 # 这一轮她说的话，落记录用
-    _turn_t0 = 0.0            # 扣扳机时刻（量延迟用）
-    _turn_first_audio = 0.0
-    # 最近一次收到正文增量。长内容走 stream 后，TTS 要等整句生成完才出声，
-    # 「还在出字」不能当成「没有出声」——看门狗用它续命，只在字也停了才收轮。
-    _turn_last_delta = 0.0
-    # 委托结果刚交回去、引擎正在写回答：这时静音是正常的，看门狗别判卡死。
-    _awaiting_engine = False
     _mute_cut = False         # 本轮是否已因"只听不说"掐掉
 
     TURN_TIMEOUT = cfg.turn_timeout   # 扣了扳机一直没出声
@@ -525,8 +519,6 @@ async def rtc_loop(ws, sess, emit, R):
     # 引擎占着一轮、本地却没有回合：assist 取消后网关偶尔留下的烂状态。
     ENGINE_STUCK_S = cfg.engine_stuck
     _busy_since = 0.0
-    _turn_seq = 0
-    _turn_id = 0
     _turn_tasks = set()
     _finish_sent = False
     # 直播文字输入：常开流是 input=both（语音+键盘并行），键盘只管
@@ -569,16 +561,15 @@ async def rtc_loop(ws, sess, emit, R):
         回传之前引擎一直在 awaiting，写回答 + TTS 是从现在才开始；
         不重置的话，看门狗会拿「委托等了 N 秒」去判「没有出声」。
         """
-        nonlocal _turn_t0, _turn_first_audio, _awaiting_engine
         try:
             async with _assist_lock:
                 ok = await eng.assist_result(call_id, content)
         except Exception as e:
             ok = False
             log("assist.result 发送失败：%s", e, kind=KIND_TOOL, warn=True)
-        _turn_t0 = time.monotonic()
-        _turn_first_audio = 0.0
-        _awaiting_engine = True        # 引擎从这一刻才开始写回答
+        turn.t0 = time.monotonic()
+        turn.first_audio = 0.0
+        turn.awaiting = True        # 引擎从这一刻才开始写回答
         log("委托结果：%.1fs %d字%s · %s", time.monotonic() - t0, len(content),
             "" if ok else "（回传失败）", _preview(content), kind=KIND_TOOL)
 
@@ -606,7 +597,6 @@ async def rtc_loop(ws, sess, emit, R):
                          content_type: str = "text/plain",
                          reset_turn: bool = True) -> None:
         """发 assist.done 摘要（正文不出端侧）。日志只打 id/status/字数。"""
-        nonlocal _turn_t0, _turn_first_audio, _awaiting_engine
         try:
             ok = await eng.assist_done(
                 call_id, status=status, summary=summary,
@@ -619,9 +609,9 @@ async def rtc_loop(ws, sess, emit, R):
         if reset_turn:
             # 引擎从 done 之后才开始决定要不要 fetch、才开始写回答：
             # 看门狗从这里重新计「该出声了」的时间（和 assist.result 同理）。
-            _turn_t0 = time.monotonic()
-            _turn_first_audio = 0.0
-            _awaiting_engine = True
+            turn.t0 = time.monotonic()
+            turn.first_audio = 0.0
+            turn.awaiting = True
         log("委托 done · %s · %s · %d 字%s", call_id[:8] or "-", status,
             len(summary or ""), "" if ok else "（回传失败）", kind=KIND_TOOL)
 
@@ -816,7 +806,7 @@ async def rtc_loop(ws, sess, emit, R):
         if not content:
             log("委托无结果（%.1fs），不回传", elapsed, kind=KIND_TOOL, warn=True)
             return
-        if cur is None or cur.get("turn") != _turn_id or not answering:
+        if cur is None or cur.get("turn") != turn.id or not turn.answering:
             # 这一轮已经结束（被打断/引擎超时/换了轮次）：结果照样有用，
             # 补进提示，下一句话就能用上，不用等下一次重连。
             log("委托结果已存（轮次已结束）：%.1fs %d字 · %s", elapsed,
@@ -826,28 +816,27 @@ async def rtc_loop(ws, sess, emit, R):
         await _send_assist(call_id, content, t0)
 
     async def _watch_turn(tid):
-        """这一轮卡住就强制收尾：不让 answering 把后面的轮次全吞掉。"""
-        nonlocal answering, _turn_t0, _turn_first_audio, _turn_id
+        """这一轮卡住就强制收尾：不让 turn.answering 把后面的轮次全吞掉。"""
         while True:
             await asyncio.sleep(TICK_S)
-            if not answering or _turn_id != tid:
+            if not turn.answering or turn.id != tid:
                 return
             now = time.monotonic()
             why = stall_reason(
-                now=now, turn_t0=_turn_t0, first_audio=_turn_first_audio,
-                last_delta=_turn_last_delta,
-                last_audio=ACT.get("last_audio", _turn_first_audio),
+                now=now, turn_t0=turn.t0, first_audio=turn.first_audio,
+                last_delta=turn.last_delta,
+                last_audio=ACT.get("last_audio", turn.first_audio),
                 last_user_speech=ACT.get("last_user_speech", 0.0),
                 assist_pending=_assist_oldest() is not None,
-                awaiting_engine=_awaiting_engine,
+                awaiting_engine=turn.awaiting,
                 turn_stall=TURN_STALL, turn_timeout=TURN_TIMEOUT)
             if why is None:
                 continue
-            log("这一轮卡住（%s），重开：%0.1fs", why, now - _turn_t0, kind=KIND_ALERT, warn=True)
+            log("这一轮卡住（%s），重开：%0.1fs", why, now - turn.t0, kind=KIND_ALERT, warn=True)
             _drop_assist("看门狗收尾")
-            answering = False
-            _turn_id = 0
-            _turn_t0 = _turn_first_audio = 0.0
+            turn.answering = False
+            turn.id = 0
+            turn.t0 = turn.first_audio = 0.0
             _ans.clear()
             sess.cut = True
             played = sess.played_or_last()
@@ -867,27 +856,26 @@ async def rtc_loop(ws, sess, emit, R):
         """开一轮：只由服务端的开轮信号调用。
 
         `session.state responding` 或兜底的 `response.created` 到达时进入；
-        状态机保证只有第一条能扣扳机，后到的看到 answering/busy() 就返回
+        状态机保证只有第一条能扣扳机，后到的看到 turn.answering/busy() 就返回
         False。这样不存在第二条 trigger。
         """
-        nonlocal answering, _turn_first_audio, _turn_seq, _turn_id, _turn_t0, _awaiting_engine
-        if answering or sess.busy() or sess.gated():
+        if turn.answering or sess.busy() or sess.gated():
             return False
         if is_muted(sess) or is_watching():
             return False
         if _floor() == "human" or _hold():
             return False
-        answering = True
-        _awaiting_engine = False
+        turn.answering = True
+        turn.awaiting = False
         sess.begin_turn()
         if said:
             ACT["last_trigger_text"] = said
             ACT["last_trigger_at"] = time.monotonic()
-        _turn_first_audio = 0.0
-        _turn_seq += 1
-        _turn_id = _turn_seq
-        _turn_t0 = time.monotonic()
-        _wt = asyncio.create_task(_watch_turn(_turn_id))
+        turn.first_audio = 0.0
+        turn.seq += 1
+        turn.id = turn.seq
+        turn.t0 = time.monotonic()
+        _wt = asyncio.create_task(_watch_turn(turn.id))
         _turn_tasks.add(_wt)
         _wt.add_done_callback(_turn_tasks.discard)
         await emit({"type": "turn", "state": "start"})
@@ -895,21 +883,19 @@ async def rtc_loop(ws, sess, emit, R):
 
     def _abort_turn_for_text():
         """ASR 在途/没有 response 的轮次：取消 ack 后直接作废，进入文本轮。"""
-        nonlocal answering, _turn_id, _turn_t0, _turn_first_audio
-        answering = False
-        _turn_id = 0
-        _turn_t0 = _turn_first_audio = 0.0
+        turn.answering = False
+        turn.id = 0
+        turn.t0 = turn.first_audio = 0.0
         _ans.clear()
         sess.end_turn()
 
     async def _release_waiting(reason: str) -> bool:
         """等待中的回合没有回答（语气词/空转写）：不要占着麦克风等 20s。"""
-        nonlocal answering, _turn_id, _turn_t0, _turn_first_audio
-        if not answering or sess.turn_state != "waiting":
+        if not turn.answering or sess.turn_state != "waiting":
             return False
-        answering = False
-        _turn_id = 0
-        _turn_t0 = _turn_first_audio = 0.0
+        turn.answering = False
+        turn.id = 0
+        turn.t0 = turn.first_audio = 0.0
         _ans.clear()
         sess.end_turn()
         sess.cut = False
@@ -959,7 +945,7 @@ async def rtc_loop(ws, sess, emit, R):
             # 已经有一次文字在等取消：新的覆盖旧的，只保留最后一次输入。
             _text_pending = text
             return
-        if not (answering or sess.busy() or sess.gated()):
+        if not (turn.answering or sess.busy() or sess.gated()):
             await _start_text(text)
             return
         _text_pending = text
@@ -984,7 +970,7 @@ async def rtc_loop(ws, sess, emit, R):
     # Phase 1：音频泵搬进 app/turn/pump.py；回合状态机仍留在本函数。
     _pump_impl = AudioPump(q, vad, eng, sess,
                            note_speech=_note_speech,
-                           get_answering=lambda: answering,
+                           get_answering=lambda: turn.answering,
                            set_finish_sent=_set_finish_sent)
     pump_task = asyncio.create_task(_pump_impl.run())
 
@@ -1047,12 +1033,12 @@ async def rtc_loop(ws, sess, emit, R):
                 #
                 # 「安静」不能只看人声：回答/委托期间麦克风是闭着的，
                 # last_voice 必然一直不动；只看它会把长回合掐掉。
-                if answering or sess.busy() or _assist:
+                if turn.answering or sess.busy() or _assist:
                     # 引擎占着这一轮、本地却早没有回合、也没有在等的委托：
                     # 这是 assist 被取消/打断后网关偶尔没退回 listening 的烂状态。
                     # 之后所有输入都会被 input_ignored（转写出来了她不回），
                     # 而且 busy 会把主动续期一起挡住，只能等平台踢线（实测 198s）。
-                    if sess.busy() and not answering and not _assist:
+                    if sess.busy() and not turn.answering and not _assist:
                         _busy_since = _busy_since or now
                         if now - _busy_since > ENGINE_STUCK_S:
                             log("引擎卡在 %s %.0fs（本地已无回合），强制重连",
@@ -1086,7 +1072,7 @@ async def rtc_loop(ws, sess, emit, R):
                                   ACT.get("last_audio", 0.0),
                                   ACT.get("last_play", 0.0))
                 if (now - quiet_since > IDLE_REFRESH_S
-                        and not (answering or sess.busy() or _assist)):
+                        and not (turn.answering or sess.busy() or _assist)):
                     log("空闲 %.0fs，主动续期（换一条新会话）", now - quiet_since,
                         kind=KIND_SESSION)
                     # 退出去之前必须**把这条会话关掉**。supervisor 重连时看到
@@ -1123,7 +1109,7 @@ async def rtc_loop(ws, sess, emit, R):
                 continue
 
             if isinstance(ev, AudioChunk):
-                if not answering:
+                if not turn.answering:
                     # 我们没扣扳机，它却开始出声 —— 引擎服务端 VAD 自主开口了。
                     # 应用层明确不接这轮（floor=human / hold / 观看 / 静默），
                     # 别再让它继续说、也别把告警刷屏：直接掐断，等下一轮真正的触发。
@@ -1138,9 +1124,9 @@ async def rtc_loop(ws, sess, emit, R):
                         pass
                     sess.cut = True
                     continue
-                _awaiting_engine = False
-                if not _turn_first_audio:
-                    _turn_first_audio = time.monotonic()
+                turn.awaiting = False
+                if not turn.first_audio:
+                    turn.first_audio = time.monotonic()
                 sess.play_start()        # ← 闭麦：她出声，麦克风就不听
                 a = np.frombuffer(ev.pcm, dtype=np.int16)
                 if ev.sr != SR_OUT:
@@ -1169,7 +1155,7 @@ async def rtc_loop(ws, sess, emit, R):
                 await emit({"type": "phase", "phase": phase})
                 if phase == PHASE_RESPONDING:
                     _pending_decision = 0.0
-                    if not answering:
+                    if not turn.answering:
                         # v5：服务端开一轮 = 这一句不是 none。轮次从这里开始。
                         # 先 begin_turn 再 mark_responding —— begin_turn 会看 busy()，
                         # 反过来会把这一轮挡在门外。
@@ -1177,20 +1163,20 @@ async def rtc_loop(ws, sess, emit, R):
                     sess.mark_responding()
                 elif phase == PHASE_AWAITING:
                     # 委托等待期：这一轮还活着，只是停在等 assist.result。
-                    if answering:
+                    if turn.answering:
                         sess.turn_state = "awaiting"
                 elif phase == PHASE_LISTENING:
                     _pending_decision = 0.0
-                    if answering:
-                        answering = False
-                        _turn_id = 0
+                    if turn.answering:
+                        turn.answering = False
+                        turn.id = 0
                         sess.end_turn()
                     sess.cut = False
                 continue
             if name == EV_RESPONSE_CREATED:
                 # 引擎已确认进入回答：状态 waiting → responding。
                 _pending_decision = 0.0
-                if not answering:
+                if not turn.answering:
                     # 兜底：有的路径只发 created 不发 session.state。
                     # 必须在 mark_responding 之前：begin_turn 会检查 busy()。
                     await begin_turn("")
@@ -1264,10 +1250,10 @@ async def rtc_loop(ws, sess, emit, R):
                 # 共同判定 —— 纯语气词进来就静默，不扣扳机。
                 if filler:
                     log("语气词：%r%s", said[:12],
-                        "（VAD 已扣，云端静默）" if answering else "", kind=KIND_HEARD)
+                        "（VAD 已扣，云端静默）" if turn.answering else "", kind=KIND_HEARD)
                     R.emit("user.filler", text=said)      # 单独记，别混进"说过的话"
                     await _release_waiting("语气词")
-                    if not answering:
+                    if not turn.answering:
                         await emit({"type": "ai_done", "empty": True})
                     continue
                 if said:
@@ -1292,10 +1278,10 @@ async def rtc_loop(ws, sess, emit, R):
                        and time.monotonic() - ACT.get("last_trigger_at", 0) < 4.0)
                 if dup:
                     log("重复端点，忽略：%r", said[:16], kind=KIND_HEARD)
-                if answering and not dup:
+                if turn.answering and not dup:
                     # 本地 VAD 已经扣过扳机；finish_text 只补转写，不再触发。
                     log("本轮已扣过扳机，finish_text 只记转写", kind=KIND_STREAM)
-                if not answering and not dup:
+                if not turn.answering and not dup:
                     # finish_text ≠ 开一轮：LLM 可能判 none（空转/垫话），
                     # 服务端一个事件都不发。绝不能在这里自己 begin_turn，
                     # 否则会变成一条假的「没有出声」。
@@ -1316,8 +1302,8 @@ async def rtc_loop(ws, sess, emit, R):
             elif name == EV_LLM_DELTA:
                 if is_muted(sess):
                     continue
-                _awaiting_engine = False
-                _turn_last_delta = time.monotonic()
+                turn.awaiting = False
+                turn.last_delta = time.monotonic()
                 piece = ev.get("text") or ev.get("delta") or ""
                 _ans.append(piece)
                 await emit({"type": "ai_text", "text": piece})
@@ -1361,10 +1347,10 @@ async def rtc_loop(ws, sess, emit, R):
                         log("委托重复请求（%s），复用已存结果", call_id[:8],
                             kind=KIND_TOOL)
                         _assist[call_id] = {"t0": time.monotonic(),
-                                            "turn": _turn_id, "pull": True}
+                                            "turn": turn.id, "pull": True}
                         await _send_done_rec(call_id, _rec)
                         continue
-                _assist[call_id] = {"t0": time.monotonic(), "turn": _turn_id,
+                _assist[call_id] = {"t0": time.monotonic(), "turn": turn.id,
                                     "pull": pull}
                 _t = asyncio.create_task(_run_assist(call_id, task_text, pull))
                 # 强引用：_assist 可能在跑完前就被摘掉，任务不能在 GC 里消失。
@@ -1394,7 +1380,7 @@ async def rtc_loop(ws, sess, emit, R):
                 elif _canceled is not None:
                     # 引擎自己等满了（默认 120s），接下来它会播一句「没查到」。
                     # 看门狗从现在起重新计时，别把这句话当成「一直没出声」掐掉。
-                    _turn_t0 = time.monotonic()
+                    turn.t0 = time.monotonic()
                     log("委托转后台（引擎取消）：%s", cid[:8] or "?", kind=KIND_TOOL)
 
             elif name == EV_RESPONSE_CANCELED:
@@ -1409,10 +1395,10 @@ async def rtc_loop(ws, sess, emit, R):
                 # rtc_loop 丢掉，页面上只剩 llm.delta 的文字，听不到声音。
                 # 客户端自己发起 cancel 的窗口（_barge_text / _watch_turn /
                 # 只听不说 / 掐断未经请求的音频）仍然在发 cancel 前置 True。
-                answering = False
-                _awaiting_engine = False
+                turn.answering = False
+                turn.awaiting = False
                 _pending_decision = 0.0
-                _turn_first_audio = 0.0
+                turn.first_audio = 0.0
                 sess.play_end()   # canceled 是终止事件：立刻重开麦克风
                 sess.end_turn()
                 _drop_assist("被打断")
@@ -1445,9 +1431,9 @@ async def rtc_loop(ws, sess, emit, R):
                     await _start_text(_text_pending)
             elif name in (EV_RESPONSE_DONE, EV_DONE):
                 # 服务端收尾可能是 response.done，也可能补一个 done；都算这轮结束。
-                was = answering
-                answering = False
-                _awaiting_engine = False
+                was = turn.answering
+                turn.answering = False
+                turn.awaiting = False
                 _pending_decision = 0.0
                 sess.end_turn()
                 _drop_assist("本轮结束")
@@ -1466,11 +1452,11 @@ async def rtc_loop(ws, sess, emit, R):
                 _mute_cut = False
                 if was:
                     if _ans:
-                        lat = (int((_turn_first_audio - _turn_t0) * 1000)
-                               if (_turn_t0 and _turn_first_audio > _turn_t0) else None)
+                        lat = (int((turn.first_audio - turn.t0) * 1000)
+                               if (turn.t0 and turn.first_audio > turn.t0) else None)
                         R.emit("ai.said", text="".join(_ans), ttfb_ms=lat)
                         _ans.clear()
-                    _turn_t0 = _turn_first_audio = 0.0
+                    turn.t0 = turn.first_audio = 0.0
                     await emit({"type": "ai_done"})
                     ACT["last_ai_done"] = time.monotonic()
                 else:
@@ -1530,8 +1516,8 @@ async def rtc_loop(ws, sess, emit, R):
         # 任何退出路径（正常续期、service_error、连接中断）都必须把
         # turn_state 归位；否则 busy=True 会永久闭上麦克风，
         # 现象就是观测台「上行 0 帧/秒、闭麦丢弃很高」。
-        answering = False
-        _turn_t0 = _turn_first_audio = 0.0
+        turn.answering = False
+        turn.t0 = turn.first_audio = 0.0
         _ans.clear()
         try:
             sess.end_turn()
@@ -1599,10 +1585,10 @@ async def translate_loop(ws, sess, emit, R):
                    if cfg.vad_backend != "off" else None)
             if vad is not None:
                 sess.vad_hop_ms = vad.hop_ms
-            answering = False
+            # 聆听 lane 自己的回合状态，和主对话互不影响。
+            turn = TurnState()
 
             async def pump():
-                nonlocal answering
                 _seg = None
                 while True:
                     item = await q.get()
@@ -1627,14 +1613,14 @@ async def translate_loop(ws, sess, emit, R):
                         return
                     for ev_name in vad.feed(data) if vad is not None else ():
                         if ev_name == "speech_started":
-                            answering = False
+                            turn.answering = False
                             _seg = {"t0": t_ms, "vad_t0": t_ms, "frames": 1}
-                        elif ev_name == "speech_stopped" and not answering:
-                            answering = True
+                        elif ev_name == "speech_stopped" and not turn.answering:
+                            turn.answering = True
                             try:
                                 await eng.trigger()
                             except Exception as e:
-                                answering = False
+                                turn.answering = False
                                 log("开轮失败（语音说完）：%s", e,
                                     kind=KIND_ALERT, warn=True)
                             _note_speech(sess, _seg, t_ms, data)
@@ -1686,7 +1672,7 @@ async def translate_loop(ws, sess, emit, R):
                         if piece:
                             await emit({"type": "translation", "text": piece})
                     elif name in (EV_RESPONSE_DONE, EV_RESPONSE_CANCELED, EV_DONE):
-                        answering = False
+                        turn.answering = False
                         await emit({"type": "translation", "final": True})
                 if current_phase() != "live" or \
                         (_studio(), _translate_on(), *_translate_langs()) != key:

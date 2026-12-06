@@ -777,3 +777,39 @@ pump 新增会被误判成「新增静默失败」。改成：**总量不许涨*
 
 **下一步（待评审）**：`TurnState` + 合并 `stage.STATE` 与 `app.state`，
 再评估委托与事件分发拆分。
+
+---
+
+## 迭代 26 · Phase 2 前置：回合状态收成一个 TurnState
+
+**日期**：2026-12-06  
+**目标**：`answering` / `_turn_id` / `_turn_t0` / `_turn_first_audio` /
+`_turn_last_delta` / `_turn_seq` / `_awaiting_engine` 七个字段散在 `rtc_loop` 里，
+靠 11 处 `nonlocal` 传递——这是委托和事件分发拆不动的真正原因。
+
+**改动**：
+
+- 新增 `app/turn/turnstate.py`：`TurnState`，带 `begin/reset/rearm` 三个语义化动作；
+- `rtc_loop` 的 117 处字段引用迁到 `turn.*`；`nonlocal` 从 11 处降到 4 处；
+- 聆听 lane（`translate_loop`）有自己独立的回合状态，与主对话互不影响；
+- 新增 `tests/test_turnstate.py`（14 条：开轮/收轮/重新计时的不变量），进 CI 与 fast 门。
+
+**过程中抓到的一个真 bug**：全局替换把 `translate_loop` 里**同名但独立**的
+`answering` 也换成了 `turn.answering`，而那个函数里没有 `turn` → 聆听会话起不来。
+`test_lanes` 当场报 2 条失败（`/__health.lanes` 为空）。这正好说明：这类字段
+搬迁不能靠肉眼，必须靠回归套件；也给聆听 lane 建了自己的 `TurnState`。
+
+**结果**：
+
+| 指标 | 之前 | 现在 |
+| --- | --- | --- |
+| `rtc.py` | 1798 行 | **1784 行** |
+| `nonlocal` 声明 | 11 | **4** |
+| 回合相关回归套件 | — | 12 套全过（text_barge/none/lanes/idle/delta/assist/delegation/detach/busy/replaced/conversation/multi_client） |
+| 门禁 | fast 12 / full 21 | fast **13** / full **22** |
+
+**判断**：状态统一完成。委托拆分现在**技术上解除了阻塞**（可以直接拿 `turn`），
+但仍然是「300 行搬到另一个文件」的横向移动；没有产品驱动时不做，避免为整洁而
+冒行为风险。
+
+**回滚点**：`git revert` 本次提交。

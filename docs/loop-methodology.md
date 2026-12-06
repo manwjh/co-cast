@@ -79,8 +79,8 @@
 
 | 层 | 命令 | 规模 | 什么时候跑 |
 | --- | --- | --- | --- |
-| **fast** | `opt_loop.py gates --tier fast` | 12 条，≈15s | 每次候选、每轮评估 |
-| **full** | `opt_loop.py gates --tier full` | 21 条，≈2min（含 10 场景音频 E2E） | **接受前必跑**、合并前 |
+| **fast** | `opt_loop.py gates --tier fast` | 13 条，≈15s | 每次候选、每轮评估 |
+| **full** | `opt_loop.py gates --tier full` | 22 条，≈2min（含 10 场景音频 E2E） | **接受前必跑**、合并前 |
 | **real** | `tools/audio_e2e.py --engine real`、`tests/test_clock_live_real.py` | 真网关 | 改到 rtc/clock/session 时；**直播窗口外、token 不共用** |
 
 判定：
