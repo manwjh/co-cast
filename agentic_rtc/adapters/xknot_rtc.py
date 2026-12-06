@@ -147,12 +147,14 @@ class XknotRTC(VoiceEngine):
         # speech_text:true，下行 speech.text 事件只记录日志、不参与业务。
         self.speech_text = bool(speech_text)
         self.timeout = timeout
-        # WSS 握手（TCP+TLS+Upgrade）单独一个超时：对 llmworld.net 实测正常
-        # 0.15–0.3s，但偶发 TLS 握手挂住（约 5%）。用 20s 的超时意味着一次
-        # 网络抖动就静音 20 秒；6s 足够覆盖慢链路，又能让 supervisor 快速重连。
+        # WSS 握手（TCP+TLS+Upgrade）单独一个超时。实测：llmworld.net 的 TCP
+        # 连接 50ms、TLS 100ms（max 285ms），但 TLS 握手偶发挂住（160 次里 6 次
+        # ≈3.8%，github 也有 2.5%——是本机网络的瞬时抖动，不是某家服务商）。
+        # 挂住时不会自愈，只能超时后重连；3s 已是正常握手的 10 倍余量，
+        # 一次抖动只付 3s 而不是 20s。
         self.open_timeout = float(
             open_timeout if open_timeout is not None
-            else (os.environ.get("RTC_OPEN_TIMEOUT") or 6.0))
+            else (os.environ.get("RTC_OPEN_TIMEOUT") or 3.0))
         self._ws = None
         self._streamed = False
         self.session_id = ""
