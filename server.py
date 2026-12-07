@@ -25,9 +25,11 @@ from app.config import cfg
 from app.http.hotwords import get_hotwords, post_hotwords
 from app.http.stage import (
     MEDIA_MAX, console_page, delete_persona, events, get_cards, get_meta,
-    get_personas, get_prep, get_sessions, get_state, get_summary, get_work,
+    get_jobs, get_personas, get_prep, get_sessions, get_state, get_summary,
+    get_work, post_slide,
     media_file, observe_page, post_identity, post_link, post_media_file, post_newshow,
-    post_persona, post_prep, post_reply, post_restart, post_rundown, post_stage,
+    post_persona, post_prep, post_reply, post_restart, post_rundown,
+    post_session_delete, post_stage,
     post_state, post_touch, post_upload, post_voice_preview, post_work,
     post_yield, stage_index, static_file, tail_log, _watch_loop,
 )
@@ -85,6 +87,8 @@ def make_app():
     app.router.add_post("/__restart", post_restart)
     app.router.add_post("/__rundown", post_rundown)
     app.router.add_get("/__work", get_work)
+    app.router.add_get("/__jobs", get_jobs)
+    app.router.add_post("/__slide", post_slide)
     app.router.add_post("/__work", post_work)
     app.router.add_get("/__prep", get_prep)
     app.router.add_post("/__prep", post_prep)
@@ -95,6 +99,7 @@ def make_app():
     app.router.add_get("/__cards", get_cards)
     app.router.add_get("/__meta", get_meta)
     app.router.add_get("/__sessions", get_sessions)
+    app.router.add_post("/__sessions/delete", post_session_delete)
     app.router.add_get("/__personas", get_personas)
     app.router.add_post("/__personas", post_persona)
     app.router.add_post("/__personas/delete", delete_persona)
@@ -120,6 +125,7 @@ def _selfcheck():
             "get_meta", "get_sessions", "get_personas", "post_persona", "delete_persona",
             "post_upload", "post_link", "post_touch",
             "post_media_file", "media_file", "post_rundown", "post_newshow", "post_restart",
+            "post_session_delete",
             "post_yield",
             "post_voice_preview",
             "events", "_watch_loop")

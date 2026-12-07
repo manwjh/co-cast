@@ -223,6 +223,28 @@ class Config:
         """
         return _float("LIVE_RESEARCH_REUSE_S", 600.0)
 
+    # ---- 自动翻图（show/cues.py，端侧规则，不启 DSH）----
+
+    @property
+    def auto_cue(self) -> bool:
+        """按 cue 自动翻图。没有 slides.json 的场次自然静默。"""
+        return _bool("LIVE_AUTOCUE", True)
+
+    @property
+    def auto_cue_dwell(self) -> float:
+        """一张图至少停多久（秒）。宁可停，不可乱跳。"""
+        return _float("LIVE_AUTOCUE_DWELL", 8.0)
+
+    @property
+    def auto_cue_cooldown(self) -> float:
+        """翻完冷却（秒），防同一段话连着翻两张。"""
+        return _float("LIVE_AUTOCUE_COOLDOWN", 3.0)
+
+    @property
+    def auto_cue_hold(self) -> float:
+        """手动切图/切版面后，自动翻图暂停多久（秒）。"""
+        return _float("LIVE_AUTOCUE_HOLD", 30.0)
+
     @property
     def turn_stall(self) -> float:
         """出声之后音频停多久算卡住（秒）。

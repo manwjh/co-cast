@@ -22,6 +22,42 @@ def check(name, cond, extra=""):
     print(("  ✓ " if cond else "  ✗ ") + name + (("  " + str(extra)) if extra else ""))
 
 
+def _raises(exc, fn, *a) -> bool:
+    try:
+        fn(*a)
+    except exc:
+        return True
+    except Exception:
+        return False
+    return False
+
+
+def deletion_checks() -> None:
+    """删一场：只认编号目录，当前场 / 路径穿越都要拦住。"""
+    import shutil
+    import show.recorder as R
+    tmp = Path(tempfile.mkdtemp(prefix="rec-del-"))
+    old = (R.SESSIONS, R.POINTER)
+    R.SESSIONS = tmp
+    R.POINTER = tmp / ".current.json"
+    try:
+        for n in ("0001", "0002"):
+            d = tmp / n
+            d.mkdir()
+            (d / "meta.json").write_text('{"id": "%s"}' % n, "utf-8")
+            (d / "audio.jsonl").write_text('{"type": "ai.said"}\n', "utf-8")
+        R.POINTER.write_text('{"id": "0002"}', "utf-8")
+        check("当前场不许删", _raises(ValueError, R.delete_session, "0002"))
+        check("不存在的场次返回 False", R.delete_session("0003") is False)
+        check("路径穿越被拒", R.delete_session("../0001") is False)
+        check("删掉历史场次", R.delete_session("0001") is True
+              and not (tmp / "0001").exists())
+        check("当前场还在", (tmp / "0002").is_dir())
+    finally:
+        R.SESSIONS, R.POINTER = old
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     tmp = Path(tempfile.mkdtemp(prefix="rec-"))
     r = get("audio", "test")
@@ -46,6 +82,8 @@ def main():
     check("重试后自愈", r.broken is False, r.broken)
     check("自愈后继续写", (tmp / "audio.jsonl").read_text("utf-8").count("\n") == 2)
     check("status 反映行数", (status().get("audio") or {}).get("rows") == 2)
+
+    deletion_checks()
 
     print("-" * 54)
     print("%d/%d 通过" % (sum(OK), len(OK)))

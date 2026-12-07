@@ -46,6 +46,24 @@ async def main():
         await a.connect()
         b = StageClient(svc.srv_port)
         await b.connect()
+        # 导演台点名音源：落 state.json（舞台页刷新后靠它重开），并广播给所有页。
+        st, d = await svc.post("/__mic_device", {"label": "Built-in Mic"})
+        (ok if st == 200 and d.get("ok") else bad)("切音源落盘", str(d)[:60])
+        got_a = await a.wait_for(
+            lambda ev: any(e.get("type") == "mic_device" for e in ev), 3)
+        got_b = await b.wait_for(
+            lambda ev: any(e.get("type") == "mic_device" for e in ev), 3)
+        (ok if got_a else bad)("leader 收到换音源")
+        (ok if got_b else bad)("跟随页收到换音源")
+        st_now = await svc.get("/__state")
+        h_now = await svc.health()
+        (ok if (st_now.get("state") or {}).get("micDevice") == "Built-in Mic"
+         else bad)("音源选择进 /__state",
+                   str((st_now.get("state") or {}).get("micDevice")))
+        (ok if ((h_now.get("mic") or {}).get("want") == "Built-in Mic")
+         else bad)("健康检查暴露点名音源", str(h_now.get("mic")))
+        st, _d = await svc.post("/__mic_device", {"label": ""})
+        (ok if st == 400 else bad)("空音源被拒", str(st))
         st, d = await svc.post("/__phase", {"phase": "live"})
         (ok if st == 200 and d.get("ok") else bad)("切 live", str(d)[:60])
         await svc.wait_stream(timeout=20)

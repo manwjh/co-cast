@@ -116,6 +116,8 @@ export interface VoiceClient {
   downLevels: () => number[]
   connected: () => boolean
   setMic: (on: boolean) => Promise<void>
+  /** 导演台点名的音源（label）：下一次开麦按它挑，刷新后由页面先喂进来。 */
+  setDevice: (label: string) => void
   setRate: (r: number) => void
   start: () => Promise<boolean>
   stop: () => void
@@ -229,7 +231,8 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     }
     const real = list.filter((d) => d.label && !VIRTUAL_RE.test(d.label))
     // 点名优先（虚拟设备也允许：用户知道自己要什么）。
-    let want = deviceWant ? list.find((d) => d.label === deviceWant) : undefined
+    const picked = deviceWant ? list.find((d) => d.label === deviceWant) : undefined
+    let want = picked
     if (!want) {
       // 优先 USB / 外接麦：内置麦在 macOS 里永远存在，硬选内置会让插上的 USB 麦白插。
       const usb = real.find((d) => /usb/i.test(d.label))
@@ -241,7 +244,9 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     const st = await navigator.mediaDevices.getUserMedia({ audio })
     deviceLabel = st.getAudioTracks()[0].label || ''
 
-    if (VIRTUAL_RE.test(deviceLabel)) {
+    // 自动挑到虚拟声卡才换内置：导演台点过名就是人做的决定，虚拟设备也照开
+    // （外部音源/直播机常常就是一条虚拟线），不能再替他换成内置。
+    if (!picked && VIRTUAL_RE.test(deviceLabel)) {
       let alt: MediaDeviceInfo[] = []
       try {
         alt = (await navigator.mediaDevices.enumerateDevices()).filter(
@@ -784,6 +789,9 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     },
     connected: () => !!(ws && ws.readyState === 1),
     setMic: (on: boolean) => setMic(on),
+    setDevice: (label: string) => {
+      deviceWant = String(label || '').trim()
+    },
     setRate: (r: number) => {
       rate = Math.max(0.75, Math.min(1.4, Number(r) || 1))
     },

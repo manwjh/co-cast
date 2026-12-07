@@ -61,6 +61,9 @@ jobs:
           python tests/test_recorder.py
           python tests/test_watchdog.py
           python tests/test_turnstate.py
+          python tests/test_view.py
+          python tests/test_cues.py
+          python tests/test_jobs.py
 
       - name: 轮次 / lane 回归（各自起沙盒服务）
         env:

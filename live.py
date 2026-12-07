@@ -10,6 +10,8 @@
   python3 live.py media <url>       # 观看版面：主画面放视频/图片/嵌入（默认 AI 只看不说）
   python3 live.py media <url> --talk  # 同上，但允许 AI 接话讨论
   python3 live.py media off         # 收掉主画面，回经典
+  python3 live.py slide 3           # 直接上第 3 张配图（0 起 vs 1 起见下）
+  python3 live.py slide next|prev|off   # 手动翻图 / 收图
   python3 live.py dual              # 简写：intro / solo / dual / blank
   python3 live.py say "要显示的一句话"
   python3 live.py say --now "不要打字机效果"
@@ -281,6 +283,30 @@ def cmd_rundown(args):
         print("✓ %s%s" % (names[action], extra))
         return
     die("未知操作：%s（add/next/prev/close/clear/list）" % action)
+
+
+def cmd_slide(args):
+    """手动翻图：序号从 1 数（人看的），接口里从 0 数。"""
+    if not args:
+        die("用法：live.py slide <序号>|next|prev|off")
+    act = args[0].strip().lower()
+    if act in ("next", "prev"):
+        body = {"action": act}
+    elif act in ("off", "close"):
+        body = {"action": "off"}
+    else:
+        try:
+            body = {"index": int(act) - 1}
+        except ValueError:
+            die("用法：live.py slide <序号>|next|prev|off")
+    d = post_json("/__slide", body)
+    if not d.get("ok"):
+        die(d.get("why") or "翻图失败（这一场有 slides.json 吗）")
+    if d.get("off"):
+        print("✓ 收图，回同台")
+        return
+    print("✓ 第 %d/%d 张 · %s" % (d["index"] + 1, d.get("total", 0),
+                                  d.get("title") or ""))
 
 
 def read_text(args):
@@ -949,6 +975,10 @@ def main():
 
     if cmd == "rundown":
         cmd_rundown(args)
+        return
+
+    if cmd == "slide":
+        cmd_slide(args)
         return
 
     if cmd == "media":

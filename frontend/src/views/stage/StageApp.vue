@@ -980,6 +980,9 @@ onMounted(async () => {
     offChipSse = connectSse({ directive: (d) => voice.applyDirective(d) })
   }
 
+  // 导演台点名的音源是唯一依据：刷新后先把它交给语音客户端再开麦，
+  // 否则 openMic 会退回「USB 优先」的自动挑法，自己换一台。
+  voice.client.setDevice(String((store.state && store.state.micDevice) || ''))
   await voice.start()
 
   // 初始拉取

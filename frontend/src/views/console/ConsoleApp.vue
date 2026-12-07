@@ -300,6 +300,35 @@ async function restartSession(from?: string) {
   }
 }
 
+// 删除一场历史：两下确认（和「重开」同一套防误触）。当前场前端先拦，
+// 服务端再拦一次 —— 目录连内容一起删，删了找不回来。
+const delArm = ref('')
+let delArmTimer: ReturnType<typeof setTimeout> | null = null
+
+async function dropSession(m: any) {
+  if (m.id === histCur.value) {
+    toast('当前场不能删：先开新一场再删')
+    return
+  }
+  if (delArm.value !== m.id) {
+    delArm.value = m.id
+    toast('再按一次确认：删掉「' + histTitle(m) + '」，删了找不回来')
+    if (delArmTimer) clearTimeout(delArmTimer)
+    delArmTimer = setTimeout(() => { delArm.value = '' }, 5000)
+    return
+  }
+  if (delArmTimer) { clearTimeout(delArmTimer); delArmTimer = null }
+  delArm.value = ''
+  const r = await post('/__sessions/delete', { sid: m.id })
+  if (!r || !r.ok) {
+    toast('没删掉：' + ((r && r.why) || '服务没应'))
+    return
+  }
+  delete openedSummary.value[m.id]
+  toast('已删除「' + histTitle(m) + '」')
+  loadHist()
+}
+
 // ---------------------------------------------------------------- 阶段
 async function doPhase(ph: string) {
   const r = await post('/__phase', { phase: ph })
@@ -590,7 +619,9 @@ async function loadRtcCfg() {
     rtcCfgError.value = rtcCfg.value ? '' : '引擎未连接'
     const m = h.mic || {}
     micDevs.value = Array.isArray(m.devices) ? m.devices : []
-    micDevNow.value = m.device || ''
+    // 以导演台点的那台为准（want 落 state.json）；device 只是舞台页当前
+    // 实际开着的，刷新中/还没重开时会短暂落后于 want。
+    micDevNow.value = m.want || m.device || ''
   } catch (e) {
     rtcCfg.value = null
     rtcCfgError.value = '读不到 /__health'
@@ -955,6 +986,7 @@ onUnmounted(() => {
     <div class="voice-row"><span>音源</span><span class="mic-now">{{ micDevNow || '—' }}</span></div>
     <select class="voice-id mic-sel" :value="micDevNow" aria-label="输入音源" @change="onPickMic">
       <option v-if="!micDevs.length" :value="micDevNow">{{ micDevNow || '舞台页还没报设备' }}</option>
+      <option v-else-if="micDevNow && !micDevs.includes(micDevNow)" :value="micDevNow">{{ micDevNow }}</option>
       <option v-for="d in micDevs" :key="d" :value="d">{{ d }}</option>
     </select>
     <input v-model="voiceId" id="voiceId" class="voice-id" list="voiceList" autocomplete="off" aria-label="音色 ID" placeholder="音色 ID（留空 = 服务默认）" />
@@ -1012,6 +1044,7 @@ onUnmounted(() => {
           <span class="h-ti" :title="histTitle(m)">{{ histTitle(m) }}</span>
           <span v-if="m.id === histCur" class="h-cur">当前场</span>
           <button class="h-re" :class="{ armed: restartArm }" type="button" @click.stop="restartSession(m.id)">{{ restartArm ? '再按确认' : '重开' }}</button>
+          <button class="h-del" :class="{ armed: delArm === m.id }" type="button" :disabled="m.id === histCur" :title="m.id === histCur ? '当前场不能删：先开新一场' : '删掉这一场，不可恢复'" aria-label="删除这一场" @click.stop="dropSession(m)">{{ delArm === m.id ? '再按确认' : '删除' }}</button>
         </div>
         <div class="h-meta">
           <span v-if="histWhen(m)">{{ histWhen(m) }}</span>
@@ -1717,7 +1750,8 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   border-radius: 999px;
   padding: 1px 6px;
 }
-.h-re {
+.h-re,
+.h-del {
   flex: 0 0 auto;
   background: transparent;
   border: 1px solid var(--line-hi);
@@ -1727,7 +1761,7 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   font-size: 11.5px;
   padding: 3px 8px;
   cursor: pointer;
-  transition: color 0.18s, border-color 0.18s;
+  transition: color 0.18s, border-color 0.18s, background 0.18s;
 }
 .h-re:hover {
   color: var(--warm);
@@ -1736,6 +1770,19 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
 .h-re.armed {
   color: var(--warm);
   border-color: var(--warm);
+}
+.h-del:hover:not(:disabled) {
+  color: var(--stop);
+  border-color: rgba(255, 77, 61, 0.55);
+}
+.h-del.armed {
+  color: #fff;
+  background: var(--stop);
+  border-color: var(--stop);
+}
+.h-del:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
 }
 .h-meta {
   display: flex;

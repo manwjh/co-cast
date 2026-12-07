@@ -126,7 +126,7 @@ def _snapshot() -> dict:
         # 都以 show.state 为真源，这里统一覆盖，重启也不丢。
         for k in ("phase", "muted", "work", "title", "subtitle", "scene",
                   "studio", "translate", "translateDir", "subtitle_ext", "floor",
-                  "voice", "rate", "agc",
+                  "voice", "rate", "agc", "micDevice",
                   "media", "rundown", "rundownIndex", "live_at"):
             if k in ss:
                 body[k] = ss[k]
@@ -228,6 +228,8 @@ async def get_state(request):
             "voice": ss.get("voice") or "",
             "rate": float(ss.get("rate") or 1.0),
             "agc": bool(ss.get("agc", True)),
+            # 导演台点名的音源：舞台页刷新后先按它开麦，别被自动挑法换掉。
+            "micDevice": ss.get("micDevice") or "",
             "muted": ss["muted"],
             "work": ss["work"],
             "title": ss["title"],
@@ -406,6 +408,13 @@ async def post_stage(request):
     except Exception as e:
         _warn_persist("页面状态", e)
     await publish("state", _snapshot())
+    # 手动切版面/换主画面也算接管：别让自动翻图立刻把人的动作盖掉。
+    if "scene" in data or "media" in data:
+        try:
+            from show import cues as _cues
+            _cues.hold()
+        except Exception:
+            pass
     return web.json_response({"ok": True, "state": s, "rev": STATE["rev"]})
 
 
@@ -463,6 +472,12 @@ async def post_newshow(request):
                rundown=[], rundownIndex=-1, live_at=0.0,
                studio="talk", translate=True, floor="auto",
                title=title, subtitle=subtitle, media=clean_media({}))
+    try:
+        from show import view as _view, cues as _cues
+        _view.reset()
+        _cues.reset()
+    except Exception:
+        pass
     try:
         await reset_context()
     except Exception as e:
@@ -634,6 +649,12 @@ async def post_restart(request):
                title=title, subtitle=subtitle,
                media=clean_media({}))
     try:
+        from show import view as _view, cues as _cues
+        _view.reset()
+        _cues.reset(sync=True)
+    except Exception:
+        pass
+    try:
         await reset_context()
     except Exception as e:
         log("重开清上下文失败：%s", e, kind=KIND_ALERT, warn=True)
@@ -704,6 +725,13 @@ async def post_rundown(request):
     except Exception as e:
         _warn_persist("页面状态", e)
     await publish("state", _snapshot())
+    # 手动翻素材带 = 人接管：自动翻图暂停一段，序号对齐到当前主画面。
+    try:
+        from show import cues as _cues
+        _cues.hold()
+        _cues.sync_from_state()
+    except Exception:
+        pass
     return web.json_response({"ok": True, "rundown": lst, "index": idx,
                               "media": media, "scene": scene})
 
@@ -711,6 +739,43 @@ async def post_rundown(request):
 async def get_work(request):
     from app import state as _st
     return web.json_response(dict(_st.work(), now=time.time()))
+
+
+async def get_jobs(request):
+    """后台任务账本：按 kind 的 p50/p95 + 最近几单。"""
+    from show import jobs
+    return web.json_response(jobs.stats())
+
+
+async def post_slide(request):
+    """手动翻图：`{index}` 或 `{action: next|prev|off}`。
+
+    和自动翻图走同一条上屏路（`state.show_media`）；手动之后自动 hold 一段，
+    人接管优先。
+    """
+    from show import cues
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    act = str(data.get("action") or "").strip()
+    try:
+        if act == "off":
+            return web.json_response({"ok": True, **cues.off()})
+        if act == "next":
+            r = cues.show_next()
+        elif act == "prev":
+            r = cues.show_prev()
+        else:
+            r = cues.show(int(data.get("index")))
+    except (TypeError, ValueError):
+        return web.json_response({"ok": False, "why": "序号不合法"}, status=400)
+    if r is None:
+        return web.json_response({"ok": False, "why": "没有这一张（先出图）"},
+                                 status=404)
+    return web.json_response({"ok": True, **r})
 
 
 async def post_work(request):
@@ -857,6 +922,26 @@ async def get_sessions(request):
         total = len(rows)
     return web.json_response({"current": cur, "sessions": rows,
                               "total": total})
+
+
+async def post_session_delete(request):
+    """删掉一场历史记录（当前场不许删）。目录连内容一起删，不可恢复。"""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    sid = str((data or {}).get("sid") or "").strip()
+    try:
+        gone = recorder.delete_session(sid)
+    except ValueError as e:              # 当前场：指针还指着它，别删
+        return web.json_response({"ok": False, "why": str(e)}, status=409)
+    except Exception as e:
+        return web.json_response({"ok": False, "why": "删不了：%s" % e}, status=500)
+    if not gone:
+        return web.json_response(
+            {"ok": False, "why": "没有这一场：%s" % (sid or "空编号")}, status=404)
+    log("=== 场次 %s · 已删除（历史清理，不可恢复）===", sid, kind=KIND_SESSION)
+    return web.json_response({"ok": True, "id": sid})
 
 
 def _summary():

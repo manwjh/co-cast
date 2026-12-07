@@ -21,6 +21,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import shutil
 import threading
 import time
 import uuid
@@ -79,7 +80,6 @@ def prune_empty(keep: str = "") -> list[str]:
 
     空场次来自建场后没用上的目录（例如开播流程中断），清理时只碰编号目录。
     """
-    import shutil
     gone = []
     try:
         dirs = [d for d in SESSIONS.iterdir() if d.is_dir() and d.name.isdigit()]
@@ -165,6 +165,28 @@ def list_sessions(limit: int = 20) -> list[dict]:
 
 _lock = threading.Lock()
 _recorders: dict[str, "Recorder"] = {}
+
+
+def delete_session(sid: str) -> bool:
+    """删掉一整场（目录连内容）。**当前场不许删**：指针还指着它。
+
+    返回 False = 没有这一场；当前场抛 ValueError，好让页面把原因说出来，
+    而不是按钮点了没反应。删除不可恢复，二次确认由调用方负责。
+    """
+    sid = (sid or "").strip()
+    # 只认编号目录：挡住 `../` 和 `.current.json` 这类非法目标。
+    if not (sid.isascii() and sid.isdigit()):
+        return False
+    if sid == current_id():
+        raise ValueError("当前场不能删，先开新一场再删")
+    d = SESSIONS / sid
+    if not d.is_dir():
+        return False
+    with _lock:                       # 和记录写入同一把锁：不删写到一半的文件
+        shutil.rmtree(d)
+        for k in [k for k in _TURNS_CACHE if k.startswith(str(d) + os.sep)]:
+            _TURNS_CACHE.pop(k, None)
+    return True
 
 
 COUNTER = SESSIONS / ".counter"

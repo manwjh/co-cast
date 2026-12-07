@@ -262,6 +262,15 @@ async def handle_delegate(task: str, sid: str = "",
             ctx = render(_pp.read())
         except Exception:
             pass
+        # 现场切片放最后：director.answer 只截尾 1500 字，放前面会被截掉。
+        # 内容是「当前哪张图 + 最近几句 + 没答的问题」，不是整场转写。
+        try:
+            from show import view as _view
+            _live = _view.slice_for(task, limit=600)
+            if _live:
+                ctx = (ctx + "\n\n" + _live).strip() if ctx else _live
+        except Exception:
+            pass
         a = await director.answer(task, ctx, kb=kb)
         if (a or "").strip():
             if quiet:
@@ -323,6 +332,18 @@ async def set_phase(ph: str) -> bool:
         if ph == "live":
             ACT["live_since"] = time.monotonic()
             _SHOW["ts"] = 0.0        # 开播前刚提炼过，强制重读
+        # 端侧感知跟着阶段走：开播/续播以当前画面对齐序号；
+        # 回准备、收播则清空，避免上一场的现场串到下一场。
+        try:
+            from show import view as _view, cues as _cues
+            if ph == "live":
+                _view.reset()
+                _cues.reset(sync=True)
+            elif ph in ("prep", "end"):
+                _view.reset()
+                _cues.reset()
+        except Exception:
+            pass
         return True
     except Exception as e:
         log("切阶段失败：%s", e, kind=KIND_ALERT, warn=True)
@@ -1470,9 +1491,15 @@ async def rtc_loop(ws, sess, emit, R):
                 _mute_cut = False
                 if was:
                     if _ans:
+                        _said = "".join(_ans)
                         lat = (int((turn.first_audio - turn.t0) * 1000)
                                if (turn.t0 and turn.first_audio > turn.t0) else None)
-                        R.emit("ai.said", text="".join(_ans), ttfb_ms=lat)
+                        R.emit("ai.said", text=_said, ttfb_ms=lat)
+                        try:
+                            from show import view as _view
+                            _view.note("半拍", _said)
+                        except Exception:
+                            pass
                         _ans.clear()
                     turn.t0 = turn.first_audio = 0.0
                     await emit({"type": "ai_done"})

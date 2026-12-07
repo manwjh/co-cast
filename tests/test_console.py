@@ -65,7 +65,7 @@ def main():
     _vue_src = _vue.read_text(encoding="utf-8") if _vue.is_file() else ""
     for btn in ("开始直播", "暂停", "结束", "聆听", "对话", "说完了",
                 "声音", "试听", "应用", "字幕", "版面", "同台", "看人", "看她",
-                "AI 只看不说", "导演", "自动增益"):
+                "AI 只看不说", "导演", "自动增益", "删除"):
         (ok if btn in _vue_src else bad)("按钮存在：%s" % btn)
 
     # 2 版面：观看 + 主画面，全部只改传入字段
@@ -189,6 +189,24 @@ def main():
     st, d = req(STAGE + "/__sessions")
     ok("场次历史有数据") if st == 200 and isinstance(d, dict) and "sessions" in d \
         else bad("场次历史有数据", str(st))
+
+    # 3.1 删除场次：当前场拒绝；替身历史目录能删干净（走真服务端）
+    from show import recorder as _RD
+    _, d = req(STAGE + "/__sessions")
+    cur = (d or {}).get("current") or ""
+    if cur:
+        st, d = req(STAGE + "/__sessions/delete", "POST", {"sid": cur})
+        (ok if st == 409 else bad)("当前场不许删", str(st))
+    ghost = _RD.SESSIONS / "999999"
+    ghost.mkdir(parents=True, exist_ok=True)
+    (ghost / "meta.json").write_text(
+        json.dumps({"id": "999999", "title": "待删"}, ensure_ascii=False), "utf-8")
+    st, d = req(STAGE + "/__sessions/delete", "POST", {"sid": "999999"})
+    gone = not ghost.exists()
+    (ok if st == 200 and d.get("ok") and gone else bad)("删除历史场次", str(d)[:60])
+    shutil.rmtree(ghost, ignore_errors=True)
+    st, d = req(STAGE + "/__sessions/delete", "POST", {"sid": "999998"})
+    (ok if st == 404 else bad)("删不存在的场次被拒", str(st))
 
     # 记住测试前的现场，测完还原 —— 这个测试会切阶段、开新场次，
     # 不收拾的话，正在直播的那场就被它改成了 end。

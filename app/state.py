@@ -73,6 +73,10 @@ DEFAULT = {
     "mic": True,      # 上行：浏览器是否停发音频
     "speaker": True,  # 下行：是否静音（引擎仍在推音频）
     "cam": True,      # 摄像头采集
+    # 导演台点名的音源（设备 label，空 = 没点名，由页面自动挑）。
+    # 必须落盘：刷新舞台页时 deviceWant 会丢，只有服务端记着，
+    # 重开麦才会按导演台选的那台走，而不是被「USB 优先」换掉。
+    "micDevice": "",
     "live_at": 0.0,
     "ts": 0.0,
 }
@@ -229,6 +233,20 @@ def set_phase(ph: str, scene: str | None = None) -> dict:
 
 def set_muted(on: bool) -> dict:
     return update(muted=bool(on))
+
+
+def show_media(item: dict, index: int | None = None) -> dict:
+    """把一张图/一段视频推上主画面。
+
+    自动翻图（show/cues.py）和控制台共用这一条路：素材校验、scene 切换、
+    rundown 对齐都在这里，规则不会两处漂。
+    """
+    m = clean_media(item)
+    kw = {"media": m,
+          "scene": "media" if m.get("kind") != "none" else "dual"}
+    if index is not None:
+        kw["rundownIndex"] = int(index)
+    return update(**kw)
 
 
 def set_work(label: str = "", step: str = "") -> dict:

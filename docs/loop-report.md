@@ -1113,3 +1113,37 @@ E2E 的等待（45s）还长，所以外部只能看到「没声」，日志里�
 - 部署 v0.34.31，phase=prep。
 
 **回滚**：`git revert` 本次提交（前端一处 + 两个后端函数）。
+
+---
+
+## 迭代 36 · 场次历史：删掉一场（要点两次）
+
+**日期**：2026-12-07  
+**需求**：导演台「场次历史」里能删旧场次。删目录不可恢复，所以入口要防误触。
+
+**改动**：
+
+- `show.recorder.delete_session(sid)`：只认编号目录（挡住 `../` 与 `.current.json`）；
+  当前场抛 `ValueError`（指针还指着它）；删完顺手清 `_TURNS_CACHE`，避免轮询
+  继续拿已删场次的旧轮次；删除和记录写入共用 `_lock`，不会删到写了一半的文件。
+- 新端点 `POST /__sessions/delete {sid}`：409 = 当前场不许删，404 = 没有这一场，
+  500 = 删不动（权限/占用），页面直接显示原因；`server.py` 自检清单同步。
+- 导演台卡片：「重开」旁加「删除」；第一下变「再按确认」（5 秒不用就复位，
+  和重开同一套防误触），第二下才发请求；当前场按钮置灰并写明原因。
+- 删成功即重拉历史列表，并清掉这张卡片已展开的总结。
+- 测试：`test_recorder` 覆盖当前场 / 路径穿越 / 不存在 / 正常删除；
+  `test_console` 加按钮存在与接口联调（当前场 409、替身目录能删干净、404）。
+
+**验证**：
+
+- 沙盒（8841）：当前场 409；删 0001 后 `/__sessions` 的 total 与磁盘目录同步；
+  `../x` 404；重连后当前场 0002 仍在。
+- `test_recorder` 13/13；`test_console` 76/76（沙盒 8843）；
+- 前端 `npm run build` + `test:client` 13/13；lint 基线随功能更新
+  （stage.py 1257→1277、server.py 211→214、recorder.py 457→479）。
+- fast 13/13；full 的 22 条门禁逐条跑过（audio_l1 / cassette / multi_client /
+  clock_protocol / audio_clock / assist_pull / reconnect / identity / reuse_e2e
+  全过）。整包 `gates --tier full` 当次卡住未出结果，改成逐条核验。
+
+**限制**：改完时 8765 正在直播（phase=live），**没有重启**。新端点要等收播后
+重启 `server.py` 才生效；前端 dist 已重建，旧进程下点「删除」会提示「没删掉」。

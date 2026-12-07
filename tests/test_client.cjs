@@ -115,12 +115,16 @@ def('sessionStorage', {
 })
 def('crypto', { randomUUID: () => 'uuid-1' })
 def('location', { protocol: 'http:', host: 'localhost:8765', search: '' })
+let lastAudioConstraints = null
 def('navigator', {
   mediaDevices: {
     enumerateDevices: async () => [
       { kind: 'audioinput', label: 'Built-in Mic', deviceId: 'm1' },
     ],
-    getUserMedia: async () => stream,
+    getUserMedia: async (c) => {
+      lastAudioConstraints = c.audio
+      return stream
+    },
   },
 })
 global.AudioContext = function () {
@@ -162,8 +166,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   console.log('舞台页语音客户端（TS 编译后）')
   const c = createVoiceClient({ wsUrl: 'ws://x/ws?role=stage' })
 
+  // 导演台点名的音源：刷新后由页面在 start() 前喂进来，开麦必须按它走
+  // （exact deviceId），不能退回「USB 优先」的自动挑法。
+  c.setDevice('Built-in Mic')
   check('start 成功', await c.start())
   await sleep(10)
+  check('按导演台点名的音源开麦',
+    lastAudioConstraints && lastAudioConstraints.deviceId
+      && lastAudioConstraints.deviceId.exact === 'm1',
+    JSON.stringify(lastAudioConstraints && lastAudioConstraints.deviceId))
   check('只建一条 WS', wsInstances.length === 1, String(wsInstances.length))
   check('WS 带稳定 cid', wsInstances[0].url.includes('cid=uuid-1'), wsInstances[0].url)
   check('worklet 只 addModule 一次', addModuleCount === 1, String(addModuleCount))

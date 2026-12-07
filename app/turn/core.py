@@ -403,6 +403,15 @@ async def _emit_asr(emit, text, final, attr, filler=None):
            "filler": bool(filler)}
     msg.update(attr.as_event())
     await emit(msg)
+    # 端侧感知：记一句现场 + 试一次自动翻图。都是纯内存/百微秒级，
+    # 不联网、不启 DSH；失败绝不影响这一轮对话。
+    if final and not msg["filler"]:
+        try:
+            from show import view as _view, cues as _cues
+            _view.note(msg.get("who"), text)
+            _cues.feed(text, True, msg.get("who"), bool(msg.get("known")))
+        except Exception:
+            pass
 
 
 def _record_said(said: str, rec=None, attr=None) -> None:

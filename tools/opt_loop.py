@@ -48,6 +48,9 @@ GATES_FAST = {
     "jsonl_tail": [sys.executable, "tests/test_jsonl_tail.py"],
     "busy_stop": [sys.executable, "tests/test_busy.py"],
     "cassette_selftest": [sys.executable, "tests/test_cassette.py"],
+    "view": [sys.executable, "tests/test_view.py"],
+    "cues": [sys.executable, "tests/test_cues.py"],
+    "jobs": [sys.executable, "tests/test_jobs.py"],
 }
 
 GATES_FULL = {

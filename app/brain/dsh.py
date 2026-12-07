@@ -166,6 +166,15 @@ async def ask(task: str, *, deadline: float | None = None,
     t0 = time.monotonic()
     STATS["calls"] += 1
     STATS["last_purpose"] = purpose
+
+    def _rec(status: str) -> None:
+        """记一单账：purpose / 任务 / 毫秒 / 状态。失败绝不打断调用。"""
+        try:
+            from show import jobs as _jobs
+            _jobs.record(purpose, brief or task,
+                         (time.monotonic() - t0) * 1000, status)
+        except Exception:
+            pass
     # 开始就落一行：观测台「导演」栏在调用进行中也能看到，不用等 30–60s 后的完成行。
     _log("DSH[%s] %s 开始" % (purpose, _label(brief)))
     base = {"purpose": purpose}
@@ -181,6 +190,7 @@ async def ask(task: str, *, deadline: float | None = None,
         )
     except Exception as e:
         STATS["failed"] += 1
+        _rec("failed")
         _log("DSH[%s] %s起不来：%s" % (purpose, _label(brief), e), warn=True)
         await _pub({**base, "state": "failed", "msg": str(e)[:120]})
         raise DshError("DSH 起不来：%s" % e) from e
@@ -196,6 +206,7 @@ async def ask(task: str, *, deadline: float | None = None,
         dt = time.monotonic() - t0
         STATS["timeouts"] += 1
         STATS["last_ms"] = int(dt * 1000)
+        _rec("timeout")
         _log("DSH[%s] %s超时 %.1fs（预算 %.1fs），已杀掉"
              % (purpose, _label(brief), dt, deadline), warn=True)
         await _pub({**base, "state": "timeout", "ms": int(dt * 1000)})
@@ -203,6 +214,7 @@ async def ask(task: str, *, deadline: float | None = None,
     except asyncio.CancelledError:
         await _kill(proc)
         STATS["cancelled"] += 1
+        _rec("cancelled")
         _log("DSH[%s] %s被取消，进程已杀" % (purpose, _label(brief)), warn=True)
         await _pub({**base, "state": "cancelled"})
         raise
@@ -214,6 +226,7 @@ async def ask(task: str, *, deadline: float | None = None,
 
     if proc.returncode != 0 and not out:
         STATS["failed"] += 1
+        _rec("failed")
         _log("DSH[%s] %s退出码 %s：%s"
              % (purpose, _label(brief), proc.returncode, err[-200:]), warn=True)
         await _pub({**base, "state": "failed",
@@ -223,12 +236,14 @@ async def ask(task: str, *, deadline: float | None = None,
     text = _parse_json_events(out) or (out if not out.startswith("{") else "")
     if text:
         STATS["ok"] += 1
+        _rec("ok")
         _log("DSH[%s] %s%.1fs · %d字 → %s"
              % (purpose, _label(brief), dt, len(text), preview(text, 80)))
         await _pub({**base, "state": "ok", "ms": int(dt * 1000),
                     "chars": len(text), "text": _clip(text, TEXT_MAX)})
     else:
         STATS["empty"] += 1
+        _rec("empty")
         _log("DSH[%s] %s%.1fs · 空回答（退出码 %s）"
              % (purpose, _label(brief), dt, proc.returncode), warn=True)
         await _pub({**base, "state": "empty", "ms": int(dt * 1000)})

@@ -86,6 +86,26 @@ PLAN 时代（单次 ~300 字上限）的遗留，DSH 主路径没有这个限�
 
 详见 [`rtc-protocol.md` §5.1](rtc-protocol.md)。
 
+### 1.5 端侧感知：SessionView 与自动翻图
+
+导演的每次委托都是**一次新的 DSH 会话**（`dsh --json` 一次性调用），不记得上一单。
+所以「现在讲到哪、刚才说了什么、有什么还没答」由端侧维护，按任务切一小段随
+prompt 带过去（`view.slice_for()`，≤600 字，追加在准备记录之后）。
+
+| 模块 | 作用 | 延迟 |
+| --- | --- | --- |
+| `show/view.py` | 最近 8 句、当前图/段、悬空问题；节流落 `sessions/<id>/view.json` | 微秒 |
+| `show/cues.py` | 按 `slides.json` 的 cues 自动翻图；只认王哥定稿、只看下一张、只前进 | 毫秒 |
+| `app/state.show_media()` | 自动翻图与控制台共用的上屏入口（校验 + scene + rundown 对齐） | — |
+| `show/jobs.py` | DSH 调用账本：每次一单一行，按 kind 算 p50/p95（`GET /__jobs`） | — |
+
+自动翻图的三条保命规则：**宁可停不可乱跳**（强 cue 一个就翻、弱 cue 要两个）、
+**人接管优先**（手动切图/切版面 hold 30 秒）、**只前进不回退**。开关与参数
+见 `.env.example` 的 `LIVE_AUTOCUE*`；离线调 cue 用 `tools/cue_replay.py`；
+现场手动翻图用 `python3 live.py slide <n|next|prev|off>`。
+
+设计取舍与分期见 [`director-plan.md`](director-plan.md)。
+
 ### 1.3 全场时钟与语音段落
 
 音频、转写、日志、记录要能对轴，靠两条：
@@ -394,6 +414,10 @@ Live/
 
 **关键取舍**：
 
+- **音源以导演台的为准**：`/__mic_device` 把设备 label 落进 `state.json` 的
+  `micDevice` 再广播。舞台页刷新会丢掉内存里的 `deviceWant`，所以开麦前
+  先从 `/__state` 取回它喂给 `voice-client`；点过名的设备（含虚拟声卡）
+  不再被「USB 优先」的自动挑法换掉。
 - 右上角是平台 UI（点赞、在线人数、清晰度）的地盘，任何角标都不放那儿。
 - 系统文案（`directive`：设备、回执、节目状态）只进控制台窗口（`?control=1`，
   该窗口不开麦、不跑 ws，文案走 SSE）；直播前台一条都不渲染。节目状态由

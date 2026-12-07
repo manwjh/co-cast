@@ -36,6 +36,8 @@ export interface StageState {
   voice: string
   rate: number
   agc: boolean
+  /** 导演台点名的音源（设备 label，空 = 没点名，由舞台页自动挑）。 */
+  micDevice?: string
   media: MediaState
   rundown: unknown[]
   rundownIndex: number

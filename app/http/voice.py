@@ -192,6 +192,12 @@ async def health_endpoint(request):
         _dir_stats = _brain_stats()
     except Exception:
         _dir_stats = None
+    # 导演台点名的音源：舞台页刷新后靠它重开麦克风（见 mic_device_endpoint）。
+    try:
+        from app import state as _st
+        _want_mic = str(_st.read().get("micDevice") or "")
+    except Exception:
+        _want_mic = ""
     st = {
         "leader": leader is not None,
         "clients": len(ACT.get("clients") or {}),
@@ -274,12 +280,16 @@ async def health_endpoint(request):
         # 上行体检：这些数为 0 才正常
         "mic": (dict(sess.mic.report(),
                      device=getattr(sess, "mic_device", "") or None,
+                     # 导演台点的那台。和 device（这一页实际开着的）分开：
+                     # 舞台页还没重开、或者换到别的机器上时，两者会不一样。
+                     want=_want_mic or None,
                      # 页面能看见的输入设备（带权限后才拿得到 label）。导演台的
                      # 下拉靠它填，服务端自己枚举不了麦克风。
                      devices=list(getattr(sess, "mic_devices", []) or []),
                      gain_db=getattr(sess, "mic_gain_db", None),
                      virtual=bool(VR_MIC_RE.search(getattr(sess, "mic_device", "") or "")))
-                if sess is not None and getattr(sess, "mic", None) is not None else None),
+                if sess is not None and getattr(sess, "mic", None) is not None
+                else ({"want": _want_mic} if _want_mic else None)),
         # 浏览器实际授予的 AEC/NS/AGC。和 enhance.stats 一起看，才知道
         # 哪一段是浏览器 NS 干的、哪一段是服务端谱减干的。
         "client_caps": (getattr(sess, "client_caps", None) or None
@@ -470,21 +480,31 @@ async def mic_endpoint(request):
 
 
 async def mic_device_endpoint(request):
-    """导演台换输入设备：广播设备名，由持有麦克风的那一页自己重开。
+    """导演台换输入设备：落盘 + 广播，由持有麦克风的那一页自己重开。
 
     设备 id 只在本机有效（同一台机器上才一致），所以按 label 走：
     页面 enumerateDevices 拿到 id，这里只转述 label。
+
+    选择必须落 state.json：舞台页一刷新 deviceWant 就丢了，服务端记着它，
+    重开麦时才不会退回「USB 优先」的自动挑法。
     """
     try:
         data = await request.json()
     except Exception:
         data = {}
-    label = str(data.get("label") or "").strip()
+    label = str(data.get("label") or "").strip()[:120]
     if not label:
         return web.json_response({"ok": False, "why": "没说要换哪个设备"}, status=400)
-    ok = await _broadcast({"type": "mic_device", "label": label})
-    log("切音源：%s", label, kind=KIND_SESSION)
-    return web.json_response({"ok": bool(ok), "label": label})
+    try:
+        from app import state as _st
+        _st.update(micDevice=label)
+    except Exception as e:
+        log("切音源没落盘：%s", e, kind=KIND_ALERT, warn=True)
+        return web.json_response({"ok": False, "why": "状态写不进去"}, status=500)
+    heard = await _broadcast({"type": "mic_device", "label": label})
+    log("切音源：%s%s", label,
+        "" if heard else "（现在没有舞台页在跑，下次开麦生效）", kind=KIND_SESSION)
+    return web.json_response({"ok": True, "label": label, "heard": bool(heard)})
 
 
 async def subtitle_endpoint(request):
