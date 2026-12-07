@@ -22,6 +22,7 @@ import sys
 from aiohttp import web
 
 from app.config import cfg
+from app.singleton import acquire as _acquire_singleton
 from app.http.hotwords import get_hotwords, post_hotwords
 from app.http.stage import (
     MEDIA_MAX, console_page, delete_persona, events, get_cards, get_meta,
@@ -143,6 +144,9 @@ def _selfcheck():
 
 
 async def main():
+    # 单机只允许一个实例：拿不到锁说明已有 server.py 在跑，直接退出。
+    # 句柄保持打开（进程存活期间持锁），退出/被杀后内核自动释放。
+    _singleton_lock = _acquire_singleton()
     _selfcheck()
     _core._TTS_LOCK = asyncio.Lock()
 

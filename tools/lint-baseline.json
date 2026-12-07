@@ -1,7 +1,7 @@
 {
- "generated_at": "2026-12-07T21:57:57",
+ "generated_at": "2026-12-07T22:29:55",
  "files": {
-  "server.py": 217,
+  "server.py": 221,
   "live.py": 1098,
   "app/__init__.py": 7,
   "app/audio/__init__.py": 3,
@@ -25,6 +25,7 @@
   "app/http/voice.py": 624,
   "app/runtime.py": 84,
   "app/selfcheck.py": 56,
+  "app/singleton.py": 45,
   "app/state.py": 265,
   "app/turn/__init__.py": 3,
   "app/turn/assist.py": 462,
@@ -65,7 +66,7 @@
   "show/topics.py": 77,
   "show/transcript.py": 167,
   "show/version.py": 5,
-  "show/view.py": 171,
+  "show/view.py": 170,
   "agentic_rtc/__init__.py": 15,
   "agentic_rtc/adapters/__init__.py": 1,
   "agentic_rtc/adapters/local_say.py": 73,
