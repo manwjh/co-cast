@@ -233,7 +233,7 @@ AWAITING   → RESPONDING            （求助返回）
 | 上行 | `assist.content` `{id, fetch_id, content, content_type, encoding, total_bytes, truncated, next_offset}` | 有界切片，`max_bytes` 是硬上限 |
 | 上行 | `assist.fetch.failed` `{id, fetch_id, reason}` | `not_found / not_ready / expired / internal` |
 
-端侧规则（`app/turn/rtc.py::_run_assist`）：
+端侧规则（`app/turn/assist.py::AssistManager.run`）：
 
 1. `result_mode="pull"` **且** 协商到 `assist.pull` 才走 pull；否则保持旧 `assist.result`，
    旧路径一条不删（网关灰度期混跑必须两种都能答）。

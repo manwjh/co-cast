@@ -16,14 +16,15 @@ import numpy as np
 from app.audio.dsp import resample
 from app.config import cfg
 from app.turn.core import (
-    ACT, ENGINE, KIND_ALERT, KIND_CUE, KIND_DIRECTOR, KIND_HEARD,
+    ACT, ENGINE, KIND_ALERT, KIND_CUE, KIND_HEARD,
     KIND_SESSION, KIND_STREAM, KIND_TOOL, SR_OUT,
     _MEM, _SHOW,
-    _attribution_now, _broadcast, _emit_asr, _floor, _hold, _memory, _mic_dump,
+    _attribution_now, _broadcast, _emit_asr, _floor, _hold, _mic_dump,
     _record_said, _studio, _translate_langs, _translate_on, _translate_prompt,
     _warn_dir_mismatch, build_prompt, current_phase, is_echo, is_filler,
     is_listen_mode, is_muted, is_watching, log, persona_prompt,
 )
+from app.turn.assist import AssistManager
 from app.turn.engine import get_show_engine
 from app.turn.pump import AudioPump
 from app.turn.turnstate import TurnState
@@ -40,28 +41,10 @@ from agentic_rtc.protocol import (
     EV_RESPONSE_DONE, EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCH,
     EV_SESSION_CONFIG_PATCHED, EV_SESSION_CREATED, EV_SESSION_READY,
     EV_SESSION_INJECT, EV_SESSION_STATE, EV_TEXT,
-    FEATURE_ASSIST_PULL, PHASE_AWAITING, PHASE_LISTENING,
+    PHASE_AWAITING, PHASE_LISTENING,
     PHASE_RESPONDING,
 )
 from app.audio.vad import VadConfig, build_detector
-from show.logtext import preview as _preview
-
-# pull 契约下在跑的委托任务：id → asyncio.Task。
-# 必须放进程级（不是 rtc_loop 的闭包）：/rtc 的 assist.fetch / assist.canceled
-# 可能落在重连后的新连接上，而任务属于旧连接。
-_PULL_TASKS: dict[str, asyncio.Task] = {}
-# 同时跑几个 pull 委托。契约建议 8（对应 /rtc 单 conversation 并发上限），
-# 超了直接回 done(busy)：DSH 是子进程，堆多了先把机器拖垮。
-_PULL_MAX = 8
-_PULL_ACTIVE = 0
-
-def _pull_ok(eng) -> bool:
-    """这条引擎会话是否协商成功 assist.pull。没协商就退回旧 assist.result。"""
-    try:
-        return bool(eng.has_feature(FEATURE_ASSIST_PULL))
-    except Exception:
-        return False
-
 
 # 引擎 WS 下发事件分三类，聆听/翻译循环（bypass_llm）只处理第一类：
 #   1. 处理：text / finish_text / llm.delta / response.done / response.canceled / done
@@ -193,107 +176,6 @@ def _speech_rel(ms: int) -> str:
         return clock.rel(ms)
     except Exception:
         return "%d ms" % ms
-
-
-async def handle_delegate(task: str, sid: str = "",
-                          quiet: bool = False) -> tuple[str, str]:
-    """RTC 决策的暗线：先交给主 agent（导演）查事实，查不到再回本地兜底。
-
-    返回 ``(文本, 来源)``，来源是 ``"dsh"``（真查到）或 ``"local"``（本地兜底）。
-    只有 dsh 的结果值得当「本场资料」存下来。
-
-    顺序固定：**先查本轮知识库，再联网**。库里有的直接给导演，省一次搜索；
-    库里没有的，导演自己有搜索工具，不用这边外挂 HTTP 检索。
-
-    不设 deadline：查到为止，由调用方决定何时取消。
-    ``quiet``：pull 契约下正文不出端侧，日志只报字数（契约 §12）。
-    """
-    # ① 主 agent（导演）
-    t0 = time.monotonic()
-    log("委托开始：%s" % (task or "")[:80], kind=KIND_TOOL)
-    sid = sid or ""
-    kb, n_kb = "", 0
-    try:
-        from show import knowledge
-        from show.recorder import current_id as _sid_now
-        sid = sid or _sid_now()
-        kb = knowledge.block(task, sid=sid)
-        n_kb = knowledge.size(sid)
-    except Exception as e:
-        log("本轮知识库读取失败（照常委托）：%s", e, kind=KIND_DIRECTOR, warn=True)
-
-    # ⓪ 预研命中：准备阶段他提前点过的，未过期就直接回，不启 DSH。
-    if sid:
-        try:
-            from show import prepared as _pre
-            hit = _pre.find(task, sid=sid)
-        except Exception as e:
-            hit = None
-            log("预研查询失败（照常委托）：%s", e, kind=KIND_DIRECTOR, warn=True)
-        if hit:
-            left = max(0.0, float(hit.get("expires_at") or 0) - time.time()) / 60.0
-            ans = str(hit.get("answer") or "").strip()
-            as_of = str(hit.get("as_of") or "").strip().replace("T", " ")
-            if as_of and "截至" not in ans:
-                ans = "截至 %s：%s" % (as_of[:16], ans)
-            log("预研命中（剩 %.0f 分钟）：%s", left, task[:40], kind=KIND_DIRECTOR)
-            return ans, "prepared"
-
-    # 同问复用：现场「刚才不是查过吗」很常见，窗口内不再花几十秒重新联网。
-    if sid and cfg.research_reuse_s > 0:
-        try:
-            from show import knowledge as _kb
-            _hit = _kb.recent(task, sid=sid, within=cfg.research_reuse_s)
-        except Exception as e:
-            _hit = None
-            log("知识库同问查询失败（照常委托）：%s", e,
-                kind=KIND_DIRECTOR, warn=True)
-        if _hit:
-            log("同问复用（%.1f 分钟前查过 · 库 %d 条）：%s",
-                _hit["age"] / 60.0, n_kb, task[:40], kind=KIND_DIRECTOR)
-            return str(_hit["text"]).strip(), "cache"
-
-    try:
-        from show import director
-        ctx = ""
-        try:
-            from show import prep as _pp
-            from show.distill import render
-            ctx = render(_pp.read())
-        except Exception:
-            pass
-        # 现场切片放最后：director.answer 只截尾 1500 字，放前面会被截掉。
-        # 内容是「当前哪张图 + 最近几句 + 没答的问题」，不是整场转写。
-        try:
-            from show import view as _view
-            _live = _view.slice_for(task, limit=600)
-            if _live:
-                ctx = (ctx + "\n\n" + _live).strip() if ctx else _live
-        except Exception:
-            pass
-        a = await director.answer(task, ctx, kb=kb)
-        if (a or "").strip():
-            if quiet:
-                log("导演查得 · 库 %d 条 · %d 字（pull：正文只留本地）",
-                    n_kb, len(a), kind=KIND_DIRECTOR)
-            else:
-                log("导演查得 · 库 %d 条 · %d 字：%s", n_kb, len(a),
-                    a[:40].replace("\n", " "), kind=KIND_DIRECTOR)
-            return a.strip(), "dsh"
-        # 导演超时/空回答时 brain 层会吞掉异常返回空串，这里补一条，
-        # 否则日志里只剩一条「DSH 超时」，看不出已经落到本地兜底。
-        log("导演无结果（%.1fs，库 %d 条），回退本地", time.monotonic() - t0,
-            n_kb, kind=KIND_DIRECTOR, warn=True)
-    except Exception as e:
-        log("导演查询失败（回退本地）：%s", e, kind=KIND_DIRECTOR, warn=True)
-
-    # ② 本地兜底（材料/笔记/记忆/时间）
-    from app.brain.local import handle
-    try:
-        mem = _memory()
-    except Exception:
-        mem = ""
-    return handle(task, memory=mem), "local"
 
 
 async def yield_floor() -> bool:
@@ -568,193 +450,9 @@ async def rtc_loop(ws, sess, emit, R):
     # v5：转写交出去之后，等服务端用 session.state/response.created 开一轮。
     # none 决策不发任何事件 —— 到点就静默回到聆听，不能自己造一个回合。
     _pending_decision = 0.0
-    # 在途委托：call_id -> {t0, turn}
-    _assist: dict[str, dict] = {}
-    _assist_lock = asyncio.Lock()
-
-    def _assist_oldest():
-        if not _assist:
-            return None
-        return min(_assist.values(), key=lambda a: a["t0"])
-
-    # 在跑的委托任务（强引用，别让协程在 GC 里消失）
-    _research_jobs: set = set()
-
-    def _drop_assist(reason: str = ""):
-        """把在途委托从「这一轮」摘下来 —— 但**不杀进程**。
-
-        委托是查资料，不是这一轮的附属品：用户打断、引擎取消、回合结束，
-        查到的东西照样有用。任务继续跑，完成后由 _run_assist 落盘并补进
-        下一轮提示。
-        """
-        if not _assist:
-            return
-        for cid in list(_assist):
-            _assist.pop(cid, None)
-        if reason:
-            log("委托转后台（%s），查到照样存", reason, kind=KIND_TOOL)
-
-    async def _send_assist(call_id: str, content: str, t0: float):
-        """回传结果，并给引擎重新计一次「该出声了」的时间。
-
-        回传之前引擎一直在 awaiting，写回答 + TTS 是从现在才开始；
-        不重置的话，看门狗会拿「委托等了 N 秒」去判「没有出声」。
-        """
-        try:
-            async with _assist_lock:
-                ok = await eng.assist_result(call_id, content)
-        except Exception as e:
-            ok = False
-            log("assist.result 发送失败：%s", e, kind=KIND_TOOL, warn=True)
-        turn.t0 = time.monotonic()
-        turn.first_audio = 0.0
-        turn.awaiting = True        # 引擎从这一刻才开始写回答
-        log("委托结果：%.1fs %d字%s · %s", time.monotonic() - t0, len(content),
-            "" if ok else "（回传失败）", _preview(content), kind=KIND_TOOL)
-
-    # ---------------------------------------------------------- pull 契约
-    def _conv_id() -> str:
-        try:
-            return str(getattr(eng, "conversation_id", "") or "")
-        except Exception:
-            return ""
-
-    def _store_result(call_id: str, task_text: str, content: str, sid0: str):
-        """正文落本地库。写库成功是「可取」的提交点，之后才允许发 done。"""
-        try:
-            from show import delegation
-            return delegation.put(call_id, task=task_text, status="ok",
-                                  content=content, conversation_id=_conv_id(),
-                                  sid=sid0)
-        except Exception as e:
-            log("委托落库失败：%s", e, kind=KIND_TOOL, warn=True)
-            return None
-
-    async def _send_done(call_id: str, *, status: str, summary: str,
-                         has_content: bool, size_bytes: int = 0,
-                         expires_at: float = 0, revision: int = 1,
-                         content_type: str = "text/plain",
-                         reset_turn: bool = True) -> None:
-        """发 assist.done 摘要（正文不出端侧）。日志只打 id/status/字数。"""
-        try:
-            ok = await eng.assist_done(
-                call_id, status=status, summary=summary,
-                has_content=has_content, content_type=content_type,
-                size_bytes=size_bytes, expires_at=expires_at,
-                revision=revision)
-        except Exception as e:
-            ok = False
-            log("assist.done 发送失败：%s", e, kind=KIND_TOOL, warn=True)
-        if reset_turn:
-            # 引擎从 done 之后才开始决定要不要 fetch、才开始写回答：
-            # 看门狗从这里重新计「该出声了」的时间（和 assist.result 同理）。
-            turn.t0 = time.monotonic()
-            turn.first_audio = 0.0
-            turn.awaiting = True
-        log("委托 done · %s · %s · %d 字%s", call_id[:8] or "-", status,
-            len(summary or ""), "" if ok else "（回传失败）", kind=KIND_TOOL)
-
-    async def _send_done_rec(call_id: str, rec: dict | None) -> None:
-        if rec is None:
-            await _send_done(call_id, status="error", summary="结果落库失败",
-                             has_content=False)
-            return
-        await _send_done(call_id, status=rec.get("status") or "ok",
-                         summary=rec.get("summary") or "",
-                         has_content=bool(rec.get("size_bytes")),
-                         content_type=rec.get("content_type") or "text/plain",
-                         size_bytes=int(rec.get("size_bytes") or 0),
-                         expires_at=float(rec.get("expires_at") or 0),
-                         revision=int(rec.get("revision") or 1))
-
-    async def _serve_fetch(ev: dict) -> None:
-        """assist.fetch 快路径：查表 + 切片 + 回包，3 秒内必回（契约 §4.2）。"""
-        did = (ev.get("id") or "").strip()
-        fid = (ev.get("fetch_id") or "").strip()
-        if not did or not fid:
-            return
-        try:
-            job = _PULL_TASKS.get(did)
-            if job is not None and not job.done():
-                await eng.assist_fetch_failed(did, fid, "not_ready")
-                return
-            from show import delegation
-            r = delegation.read(did, int(ev.get("offset") or 0),
-                                int(ev.get("max_bytes") or 8192))
-            if not r.get("ok"):
-                await eng.assist_fetch_failed(did, fid,
-                                              r.get("reason") or "not_found")
-                log("委托 fetch 失败 · %s · %s", did[:8], r.get("reason"),
-                    kind=KIND_TOOL, warn=True)
-                return
-            await eng.assist_content(
-                did, fid, content=r["content"],
-                content_type=r.get("content_type") or "text/plain",
-                encoding=r.get("encoding") or "utf-8",
-                total_bytes=int(r.get("total_bytes") or 0),
-                truncated=bool(r.get("truncated")),
-                next_offset=r.get("next_offset"))
-            try:
-                delegation.touch_fetched(did)   # 已取回 → 重连不再补报
-            except Exception:
-                pass
-            log("委托 fetch · %s · %d 字节 · offset=%s · 回 %d 字",
-                did[:8], int(r.get("total_bytes") or 0), ev.get("offset") or 0,
-                len(r.get("content") or ""), kind=KIND_TOOL)
-        except Exception as e:
-            log("委托 fetch 异常：%s", e, kind=KIND_TOOL, warn=True)
-            try:
-                await eng.assist_fetch_failed(did, fid, "internal")
-            except Exception:
-                pass
-
-    async def _cancel_pull(cid: str) -> None:
-        """显式取消（契约 §4.1/§5.1）：停任务、删正文、回 done(canceled)。"""
-        job = _PULL_TASKS.pop(cid, None)
-        if job is not None and not job.done():
-            job.cancel()
-        rec = None
-        try:
-            from show import delegation
-            rec = delegation.cancel(cid)
-        except Exception:
-            pass
-        # revision 必须比之前那版大：/rtc 按 id+revision 去重，否则取消会被忽略。
-        try:
-            await eng.assist_done(
-                cid, status="canceled", summary="已取消", has_content=False,
-                revision=int((rec or {}).get("revision") or 2))
-        except Exception:
-            pass
-        log("委托已取消（pull）· %s", cid[:8] or "?", kind=KIND_TOOL)
-
-    async def _replay_done() -> None:
-        """重连补报：最近 10 分钟、未过期的 done 再发一遍。
-
-        /rtc 按 id+revision 去重，所以重发是安全的；端侧不看「有没有被表达」，
-        那个信号端侧永远观察不到（契约 §9）。
-        """
-        try:
-            from show import delegation
-            delegation.sweep()          # 过期正文删文件，行留着（契约 §6）
-            rows = delegation.recent(600, conversation_id=_conv_id())
-        except Exception:
-            return
-        for rec in rows:
-            try:
-                await eng.assist_done(
-                    rec["id"], status=rec.get("status") or "ok",
-                    summary=rec.get("summary") or "",
-                    has_content=bool(rec.get("size_bytes")),
-                    content_type=rec.get("content_type") or "text/plain",
-                    size_bytes=int(rec.get("size_bytes") or 0),
-                    expires_at=float(rec.get("expires_at") or 0),
-                    revision=int(rec.get("revision") or 1))
-            except Exception:
-                return
-        if rows:
-            log("重连补报 %d 条未取回的委托结果", len(rows), kind=KIND_TOOL)
-
+    # 委托子系统：assist.request → done / fetch / canceled。
+    # _am 是连接级的（每个 rtc_loop 一个实例），但 _tasks/_active 挂在类上
+    # （进程级），重连后旧任务继续跑完。
     async def _refresh_prompt():
         """把新落盘的资料拼进系统提示；下一轮起生效，不新开一轮。"""
         try:
@@ -764,95 +462,7 @@ async def rtc_loop(ws, sess, emit, R):
         except Exception as e:
             log("补提示失败：%s", e, kind=KIND_SESSION, warn=True)
 
-    async def _run_assist(call_id: str, task_text: str, pull: bool = False):
-        """跑一次委托：一直等到 DSH 查完，查到就回传/落盘。
-
-        两条契约：
-          · pull=False：旧契约，正文直接 assist.result 回传；
-          · pull=True ：正文写本地库，只报 assist.done 摘要，等 /rtc 来 fetch。
-
-        不设预算：查到一半被杀最贵。引擎自己会在 agent_timeout_s 放弃、
-        或发 assist.canceled；pull 契约下只有**显式 canceled**才真的停任务。
-        """
-        t0 = time.monotonic()
-        try:
-            from show.recorder import current_id as _sid_now
-            sid0 = _sid_now()
-        except Exception:
-            sid0 = ""
-        job = asyncio.create_task(handle_delegate(task_text, sid0, quiet=pull))
-        _research_jobs.add(job)
-        job.add_done_callback(_research_jobs.discard)
-        global _PULL_ACTIVE
-        if pull:
-            _PULL_TASKS[call_id] = job
-            _PULL_ACTIVE += 1
-        try:
-            # shield：即使这个协程被取消，DSH 也继续跑完（结果还能入库）。
-            content, source = await asyncio.shield(job)
-        except asyncio.CancelledError:
-            _assist.pop(call_id, None)
-            if pull:
-                _PULL_TASKS.pop(call_id, None)
-                _PULL_ACTIVE = max(0, _PULL_ACTIVE - 1)
-            raise
-        except Exception as e:
-            log("委托处理失败：%s", e, kind=KIND_TOOL, warn=True)
-            content, source = "", ""
-
-        elapsed = time.monotonic() - t0
-        content = (content or "").strip()
-        from show import knowledge as _kb
-        if content and source == "dsh":
-            # 查到的都存一份：这一轮回传了，下一轮也不该重复查。
-            # 同样的结论只留一条，别让知识库被重复问题喂胖。
-            try:
-                fresh = _kb.remember(task_text, content, elapsed=elapsed, sid=sid0)
-            except Exception as e:
-                fresh = False
-                log("知识库落盘失败（不影响回传）：%s", e, kind=KIND_TOOL, warn=True)
-            if fresh:
-                if pull:
-                    log("已存入本轮知识库 · %d 条 · %.1fs", _kb.size(sid0),
-                        elapsed, kind=KIND_TOOL)
-                else:
-                    log("已存入本轮知识库 · %d 条 · %.1fs · %s", _kb.size(sid0),
-                        elapsed, _preview(content, 40), kind=KIND_TOOL)
-            else:
-                log("本轮知识库已有这条，不重复存 · %.1fs", elapsed, kind=KIND_TOOL)
-
-        cur = _assist.pop(call_id, None)
-
-        if pull:
-            _PULL_TASKS.pop(call_id, None)
-            _PULL_ACTIVE = max(0, _PULL_ACTIVE - 1)
-            if not content:
-                log("委托无结果（%.1fs）→ done(error)", elapsed,
-                    kind=KIND_TOOL, warn=True)
-                await _send_done(call_id, status="error",
-                                 summary="没查到可核实的资料", has_content=False)
-                return
-            rec = _store_result(call_id, task_text, content, sid0)
-            if rec is None:
-                await _send_done(call_id, status="error",
-                                 summary="结果落库失败", has_content=False)
-                return
-            log("委托已落库 · %s · %d 字节 · %.1fs", call_id[:8],
-                int(rec.get("size_bytes") or 0), elapsed, kind=KIND_TOOL)
-            await _send_done_rec(call_id, rec)
-            return
-
-        if not content:
-            log("委托无结果（%.1fs），不回传", elapsed, kind=KIND_TOOL, warn=True)
-            return
-        if cur is None or cur.get("turn") != turn.id or not turn.answering:
-            # 这一轮已经结束（被打断/引擎超时/换了轮次）：结果照样有用，
-            # 补进提示，下一句话就能用上，不用等下一次重连。
-            log("委托结果已存（轮次已结束）：%.1fs %d字 · %s", elapsed,
-                len(content), _preview(content), kind=KIND_TOOL)
-            await _refresh_prompt()
-            return
-        await _send_assist(call_id, content, t0)
+    _am = AssistManager(eng, turn, sess, refresh_prompt=_refresh_prompt)
 
     async def _watch_turn(tid):
         """这一轮卡住就强制收尾：不让 turn.answering 把后面的轮次全吞掉。"""
@@ -866,13 +476,13 @@ async def rtc_loop(ws, sess, emit, R):
                 last_delta=turn.last_delta,
                 last_audio=ACT.get("last_audio", turn.first_audio),
                 last_user_speech=ACT.get("last_user_speech", 0.0),
-                assist_pending=_assist_oldest() is not None,
+                assist_pending=_am.oldest() is not None,
                 awaiting_engine=turn.awaiting,
                 turn_stall=TURN_STALL, turn_timeout=TURN_TIMEOUT)
             if why is None:
                 continue
             log("这一轮卡住（%s），重开：%0.1fs", why, now - turn.t0, kind=KIND_ALERT, warn=True)
-            _drop_assist("看门狗收尾")
+            _am.drop("看门狗收尾")
             turn.answering = False
             turn.id = 0
             turn.t0 = turn.first_audio = 0.0
@@ -1025,9 +635,8 @@ async def rtc_loop(ws, sess, emit, R):
     log("音频泵已启动（VAD=%s）", "off" if vad is None else type(vad).__name__,
         kind=KIND_STREAM)
     # 重连补报：上一条连接里 done 过、但结果还没被取回的，再报一次（幂等）。
-    # 必须放在这里：_replay_done 是上面才定义的嵌套函数，提前调用会 NameError。
-    if _pull_ok(eng):
-        asyncio.create_task(_replay_done())
+    if _am.pull_ok():
+        asyncio.create_task(_am.replay_done())
     _last_idle_check = 0.0
     try:
         while True:
@@ -1072,12 +681,12 @@ async def rtc_loop(ws, sess, emit, R):
                 #
                 # 「安静」不能只看人声：回答/委托期间麦克风是闭着的，
                 # last_voice 必然一直不动；只看它会把长回合掐掉。
-                if turn.answering or sess.busy() or _assist:
+                if turn.answering or sess.busy() or _am.pending():
                     # 引擎占着这一轮、本地却早没有回合、也没有在等的委托：
                     # 这是 assist 被取消/打断后网关偶尔没退回 listening 的烂状态。
                     # 之后所有输入都会被 input_ignored（转写出来了她不回），
                     # 而且 busy 会把主动续期一起挡住，只能等平台踢线（实测 198s）。
-                    if sess.busy() and not turn.answering and not _assist:
+                    if sess.busy() and not turn.answering and not _am.pending():
                         _busy_since = _busy_since or now
                         if now - _busy_since > ENGINE_STUCK_S:
                             log("引擎卡在 %s %.0fs（本地已无回合），强制重连",
@@ -1111,7 +720,7 @@ async def rtc_loop(ws, sess, emit, R):
                                   ACT.get("last_audio", 0.0),
                                   ACT.get("last_play", 0.0))
                 if (now - quiet_since > IDLE_REFRESH_S
-                        and not (turn.answering or sess.busy() or _assist)):
+                        and not (turn.answering or sess.busy() or _am.pending())):
                     log("空闲 %.0fs，主动续期（换一条新会话）", now - quiet_since,
                         kind=KIND_SESSION)
                     # 退出去之前必须**把这条会话关掉**。supervisor 重连时看到
@@ -1360,20 +969,20 @@ async def rtc_loop(ws, sess, emit, R):
                 if not call_id:
                     call_id = "local-%d" % int(time.monotonic() * 1000)
                 pull = bool((ev.get("result_mode") or "") == "pull")
-                pull = pull and _pull_ok(eng)
+                pull = pull and _am.pull_ok()
                 if pull and call_id:
-                    _job = _PULL_TASKS.get(call_id)
-                    if call_id in _assist or (_job is not None and not _job.done()):
+                    _job = _am.task(call_id)
+                    if _am.has(call_id) or (_job is not None and not _job.done()):
                         # 幂等：还在跑的同 id 请求不重复执行，等这一份 done 就行。
                         log("委托重复请求（%s）仍在跑，忽略", call_id[:8],
                             kind=KIND_TOOL)
                         continue
-                    if _PULL_ACTIVE >= _PULL_MAX:
-                        log("委托并发已满（%d），回 busy", _PULL_ACTIVE,
+                    if _am.at_capacity():
+                        log("委托并发已满（%d），回 busy", AssistManager._active,
                             kind=KIND_TOOL, warn=True)
-                        await _send_done(call_id, status="error",
-                                         summary="当前任务排队已满",
-                                         has_content=False)
+                        await _am.send_done(call_id, status="error",
+                                            summary="当前任务排队已满",
+                                            has_content=False)
                         continue
                 if pull:
                     # 幂等（契约 §5.3）：同一 id 重发不重复执行，直接复用已存结果。
@@ -1385,29 +994,24 @@ async def rtc_loop(ws, sess, emit, R):
                     if _rec is not None:
                         log("委托重复请求（%s），复用已存结果", call_id[:8],
                             kind=KIND_TOOL)
-                        _assist[call_id] = {"t0": time.monotonic(),
-                                            "turn": turn.id, "pull": True}
-                        await _send_done_rec(call_id, _rec)
+                        _am.register(call_id, pull=True)
+                        await _am.send_done_rec(call_id, _rec)
                         continue
-                _assist[call_id] = {"t0": time.monotonic(), "turn": turn.id,
-                                    "pull": pull}
-                _t = asyncio.create_task(_run_assist(call_id, task_text, pull))
-                # 强引用：_assist 可能在跑完前就被摘掉，任务不能在 GC 里消失。
-                _research_jobs.add(_t)
-                _t.add_done_callback(_research_jobs.discard)
+                _am.register(call_id, pull)
+                _am.spawn(call_id, task_text, pull)
 
             elif name == EV_ASSIST_FETCH:
                 # 快路径：查表 + 切片 + 回包。不能排在任何长任务后面。
-                await _serve_fetch(ev)
+                await _am.serve_fetch(ev)
 
             elif name == EV_ASSIST_CANCELED:
                 # 引擎放弃这个委托（超时/打断/断线）：**不杀 DSH 进程**。
                 # 它是查资料，不是这一轮的附属品 —— 查到的东西下一句还用得上。
-                # 只是把它从「这一轮」摘下来，完成后再落盘（_run_assist）。
+                # 只是把它从「这一轮」摘下来，完成后再落盘（AssistManager.run）。
                 cid = ev.get("id") or ""
-                _canceled = _assist.pop(cid, None)
+                _canceled = _am.pop(cid)
                 _was_pull = bool(_canceled is not None and _canceled.get("pull"))
-                if not _was_pull and _canceled is None and _pull_ok(eng):
+                if not _was_pull and _canceled is None and _am.pull_ok():
                     # 结果已经 done 过了才收到取消：也要按终态处理（契约 §5.3）。
                     try:
                         from show import delegation
@@ -1415,7 +1019,7 @@ async def rtc_loop(ws, sess, emit, R):
                     except Exception:
                         _was_pull = False
                 if _was_pull:
-                    await _cancel_pull(cid)
+                    await _am.cancel_pull(cid)
                 elif _canceled is not None:
                     # 引擎自己等满了（默认 120s），接下来它会播一句「没查到」。
                     # 看门狗从现在起重新计时，别把这句话当成「一直没出声」掐掉。
@@ -1440,7 +1044,7 @@ async def rtc_loop(ws, sess, emit, R):
                 turn.first_audio = 0.0
                 sess.play_end()   # canceled 是终止事件：立刻重开麦克风
                 sess.end_turn()
-                _drop_assist("被打断")
+                _am.drop("被打断")
                 sess.audio_started_at = 0.0
                 sess.audio_end_ms = int(ev.get("audio_end_ms") or 0)
                 sess.dropped_input_ms = int(ev.get("dropped_input_ms") or 0)
@@ -1475,7 +1079,7 @@ async def rtc_loop(ws, sess, emit, R):
                 turn.awaiting = False
                 _pending_decision = 0.0
                 sess.end_turn()
-                _drop_assist("本轮结束")
+                _am.drop("本轮结束")
                 sess.audio_started_at = 0.0
                 sess.audio_end_ms = int(ev.get("audio_end_ms") or 0)
                 sess.dropped_input_ms = int(ev.get("dropped_input_ms") or 0)
@@ -1569,7 +1173,7 @@ async def rtc_loop(ws, sess, emit, R):
             sess.cut = False
         except Exception:
             pass
-        _drop_assist("会话退出")
+        _am.drop("会话退出")
         pump_task.cancel()
         _clock_task.cancel()
         for _t in list(_turn_tasks):
