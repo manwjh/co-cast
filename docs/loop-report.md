@@ -1224,3 +1224,49 @@ E2E 的等待（45s）还长，所以外部只能看到「没声」，日志里�
 下一次建流生效），或 revert 本提交。
 
 **遗留**：无。服务端若回退到 0.6.0（只有上行 Opus），端侧会自动退回 PCM，不需要动代码。
+
+---
+
+## 迭代 38 · 委托子系统抽成 AssistManager + 删除 director-plan
+
+**日期**：2026-12-07
+**需求**：迭代 25 曾判断「委托子系统不硬拆」（耦合 5 个回合变量、需要 5 个回调，
+搬出去不减复杂度）；迭代 26 把回合状态收成 `TurnState` 后已「技术上解除阻塞」。
+现在兑现：把 `rtc_loop` 里的委托子系统独立成 `AssistManager`。
+
+**改动**：
+
+- 新增 `app/turn/assist.py`：`handle_delegate` + `AssistManager`。进程级状态
+  （`_tasks`/`_active`/`_max`，即原 `_PULL_TASKS`/`_PULL_ACTIVE`/`_PULL_MAX`）挂
+  **类属性**，跨连接存活——重连后旧 DSH 任务继续跑完、仍可被 `/rtc` 的
+  `assist.fetch`/`assist.canceled` 取到；连接级状态（`_assist`/`_jobs`/`_lock`）挂
+  **实例属性**，随 `rtc_loop` 重建。`eng`/`turn`/`sess` 传引用，`rtc_loop` 里对
+  `turn.*` 的推进实时可见。
+- `rtc_loop` 里的 12 个委托闭包（`_run_assist`/`_serve_fetch`/`_cancel_pull`/
+  `_replay_done`/`_send_done`/`_send_done_rec`/`_store_result`/`_send_assist`/
+  `_drop_assist`/`_assist_oldest`/`_conv_id`）迁成方法；`_refresh_prompt` 留在
+  `rtc_loop` 作回调注入（依赖 `build_prompt`/`persona_prompt`）。
+- `app/selfcheck.py`：`handle_delegate` 从 `rtc` 条目迁入新 `assist` 条目，
+  并新增 `AssistManager`。
+
+**结果**：
+
+| 指标 | 之前 | 现在 |
+| --- | --- | --- |
+| `rtc.py` | 1830 行 | **1434 行** |
+| `rtc_loop` | 1190 行 | **912 行** |
+| 委托回归 | 4 套 | 全过（assist_pull 13 / delegation 34 / delegate_detach 18 / prep_delegate 14） |
+| 门禁 | 26 告警 | 26 告警 0 失败（基线更新，`rtc_loop` 从冻结 1190 → 912） |
+
+**验证**：`audit.py` 16/16；`lint_gate.py` 0 失败；引擎契约 / 重连 / 看门狗 /
+文字抢占 / `test_flow` 102、lane 沙盒（conversation/lanes/none_silent/idle_turn/
+replaced/audio_clock/reuse_e2e）全过；`test_loop_manifest` 49 覆盖 + 5 豁免对齐。
+
+**同步的文档决策**：删除 `docs/director-plan.md`——已实现部分（cues/view/jobs/
+委托改造）由 `architecture.md` §1.1–1.5 承载；未实现部分（统一队列 / 预取 /
+悬空主动提示 / 复盘归档）评估后判定**不做**，决策依据沉淀进 `architecture.md`
+§5.5：并发准入已被 8 槽 busy 拒绝处理（排队在直播里只会更晚）；prep 与
+delegate 时间不重叠（各自有串行化，跨 kind 共享预算空转）；委托几乎全是实时、
+不可预测问题，预取命中率趋近 0。
+
+**回滚点**：`git revert` 本次提交。

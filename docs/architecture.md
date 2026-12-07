@@ -38,7 +38,7 @@
 | --- | --- | --- |
 | 产物 | 四节展开建议，写回 `prep.jsonl` 给人看 | 一段客观事实。旧契约回传 `assist.result`；pull 契约（`features=assist.pull`）正文存 `delegations/`、只回 `assist.done` 摘要，按 `assist.fetch` 取正文。两种都落 `research.jsonl`（本轮知识库） |
 | 收口 | 不杀在跑的；连发的多条并成一次，跑完再带最新快照补一次 | 不杀进程，转后台查完为止（§4 硬约束 3） |
-| 入口 | 打字 / 上传 / 链接 → `app/director/orchestrate.dispatch()` | `assist.request` → `app/turn/rtc.py::_run_assist` |
+| 入口 | 打字 / 上传 / 链接 → `app/director/orchestrate.dispatch()` | `assist.request` → `app/turn/assist.py::AssistManager.run` |
 
 共同约定：**一次委托 = 一次 DSH**。别再为某一边拆成多次调用——分节调用是
 PLAN 时代（单次 ~300 字上限）的遗留，DSH 主路径没有这个限制。
@@ -103,8 +103,6 @@ prompt 带过去（`view.slice_for()`，≤600 字，追加在准备记录之后
 **人接管优先**（手动切图/切版面 hold 30 秒）、**只前进不回退**。开关与参数
 见 `.env.example` 的 `LIVE_AUTOCUE*`；离线调 cue 用 `tools/cue_replay.py`；
 现场手动翻图用 `python3 live.py slide <n|next|prev|off>`。
-
-设计取舍与分期见 [`director-plan.md`](director-plan.md)。
 
 ### 1.3 全场时钟与语音段落
 
@@ -359,6 +357,17 @@ Live/
 - **多舞台页**：先连上的一页是 leader（开麦、跑引擎、播音频）；后连的只是跟随页，
   仍收到 `asr` / `ai_text` / `ai_done` / `turn` / `directive` 广播，文本与阶段一致，
   但没有声音——音频不广播，避免双声与回声。
+- **导演侧不建统一队列 / 预取 / 悬空主动提示**（原 `director-plan.md` 的 P1/P2，
+  2026-12-07 评估后搁置）。注意：**并发委托是真实预期**，不是低频——等待期不
+  `await`，用户继续追问会打断并开新 turn 再发 `assist.request`，多个 DSH 子进程
+  同时跑，所以有 `_PULL_MAX=8` + busy 拒绝 + 同 id 幂等（协议 §5.1 §6）。不做的
+  理由是：① 并发准入已被 8 槽 busy 拒绝处理，而「排队」在直播里只会更晚（原
+  plan §5.2 自己也写 delegate 回 busy 不排队）；② 统一队列要合并的 prefetch /
+  review 根本不存在，compile（准备编译）发生在开播前、与直播 delegate 时间不
+  重叠，跨 kind 共享预算是个空转；③ 委托几乎全是「查 XX 最新新闻」这类实时、
+  不可预测问题，预取「段落资料」命中率趋近 0；晚到结果下一轮切片
+  （`view.slice_for`）已能带出。另：DSH 每次调用是新会话（无跨单记忆）、写操作
+  被沙箱审批挡，所以预研 / 视图 / 切图必须端侧做——这是现状，不是待办。
 
 ### 5.6 回归
 
