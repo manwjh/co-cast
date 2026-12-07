@@ -74,7 +74,9 @@ def test_reply_single_call():
     case("只问一次导演", len(calls) == 1, "%d 次" % len(calls))
     case("purpose=prep", calls and calls[0]["purpose"] == "prep",
          repr(calls[0]["purpose"] if calls else None))
-    case("brief 标明是准备展开", calls and calls[0]["brief"] == "准备：展开",
+    # v0.34.32 起 brief 用王哥最后一条原话（观测台直接看到「这一轮在查什么」）。
+    case("brief 用王哥最后一条原话",
+         calls and calls[0]["brief"] == "补一个 Copilot 的例子",
          repr(calls[0]["brief"] if calls else None))
     p = calls[0]["prompt"] if calls else ""
     case("prompt 带四节标题要求",

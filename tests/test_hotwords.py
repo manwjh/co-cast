@@ -75,6 +75,8 @@ def main():
 
     print("简报编译")
     print("-" * 54)
+    # 预研样本的 as_of 必须落在当下：写死日期 + TTL 6h，过了那天这条用例就自然腐烂。
+    as_of = time.strftime("%Y-%m-%dT%H:%M", time.localtime())
     src = """## 本场主线
 讲模型。
 ## 分段
@@ -90,11 +92,11 @@ def main():
 ## 不要碰
 - 融资
 ## 预研
-OpenAI 最近新闻｜截至今天上午，OpenAI 没有重大发布｜OpenAI｜2026-12-07T10:40｜6｜https://example.com
+OpenAI 最近新闻｜截至今天上午，OpenAI 没有重大发布｜OpenAI｜__AS_OF__｜6｜https://example.com
 ## 取舍
 - 保留：模型层
 - 丢弃：提示词 / RAG（后续收窄）
-"""
+""".replace("__AS_OF__", as_of)
     brief, outline, claims = pack.split_brief(src)
     case("剥掉分段/观点库", "## 分段" not in brief and "## 观点库" not in brief)
     case("保留主线", "## 本场主线" in brief)
