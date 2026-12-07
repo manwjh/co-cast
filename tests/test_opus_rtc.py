@@ -322,9 +322,10 @@ async def e2e():
         await mock_case("没装 libopus 自动退回", {}, "pcm", expect_out="pcm")
     await mock_case("老网关只回显 pcm", {"MOCK_NO_OPUS": "1"}, "pcm",
                     expect_out="pcm")
-    await mock_case("配置 pcm", {"VOICE_CODEC": "pcm"}, "pcm",
-                    expect_out="opus")
-    await mock_case("配置下行 pcm", {"VOICE_OUTPUT_CODEC": "pcm"}, "opus",
+    # 只回滚一个方向时，另一个方向仍按本机能力走：CI 没装 libopus 就都是 pcm。
+    side = "opus" if available() else "pcm"
+    await mock_case("配置 pcm", {"VOICE_CODEC": "pcm"}, "pcm", expect_out=side)
+    await mock_case("配置下行 pcm", {"VOICE_OUTPUT_CODEC": "pcm"}, side,
                     expect_out="pcm")
 
 
