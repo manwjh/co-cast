@@ -122,8 +122,11 @@ prompt 带过去（`view.slice_for()`，≤600 字，追加在准备记录之后
   每段 VAD 的 `audio.meta start/end`。服务端据此做打断切点（`played_ms`）和
   开口即停声（`hold`）。没回显时一个时间帧都不发。
 
-音频仍然是裸 PCM（帧内没有元数据位）；时间轴走同一条 WS 的控制帧，细节见
-[`rtc-protocol.md`](rtc-protocol.md) §9。
+上行到 `/rtc` 与下行都默认 **Opus**（`?codec=opus&output_codec=opus`，一个二进制
+帧一个包：上行 16 kHz / 20 ms，下行 48 kHz / 20 ms）；哪一侧的
+`session.created` 回显里没有 `opus`，哪一侧就整条会话退回 PCM（上行 16k、
+下行 24k）。帧内都没有元数据位，时间轴走同一条 WS 的控制帧，细节见
+[`rtc-protocol.md`](rtc-protocol.md) §4.1 / §4.2 / §10。
 
 ---
 

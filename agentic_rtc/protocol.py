@@ -87,6 +87,14 @@ FEATURE_CANCEL_ACK = "cancel_ack"
 FEATURE_PLAYED_MS_TRUNCATE = "played_ms_truncate"
 FEATURE_INPUT_IGNORED = "input_ignored"
 
+# ---------------------------------------------------------------- 上行编码（连接时 ?codec= 协商）
+
+# pcm 是历史行为；opus 自服务端 0.6.0 起生效：一个二进制帧 = 一个 Opus 包。
+# 服务端在 session.created.codec 回显协商结果，没回显就按 pcm 发（老网关）。
+CODEC_PCM = "pcm"
+CODEC_OPUS = "opus"
+CODECS = (CODEC_PCM, CODEC_OPUS)
+
 # ---------------------------------------------------------------- 会话相位（session.state.phase）
 
 PHASE_LISTENING = "listening"

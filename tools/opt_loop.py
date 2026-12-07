@@ -64,6 +64,8 @@ GATES_FULL = {
     "reconnect": [sys.executable, "tests/test_reconnect_watchdog.py"],
     "identity": [sys.executable, "tests/test_identity.py"],
     "reuse_e2e": [sys.executable, "tests/test_reuse_e2e.py"],
+    # 需要 libopus；没装时用例自己跳过编解码部分，仍验 PCM 降级。
+    "opus_rtc": [sys.executable, "tests/test_opus_rtc.py"],
 }
 
 TIERS = {"fast": GATES_FAST, "full": GATES_FULL}

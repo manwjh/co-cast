@@ -13,6 +13,8 @@ import os
 import re
 from pathlib import Path
 
+from agentic_rtc.protocol import CODEC_OPUS, CODECS
+
 ROOT = Path(__file__).resolve().parent.parent
 
 _TRUE = ("1", "true", "yes", "on")
@@ -151,6 +153,28 @@ class Config:
         return os.environ.get(
             "VOICE_FEATURES",
             "assist,assist.pull,clock,hold").strip()
+
+    @property
+    def rtc_codec(self) -> str:
+        """上行编码：opus（默认）/ pcm。
+
+        只有服务端在 `session.created.codec` 回显 opus 才真的按 Opus 发
+        （/rtc 0.6.0 起）；老网关没这个字段、或本机没装 libopus，都会自动
+        退回 PCM —— 换网关不需要改配置。
+        """
+        v = (os.environ.get("VOICE_CODEC") or CODEC_OPUS).strip().lower()
+        return v if v in CODECS else CODEC_OPUS
+
+    @property
+    def rtc_output_codec(self) -> str:
+        """下行编码：opus（默认）/ pcm。
+
+        服务端 0.7.0 起 `output_codec=opus` 下发 48 kHz 裸包（20 ms/包）；
+        只有 `session.created.output_codec` 回显 opus 才真按 Opus 收。老网关、
+        本机没 libopus，都会自动退回 24k PCM —— 和上行独立协商。
+        """
+        v = (os.environ.get("VOICE_OUTPUT_CODEC") or CODEC_OPUS).strip().lower()
+        return v if v in CODECS else CODEC_OPUS
 
     @property
     def max_tokens(self) -> int:
@@ -340,6 +364,9 @@ class Config:
             "echo": self.echo,
             # 下行逐段朗读文本回声：开着才会收到 speech.text，观测台才有那几行日志。
             "speech_text": self.speech_text,
+            # 上下行编码的**意愿**；实际值看 /__health 的 engine_protocol。
+            "codec": self.rtc_codec,
+            "output_codec": self.rtc_output_codec,
         }
 
 

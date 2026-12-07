@@ -1147,3 +1147,80 @@ E2E 的等待（45s）还长，所以外部只能看到「没声」，日志里�
 
 **限制**：改完时 8765 正在直播（phase=live），**没有重启**。新端点要等收播后
 重启 `server.py` 才生效；前端 dist 已重建，旧进程下点「删除」会提示「没删掉」。
+
+
+---
+
+## 迭代 37 · 全链路切 Opus：上行 256→14 kbps、下行 384→50 kbps
+
+**日期**：2026-12-07
+**需求**：Live 平台切换到 Opus 上行 + 下行。服务端 0.7.0（当天 17:48 发布）已就绪：
+上行 `?codec=opus`、下行 `?output_codec=opus`，两个方向独立协商、默认都是 pcm。
+
+**假设**：上行 16 kHz、下行 48 kHz、20 ms 一包，libopus 默认参数（VOIP）就够用；
+带宽各降一个量级，ASR 转写和播放不退化，编解码 CPU 可忽略。
+
+**改动**：
+
+- 新增 `agentic_rtc/opus.py`（ctypes 调系统 libopus）、`agentic_rtc/uplink.py`
+  （上行协商/编码）、`agentic_rtc/downlink.py`（下行协商/解码）。适配器
+  `push_audio` 走 uplink；收到的每个二进制帧走 downlink 解包，
+  `AudioChunk.sr` = 48000（opus）或 24000（pcm）。
+- 协商全部以 `session.created` 回显为准：老网关（0.6.0 及以前没有 `codec` /
+  `output_codec` 字段）对应方向整条会话退回 PCM，不会半路换编码。三种降级：
+  本机没 libopus（连接前就退）、网关不回显、服务端 `finish(service_error)` 说
+  装不上 libopus（两个方向共用同一个库，一次报错两边一起退，用 PCM 重连一次，
+  不空转）。下行单包解不开只丢那一包并计数，不终止本轮。
+- `VOICE_CODEC` / `VOICE_OUTPUT_CODEC`（都默认 `opus`，设 `pcm` 可单独回滚）；
+  URL 里显式写的 `codec=` / `output_codec=` 优先于环境变量。
+- 替身网关支持 Opus 上下行与回显；`/__uplink` 账本；`tests/test_opus_rtc.py`
+  71 项（上下行单元 + 5 条端到端路径），进 CI 与 full 门禁。
+- `/__health.engine_protocol` 增加 `codec / output_codec` 及 `*_want /
+  *_server / *_reason`、`output_decode_errors`。
+- `tools/lint-baseline.json` 有意更新：新增三个模块，`xknot_rtc.py` / `mock_server.py`
+  因 codec 胶水变长（`_drain` +1 行）；其余条目是上一轮未提交改动带来的既有行数。
+- 顺手修了 `test_clock_live_real` 的过期静态断言：音频泵 Phase 1 已搬到
+  `app/turn/pump.py`，断言还在 grep `rtc.py`，一直误报。
+
+**指标**（真网关 0.7.0，同一段文本/录音）：
+
+| 方向 | PCM | Opus | 降幅 |
+| --- | --- | --- | --- |
+| 上行（16k，真机 10 s 录音） | 256 kbps | 13.9 kbps（34.8 B/包） | −94.6% |
+| 下行（同一段文本，实测） | 384 kbps（344548 B / 7178 ms） | 49.9 kbps（45262 B / 7254 ms） | −87.0% |
+| 合计 | 640 kbps | 63.8 kbps | −90.0% |
+
+- 编码 CPU：100 s 音频 0.506 s，rtf 0.0051（≈0.5% 单核）。
+- 延迟：只吃已经攒好的 20 ms 帧，不额外缓冲；Opus 算法延迟 6.5 ms。
+- 下行包数 122（PCM 60 ms 切片）→ 363（Opus 20 ms 包），`audio_end_ms` 口径不变。
+
+**对照**（真网关）：
+
+- 同一段 10 s 真机录音，PCM / Opus 上行转写都是 `呃，来听完了没有？`；
+  另一段 TTS 语音都是 `你好，今天天气怎么样？`。
+- 下行同一段文本，`session.created` 回显 `codec=opus / rate=48000 /
+  output_codec=opus`，解出来的时长 7254 ms 与 `audio_end_ms` 一致。
+
+**验证**：
+
+- `test_opus_rtc` 71/71；`test_voice` 25/25；`audio_l1` 10/10、`audio_cassette` 3/3；
+  `clock_protocol` 24/24、`audio_clock` 13/13、`assist_pull` 13/13、
+  `multi_client` 17/17、`reconnect` 6/6、`identity` 18/18、`reuse_e2e` 4/4；
+  其余轮次/lane 套件（`test_voice_e2e` 11/11、`test_none_silent` 7/7、
+  `test_lanes` 13/13、`test_conversation` 11/11、`test_speech_text` 7/7、
+  `test_text_barge` 13/13、`test_idle_turn` 6/6）全过。
+- 真网关 `test_clock_live_real` 14/14（默认全 Opus 链路，真 ASR 定稿 + 回答正文 +
+  speech.jsonl），`tools/rtc_clock_probe.py` 19/19。
+- `gates --tier full` 22/23（唯一失败见下）；干净树 `audit.py` 16/16。
+- **audit 唯一失败与本轮无关**：本机工作区有一个未跟踪的 `tools/slides.py`
+  （HEAD 里没有），`import shutil/sys` 未使用。把 HEAD + 本轮改动导出到干净目录后
+  跑 `audit.py` 是 16/16 通过，CI（只取跟踪文件）也是干净的。
+
+**部署**：8765 上还是 v0.34.33 旧进程。新代码要等收播后重启 `server.py` 才生效；
+重启后 `/__health.engine_protocol` 的 `codec / output_codec` 应都是 `opus`，
+这是最快的核对点。浏览器侧没有改动（仍是 48k 播放），不需要重新构建前端。
+
+**回滚**：`VOICE_CODEC=pcm` / `VOICE_OUTPUT_CODEC=pcm` 分别回滚上行/下行（不改代码，
+下一次建流生效），或 revert 本提交。
+
+**遗留**：无。服务端若回退到 0.6.0（只有上行 Opus），端侧会自动退回 PCM，不需要动代码。

@@ -86,6 +86,7 @@ jobs:
           python tests/test_delta_keepalive.py
           python tests/test_reconnect_watchdog.py
           python tests/test_reuse_e2e.py
+          python tests/test_opus_rtc.py
 
       - name: 音频 E2E（mock，9 场景）
         run: python tools/audio_e2e.py --engine mock

@@ -17,10 +17,10 @@
         ──▶ VoiceChain: 人声检测(原始帧) → AGC → 谱减 → 门控
         ──▶ 帧级静音门(-42dBFS) ──▶ rtc_q / tr_q
         ──▶ rtc_loop 里的端点 VAD(判「说完」) ──▶ finish_audio
-        ──▶ /rtc（ASR→LLM→TTS）
+        ──▶ Opus 编码（16k / 20ms 一包，?codec=opus）──▶ /rtc（ASR→LLM→TTS）
 
-下行（24k PCM）← /rtc
-  agentic_rtc/adapters ──▶ 重采样 24k→48k ──▶ WS ──▶ 浏览器播放队列 ──▶ 扬声器
+下行（默认 Opus 48k，20ms/包；老网关 24k PCM）← /rtc
+  agentic_rtc/downlink ──▶ 解包/直通 → 48k PCM ──▶ WS ──▶ 浏览器播放队列 ──▶ 扬声器
 ```
 
 ---
@@ -79,10 +79,35 @@
 
 ---
 
+### 1.6 上行编码：PCM → Opus（`?codec=opus`）
+
+浏览器和服务端之间仍是 16k PCM（本机回环，帧头/体检/前处理都按 640B 帧算），
+**省带宽的是 Live → /rtc 这一段**：服务端 0.6.0 起 `?codec=opus` 会把每个二进制
+帧当成一个 Opus 包，用 `libopus` 解到 48 kHz 再重采样回 16 kHz 喂 ASR。
+
+- **协商**：连接带 `codec=opus`；只有 `session.created.codec` 回显 `opus` 才真的
+  发 Opus。老网关没这个字段 → 整条会话退回 PCM（不会半路换编码）。
+- **编码位置**：`agentic_rtc/uplink.py`（协商/降级）+ `agentic_rtc/opus.py`
+  （ctypes 调系统 libopus）。适配器先 20 ms 切帧再编码：预卷 + 当前帧合成的大包
+  也会被拆成一包一帧，**一个 WS 二进制帧 = 一个 Opus 包**。
+- **采样率选 16k 不选 48k**：ASR 只要 16 kHz；按 16 kHz 编（宽频带）省掉一次
+  上采样，网关解到 48k 再降回 16k，等于原样交回去。
+- **实测**：真机 10s 录音 499 包、平均 34.8 B/包 ≈ **13.9 kbps**（PCM 16k 是
+  256 kbps，约 1/18）；同一段音频 PCM / Opus 走真网关，ASR 转写完全一致。
+- **降级**：本机没 libopus、网关不回显、服务端 `finish(service_error)` 说装不上
+  libopus，三种情况都退回 PCM；最后一种只重连一次，不会在 opus 上死循环。
+  `/__health.engine_protocol` 的 `codec / codec_reason` 是现场判据。
+
 ## 2. 下行：引擎 → 扬声器
 
-- `/rtc` 下行 **24k PCM**，`app/turn/rtc.py` 收到 `AudioChunk` 后重采样到 **48k**
-  再发浏览器。
+- `/rtc` 下行默认 **Opus**（服务端 0.7.0 起 `?output_codec=opus`）：48 kHz、20 ms
+  一包，**一个 WS 二进制帧 = 一个完整 Opus 包**，`response.audio_started` 之后
+  不能再按 PCM 的 60 ms 切片理解。`agentic_rtc/downlink.py` 解成 48k PCM，
+  `app/turn/rtc.py` 直接发浏览器（本来就是 48k，不用再重采样）。
+- 回显为准：`session.created.output_codec` 没回显 `opus`（0.6.0 及以前没有这个
+  字段）时，整条会话按 24k PCM 收，再重采样到 48k —— 两套路径在
+  `AudioChunk.sr` 上区分，上层不用改。解不开单包只丢那一包并计
+  `output_decode_errors`，不终止本轮。
 - 浏览器 `playPCM` 用 Web Audio 调度，每片按 `ctx.currentTime + 0.06`（**60ms 前瞻**）排程，
   在「不爆音」与「快响应」之间取平衡。
 - `response.audio_started` 标记第一片 PCM；`cancel` 时带 `played_ms`（从 audio_started
@@ -99,6 +124,8 @@
 | `VAD_BACKEND` | `silero` | `silero` / `energy` / `off` |
 | `VAD_MIN_SILENCE_MS` | `550` | 判「说完」的连续静音时长 |
 | `AUDIO_DEBUG` | `0` | 开体检日志 + 异常留证 + 客户端探针 |
+| `VOICE_CODEC` | `opus` | 上行编码；老网关/没装 libopus 自动退回 `pcm` |
+| `VOICE_OUTPUT_CODEC` | `opus` | 下行编码；同上，独立协商（`pcm` 可单独回滚） |
 
 ---
 

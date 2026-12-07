@@ -56,6 +56,8 @@ def static() -> None:
     print("-" * 56)
     proto = (ROOT / "agentic_rtc/protocol.py").read_text("utf-8")
     loop = (ROOT / "app/turn/rtc.py").read_text("utf-8")
+    # 音频泵在 Phase 1 抽成了 app/turn/pump.py（audio.meta 的收发在那里）。
+    pump = (ROOT / "app/turn/pump.py").read_text("utf-8")
     feats = (ROOT / "app/config.py").read_text("utf-8")
     (ok if 'FEATURE_CLOCK = "clock"' in proto and 'FEATURE_HOLD = "hold"' in proto
      else bad)("协议真源登记 clock/hold")
@@ -63,7 +65,7 @@ def static() -> None:
         "协议真源登记 clock.hello/audio.meta")
     (ok if "clock.hello" in loop or "clock_hello" in loop else bad)(
         "rtc_loop 发 clock.hello")
-    (ok if "audio_meta_start" in loop and "audio_meta_end" in loop else bad)(
+    (ok if "audio_meta_start" in pump and "audio_meta_end" in pump else bad)(
         "音频泵发 audio.meta start/end")
     (ok if "assist,assist.pull,clock,hold" in feats else bad)(
         "默认协商 clock,hold")

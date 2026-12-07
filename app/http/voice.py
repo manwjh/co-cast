@@ -169,6 +169,23 @@ def _mem_mb() -> float:
         return 0.0
 
 
+def _codec_health(eng) -> dict:
+    """上行/下行编码的现场判据：配了什么、实际收发什么、为什么没切。"""
+    up = getattr(eng, "uplink", None)
+    down = getattr(eng, "downlink", None)
+    return {
+        "codec": getattr(up, "codec", None),
+        "codec_want": getattr(up, "want", None),
+        "codec_server": getattr(up, "server_codec", "") or None,
+        "codec_reason": getattr(up, "reason", "") or None,
+        "output_codec": getattr(down, "codec", None),
+        "output_codec_want": getattr(down, "want", None),
+        "output_codec_server": getattr(down, "server_codec", "") or None,
+        "output_codec_reason": getattr(down, "reason", "") or None,
+        "output_decode_errors": int(getattr(down, "errors", 0) or 0),
+    }
+
+
 def _recorder_status() -> dict:
     try:
         from show import recorder
@@ -214,6 +231,8 @@ async def health_endpoint(request):
             "configure": _cfg,
             "applied": dict(getattr(_eng, "config_applied", {}) or {}),
             "session_request_id": getattr(_eng, "session_request_id", "") or None,
+            # 上行/下行编码：codec 是实际收发，want 是意愿，*_reason 说明降级原因。
+            **_codec_health(_eng),
             "unsupported": list(getattr(_eng, "unsupported", []) or []),
             # audio_started 之前被丢的二进制帧：非 0 说明音频归属/时序有问题。
             "dropped_audio_frames": int(getattr(_eng, "dropped_audio_frames", 0) or 0),

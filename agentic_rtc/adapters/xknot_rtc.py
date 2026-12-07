@@ -45,6 +45,11 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from app.config import cfg as _cfg
 
+from ..downlink import DownlinkCodec
+from ..opus import OpusError
+from ..protocol import CODEC_OPUS
+from ..uplink import UplinkCodec
+
 try:                                   # websockets >= 13
     from websockets.asyncio.client import connect as ws_connect
 except ImportError:                    # 旧版兜底
@@ -100,6 +105,15 @@ def _adapter_log():
         except Exception:
             _adapter_logger = logging.getLogger("co-cast.agentic-rtc")
     return _adapter_logger
+
+
+def _uri_param(uri: str, name: str) -> str:
+    """URL 里显式写的某个 query 值。显式配置优先于默认值，不该被默默改掉。"""
+    try:
+        parts = urlsplit(uri)
+        return str(dict(parse_qsl(parts.query)).get(name) or "")
+    except ValueError:
+        return ""
 
 
 def _with_features(uri: str) -> str:
@@ -177,6 +191,20 @@ class XknotRTC(VoiceEngine):
         self.finish_code = ""
         # features=clock：本条连接是否已经发过 clock.hello（重连要重发）。
         self.clock_bound = False
+        # 上行编码：默认 opus，以 session.created.codec 回显为准；老网关没这个
+        # 字段就整条会话退回 PCM（见 agentic_rtc/uplink.py）。
+        self.uplink = UplinkCodec(_uri_param(self.uri, "codec") or _cfg.rtc_codec,
+                                   logger=_adapter_log())
+        # 下行编码：默认 opus（服务端 0.7.0 起 output_codec=opus，20 ms/包）；
+        # 老网关没有这个字段，按 24k PCM 收（见 agentic_rtc/downlink.py）。
+        self.downlink = DownlinkCodec(
+            _uri_param(self.uri, "output_codec") or _cfg.rtc_output_codec,
+            logger=_adapter_log())
+
+    @property
+    def codec(self) -> str:
+        """本条连接**实际**在发的上行编码（pcm / opus）。"""
+        return self.uplink.codec
 
     # ---------------- 连接 ----------------
 
@@ -187,6 +215,10 @@ class XknotRTC(VoiceEngine):
         """
         ws, self._ws = self._ws, None
         self._streamed = False
+        # 编解码器跟着连接走：重连是新的 Opus 流，旧状态（含不足一帧的尾巴）
+        # 不带到新会话里。
+        self.uplink.close()
+        self.downlink.close()
         if ws is None:
             return
         try:
@@ -195,12 +227,13 @@ class XknotRTC(VoiceEngine):
             pass
 
     def _connect_url(self) -> str:
-        """连接 URL：features 已在构造时拼好，这里补 conversation_id。"""
-        if not self.conversation_id:
-            return self.uri
+        """连接 URL：features 已在构造时拼好，这里补 codec 与 conversation_id。"""
         parts = urlsplit(self.uri)
         q = dict(parse_qsl(parts.query))
-        q["conversation_id"] = self.conversation_id
+        q.update(self.uplink.query())
+        q.update(self.downlink.query())
+        if self.conversation_id:
+            q["conversation_id"] = self.conversation_id
         return urlunsplit((parts.scheme, parts.netloc, parts.path,
                            urlencode(q), parts.fragment))
 
@@ -211,6 +244,25 @@ class XknotRTC(VoiceEngine):
             return
         # 死了/半死的连接先明确关掉再重建，别把旧会话留在云端。
         await self._drop_ws()
+        # 想发 Opus 就先建编码器；建不成当场退回 PCM。绝不能带着
+        # codec=opus 去发 PCM —— 网关会按 Opus 解，整条会话直接 service_error。
+        self.uplink.prepare()
+        self.downlink.prepare()
+        while True:
+            try:
+                await self._connect_once()
+                return
+            except (EngineError, OpusError):
+                await self._drop_ws()
+                # 服务端装不上 libopus 会在握手前 finish(service_error)：
+                # 用 PCM 重连一次，别在「opus 被拒 → 重连 → 又被拒」里空转。
+                # 两个方向共用同一个 libopus，任一侧被拒就一起退。
+                up = self.uplink.retry_pcm()
+                down = self.downlink.retry_pcm()
+                if not (up or down):
+                    raise
+
+    async def _connect_once(self) -> None:
         url = self._connect_url()
         headers = {"Authorization": "Bearer " + self.token}
         try:
@@ -235,6 +287,9 @@ class XknotRTC(VoiceEngine):
                 raise EngineError("session.created 不是 JSON，服务端协议可能变了")
             m = json.loads(raw)
             if m.get("event") != EV_SESSION_CREATED:
+                # 服务端装不上 libopus 时，这里分不清是哪个方向被拒：两边一起记。
+                self.uplink.note_reject(m)
+                self.downlink.note_reject(m)
                 raise EngineError(f"期望 {EV_SESSION_CREATED}，收到 {m.get('event')}")
         except asyncio.TimeoutError as e:
             await self._drop_ws()
@@ -286,6 +341,8 @@ class XknotRTC(VoiceEngine):
         self.dropped_audio_frames = 0
         self.finish_code = ""
         self.clock_bound = False
+        self.uplink.on_created(m)
+        self.downlink.on_created(m)
         if self.protocol_version >= 5:
             _adapter_log().info("RTC protocol v%d features=%s",
                                 self.protocol_version, sorted(self.features))
@@ -347,6 +404,8 @@ class XknotRTC(VoiceEngine):
         """
         ws, self._ws = self._ws, None
         self._streamed = False
+        self.uplink.close()
+        self.downlink.close()
         if ws is None:
             return
         try:
@@ -485,6 +544,8 @@ class XknotRTC(VoiceEngine):
         self.finish_code = code
         ws, self._ws = self._ws, None
         self._streamed = False        # 会话没了，stream_ready 必须如实说 false
+        self.uplink.close()
+        self.downlink.close()
         try:
             if ws is not None:
                 await ws.close()
@@ -578,9 +639,11 @@ class XknotRTC(VoiceEngine):
         self._streamed = True
 
     async def push_audio(self, pcm: bytes) -> None:
+        """送一块 PCM 上行；opus 会话里由 uplink 切成 20 ms 包、一包一帧。"""
         if self._ws is None:
             raise EngineError("未连接")
-        await self._ws.send(pcm)
+        for frame in self.uplink.frames(pcm):
+            await self._ws.send(frame)
 
     async def trigger(self) -> None:
         """扣扳机：让它开始回答。"""
@@ -676,7 +739,10 @@ class XknotRTC(VoiceEngine):
                 if self._audio_gate_required() and not self.audio_active:
                     self._drop_late_audio(len(raw))
                     continue          # 终止后的迟到音频：按 §5/§6 丢弃
-                return AudioChunk(pcm=raw, sr=self.caps.sr_out)
+                chunks = self._audio_chunks(raw)
+                if chunks:
+                    return chunks[0]
+                continue
             try:
                 m = json.loads(raw)
             except json.JSONDecodeError:
@@ -708,6 +774,22 @@ class XknotRTC(VoiceEngine):
             if self._stale(m):
                 continue
             return m
+
+    def _audio_chunks(self, raw: bytes) -> list[AudioChunk]:
+        """一个下行二进制帧 → AudioChunk 列表（Opus 先解成 48k PCM）。
+
+        解不开只丢这一包并计数：一行音频坏掉不该让整段回答消失。
+        """
+        try:
+            pcm = self.downlink.pcm(raw)
+        except OpusError as exc:
+            self.downlink.errors += 1
+            if self.downlink.errors <= 3:
+                _adapter_log().warning("下行 Opus 解码失败（丢包继续）：%s", exc)
+            return []
+        if not pcm:
+            return []
+        return [AudioChunk(pcm=pcm, sr=self.downlink.sr or self.caps.sr_out)]
 
     # ---------------- 一轮 ----------------
 
@@ -760,9 +842,14 @@ class XknotRTC(VoiceEngine):
 
     async def _push_audio(self, pcm: bytes, sr: int) -> None:
         # 每帧样本数按 20ms 算；bytes 已经是 s16le，所以 ×2
+        if self.uplink.codec == CODEC_OPUS and sr != 16000:
+            # 一次性回合的调用方约定 16 kHz；别的采样率宁可报错，也别让网关
+            # 按 16 kHz 去解一段 48 kHz 的 Opus。
+            raise EngineError("Opus 上行只接受 16 kHz 输入（收到 %s Hz）" % sr)
         step = int(sr * FRAME) * 2
         for i in range(0, len(pcm), step):
-            await self._ws.send(pcm[i:i + step])
+            for frame in self.uplink.frames(pcm[i:i + step]):
+                await self._ws.send(frame)
             await asyncio.sleep(0)     # 让出事件循环，别把服务端灌爆
 
     async def _drain(self, mode: Mode, first_timeout: float = 8.0) -> AsyncIterator[Event]:
@@ -795,7 +882,8 @@ class XknotRTC(VoiceEngine):
                 if self._audio_gate_required() and not self.audio_active:
                     self._drop_late_audio(len(raw))
                     continue
-                yield AudioChunk(pcm=raw, sr=self.caps.sr_out)
+                for chunk in self._audio_chunks(raw):
+                    yield chunk
                 continue
 
             try:

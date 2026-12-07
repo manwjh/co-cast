@@ -43,8 +43,10 @@ from agentic_rtc.protocol import (
     EV_SESSION_INJECT, EV_SESSION_READY, EV_SPEECH_TEXT, EV_TEXT, FEATURE_ASSIST,
     FEATURE_AUDIO_STARTED, FEATURE_CANCEL_ACK, FEATURE_CLOCK, FEATURE_HOLD,
     FEATURE_INPUT_IGNORED, FEATURE_PLAYED_MS_TRUNCATE, FEATURE_SEQ, FEATURE_TURN_ID,
-    FINISH_REPLACED, FINISH_SUCCESS, FEATURE_ASSIST_PULL,
+    FINISH_REPLACED, FINISH_SERVICE_ERROR, FINISH_SUCCESS, FEATURE_ASSIST_PULL,
+    CODEC_OPUS, CODEC_PCM,
 )
+from agentic_rtc.opus import DECODE_RATE, OpusDecoder, OpusEncoder, OpusError
 
 TOKEN = _cfg.mock_api_key   # 只从环境变量来
 SR_OUT = 24000
@@ -105,6 +107,30 @@ STALL_AFTER_MS = int(os.environ.get("MOCK_STALL_AFTER_MS") or 0)
 # 连接被半接受、首帧迟迟不来）。第二次连接起正常秒回，用于验证客户端的
 # 建流看门狗会强制重连并恢复。0 = 关。
 FIRST_SESSION_DELAY_MS = int(os.environ.get("MOCK_FIRST_SESSION_DELAY_MS") or 0)
+# 测试用：模拟「服务端装不上 libopus」——握手前就 finish(service_error)，
+# 验证端侧会降级 PCM 重连一次，而不是在 opus 上无限重试。
+REJECT_OPUS = os.environ.get("MOCK_REJECT_OPUS") == "1"
+# 测试用：装作老网关——`?codec=opus` 照收，但 session.created 只回显 pcm，
+# 验证端侧「不回显就不发 Opus」。
+NO_OPUS = os.environ.get("MOCK_NO_OPUS") == "1"
+# 测试用：每条连接的上行编码账本，测试从 /__uplink 读。
+_UPLINK: dict[str, dict] = {}
+
+
+def _up48(pcm24: bytes) -> bytes:
+    """替身用 24k → 48k 最近邻上采样：只让 opus 编码器有活干，不追求音质。"""
+    x = np.frombuffer(pcm24, dtype=np.int16)
+    return np.repeat(x, 2).tobytes()
+
+
+async def _send_downlink(ws, pcm24: bytes, enc) -> None:
+    """发一块 24k 源 PCM：pcm 会话原样，opus 会话编成 48k/20ms 包。"""
+    if enc is None:
+        await ws.send_bytes(pcm24)
+    else:
+        for packet in enc.feed(_up48(pcm24)):
+            await ws.send_bytes(packet)
+    await asyncio.sleep(0.02)
 
 
 def pcm_tone(seconds=0.3, freq=440, sr=SR_OUT) -> bytes:
@@ -142,6 +168,36 @@ async def rtc(request):
     await ws.prepare(request)
 
     sid = "mock-" + uuid.uuid4().hex[:8]
+    # 上行编码协商：和真网关一样，只有能解 Opus 才回显 opus。
+    want_codec = (request.query.get("codec") or CODEC_PCM).strip().lower()
+    if want_codec == CODEC_OPUS and REJECT_OPUS:
+        await ws.send_str(json.dumps({
+            "event": EV_FINISH, "code": FINISH_SERVICE_ERROR,
+            "message": "libopus is not installed; the Opus uplink is unavailable.",
+        }, ensure_ascii=False))
+        await ws.close()
+        return ws
+    want_out = (request.query.get("output_codec") or CODEC_PCM).strip().lower()
+    output_codec = CODEC_PCM
+    down_enc = None
+    if want_out == CODEC_OPUS and not NO_OPUS:
+        try:
+            down_enc = OpusEncoder(DECODE_RATE)
+            output_codec = CODEC_OPUS
+        except OpusError:
+            down_enc = None
+    codec = CODEC_PCM
+    decoder = None
+    if want_codec == CODEC_OPUS and not NO_OPUS:
+        try:
+            decoder = OpusDecoder()
+            codec = CODEC_OPUS
+        except OpusError:
+            decoder = None
+    uplink = {"codec": codec, "want": want_codec, "output_codec": output_codec,
+              "packets": 0, "wire_bytes": 0, "decoded_ms": 0.0, "peak": 0,
+              "decode_errors": 0, "sizes": []}
+    _UPLINK[sid] = uplink
     # §9.7：conversation 跨连接；session 只是这条连接。
     conv = (request.query.get("conversation_id") or "").strip()
     resumed = bool(conv) and conv in _CONVS
@@ -184,7 +240,9 @@ async def rtc(request):
 
     await send(EV_SESSION_CREATED, session_id=sid, session_request_id=sid,
                request_id=sid, protocol_version=5, configure_required=True,
-               features=_FEATURES,
+               features=_FEATURES, codec=codec,
+               rate=(DECODE_RATE if codec == CODEC_OPUS else 16000),
+               output_codec=output_codec,
                conversation_id=conv or sid, resumed=resumed,
                history_turns=(2 if resumed else 0))
     print(f"[mock] + {sid}", flush=True)
@@ -201,6 +259,9 @@ async def rtc(request):
             await current
         except asyncio.CancelledError:
             pass
+        if down_enc is not None:
+            # 取消的回答不把尾包带进下一轮（与真网关一致）。
+            down_enc.reset()
         end = sent if played is None else min(max(0.0, played), sent)
         source = "server_sent" if played is None else "client_played"
         cut = ""
@@ -363,9 +424,8 @@ async def rtc(request):
                             while current is None or not current.cancelled():
                                 await asyncio.sleep(0.1)
                             return
-                        await ws.send_bytes(chunk)
+                        await _send_downlink(ws, chunk, down_enc)
                         cur["sent_ms"] += (len(chunk) / 2) / SR_OUT * 1000.0
-                        await asyncio.sleep(0.02)
             else:
                 dur = max(0.3, min(6.0, len(answer) * 0.06))
                 tone = pcm_tone(dur)
@@ -378,9 +438,11 @@ async def rtc(request):
                         while current is None or not current.cancelled():
                             await asyncio.sleep(0.1)
                         return
-                    await ws.send_bytes(chunk)
+                    await _send_downlink(ws, chunk, down_enc)
                     cur["sent_ms"] += (len(chunk) / 2) / SR_OUT * 1000.0
-                    await asyncio.sleep(0.02)
+            if down_enc is not None:
+                for packet in down_enc.flush():
+                    await ws.send_bytes(packet)
 
         await send(EV_RESPONSE_DONE, status="completed", canceled=False,
                    content_index=0, audio_end_ms=int(cur["sent_ms"]),
@@ -390,10 +452,28 @@ async def rtc(request):
     async for msg in ws:
         if msg.type == WSMsgType.BINARY:
             audio_bytes += len(msg.data)
+            uplink["wire_bytes"] += len(msg.data)
             clock_info["order"].append(["binary", len(msg.data)])
+            ms = (len(msg.data) / 2) / 16000 * 1000.0
+            if codec == CODEC_OPUS:
+                uplink["packets"] += 1
+                if len(uplink["sizes"]) < 4000:
+                    uplink["sizes"].append(len(msg.data))
+                try:
+                    pcm = decoder.decode(msg.data)
+                except OpusError as exc:
+                    uplink["decode_errors"] += 1
+                    if uplink["decode_errors"] <= 3:
+                        print(f"[mock] opus decode failed sid={sid}: {exc}", flush=True)
+                    continue
+                ms = (len(pcm) / 2) / float(DECODE_RATE) * 1000.0
+                uplink["decoded_ms"] += ms
+                if pcm:
+                    samples = np.frombuffer(pcm, dtype=np.int16)
+                    uplink["peak"] = max(uplink["peak"], int(np.abs(samples).max()))
             if current is not None and not current.done():
                 # 半双工：回答期间的音频被丢弃，显式计数
-                dropped_ms += (len(msg.data) / 2) / 16000 * 1000.0
+                dropped_ms += ms
             continue
         if msg.type != WSMsgType.TEXT:
             break
@@ -541,7 +621,11 @@ async def rtc(request):
 
     if current is not None and not current.done():
         current.cancel()
-    print(f"[mock] - {sid}  audio_in={audio_bytes}B  text_in={''.join(text_in)[:20]!r}", flush=True)
+    for codec_obj in (decoder, down_enc):
+        if codec_obj is not None:
+            codec_obj.close()
+    print(f"[mock] - {sid}  audio_in={audio_bytes}B codec={codec} "
+          f"pkts={uplink['packets']}  text_in={''.join(text_in)[:20]!r}", flush=True)
     return ws
 
 
@@ -561,11 +645,17 @@ async def clock_dump(request):
     return web.json_response({"sessions": _CLOCK})
 
 
+async def uplink_dump(request):
+    """测试用：上行编码账本（codec / 包数 / 解码时长 / 峰值 / 每包字节数）。"""
+    return web.json_response({"sessions": _UPLINK})
+
+
 def make_app():
     app = web.Application()
     app.router.add_get("/healthz", healthz)
     app.router.add_get("/__handshakes", handshakes)
     app.router.add_get("/__clock", clock_dump)
+    app.router.add_get("/__uplink", uplink_dump)
     app.router.add_get("/v1/tools/rtc", rtc)
     return app
 

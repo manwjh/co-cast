@@ -12,3 +12,7 @@ openpyxl>=3.0         # Excel
 
 # ── 可选：VAD 端点检测（不装会自动退回 energy 后端）──
 onnxruntime>=1.15
+
+# ── 系统依赖（不在 pip 里）：上行 Opus 编码用 libopus ──
+# macOS: brew install opus；Linux: apt install libopus0
+# 没装也能跑：适配器自动退回 PCM 上行（VOICE_CODEC=pcm 等价）。

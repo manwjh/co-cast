@@ -122,7 +122,7 @@ AWAITING   → RESPONDING            （求助返回）
 
 | 事件 | 说明 |
 | --- | --- |
-| 二进制音频 | PCM s16le 16k 单声道，持续发不补静音，说完发 `finish_audio`。**帧内没有时间字段**：端侧帧头 v2（`magic/seq/flags/cap_ms`）只到网关；`features=clock` 时用下面的 `clock.*` / `audio.meta` 把时间轴随包给 /rtc（见本文 §9） |
+| 二进制音频 | 默认 **Opus（`?codec=opus`）**：一个二进制帧 = 一个 Opus 包，常用 20 ms，16 kHz 单声道编码；服务端 `session.created.codec` 回显 `opus` 才这么发。老网关没回显时整条会话退回 PCM s16le 16k。持续发不补静音，说完发 `finish_audio`。**帧内没有时间字段**：端侧帧头 v2（`magic/seq/flags/cap_ms`）只到网关；`features=clock` 时用下面的 `clock.*` / `audio.meta` 把时间轴随包给 /rtc（见本文 §9） |
 | `clock.hello` | `features=clock`：`{clock_id, origin_epoch_ms, origin_mono_ms:0, client_mono_ms}`，绑定端侧时钟域（场次开播 = 原点）；控制事件，configure 前后都受理，每连接一次 |
 | `clock.ping` | `features=clock`：`{id, client_mono_ms}`，周期同步（15s，重连立即一次），服务端回 `clock.pong` |
 | `audio.meta` | `features=clock`：VAD 段元数据。`phase:"start"` 在该段第一帧 PCM 之前带 `{seg,t0_ms,played_ms,src}`；`phase:"end"` 在 `finish_audio` 之前带 `{seg,t1_ms,frames}`。`features=hold` 时 start 会让服务端先暂停下行 |
@@ -162,7 +162,7 @@ AWAITING   → RESPONDING            （求助返回）
 
 | 事件 | 说明 |
 | --- | --- |
-| `session.created` | `session_id`/`conversation_id`/`resumed`/`history_turns`/`protocol_version:5`/`server_version`/`features` |
+| `session.created` | `session_id`/`conversation_id`/`resumed`/`history_turns`/`protocol_version:5`/`server_version`/`features`/`codec`（上行实际编码，0.6.0 起）/`rate`（`codec=opus` 时为 48000，即网关解码采样率）/`output_codec`（下行实际编码，0.7.0 起） |
 | `session.ready` | `{ready, applied, unsupported}` |
 | `clock.ack` | `features=clock`：确认时钟域绑定，带 `client_mono_ms/server_mono_ms/server_origin_epoch_ms/boot_id` |
 | `clock.pong` | `features=clock`：回 `clock.ping` 的同一 `id` + 服务端时刻 |
@@ -171,7 +171,7 @@ AWAITING   → RESPONDING            （求助返回）
 | `response.created` | 回答生命周期起点 |
 | `agent.thinking` | 仅 `enable_thinking` 时，`phase:"deep"` |
 | `llm.delta` | 正文增量 |
-| `response.audio_started` | 第一片 PCM 前标记 |
+| `response.audio_started` | 第一片下行音频前标记。`output_codec=opus` 时之后的每个二进制帧是**一个完整 Opus 包**（48 kHz，20 ms/包），不再是 24k PCM 的 60 ms 切片 |
 | `speech.text` | `session.configure.speech_text:true` 时逐段回声该段**将要朗读的确切文本**（`segment_id` 会话内从 0 单调递增、`text` 已预处理）；仅用于观察音频输出，Live 侧只记日志、暂不参与业务 |
 | `response.done` | 正常收尾（`status` / `audio_end_ms` / `canceled`） |
 | `response.canceled` | 该轮最后事件（`truncated_text` = 已播前缀） |
@@ -270,6 +270,12 @@ AWAITING   → RESPONDING            （求助返回）
   （`AsrPartial` / `AsrFinal` / `TextDelta` / `AudioChunk` / `ResponseDone` /
   `ResponseCanceled` / `AssistRequest` / `SessionState` / …）+ `Capabilities`
   （`owns_vad=False`、`owns_barge_in=True`、`owns_memory=True`）。
+- **上下行编码**：`agentic_rtc/uplink.py`（上行）与 `agentic_rtc/downlink.py`
+  （下行）负责协商与降级，默认都是 opus、都以 `session.created` 回显为准；
+  本机没 libopus、老网关没回显、服务端装不上 libopus，都退回 PCM（上行只退一次）。
+  `agentic_rtc/opus.py` 是 ctypes 版编码器/解码器；`/__health.engine_protocol`
+  的 `codec / output_codec` 及其 `*_want / *_server / *_reason` 是现场判据。
+  下行解不开只丢那一包（`output_decode_errors` 计数），不终止本轮。
 - **`agentic_rtc/adapters/xknot_rtc.py`**：一个适配器两种用法——
   `turn()` 一次性回合（`Mode.CHAT/ASR/TTS/PLAN/FULL`）产出 typed event；
   `open_stream()` 常开流（`rtc_loop` 用）按 dict 事件名分发。
@@ -418,3 +424,24 @@ Live 的 `origin_mono_ms` 恒为 **0**：端侧 monotonic 直接以开播为原�
 `speech.jsonl` 的 `t0_ms/t1_ms` 和 `audio.meta` 用同一组值，所以事后可以
 「服务端日志第 12 段」↔「本地 speech.jsonl 第 12 段」↔「录音第 41.2 秒」
 一一对上；这段区间不参与 LLM 上下文，只是元数据。
+
+## 10. 编码协商（上行 `codec` / 下行 `output_codec`）
+
+两个方向**独立**协商，一条 URL 可以全 Opus、也可以只切一边：
+
+```text
+wss://…/v1/tools/rtc?codec=opus&output_codec=opus&features=…
+```
+
+| 方向 | query | 线上格式 | 端侧 |
+| --- | --- | --- | --- |
+| 上行 | `codec` | `opus`：一个 WS 帧 = 一个包（16k 编码，20 ms）；`pcm`：16k s16le | `agentic_rtc/uplink.py` 编码，服务端解到 48k→16k 喂 ASR |
+| 下行 | `output_codec` | `opus`：一个 WS 帧 = 一个包（48k，20 ms）；`pcm`：24k s16le 切片 | `agentic_rtc/downlink.py` 解成 48k PCM 直接给播放 |
+
+- 默认都发 `opus`，但**只有回显才算数**：`session.created.codec` /
+  `session.created.output_codec` 里没有 `opus`（0.6.0 之前没有这两个字段）时，
+  对应方向整条会话退回 PCM，不会半路换编码。
+- `response.done.audio_end_ms` / `response.canceled.audio_end_ms` 仍按**源 PCM
+  时长**计，与编码无关；`cancel` 时服务端丢弃未发出的尾包。
+- 配置：`VOICE_CODEC` / `VOICE_OUTPUT_CODEC`（都默认 `opus`，设 `pcm` 可单独回滚）；
+  URL 里显式写的 `codec=` / `output_codec=` 优先于环境变量。
