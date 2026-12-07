@@ -49,6 +49,7 @@ jobs:
           python tests/test_prompts.py
           python tests/test_research.py
           python tests/test_knowledge.py
+          python tests/test_hotwords.py
           python tests/test_clock.py
           python tests/test_played.py
           python tests/test_speech.py

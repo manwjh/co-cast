@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 
-
+from .pack import compile_brief, compile_pack, fallback_brief
 from .recorder import SESSIONS, current_session
 from .compose import director_task
 
@@ -57,7 +57,8 @@ def render(rows: list[dict]) -> str:
             out.append("[链接] %s\n%s" % (r.get("name", ""), text))
         elif text:
             out.append("%s：%s" % (who, text))
-    return "\n".join(out)[:MAX_INPUT]
+    text = "\n".join(out)
+    return text if len(text) <= MAX_INPUT else "（前略）\n" + text[-MAX_INPUT:]
 
 
 def cards_from_brief(brief: str) -> list[dict]:
@@ -149,25 +150,36 @@ async def summarize_show(sid: str | None = None, *, on_stage=None) -> dict:
 
 async def distill(sid: str | None = None) -> dict:
     """把准备阶段压成简报。返回 {ok, chars, cards}。"""
-    sid = sid or current_session()["id"]
+    meta = current_session()
+    sid = sid or meta["id"]
     if not sid:
-        return {"ok": False, "why": "没有当前场次", "chars": 0, "cards": 0}
+        return {"ok": False, "why": "没有当前场次", "chars": 0, "cards": 0, "pack": compile_pack(None)}
     rows = prep_rows(sid)
     content = render(rows)
     if len(content) < 20:
-        return {"ok": False, "why": "准备阶段没有内容，跳过提炼", "chars": len(content), "cards": 0}
+        fallback_brief(sid)
+        return {"ok": False, "why": "准备阶段没有内容，跳过提炼", "chars": len(content), "cards": 0, "pack": compile_pack(sid)}
 
-    text = await _brain(director_task("distill_brief").replace("{content}", content),
-                        brief="开播前：提炼简报")
+    prompt = director_task("distill_brief").replace("{content}", content)
+    prompt = (prompt.replace("{title}", meta.get("title") or "未命名")
+              .replace("{subtitle}", meta.get("subtitle") or "")
+              .replace("{topics}", "、".join(meta.get("topics") or []) or "（未设）"))
+    text = await _brain(prompt, brief="开播前：整理本场包")
     if not text:
-        return {"ok": False, "why": "模型没有返回内容", "chars": 0, "cards": 0}
+        fallback_brief(sid)
+        return {"ok": False, "why": "模型没有返回内容", "chars": 0, "cards": 0, "pack": compile_pack(sid)}
 
-    d = SESSIONS / sid
-    d.mkdir(parents=True, exist_ok=True)
-    (d / "brief.md").write_text(text, "utf-8")
-
-    cards = cards_from_brief(text)
-    (d / "cards.json").write_text(json.dumps(cards, ensure_ascii=False, indent=2), "utf-8")
+    from .publish import restore, snapshot
+    snap = snapshot(sid)
+    try:
+        brief, cards = compile_brief(sid, text, cards_from_brief)
+        pack = compile_pack(sid)
+    except Exception as e:
+        if snap:
+            restore(sid)
+        fallback_brief(sid)
+        return {"ok": False, "why": "发布失败：%s" % e, "chars": 0, "cards": 0,
+                "pack": compile_pack(sid)}
 
     # live 阶段的 prompt 读的是本场 brief.md（build_prompt 会加【本场简报】标签）
-    return {"ok": True, "chars": len(text), "cards": len(cards), "text": text}
+    return {"ok": True, "chars": len(brief), "cards": len(cards), "text": brief, "pack": pack}

@@ -100,18 +100,41 @@ body[data-scene="dual"] .topbar{display:flex}
   border-radius:5px;padding:4px 10px;backdrop-filter:blur(6px);
 }
 
-/* ---------- 麦已关：主播这一格的角标，别再靠波形猜 ---------- */
-.mic-off{
-  position:absolute;right:4.5%;top:4%;z-index:7;
-  font-size:calc(var(--fs-kicker) * .72);letter-spacing:.08em;
-  color:#FFB199;background:rgba(8,8,9,.72);
-  border:1px solid rgba(255,122,69,.5);border-radius:5px;padding:3px 8px;
-  backdrop-filter:blur(6px);pointer-events:none;
+/* ---------- 拾音活度点：长在王哥名签旁 ----------
+   麦克风是「拾音状态」，不是直播状态 —— 所以它不进右上角的系统提示，
+   而是长在人身上：有话就亮，没话就淡，关麦时连人带画面一起暗下去。
+   观众读到的是「他那边有没有声」，不是一条设备故障。 */
+.cam-slot .cam-name{
+  position:absolute;left:4.5%;top:4%;z-index:6;
+  display:flex;align-items:center;gap:10px;pointer-events:none;
 }
+.cam-slot .cam-name .nameplate{position:static;left:auto;top:auto}
+.livedot{
+  width:7px;height:7px;border-radius:50%;flex:0 0 auto;
+  background:var(--accent);
+  transform:scale(calc(1 + var(--k, 0) * .7));
+  opacity:calc(.34 + var(--k, 0) * .66);
+  box-shadow:0 0 0 1px rgba(8,8,9,.55), 0 0 calc(4px + var(--k, 0) * 13px) rgba(217,255,67,.6);
+  transition:background .2s ease, box-shadow .2s ease, opacity .2s ease;
+  will-change:transform,opacity;
+}
+/* 电平过低：换琥珀、呼吸两下就停。是提醒，不是故障红，也不加字。 */
+.livedot[data-low="1"]{
+  background:#F5B84D;
+  box-shadow:0 0 0 1px rgba(8,8,9,.55), 0 0 11px rgba(245,184,77,.6);
+  animation:dot-breathe 1.05s ease-in-out 2;
+}
+@keyframes dot-breathe{0%,100%{opacity:.5}50%{opacity:1}}
+
+/* 关麦：整格降饱和、压暗，点熄灭 —— 不写一句「麦已关」。 */
+.cam-slot[data-mic="off"] video{filter:saturate(.22) brightness(.76)}
+.cam-slot[data-mic="off"] .cam-meter{opacity:.2;transition:opacity .45s ease}
+.cam-slot[data-mic="off"] .nameplate{opacity:.45;transition:opacity .45s ease}
+.cam-slot[data-mic="off"] .livedot{opacity:0;transform:scale(.4);transition:opacity .3s ease,transform .3s ease}
 
 /* ---------- 摄像头槽位（可插拔：?cam=none 时整块不出现，改由 OBS/平台叠加人物） ---------- */
 .cam-slot{position:relative;overflow:hidden;display:grid;place-items:center;min-width:0;min-height:0;background:#0E0E0F;--meter-h:clamp(14px,2.4vh,28px)}
-.cam-slot video{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .4s}
+.cam-slot video{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .4s,filter .45s ease}
 .cam-slot video.ready{opacity:1}
 .cam-slot.mirror video{transform:scaleX(-1)}
 /* 王哥的音频显示：贴在画面下沿，读的是麦克风采集（不是半拍的播放）。
@@ -359,10 +382,10 @@ body[data-scene="ai"] .cam-slot{
 body[data-scene="ai"][data-who="host"] .cam-slot{
   border-color:rgba(217,255,67,.62);
   box-shadow:0 0 0 1px rgba(217,255,67,.22), 0 0 16px rgba(217,255,67,.12)}
+body[data-scene="ai"] .cam-slot .cam-name{left:5%;top:5%}
 body[data-scene="ai"] .cam-slot .nameplate{
-  left:5%;top:5%;font-size:calc(var(--fs-kicker)*.62);padding:2px 6px;
+  font-size:calc(var(--fs-kicker)*.62);padding:2px 6px;
   backdrop-filter:none;background:rgba(8,8,9,.58);border-color:rgba(242,239,233,.14)}
-body[data-scene="ai"] .cam-slot .mic-off,
 body[data-scene="ai"] .cam-slot .cam-caption,
 body[data-scene="ai"] .cam-slot .cam-ph em{display:none}
 body[data-scene="ai"] .cam-ph{font-size:calc(var(--fs-kicker)*.66);gap:.3em}
@@ -726,8 +749,9 @@ body[data-scene="dual"] .syschip{top:calc(var(--title-h) + .8vh)}
 }
 /* 准备阶段：大标题让位给对话，标题收进面板头部 */
 body[data-phase="prep"] .intro{display:none}
-/* 内容区就是自然流：不单独居中，跟着整体走 */
-.prep-main{min-height:0;display:block}
+/* 内容区＝一列：头 + 对词 + 热词。对词那一段可以被压短（自己滚），
+   别的都是定高 —— 这样热词再多也顶不穿，更不会盖到下面的输入条上。 */
+.prep-main{min-height:0;flex:1 1 auto;display:flex;flex-direction:column;justify-content:center}
 .prep-head{display:block;text-align:center;flex:0 0 auto}
 .ph-title{
   margin:0;font-size:clamp(30px, 7.2vw, 76px);line-height:1.18;
@@ -766,7 +790,7 @@ body[data-phase="prep"] .intro{display:none}
 .prep-log{
   min-height:0;overflow-y:auto;margin-top:4vh;padding-right:.6vw;
   display:flex;flex-direction:column;gap:2vh;
-  max-height:32vh;
+  max-height:32vh;flex:0 1 auto;
 }
 .prep-log:empty{display:none}          /* 空的时候不占位，头部才是真居中 */
 .prep-log:not(:empty){border-top:1px solid var(--line);padding-top:2.6vh}
@@ -798,6 +822,47 @@ body[data-phase="prep"] .intro{display:none}
 .prep-send:hover{background:rgba(217,255,67,.10)}
 .prep-form:focus-within .prep-btn{color:var(--ink)}
 .prep.dragging{outline:2px dashed var(--accent);outline-offset:-12px}
+
+/* 准备阶段：热词表（实时刷新 + 手动增删）
+   热词只会越攒越多，所以固定两行、往右滑 —— 不能让它把准备页越顶越高。
+   条目按列排：一列两个（第一行、第二行），下一列接着往右。 */
+.prep-hw{flex:0 0 auto;margin-top:2.4vh;border-top:1px solid var(--line);padding-top:2vh}
+.hw-head{display:flex;align-items:center;justify-content:space-between;gap:3vw;color:var(--dim)}
+.hw-title{display:inline-flex;align-items:baseline;gap:.8em;font-size:calc(var(--fs-kicker)*.74);letter-spacing:.16em}
+.hw-count{font-size:.86em;font-variant-numeric:tabular-nums;letter-spacing:.04em;opacity:.7}
+.hw-wrap{position:relative;margin-top:1.1vh}
+.hw-wrap::before,.hw-wrap::after{
+  content:"";position:absolute;top:0;bottom:5px;width:clamp(20px,4vw,56px);
+  pointer-events:none;opacity:0;transition:opacity .16s;z-index:1;
+}
+.hw-wrap::before{left:0;background:linear-gradient(to right,var(--bg),rgba(11,11,12,0))}
+.hw-wrap::after{right:0;background:linear-gradient(to left,var(--bg),rgba(11,11,12,0))}
+.hw-wrap.fade-l::before{opacity:1}
+.hw-wrap.fade-r::after{opacity:1}
+.hw-chips{
+  display:grid;grid-auto-flow:column;grid-template-rows:repeat(2,max-content);
+  grid-auto-columns:max-content;align-items:center;gap:.5em .9em;
+  overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;
+  -webkit-overflow-scrolling:touch;
+  padding:.15em .2em .6em;
+  scrollbar-width:thin;scrollbar-color:rgba(227,218,203,.22) transparent;
+}
+.hw-chips:focus-visible{outline:1px solid rgba(217,255,67,.5);outline-offset:2px;border-radius:3px}
+.hw-chips::-webkit-scrollbar{height:6px}
+.hw-chips::-webkit-scrollbar-thumb{background:rgba(227,218,203,.24);border-radius:3px}
+.hw-chips::-webkit-scrollbar-track{background:transparent}
+.hw-chip{display:inline-flex;align-items:center;gap:.25em;max-width:min(60vw,420px);border:1px solid var(--line);border-radius:3px;background:rgba(227,218,203,.04);color:var(--ink);font-size:calc(var(--fs-body)*.42);line-height:1.2;padding:.4em .55em;white-space:nowrap}
+.hw-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hw-chip button{flex:0 0 auto;border:0;background:transparent;color:var(--dim);font:inherit;font-size:1.2em;line-height:1;padding:0 .15em;cursor:pointer}
+.hw-chip button:hover{color:var(--accent)}
+.hw-empty{grid-row:span 2;align-self:center;color:var(--dim);font-size:calc(var(--fs-body)*.4);opacity:.7}
+.hw-add{display:inline-flex;align-items:center;flex:0 0 auto}
+.hw-add input{width:9em;max-width:44vw;background:transparent;border:1px dashed var(--line);border-radius:3px;color:var(--ink);font:inherit;font-size:calc(var(--fs-body)*.42);padding:.42em .6em;outline:0}
+.hw-add input:focus{border-color:var(--accent)}
+.hw-add input::placeholder{color:var(--dim);opacity:.7}
+.hw-add button{border:1px solid var(--line);background:transparent;color:var(--accent);font:inherit;font-size:calc(var(--fs-body)*.42);padding:.42em .6em;border-radius:3px;cursor:pointer}
+.hw-add button:disabled{opacity:.35;cursor:default}
+.hw-err{margin-top:.8vh;color:#FF7A45;font-size:calc(var(--fs-kicker)*.7)}
 
 /* 准备阶段：改标题 / 副标题 / 人设 —— 前台就地改，不重开一场 */
 .ph-edit{

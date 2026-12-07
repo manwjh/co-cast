@@ -22,6 +22,7 @@ import sys
 from aiohttp import web
 
 from app.config import cfg
+from app.http.hotwords import get_hotwords, post_hotwords
 from app.http.stage import (
     MEDIA_MAX, console_page, delete_persona, events, get_cards, get_meta,
     get_personas, get_prep, get_sessions, get_state, get_summary, get_work,
@@ -32,7 +33,7 @@ from app.http.stage import (
 )
 from app.http.voice import (
     busy_endpoint, health_endpoint, hold_endpoint,
-    levels_push_loop, mic_endpoint, mic_wav_endpoint, mute_endpoint,
+    levels_push_loop, mic_device_endpoint, mic_endpoint, mic_wav_endpoint, mute_endpoint,
     push_jsonl_endpoint, push_wav_endpoint,
     nudge_endpoint, phase_endpoint, session_info, subtitle_endpoint,
 )
@@ -72,6 +73,7 @@ def make_app():
     app.router.add_post("/__hold", hold_endpoint)
     app.router.add_post("/__subtitle", subtitle_endpoint)
     app.router.add_post("/__mic", mic_endpoint)
+    app.router.add_post("/__mic_device", mic_device_endpoint)
     app.router.add_get("/ws", ws_handler)
 
     # 舞台状态 / 数据（app/http/stage）
@@ -86,6 +88,8 @@ def make_app():
     app.router.add_post("/__work", post_work)
     app.router.add_get("/__prep", get_prep)
     app.router.add_post("/__prep", post_prep)
+    app.router.add_get("/__hotwords", get_hotwords)
+    app.router.add_post("/__hotwords", post_hotwords)
     app.router.add_post("/__reply", post_reply)
     app.router.add_get("/__summary", get_summary)
     app.router.add_get("/__cards", get_cards)
@@ -172,6 +176,13 @@ async def main():
     runner = web.AppRunner(make_app(), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", PORT).start()
+
+    # 重启会杀掉在跑的 DSH；准备阶段有「王哥说了、导演没回」就自动续跑一次。
+    try:
+        from app.director.orchestrate import resume_pending
+        resume_pending()
+    except Exception as e:
+        print("[warn] 未回交办续跑失败：%s" % e, flush=True)
 
     line = "─" * 56
     from show.version import VERSION

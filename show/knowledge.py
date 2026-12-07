@@ -34,7 +34,8 @@ MAX_BLOCK = 1800       # 整块上限：再长就挤掉导演自己的判断
 RECENT_FALLBACK = 4    # 没命中任何关键词时，至少给它最近几条
 
 # 条目来源 → prompt 里的标签。标签就是可信度：查/简报可引用，准备是材料，笔记只是线索。
-_KIND_TAG = {"查": "查", "简报": "简报", "准备": "准备", "笔记": "笔记·来源存疑"}
+_KIND_TAG = {"查": "查", "简报": "简报", "观点": "观点", "准备": "准备",
+             "笔记": "笔记·来源存疑"}
 
 _WORD = re.compile(r"[A-Za-z][A-Za-z0-9_.+\-]{1,}|[0-9]+(?:\.[0-9]+)?")
 _CJK = re.compile(r"[\u4e00-\u9fff]+")
@@ -139,6 +140,16 @@ def _entries(sid: str) -> list[dict]:
         except Exception:
             ts = t0
         out.append({"kind": "简报", "task": "", "text": b, "ts": ts})
+
+    # ②.5 本场观点库：准备阶段拆出的观点/反例，委托时优先命中
+    for r in _jsonl(d / "claims.jsonl", 40):
+        claim = (r.get("claim") or "").strip()
+        if not claim:
+            continue
+        parts = [claim, (r.get("wrong") or "").strip(),
+                 (r.get("counter") or "").strip(), (r.get("line") or "").strip()]
+        out.append({"kind": "观点", "task": claim,
+                    "text": "；".join(x for x in parts if x), "ts": t0})
 
     # ③ 准备记录 / ④ 笔记：面更宽，但来源不如上面硬
     for r in _jsonl(d / "prep.jsonl", 60):

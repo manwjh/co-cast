@@ -88,7 +88,8 @@ class MicIngest:
         self._w_bad = 0
         self._w_db = []
         # 实时电平：最近 5 帧（100ms）的线性 RMS 均值，给观测台看即时变化。
-        # 5 秒窗口的中位数（dbfs_median）用来判「增益不足」，这个用来画波形。
+        # 5 秒窗口的中位数（dbfs_median）只用来显示；判「增益不足」用 p90（dbfs_loud）。
+        # 波形用这个环。
         # 100ms 窗口（而非 200ms）才能露出音节级包络和门控/AGC 瞬态。
         self._now_ring: list[float] = []
         self._now_n = 5
@@ -109,6 +110,7 @@ class MicIngest:
         self._last_emit = {}
         self._low_state = False        # 电平"过低"当前是否成立（用来只在翻转时报）
         self._last_mid = None          # 最近一个窗口的中位电平，供 report() 用
+        self._last_loud = None         # 同窗口的 p90：判「增益够不够」看它
 
     # ------------------------------------------------------------ 帧头
 
@@ -239,6 +241,11 @@ class MicIngest:
         n = self._w_frames
         ratio = self._w_zeros / n
         mid = float(np.median(self._w_db)) if self._w_db else -120.0
+        # 判「增益够不够」不能看中位数：正常情况下一个窗口里大半是安静帧，
+        # 中位数永远贴着底噪（实测 -68dB，而说话峰值到 -21dB），
+        # 于是只要屋里安静，就会被永久判成「电平过低」——告警比故障还吵。
+        # 用 p90：这 5 秒里「响过的那些帧」有多响，才是 ASR 关心的事。
+        loud = float(np.percentile(self._w_db, 90)) if self._w_db else -120.0
         # 形状类（零帧/坏帧/丢帧）是"计数就报"，因为它们的出现本身是事实。
         if self._w_bad:
             self._emit("bad_frame", bad=self._w_bad, frames=n)
@@ -255,16 +262,17 @@ class MicIngest:
         # 电平是"状态类"：正常→过低报一次，过低→恢复也报一次，中间不重复；
         # 进出用两个阈值（回滞），否则电平在门槛上抖动会反复翻转、照样刷屏。
         self._last_mid = mid
+        self._last_loud = loud
         low = self._low_state
         if low:
-            if mid > LOW_LEVEL_OK_DBFS:
+            if loud > LOW_LEVEL_OK_DBFS:
                 low = False
-        elif mid < LOW_LEVEL_DBFS:
+        elif loud < LOW_LEVEL_DBFS:
             low = True
         if low != self._low_state:
             self._low_state = low
             self._emit("low_level" if low else "low_level_ok",
-                       dbfs=round(mid, 1), frames=n)
+                       dbfs=round(loud, 1), frames=n)
         self._w_frames = self._w_zeros = self._w_gaps = 0
         self._w_bad = self._w_client_zero = 0
         self._w_db = []
@@ -336,9 +344,11 @@ class MicIngest:
             out["dbfs_now"] = round(20.0 * float(np.log10(max(now_rms, 1e-8))), 1)
         if self._last_mid is not None:
             out["dbfs_median"] = round(self._last_mid, 1)
-            if self._last_mid < LOW_LEVEL_DBFS:
+        if self._last_loud is not None:
+            out["dbfs_loud"] = round(self._last_loud, 1)
+            if self._last_loud < LOW_LEVEL_DBFS:
                 out["hint"] = "电平过低，ASR 可能判不出人声：拉高输入音量并靠近麦克风"
-            elif self._last_mid < -30:
+            elif self._last_loud < -30:
                 out["hint"] = "电平偏低但可用；想更稳可以再拉高一些"
         return out
 

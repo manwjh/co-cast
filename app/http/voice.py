@@ -42,7 +42,7 @@ async def phase_endpoint(request):
     # 开播的过渡页：三步。点下去就有东西看，别让人盯着空屏等提炼。
     # 第三步「连接引擎」在 set_phase 之后才亮，最后再压 2.4s 收尾 ——
     # 正好盖住「开播头两秒丢帧」那段说不了话的窗口。
-    open_steps = ["确认本场身份", "生成本场简报", "连接引擎"]
+    open_steps = ["确认本场身份", "整理本场包与热词", "连接引擎"]
 
     async def _say_open(step: int, note: str = "") -> None:
         await _broadcast({"type": "busy", "on": True, "text": "即将开始",
@@ -274,6 +274,9 @@ async def health_endpoint(request):
         # 上行体检：这些数为 0 才正常
         "mic": (dict(sess.mic.report(),
                      device=getattr(sess, "mic_device", "") or None,
+                     # 页面能看见的输入设备（带权限后才拿得到 label）。导演台的
+                     # 下拉靠它填，服务端自己枚举不了麦克风。
+                     devices=list(getattr(sess, "mic_devices", []) or []),
                      gain_db=getattr(sess, "mic_gain_db", None),
                      virtual=bool(VR_MIC_RE.search(getattr(sess, "mic_device", "") or "")))
                 if sess is not None and getattr(sess, "mic", None) is not None else None),
@@ -464,6 +467,24 @@ async def mic_endpoint(request):
                       "label": "麦克风开" if on else "麦克风关"})
     log("主播麦克风：%s", "开" if on else "关", kind=KIND_SESSION)
     return web.json_response({"ok": bool(ok), "mic": on})
+
+
+async def mic_device_endpoint(request):
+    """导演台换输入设备：广播设备名，由持有麦克风的那一页自己重开。
+
+    设备 id 只在本机有效（同一台机器上才一致），所以按 label 走：
+    页面 enumerateDevices 拿到 id，这里只转述 label。
+    """
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    label = str(data.get("label") or "").strip()
+    if not label:
+        return web.json_response({"ok": False, "why": "没说要换哪个设备"}, status=400)
+    ok = await _broadcast({"type": "mic_device", "label": label})
+    log("切音源：%s", label, kind=KIND_SESSION)
+    return web.json_response({"ok": bool(ok), "label": label})
 
 
 async def subtitle_endpoint(request):

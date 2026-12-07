@@ -29,7 +29,13 @@ async def reply(rows: list[dict]) -> str:
     if not content.strip():
         return ""
     prompt = director_task("director_prep").replace("{content}", content)
-    return (await _brain(prompt, purpose="prep", brief="准备：展开")).strip()
+    # 观测台/舞台要看到「这一轮在查什么」，brief 用王哥最后一条原话，不用泛标签。
+    brief = "准备：展开"
+    for r in reversed(rows):
+        if (r.get("who") or "") == "王哥" and (r.get("text") or "").strip():
+            brief = (r.get("text") or "").strip()[:120]
+            break
+    return (await _brain(prompt, purpose="prep", brief=brief)).strip()
 
 
 async def describe_image(path: str, context: str = "") -> str:

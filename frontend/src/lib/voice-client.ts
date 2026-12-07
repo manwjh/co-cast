@@ -215,6 +215,10 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     /virtual|虚拟|TFFAudio|tranScreen|BlackHole|Soundflower|Loopback|Parrot|MAXHUB|VB-?Cable|Aggregate|聚合/i
   const BUILTIN_RE = /内置|Built-?in/i
   let deviceLabel = ''
+  // 导演台点名的设备：开了就压过「USB 优先」那套自动挑法。
+  // 自动挑法在这台机器上选中的是「王军辉的iPhone」——无线接力麦，包不匀，
+  // Chrome 会补零帧，整条上行一半是数字静音。人一旦明确选过，就别再替他猜。
+  let deviceWant = ''
 
   async function openMic(base: MediaTrackConstraints): Promise<MediaStream> {
     let list: MediaDeviceInfo[] = []
@@ -224,7 +228,15 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       /* 拿不到列表就按默认开，下面还有一道兜底 */
     }
     const real = list.filter((d) => d.label && !VIRTUAL_RE.test(d.label))
-    const want = real.find((d) => BUILTIN_RE.test(d.label)) || real[0] || null
+    // 点名优先（虚拟设备也允许：用户知道自己要什么）。
+    let want = deviceWant ? list.find((d) => d.label === deviceWant) : undefined
+    if (!want) {
+      // 优先 USB / 外接麦：内置麦在 macOS 里永远存在，硬选内置会让插上的 USB 麦白插。
+      const usb = real.find((d) => /usb/i.test(d.label))
+      const external = real.find((d) => !BUILTIN_RE.test(d.label))
+      want = usb || external
+        || real.find((d) => BUILTIN_RE.test(d.label)) || real[0] || null
+    }
     const audio = want ? Object.assign({}, base, { deviceId: { exact: want.deviceId } }) : base
     const st = await navigator.mediaDevices.getUserMedia({ audio })
     deviceLabel = st.getAudioTracks()[0].label || ''
@@ -250,11 +262,46 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
           audio: Object.assign({}, base, { deviceId: { exact: b.deviceId } }),
         })
         deviceLabel = s2.getAudioTracks()[0].label || b.label
+        void postDevices()
         return s2
       }
       log('警告：只有虚拟输入设备（' + deviceLabel + '），可能整段静音')
     }
+    void postDevices()
     return st
+  }
+
+  async function postDevices(): Promise<void> {
+    try {
+      const list = (await navigator.mediaDevices.enumerateDevices()).filter(
+        (d) => d.kind === 'audioinput' && d.label,
+      )
+      if (!ws || ws.readyState !== 1) return
+      ws.send(
+        JSON.stringify({
+          type: 'mic_devices',
+          devices: list.map((d) => d.label),
+          current: deviceLabel,
+        }),
+      )
+    } catch {
+      /* 拿不到列表不影响采集，下次开麦再报 */
+    }
+  }
+
+  // 导演台换音源：关一次再开，让 openMic 按 deviceWant 重挑。
+  // 只换设备、不动 WS 连接——帧头 seq 和帧流不中断，服务端那边只是
+  // 「这条连接换了麦克风」，比断线重连干净。
+  async function switchInput(label: string): Promise<void> {
+    if (!label || label === deviceLabel) return
+    deviceWant = label
+    log('换音源 → ' + label)
+    if (!micOn) {
+      log('麦克风关着，开麦时用这个音源')
+      return
+    }
+    await setMic(false)
+    await setMic(true)
   }
 
   // AudioContext / worklet 只建一次：关麦再开麦时复用，既不泄漏上下文，
@@ -452,6 +499,8 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
           agc: devCaps.agc,
         }),
       )
+      // 连上就把「本机能选哪些麦」报给服务端：导演台的下拉全靠这份名单。
+      void postDevices()
     }
     sock.onclose = () => {
       if (ws !== sock) return // 旧连接的回调，别去重连新连接
@@ -495,6 +544,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         else if (t === 'busy' && o.onBusy) o.onBusy(m as unknown as BusyEvent)
         else if (t === 'stop_play') stopPlayback()
         else if (t === 'mic') setMic(!!m.on)
+        else if (t === 'mic_device') void switchInput(String(m.label || ''))
         else if (t === 'turn' && o.onTurn) o.onTurn(m as unknown as TurnEvent)
         else if (t === 'phase' && o.onPhase) o.onPhase(m as unknown as PhaseEvent)
         else if (t === 'decide' && o.onDecide) o.onDecide(m as unknown as DecideEvent)

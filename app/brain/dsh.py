@@ -166,6 +166,8 @@ async def ask(task: str, *, deadline: float | None = None,
     t0 = time.monotonic()
     STATS["calls"] += 1
     STATS["last_purpose"] = purpose
+    # 开始就落一行：观测台「导演」栏在调用进行中也能看到，不用等 30–60s 后的完成行。
+    _log("DSH[%s] %s 开始" % (purpose, _label(brief)))
     base = {"purpose": purpose}
     if brief:
         base["task"] = _clip(brief, BRIEF_MAX)

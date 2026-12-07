@@ -7,11 +7,14 @@ import { useVoice } from '@/composables/useVoice'
 import { mount as mountFace, type FaceHandle } from '@/lib/face'
 import { createPresence, type PresenceHandle } from '@/lib/presence'
 import { mountAudioDisplay, type AudioDisplayHandle } from '@/lib/audio-display'
+import { mountMicDot, type MicDotHandle } from '@/lib/mic-dot'
+import { connectSse } from '@/api/sse'
 import { embedUrl, mediaKindOf } from '@/lib/media'
 
 interface Card { kicker: string; title: string; body: string; media?: string; src?: string }
 interface WorkState { label: string; started: number; steps: string[] }
 interface PrepLine { who: string; text: string; kind: string; name?: string; done?: boolean; note?: string }
+interface Hotword { canonical: string; variants?: string[]; kind?: string; weight?: number }
 
 const store = useStageStore()
 
@@ -105,6 +108,9 @@ const summary = ref<{ title: string; minutes: number; lines: { who: string; text
 
 const studio = computed(() => S.studio || 'talk')
 const phase = computed(() => S.phase || 'prep')
+// 关麦：只在直播/暂停时把画面压暗（准备阶段整块不出现）。
+// 这是「拾音状态」——观众看到的应当是「他那边没声了」，不是一句设备提示。
+const micOff = computed(() => (phase.value === 'live' || phase.value === 'pause') && !voice.micOn.value)
 const scene = computed(() => S.scene || 'blank')
 const listening = computed(() => studio.value === 'listen')
 
@@ -144,8 +150,30 @@ const faceLabel = computed(() => {
 const prepMeta = reactive({ sid: '', title: '', subtitle: '', category: '', topics: [] as string[], total: 0, last: 0 })
 const prepLines = ref<PrepLine[]>([])
 const prepPending = ref(false)
+const prepDoing = ref('')
+const prepSec = ref(0)
+let prepT0 = 0
+let prepWorkTimer: ReturnType<typeof setInterval> | null = null
 const prepSeen = new Set<string>()
 const prepLogEl = ref<HTMLElement | null>(null)
+const hwTerms = ref<Hotword[]>([])
+const hwInput = ref('')
+const hwBusy = ref(false)
+const hwErr = ref('')
+// 热词条固定两行、横向滑：词会一直攒，不能让它把准备页越顶越高。
+const hwScrollEl = ref<HTMLElement | null>(null)
+const hwEdge = reactive({ left: false, right: false })
+let hwRO: ResizeObserver | null = null
+
+function measureHw() {
+  const el = hwScrollEl.value
+  if (!el) return
+  const max = el.scrollWidth - el.clientWidth
+  hwEdge.left = el.scrollLeft > 2
+  hwEdge.right = max > 2 && el.scrollLeft < max - 2
+}
+
+watch([hwTerms, phase], () => nextTick(measureHw))
 let prepStick = true          // 贴着底部：新消息到了才自动滚；用户上翻时不打扰
 let prepAutoAt = 0            // 上次程序滚动的时间：别把它当成「用户往上翻」
 
@@ -209,6 +237,7 @@ const camEl = ref<HTMLVideoElement | null>(null)
 const faceEl = ref<HTMLElement | null>(null)
 const aiMeterEl = ref<HTMLElement | null>(null)
 const hostMeterEl = ref<HTMLElement | null>(null)
+const hostDotEl = ref<HTMLElement | null>(null)
 const haloEl = ref<HTMLElement | null>(null)
 const aiBodyEl = ref<HTMLElement | null>(null)
 const camInputEl = ref<HTMLInputElement | null>(null)
@@ -219,6 +248,8 @@ let face: FaceHandle | null = null
 let presence: PresenceHandle | null = null
 let hostMeter: AudioDisplayHandle | null = null
 let aiMeter: AudioDisplayHandle | null = null
+let hostDot: MicDotHandle | null = null
+let offChipSse: (() => void) | null = null
 let stream: MediaStream | null = null
 let faceScale = Number(P.get('face')) || 1
 
@@ -311,6 +342,31 @@ function onPrepScroll() {
 }
 watch(() => prepLines.value.length, () => prepToBottom())
 watch(prepPending, () => prepToBottom())
+watch(
+  () => store.director,
+  (d) => {
+    if (!d || d.purpose !== 'prep') return
+    if (d.state === 'start') {
+      prepDoing.value = (d.task || '').trim()
+      prepT0 = Date.now()
+      prepSec.value = 0
+      prepPending.value = true
+      if (prepWorkTimer) clearInterval(prepWorkTimer)
+      prepWorkTimer = setInterval(() => {
+        prepSec.value = Math.max(0, Math.round((Date.now() - prepT0) / 1000))
+      }, 500)
+      return
+    }
+    if (['ok', 'empty', 'failed', 'timeout', 'cancelled'].includes(d.state)) {
+      prepDoing.value = ''
+      prepPending.value = false
+      if (prepWorkTimer) {
+        clearInterval(prepWorkTimer)
+        prepWorkTimer = null
+      }
+    }
+  },
+)
 watch(() => voice.prepStream.value, () => prepToBottom())
 watch(phase, (p) => { if (p === 'prep') prepToBottom(true) })
 
@@ -405,6 +461,7 @@ async function prepPoll() {
     // 场次标题同步到台上
     if (d.title && S.title !== d.title) S.title = d.title
     if (d.subtitle && S.subtitle !== d.subtitle) S.subtitle = d.subtitle
+    void loadHotwords(true)
   } catch {
     /* ignore */
   }
@@ -432,6 +489,66 @@ async function prepSend(text: string) {
   }
   // 交给导演（user_text 走 WS，服务端起导演）
   voice.client.sayText(text)
+}
+
+// ---------------------------------------------------------------- 热词
+async function loadHotwords(refresh = false) {
+  try {
+    const r = await fetch('/__hotwords' + (refresh ? '?refresh=1' : ''), { cache: 'no-store' })
+    if (!r.ok) return
+    const d = await r.json()
+    hwTerms.value = Array.isArray(d.terms) ? d.terms : []
+  } catch {
+    /* 网络抖一下不打断对词 */
+  }
+}
+
+async function addHotword() {
+  const c = hwInput.value.trim()
+  if (!c || hwBusy.value) return
+  hwBusy.value = true
+  hwErr.value = ''
+  try {
+    const r = await fetch('/__hotwords', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'add', canonical: c }),
+    })
+    const d = await r.json().catch(() => ({}))
+    if (!r.ok || !d.ok) hwErr.value = d.why || '没加上'
+    else {
+      hwTerms.value = d.terms || []
+      hwInput.value = ''
+    }
+  } catch {
+    hwErr.value = '没加上：服务没应'
+  } finally {
+    hwBusy.value = false
+  }
+}
+
+async function removeHotword(canonical: string) {
+  hwErr.value = ''
+  try {
+    const r = await fetch('/__hotwords', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'remove', canonical }),
+    })
+    const d = await r.json().catch(() => ({}))
+    if (!r.ok || !d.ok) hwErr.value = d.why || '没删掉'
+    else hwTerms.value = d.terms || []
+  } catch {
+    hwErr.value = '没删掉：服务没应'
+  }
+}
+
+// 导演回复里会带「## 热词」一节；热词已经单独成表，正文里不再重复。
+function stripHotwords(text: string): string {
+  return String(text || '')
+    .replace(/\n?##\s*热词[\s\S]*?(?=\n##\s|$)/g, '')
+    .replace(/^热词\s*(?=##\s)/, '')
+    .trim()
 }
 
 async function prepUpload(file: File) {
@@ -829,6 +946,12 @@ onMounted(async () => {
   applyBodyAttrs()
   offSse = store.startSync()
   await store.refresh()
+  // 热词条两边的渐隐：条宽一变化（转屏、加词）就重新量一次还有没有可滑的。
+  if (hwScrollEl.value) {
+    hwRO = new ResizeObserver(() => measureHw())
+    hwRO.observe(hwScrollEl.value)
+  }
+  void nextTick(measureHw)
 
   face = mountFace(faceEl.value, { name: personaName.value })
   face?.setScale(faceScale)
@@ -846,6 +969,16 @@ onMounted(async () => {
     levels: aiLevels,
     gain: AI_METER_GAIN,
   })
+  // 名签旁那颗拾音活度点：只读麦克风，关麦就熄。
+  hostDot = mountMicDot(hostDotEl.value, {
+    levels: hostLevels,
+    on: () => voice.micOn.value,
+    low: () => voice.micLow.value,
+  })
+  // 控制台窗口没有 WS（它不开麦），系统文案改从 SSE 来；直播前台一条都不收。
+  if (isControl) {
+    offChipSse = connectSse({ directive: (d) => voice.applyDirective(d) })
+  }
 
   await voice.start()
 
@@ -876,10 +1009,13 @@ onMounted(async () => {
 
 onUnmounted(() => {
   offSse?.()
+  hwRO?.disconnect()
   voice.client.stop()
   presence?.destroy()
   hostMeter?.destroy()
   aiMeter?.destroy()
+  hostDot?.destroy()
+  offChipSse?.()
   face?.destroy()
   if (micTimer) clearTimeout(micTimer)
   window.removeEventListener('keydown', onKeydown)
@@ -888,6 +1024,7 @@ onUnmounted(() => {
   window.removeEventListener('resize', applyBodyAttrs)
   document.removeEventListener('paste', onPaste)
   if (prepTimer) clearInterval(prepTimer)
+  if (prepWorkTimer) clearInterval(prepWorkTimer)
   if (workTimer) clearInterval(workTimer)
   if (stream) {
     stream.getTracks().forEach((t) => t.stop())
@@ -1015,14 +1152,34 @@ const orientText = computed(() => bodyOrient.value)
           :class="{ me: l.who !== '导演' && l.who !== '半拍' && l.who !== '后台', work: l.who === '后台', dir: l.who === '导演', done: l.done, [l.kind]: !!l.kind }"
         >
           <span class="who">{{ l.who === '后台' ? '' : l.who === '导演' ? '导演' : l.who === '半拍' ? '系统' : '王哥' }}</span>
-          <span class="say">{{ plain(l.text) }}</span>
+          <span class="say">{{ plain(l.who === '导演' ? stripHotwords(l.text) : l.text) }}</span>
         </div>
         <div v-if="voice.prepStreamOn.value" class="prep-msg dir">
           <span class="who">导演</span><span class="say">{{ voice.prepStream.value }}</span>
         </div>
         <div v-if="prepPending" class="prep-msg pending">
-          <span class="who"></span><span class="say">⟳ 导演正在看…</span>
+          <span class="who"></span>
+          <span class="say">⟳ {{ prepDoing ? '正在看：' + prepDoing : '导演正在看…' }}<em v-if="prepSec"> · {{ prepSec }}s</em></span>
         </div>
+      </div>
+      <div class="prep-hw">
+        <div class="hw-head">
+          <span class="hw-title">热词<em class="hw-count">{{ hwTerms.length }}</em></span>
+          <form class="hw-add" autocomplete="off" @submit.prevent="addHotword">
+            <input v-model="hwInput" maxlength="32" placeholder="加热词" aria-label="手动加热词" enterkeyhint="done" />
+            <button type="submit" :disabled="!hwInput.trim() || hwBusy" aria-label="添加">+</button>
+          </form>
+        </div>
+        <div class="hw-wrap" :class="{ 'fade-l': hwEdge.left, 'fade-r': hwEdge.right }">
+          <div class="hw-chips" ref="hwScrollEl" tabindex="0" role="group" aria-label="热词，左右滑动看全部" @scroll.passive="measureHw">
+            <span v-for="t in hwTerms" :key="t.canonical" class="hw-chip" :title="(t.variants || []).join(' / ')">
+              <span class="hw-name">{{ t.canonical }}</span>
+              <button type="button" title="删除" aria-label="删除热词" @click="removeHotword(t.canonical)">×</button>
+            </span>
+            <span v-if="!hwTerms.length" class="hw-empty">准备里出现专名会自动进来</span>
+          </div>
+        </div>
+        <div v-if="hwErr" class="hw-err">{{ hwErr }}</div>
       </div>
     </div>
     <div class="prep-go">
@@ -1129,9 +1286,12 @@ const orientText = computed(() => bodyOrient.value)
       </template>
     </section>
 
-    <div class="cam-slot" :class="{ mirror: S.mirror }" :hidden="!(S.camVisible && (phase === 'prep' || ['solo', 'dual', 'media', 'ai'].includes(scene)))">
-      <span class="nameplate">王哥</span>
-      <span class="mic-off" :hidden="voice.micOn.value">麦已关</span>
+    <div class="cam-slot" :class="{ mirror: S.mirror }" :data-mic="micOff ? 'off' : 'on'" :hidden="!(S.camVisible && (phase === 'prep' || ['solo', 'dual', 'media', 'ai'].includes(scene)))">
+      <div class="cam-name">
+        <span class="nameplate">王哥</span>
+        <i v-if="!isControl" ref="hostDotEl" class="livedot" role="img"
+           :aria-label="voice.micOn.value ? '拾音中' : '麦克风已关'"></i>
+      </div>
       <video ref="camEl" autoplay muted playsinline></video>
       <div ref="hostMeterEl" class="cam-meter"></div>
       <div class="cam-ph" :hidden="!camPhText">

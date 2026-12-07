@@ -548,6 +548,17 @@ async def ws_handler(request):
                         pass
                     continue
 
+                if t == "mic_devices":
+                    # 页面握完权限后报一份「本机能选哪些输入」。服务端枚举不了
+                    # 麦克风，导演台的下拉只能靠这条消息喂。
+                    devs = cmd.get("devices") or []
+                    sess.mic_devices = [str(d).strip()[:120] for d in devs
+                                        if str(d).strip()][:20]
+                    cur = str(cmd.get("current") or "").strip()
+                    if cur:
+                        sess.mic_device = cur
+                    continue
+
                 if t == "levels":
                     # 客户端电平链路观测：raw=采集（48k，已过浏览器 AEC/NS）、
                     # up=降采样后的 16k、spk=下行播放。三者都不含服务端 AGC 的

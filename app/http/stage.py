@@ -547,7 +547,8 @@ async def post_identity(request):
 
 def _copy_session_reuse(src, dst) -> None:
     """把上一场可复用的准备件复制到新场次（阻塞 IO，调用方放线程里跑）。"""
-    for name in ("prep.jsonl", "brief.md", "cards.json", "hotwords.json"):
+    for name in ("prep.jsonl", "brief.md", "cards.json", "hotwords.json",
+                 "hotwords.edits.json"):
         if (src / name).exists():
             shutil.copy2(src / name, dst / name)
     if (src / "files").is_dir():

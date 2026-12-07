@@ -39,6 +39,10 @@ export interface VoiceState {
   micOn: Ref<boolean>
   muted: Ref<boolean>
   sysChip: Ref<{ label: string; state: string; transient?: boolean } | null>
+  /** 拾音电平过低（服务端判定）：只驱动名签旁那颗点的颜色，不生成文案。 */
+  micLow: Ref<boolean>
+  /** 控制台窗口吃一条系统文案（SSE）；直播前台不调。 */
+  applyDirective: (m: { label?: string; state?: string; name?: string }) => void
   waveMode: Ref<PresenceMode>
   // talk 模式：主播说话的字幕
   hostCaption: Ref<string>
@@ -70,6 +74,8 @@ export function useVoice(isControl: boolean): VoiceState {
   const micOn = ref(true)
   const muted = ref(false)
   const sysChip = ref<{ label: string; state: string; transient?: boolean } | null>(null)
+  // 拾音电平过低：只用来给王哥名签旁那颗点换颜色，不生成任何文案。
+  const micLow = ref(false)
   const waveMode = ref<PresenceMode>('idle')
   const hostCaption = ref('')
   const hostCaptionOn = ref(false)
@@ -108,6 +114,20 @@ export function useVoice(isControl: boolean): VoiceState {
       if (t) clearTimeout(t)
     }
   })
+
+  // 控制台窗口的一条系统文案（设备 / 回执 / 节目状态）。
+  // 直播前台不调它：那儿的「状态」是名签旁的点、画面的明暗和整屏遮罩。
+  function applyChip(m: { label?: string; state?: string; name?: string }) {
+    if (!m.label || m.state === 'off') {
+      sysChip.value = null
+      return
+    }
+    sysChip.value = { label: m.label, state: m.state === 'bad' ? 'bad' : 'on' }
+    if (chipTimer) clearTimeout(chipTimer)
+    if (m.state === 'bad' || m.name === 'note') {
+      chipTimer = setTimeout(() => (sysChip.value = null), 2600)
+    }
+  }
 
   function showHostCaption(text: string, final: boolean) {
     hostCaption.value = text
@@ -281,17 +301,16 @@ export function useVoice(isControl: boolean): VoiceState {
     },
     onMic: (on) => {
       micOn.value = on
+      // 麦关着就没有「电平低」这回事，别让点停在琥珀色上。
+      if (!on) micLow.value = false
     },
     onDirective: (m) => {
-      if (!m.label || m.state === 'off') {
-        sysChip.value = null
-        return
-      }
-      sysChip.value = { label: m.label, state: m.state === 'bad' ? 'bad' : 'on' }
-      if (chipTimer) clearTimeout(chipTimer)
-      if (m.state === 'bad' || m.name === 'note') {
-        chipTimer = setTimeout(() => (sysChip.value = null), 2600)
-      }
+      // 电平过低是「拾音状态」，不是一句文案：它只负责把名签旁那颗点点成琥珀。
+      if (m.name === 'mic') micLow.value = m.state === 'bad'
+      // 系统文案只给控制台窗口：直播前台是观众看的画面，状态由人、画面和
+      // 整屏遮罩表达，不在角上贴设备话（见 docs/architecture.md 的版面分工）。
+      if (!isControl) return
+      applyChip(m)
     },
     onLog: (m) => {
       console.info('[voice]', m)
@@ -321,6 +340,8 @@ export function useVoice(isControl: boolean): VoiceState {
     micOn,
     muted,
     sysChip,
+    micLow,
+    applyDirective: applyChip,
     waveMode,
     hostCaption,
     hostCaptionOn,

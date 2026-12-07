@@ -86,6 +86,17 @@ def test_tasks():
     prep = compose.load_task("director_prep")
     for h in ("## 我理解的主线", "## 建议的段落", "## 需要他补的", "## 可能被问到的"):
         case("director_prep 含 " + h, h in prep)
+    case("director_prep 含 ## 热词", "## 热词" in prep)
+    db = compose.load_task("distill_brief")
+    case("distill_brief 含 ## 分段", "## 分段" in db)
+    case("distill_brief 含 ## 观点库", "## 观点库" in db)
+    case("distill_brief 含 ## 预研", "## 预研" in db)
+    case("distill_brief 含 ## 取舍", "## 取舍" in db)
+    # 交办 ≠ 补料：交办要直接给结果，别拿四节计划糊弄
+    case("director_prep 区分交办/补料",
+         "【交办】" in prep and "【补料】" in prep)
+    case("director_prep 交办先给东西", "先给东西" in prep)
+    case("director_prep 段落不是准备流程", "不是你的准备流程" in prep)
 
     case("answer 用 {task}/{context}",
          "{task}" in compose.load_task("director_answer")
@@ -106,10 +117,30 @@ def test_tasks():
         case("模板不含身份声明 " + n,
              "你是这场直播的" not in t and "你是这场直播的导演" not in t and "你是这场直播的策划" not in t)
 
-    # 缓存：同一对象，且替换不污染缓存（load_task 返回的模板可被多次 replace）
+    # 模板可被多次 replace：每次 load 都是原文，不被上一次替换污染
     t1 = compose.load_task("distill_brief")
     _ = t1.replace("{content}", "X")
-    case("缓存不被 replace 污染", "{content}" in compose.load_task("distill_brief"))
+    case("replace 不污染模板", "{content}" in compose.load_task("distill_brief"))
+
+
+def test_task_cache():
+    print("任务模板热更新")
+    print("-" * 54)
+    import shutil
+    import tempfile
+    tmp = Path(tempfile.mkdtemp(prefix="prompts-"))
+    old = compose.TASKS_DIR
+    try:
+        compose.TASKS_DIR = tmp
+        p = tmp / "probe.md"
+        p.write_text("v1 {content}", "utf-8")
+        case("首次加载", compose.load_task("probe") == "v1 {content}")
+        p.write_text("v2 更长 {content}", "utf-8")
+        case("改文件即生效", compose.load_task("probe") == "v2 更长 {content}")
+        case("缺模板返回空", compose.load_task("nope") == "")
+    finally:
+        compose.TASKS_DIR = old
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_skills():
@@ -172,11 +203,19 @@ async def test_behavior():
     hit = [w for w in ("你在逗我玩", "你是不是卡了", "你到底要不要") if w in ans3]
     case("不回敬红线语", not hit, repr(ans3[:40]))
 
+    # 探针 3：准备阶段交办 —— 直接给清单，不能退回四节计划
+    p3 = compose.director_task("director_prep").replace(
+        "{content}", "王哥：调查并提炼出 10～20 个 AI 领域不正确的观点。")
+    ans4 = await _run_dsh(p3)
+    case("交办不回四节计划", "## 我理解的主线" not in ans4, repr(ans4[:30]))
+    case("交办给了东西", len(ans4) >= 500, "%d 字" % len(ans4))
+
 
 def main():
     print("co-cast 提示词回归")
     test_roles()
     test_tasks()
+    test_task_cache()
     test_skills()
     test_assemble()
     if os.environ.get("RUN_DSH") == "1":

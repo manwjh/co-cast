@@ -5,11 +5,12 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { api } from '@/api/http'
 import { connectSse } from '@/api/sse'
-import type { StageState } from '@/api/types'
+import type { StageState, DirectorEvent } from '@/api/types'
 
 export const useStageStore = defineStore('stage', () => {
   const state = ref<StageState | null>(null)
   const lastError = ref<string | null>(null)
+  const director = ref<DirectorEvent | null>(null)
 
   async function refresh(): Promise<StageState | null> {
     try {
@@ -32,8 +33,11 @@ export const useStageStore = defineStore('stage', () => {
       state: (s) => {
         state.value = s
       },
+      director: (e) => {
+        director.value = e
+      },
     })
   }
 
-  return { state, lastError, refresh, startSync }
+  return { state, lastError, director, refresh, startSync }
 })

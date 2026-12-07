@@ -210,6 +210,7 @@ async def handle_delegate(task: str, sid: str = "",
     """
     # ① 主 agent（导演）
     t0 = time.monotonic()
+    log("委托开始：%s" % (task or "")[:80], kind=KIND_TOOL)
     sid = sid or ""
     kb, n_kb = "", 0
     try:
@@ -220,6 +221,23 @@ async def handle_delegate(task: str, sid: str = "",
         n_kb = knowledge.size(sid)
     except Exception as e:
         log("本轮知识库读取失败（照常委托）：%s", e, kind=KIND_DIRECTOR, warn=True)
+
+    # ⓪ 预研命中：准备阶段他提前点过的，未过期就直接回，不启 DSH。
+    if sid:
+        try:
+            from show import prepared as _pre
+            hit = _pre.find(task, sid=sid)
+        except Exception as e:
+            hit = None
+            log("预研查询失败（照常委托）：%s", e, kind=KIND_DIRECTOR, warn=True)
+        if hit:
+            left = max(0.0, float(hit.get("expires_at") or 0) - time.time()) / 60.0
+            ans = str(hit.get("answer") or "").strip()
+            as_of = str(hit.get("as_of") or "").strip().replace("T", " ")
+            if as_of and "截至" not in ans:
+                ans = "截至 %s：%s" % (as_of[:16], ans)
+            log("预研命中（剩 %.0f 分钟）：%s", left, task[:40], kind=KIND_DIRECTOR)
+            return ans, "prepared"
 
     # 同问复用：现场「刚才不是查过吗」很常见，窗口内不再花几十秒重新联网。
     if sid and cfg.research_reuse_s > 0:

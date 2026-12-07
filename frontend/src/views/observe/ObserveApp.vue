@@ -459,6 +459,17 @@ interface SignalRow {
   open?: boolean
 }
 const signals = ref<SignalRow[]>([])
+const dirState = ref<DirectorEvent | null>(null)
+const dirSec = ref(0)
+let dirT0 = 0
+let dirTimer: ReturnType<typeof setInterval> | null = null
+const dirLabel = computed(() => {
+  const m: Record<string, string> = {
+    start: '运行中', ok: '完成', timeout: '超时', cancelled: '已取消',
+    empty: '空回答', failed: '失败',
+  }
+  return m[dirState.value?.state || ''] || '—'
+})
 let sigSeq = 0
 function appendSignal(tag: string, text: string, cls: string, detail?: string) {
   const d = new Date()
@@ -483,6 +494,18 @@ function appendSignal(tag: string, text: string, cls: string, detail?: string) {
 // 不能只在日志里翻：开始/完成/超时/取消一眼看到，慢不慢有 ms 佐证。
 // 委托还要能读到原文：task = 问的是什么，text = 查回来什么（ok 事件）。
 function appendDirector(d: DirectorEvent) {
+  dirState.value = d
+  if (d.state === 'start') {
+    dirT0 = Date.now()
+    dirSec.value = 0
+    if (dirTimer) clearInterval(dirTimer)
+    dirTimer = setInterval(() => {
+      dirSec.value = Math.max(0, Math.round((Date.now() - dirT0) / 1000))
+    }, 500)
+  } else if (dirTimer) {
+    clearInterval(dirTimer)
+    dirTimer = null
+  }
   const label = DIR_PURPOSE[d.purpose || ''] || d.purpose || '导演'
   const cost = d.ms != null ? (d.ms >= 1000 ? (d.ms / 1000).toFixed(1) + 's' : d.ms + 'ms') : ''
   const ask = (d.task || '').trim()
@@ -668,16 +691,33 @@ async function pollHealth() {
     const player = h.player || {}
     badge('playing', '', player.playing ? 'AI 出声中' : 'AI 静默', player.playing ? 'live' : '')
 
-    // 电平体检：低电平/虚拟声卡/增益，直接上徽章，别让用户去读 hint
-    if (mic.low_level) badge('lowlvl', '', '电平过低', 'err')
-    else badge('lowlvl', '', '', '')
+    // 电平体检：低电平/虚拟声卡/增益，直接上徽章，别让用户去读 hint。
+    // 但「低电平」是个预测（ASR 可能判不出人声），预测错了就别硬喊：
+    // 最近还在出转写，就降成中性提示，红标只留给真的没声、没转写的时候。
+    const asrOk = h.last_asr_age != null && h.last_asr_age < 120
+    const levelBad = !!mic.low_level && !asrOk   // 需要标红的程度
+    if (mic.low_level) {
+      if (asrOk) badge('lowlvl', '', '电平偏低·识别正常', '')
+      else badge('lowlvl', '', '电平过低', 'err')
+    } else badge('lowlvl', '', '', '')
     if (mic.virtual) badge('vmic', '', '虚拟声卡', 'err')
     else badge('vmic', '', '', '')
+
+    // 音源：这一排里最容易被忽略、又最能毁掉人声的一项。
+    // iPhone/Continuity/蓝牙麦是无线接力，包间隔不匀，Chrome 会补零帧
+    // （本次故障就是 51% 数字静音 + 电平 -97dB）。名字里带这些词就标红，
+    // 别让人对着「VAD 有问题」猜半天。
+    const dev = String(mic.device || cl.device || '')
+    const devShort = dev.replace(/[“”"]/g, '').replace(/的麦克风$/, '') || '—'
+    const devWireless = /iPhone|iPad|AirPods|Continuity|Handoff|蓝牙|Bluetooth|耳机|Headset/i.test(dev)
+    metric('src', '音源', devShort, devWireless ? 'drop' : '')
+    if (devWireless) badge('src', '音源', '无线麦', 'err')
+    else badge('src', '', '', '')
 
     metric('fps', '帧率/秒', String(Math.round(fps)), 'up')
     metric('drops', '队列丢帧', fmt(up.drops || 0), (up.drops || 0) > 0 ? 'drop' : '')
     metric('raw', '采集', cl.raw_dbfs != null ? cl.raw_dbfs + 'dB' : '—', '')
-    metric('dbfs', '收包', dbfs != null ? dbfs + 'dB' : '—', mic.low_level ? 'drop' : '')
+    metric('dbfs', '收包', dbfs != null ? dbfs + 'dB' : '—', levelBad ? 'drop' : '')
     metric('out', '前处理后', enh.out_dbfs_now != null ? enh.out_dbfs_now + 'dB' : '—', '')
     metric('spk', '播放', dl.spk_dbfs != null ? dl.spk_dbfs + 'dB' : '—', '')
     // AGC 增益在 enhance.stats.agc_db（服务端做）；mic.gain_db 只在客户端
@@ -851,6 +891,7 @@ onUnmounted(() => {
   if (healthTimer) clearInterval(healthTimer)
   if (logTimer) clearInterval(logTimer)
   if (clockTimer) clearInterval(clockTimer)
+  if (dirTimer) clearInterval(dirTimer)
 })
 </script>
 
@@ -895,6 +936,17 @@ onUnmounted(() => {
           <div v-if="s.detail" class="detail" :class="{ open: s.open }" :title="s.long && !s.open ? '点「展开」看全文' : ''">{{ s.detail }}</div>
         </div>
       </div></div>
+    </div>
+    <div class="card" v-if="dirState">
+      <h2>DSH · 导演 <span class="dsh-state" :class="dirState.state">{{ dirLabel }}</span></h2>
+      <div class="body dsh-body">
+        <div class="dsh-row"><span class="k">任务</span><span class="v">{{ dirState.task || '—' }}</span></div>
+        <div class="dsh-row"><span class="k">用途</span><span class="v">{{ dirState.purpose || '—' }}</span></div>
+        <div class="dsh-row"><span class="k">耗时</span><span class="v">{{ dirState.state === 'start' ? dirSec + 's' : (dirState.ms != null ? (dirState.ms / 1000).toFixed(1) + 's' : '—') }}</span></div>
+        <div class="dsh-row" v-if="dirState.chars"><span class="k">字数</span><span class="v">{{ dirState.chars }}</span></div>
+        <div class="dsh-row" v-if="dirState.text"><span class="k">结论</span><span class="v dsh-text">{{ dirState.text }}</span></div>
+        <div class="dsh-row" v-if="dirState.msg"><span class="k">错误</span><span class="v">{{ dirState.msg }}</span></div>
+      </div>
     </div>
     <div class="card">
       <h2>实时日志（agentic-rtc.log）
@@ -1071,6 +1123,24 @@ main {
   padding: 10px;
   min-height: 0;
 }
+.dsh-state {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border: 1px solid var(--line-hi);
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--dim);
+  letter-spacing: 0.08em;
+}
+.dsh-state.start { color: var(--accent); border-color: rgba(217, 255, 67, 0.4); }
+.dsh-state.ok { color: var(--cool); }
+.dsh-state.failed, .dsh-state.timeout { color: var(--warm); }
+.dsh-body { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; }
+.dsh-row { display: flex; gap: 10px; font-size: 12.5px; line-height: 1.5; }
+.dsh-row .k { flex: 0 0 2.6em; color: var(--dim); }
+.dsh-row .v { color: var(--ink); word-break: break-word; min-width: 0; }
+.dsh-text { white-space: pre-wrap; max-height: 180px; overflow: auto; }
 .card {
   background: var(--panel);
   border: 1px solid var(--line);

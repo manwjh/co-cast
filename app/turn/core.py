@@ -526,6 +526,15 @@ def build_prompt(sess, base):
         if prep:
             parts.append("【本场准备记录（简报未提炼）】\n" + prep)
 
+    # 准备阶段预研的「他等会儿会问到」：只露最近 3 条，RTC 能直接答。
+    try:
+        from show import prepared as _pre
+        pre = _pre.block(3)
+    except Exception:
+        pre = ""
+    if pre:
+        parts.append(pre)
+
     hots = _hotwords_block()
     if hots:
         parts.append(hots)

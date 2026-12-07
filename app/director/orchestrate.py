@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import time
 
-from app.turn.core import KIND_DIRECTOR, _broadcast, log
+from app.turn.core import KIND_ALERT, KIND_DIRECTOR, _broadcast, log
 from show.logtext import preview
 
 _LOCK: asyncio.Lock | None = None
@@ -53,6 +53,27 @@ async def _drain() -> None:
         if not _PENDING:
             return
         await asyncio.sleep(DEBOUNCE)  # 等下一串停稳，再补一次
+
+
+def resume_pending() -> bool:
+    """服务重启后，若准备记录停在「王哥说了、导演没回」，自动续跑。
+
+    重启会杀掉在跑的 DSH；不续跑的话，页面会一直停在「导演正在看」。
+    """
+    try:
+        from app import state as _st
+        if (_st.phase() or "prep") != "prep":
+            return False
+        from show import prep as _pp
+        rows = _pp.read()
+        if not rows or (rows[-1].get("who") or "") != "王哥":
+            return False
+        dispatch()
+        log("准备记录有未回的交办，重启后自动续跑", kind=KIND_DIRECTOR)
+        return True
+    except Exception as e:
+        log("续跑检查失败：%s", e, kind=KIND_ALERT, warn=True)
+        return False
 
 
 def _ask_brief(rows: list[dict]) -> str:
