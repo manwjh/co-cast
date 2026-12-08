@@ -4,7 +4,7 @@
 同台 · 控制台客户端
 把命令推给正在跑的 server.py，页面通过 SSE 推送即时跟上。
 
-  python3 live.py open              # 用"应用模式"开窗口（无地址栏、无标签页）
+  python3 live.py open [--landscape]  # 应用模式开窗口（默认竖屏 9:16，--landscape 横屏 16:9）
   python3 live.py status
   python3 live.py scene dual        # intro solo dual ai card blank media
   python3 live.py media <url>       # 观看版面：主画面放视频/图片/嵌入（默认 AI 只看不说）
@@ -565,21 +565,19 @@ def cmd_category(args):
     print("✓ 分类：%s" % m["category"])
 
 
-def cmd_open():
-    """用 Chrome 的应用模式开页面：没有地址栏、没有标签页。
-
-    直播工具共享的是"整个窗口"，普通浏览器窗口会把地址栏一起播出去。
-    应用模式下这就是一个干净的 app 窗口，框住它就行。
-    """
+def cmd_open(args=None):
+    """用 Chrome 应用模式开页面（无地址栏、无标签页）。--landscape 横屏 16:9，默认竖屏 9:16。"""
     import subprocess
+    size = "960,540" if "--landscape" in (args or []) else "540,960"
     chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     if not os.path.exists(chrome):
         die("没找到 Chrome")
     subprocess.Popen([chrome, "--app=%s/" % BASE,
-                      "--window-size=540,960",
+                      "--window-size=" + size,
                       "--user-data-dir=" + os.path.expanduser("~/.live-app")],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print("✓ 已用应用模式打开（无地址栏、无标签页）")
+    print("✓ 已用应用模式打开（无地址栏、无标签页，%s）"
+          % ("横屏 16:9" if size == "960,540" else "竖屏 9:16"))
     print("  共享这个窗口，不要共享整个屏幕")
 
 
@@ -944,7 +942,7 @@ def main():
         raise SystemExit(cmd_start(args))
 
     if cmd == "open":
-        cmd_open()
+        cmd_open(args)
         return
 
     if cmd == "status":
