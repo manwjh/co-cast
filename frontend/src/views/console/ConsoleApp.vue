@@ -581,6 +581,7 @@ const phaseLabel = computed(() => ({ prep: '准备', live: '直播', pause: '暂
 const studioLabel = computed(() => ({ listen: '聆听', talk: '对话' } as Record<string, string>)[S.studio || ''] || '')
 const floorLabel = computed(() => ({ auto: '自动', human: '人' } as Record<string, string>)[S.floor || ''] || '')
 const layoutLabel = computed(() => ({ dual: '同台', media: '观看', blank: '黑场', solo: '看人', ai: '看她', card: '卡片', intro: '开场', outro: '结束' } as Record<string, string>)[S.scene || ''] || S.scene || '')
+const orientLabel = computed(() => ({ portrait: '竖屏', landscape: '横屏' } as Record<string, string>)[S.orient || ''] || '自动')
 const voiceNow = computed(() => (S.voice || '服务默认') + ' · ' + Number(S.rate || 1).toFixed(2) + 'x')
 
 const rtcCfg = ref<any>(null)
@@ -965,6 +966,15 @@ onUnmounted(() => {
       <button id="aiWatch" class="ph tog" :class="{ on: (S.media as any)?.mute_ai !== false }" :disabled="!(S.media && S.media.url && S.media.kind !== 'none')" @click="setStage({ media: Object.assign({}, S.media, { mute_ai: (S.media as any)?.mute_ai === false }) }, (S.media as any)?.mute_ai === false ? 'AI 只看不说' : 'AI 可接话')">AI 只看不说</button>
     </div>
     <div class="media-hint">版面 = 画面归谁。同台两块等大 · 看人他满屏 · 看她她一个圆 · 观看素材为主 · 黑场只剩标题</div>
+  </div>
+
+  <div class="block" data-block-id="orient" data-order="8">
+    <div class="sec-h"><span>画幅</span><span id="orientNow">{{ orientLabel }}</span></div>
+    <div class="grid" id="orientRow">
+      <button class="ph" :class="{ on: S.orient === 'portrait' }" @click="setStage({ orient: 'portrait' }, '画幅：竖屏 9:16')">竖屏 9:16</button>
+      <button class="ph" :class="{ on: S.orient === 'landscape' }" @click="setStage({ orient: 'landscape' }, '画幅：横屏 16:9')">横屏 16:9</button>
+    </div>
+    <div class="media-hint">画幅 = 录制窗口比例。锁竖屏按 9:16 居中、锁横屏按 16:9；不选跟随窗口。录制请共享这个窗口，不要共享整个屏幕。</div>
   </div>
 
   </div>

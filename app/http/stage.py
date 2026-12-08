@@ -25,7 +25,7 @@ from aiohttp import web
 from app.bus import SUBSCRIBERS, publish
 from app.config import cfg
 from app.director.orchestrate import dispatch
-from app.state import FLOORS, PHASES, SCENES, STUDIOS, TRANSLATE_DIRS, clean_media
+from app.state import FLOORS, ORIENTS, PHASES, SCENES, STUDIOS, TRANSLATE_DIRS, clean_media
 from app.turn.core import ACT, HERE, KIND_ALERT, KIND_SESSION, current_phase, log
 from app.turn.rtc import reset_context, yield_floor
 
@@ -349,6 +349,12 @@ async def post_stage(request):
                 raise ValueError("未知版面：%s" % scene)
             s["scene"] = scene
             persist["scene"] = scene
+        if "orient" in data:
+            o = data.get("orient")
+            if o not in ORIENTS and o not in (None, "", "auto"):
+                raise ValueError("未知画幅：%s" % o)
+            s["orient"] = o if o in ORIENTS else None
+            persist["orient"] = s["orient"]
         if "studio" in data:
             studio = str(data.get("studio") or "talk")
             if studio not in STUDIOS:

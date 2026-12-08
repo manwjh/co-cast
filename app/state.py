@@ -41,6 +41,8 @@ MEDIA_KINDS = ("none", "video", "image", "embed")
 STUDIOS = ("talk", "listen")
 FLOORS = ("auto", "human")
 TRANSLATE_DIRS = ("en2zh", "zh2en")
+# 画幅：None = 跟随窗口比例（自动），portrait/landscape = 锁 9:16 / 16:9 画布。
+ORIENTS = ("portrait", "landscape")
 
 DEFAULT = {
     "rev": 0,
@@ -63,6 +65,9 @@ DEFAULT = {
     "subtitle_ext": True,
     # 话语权：自动 / 人
     "floor": "auto",
+    # 画幅：None = 跟随窗口比例（自动），portrait/landscape = 锁 9:16 / 16:9 画布。
+    # 落盘：控制台切画幅后，舞台窗口锁到固定比例，录制/共享才不会被窗口拖变形。
+    "orient": None,
     # 声音：音色 ID（空 = 服务默认）+ 语速
     "voice": "",
     "rate": 1.0,

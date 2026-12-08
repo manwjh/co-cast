@@ -352,6 +352,13 @@ Live/
   active lane（切一次握手），或用 `session.config.patch` 把同一连接切成
   `bypass_llm + output:text`（要重构收帧归属）。当前未决。
 - **页面视觉态不落盘**：刷新后摄像头/镜像/安全区/卡片序号回默认；有意如此。
+- **画幅锁（`orient`）是视觉态里的例外，落盘**：它是「录制画布」的规格。控制台切
+  `orient` → `POST /__stage` 落 state.json → SSE 推到舞台窗口 → `body[data-fit]` 把
+  `.stage` 锁进 9:16 / 16:9（居中、四周黑边），录制/共享才不会被窗口拖变形。窗口
+  本身的横竖靠 `live.py open --landscape / --portrait` 定——页面 JS 无权重置 OS 窗口
+  尺寸；`orient=None` 时跟随窗口比例（自动）。横竖窗口 + 同比例画布锁 = 录整个窗口
+  即标准比例、无黑边。横竖屏切换按钮（`ConsoleApp.vue` 画幅区块）只锁内容不变形，
+  「直播中换窗口比例」需重开窗口。
 - **音频 JSONL 只尾部读**：补上下文、列笔记用 `show.recorder.tail_jsonl()`，不回读整场；
   归纳/计数类仍全读。
 - **多舞台页**：先连上的一页是 leader（开麦、跑引擎、播音频）；后连的只是跟随页，

@@ -52,6 +52,7 @@ const S = reactive<Record<string, any>>({
   translate: true,
   translateDir: 'en2zh',
   floor: 'auto',
+  orient: null,
   ai: { text: '', status: 'idle', since: 0 },
   muted: false,
   title: '',
@@ -288,9 +289,13 @@ function applyBodyAttrs() {
   document.body.dataset.scene = scene.value
   document.body.dataset.phase = phase.value
   let o: string
-  if (forcedOrient) {
-    document.body.dataset.fit = forcedOrient
-    o = forcedOrient
+  // 画幅锁优先级：URL ?ratio= > state.orient（控制台切画幅）> 跟随窗口比例。
+  const locked =
+    forcedOrient ||
+    (S.orient === 'portrait' || S.orient === 'landscape' ? S.orient : null)
+  if (locked) {
+    document.body.dataset.fit = locked
+    o = locked
   } else {
     delete document.body.dataset.fit
     o = window.innerHeight >= window.innerWidth ? 'portrait' : 'landscape'
@@ -302,7 +307,7 @@ function applyBodyAttrs() {
   document.body.classList.toggle('cam-hold', camHold)
   document.body.classList.toggle('guides', !!S.guides)
 }
-watch([scene, phase], applyBodyAttrs)
+watch([scene, phase, () => S.orient], applyBodyAttrs)
 
 // 高频视觉：presence 的 mode 由 voice 事件驱动，同步到 Presence（命令式）。
 watch(voice.waveMode, (m) => presence?.setMode(m))
