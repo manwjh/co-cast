@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-xknot_rtc 协议的**替身服务**（mock，protocol v5）。
+xknot_rtc 协议的**替身服务**（mock，protocol v6）。
 
 用途：真机连不上时也能把适配器写完、测完；协议变了先改这里。
 
-按 doc/rtc.md（protocol v5）的事件名和字段走，不实现智能：
+按 doc/rtc.md（protocol v6）的事件名和字段走，不实现智能：
   ASR   → 返回一段固定转写
   TTS   → 返回一段 24k 正弦
   FULL  → session.configure → session.ready → finish_text
@@ -40,13 +40,15 @@ from agentic_rtc.protocol import (
     EV_LLM_DELTA, EV_RESPONSE_AUDIO_STARTED, EV_RESPONSE_CANCELED,
     EV_RESPONSE_CREATED, EV_RESPONSE_DONE, EV_SESSION_CONFIG_PATCH,
     EV_SESSION_CONFIG_PATCHED, EV_SESSION_CONFIGURE, EV_SESSION_CREATED,
-    EV_SESSION_INJECT, EV_SESSION_READY, EV_SPEECH_TEXT, EV_TEXT, FEATURE_ASSIST,
+    EV_SESSION_INJECT, EV_SESSION_INJECTED, EV_SESSION_READY, EV_SPEECH_TEXT, EV_TEXT,
+    FEATURE_ASSIST,
     FEATURE_AUDIO_STARTED, FEATURE_CANCEL_ACK, FEATURE_CLOCK, FEATURE_HOLD,
     FEATURE_INPUT_IGNORED, FEATURE_PLAYED_MS_TRUNCATE, FEATURE_SEQ, FEATURE_TURN_ID,
     FINISH_REPLACED, FINISH_SERVICE_ERROR, FINISH_SUCCESS, FEATURE_ASSIST_PULL,
     CODEC_OPUS, CODEC_PCM,
 )
 from agentic_rtc.opus import DECODE_RATE, OpusDecoder, OpusEncoder, OpusError
+from agentic_rtc.v6 import config_receipt, make_capabilities
 
 TOKEN = _cfg.mock_api_key   # 只从环境变量来
 SR_OUT = 24000
@@ -90,7 +92,7 @@ DELTA_SPREAD_MS = int(os.environ.get("MOCK_DELTA_SPREAD_MS") or 0)
 # 测试用：reply 启动后自动打断当前回答（语义 barge-in）——模拟「用户插话、
 # 云端决策核心判定打断」，主动下发 response.canceled。0 = 关。
 AUTO_CANCEL_MS = int(os.environ.get("MOCK_AUTO_CANCEL_MS") or 0)
-# 测试用：protocol v5 §9.7。同一个 conversation_id 第二次连上来就回
+# 测试用：protocol v6 §9.7。同一个 conversation_id 第二次连上来就回
 # resumed=true，模拟服务端把 config/history 接上。
 _CONVS: dict[str, int] = {}
 _HANDSHAKES: list[dict] = []
@@ -110,9 +112,6 @@ FIRST_SESSION_DELAY_MS = int(os.environ.get("MOCK_FIRST_SESSION_DELAY_MS") or 0)
 # 测试用：模拟「服务端装不上 libopus」——握手前就 finish(service_error)，
 # 验证端侧会降级 PCM 重连一次，而不是在 opus 上无限重试。
 REJECT_OPUS = os.environ.get("MOCK_REJECT_OPUS") == "1"
-# 测试用：装作老网关——`?codec=opus` 照收，但 session.created 只回显 pcm，
-# 验证端侧「不回显就不发 Opus」。
-NO_OPUS = os.environ.get("MOCK_NO_OPUS") == "1"
 # 测试用：每条连接的上行编码账本，测试从 /__uplink 读。
 _UPLINK: dict[str, dict] = {}
 
@@ -168,7 +167,6 @@ async def rtc(request):
     await ws.prepare(request)
 
     sid = "mock-" + uuid.uuid4().hex[:8]
-    # 上行编码协商：和真网关一样，只有能解 Opus 才回显 opus。
     want_codec = (request.query.get("codec") or CODEC_PCM).strip().lower()
     if want_codec == CODEC_OPUS and REJECT_OPUS:
         await ws.send_str(json.dumps({
@@ -180,7 +178,7 @@ async def rtc(request):
     want_out = (request.query.get("output_codec") or CODEC_PCM).strip().lower()
     output_codec = CODEC_PCM
     down_enc = None
-    if want_out == CODEC_OPUS and not NO_OPUS:
+    if want_out == CODEC_OPUS:
         try:
             down_enc = OpusEncoder(DECODE_RATE)
             output_codec = CODEC_OPUS
@@ -188,7 +186,7 @@ async def rtc(request):
             down_enc = None
     codec = CODEC_PCM
     decoder = None
-    if want_codec == CODEC_OPUS and not NO_OPUS:
+    if want_codec == CODEC_OPUS:
         try:
             decoder = OpusDecoder()
             codec = CODEC_OPUS
@@ -198,7 +196,6 @@ async def rtc(request):
               "packets": 0, "wire_bytes": 0, "decoded_ms": 0.0, "peak": 0,
               "decode_errors": 0, "sizes": []}
     _UPLINK[sid] = uplink
-    # §9.7：conversation 跨连接；session 只是这条连接。
     conv = (request.query.get("conversation_id") or "").strip()
     resumed = bool(conv) and conv in _CONVS
     if conv:
@@ -216,7 +213,6 @@ async def rtc(request):
     dropped_ms = 0
     last_canceled = ""
     cur = {"turn_id": "", "answer": "", "sent_ms": 0}
-    # features=clock：这条连接收到的时钟/段元数据，测试从 /__clock 读。
     clock_info = {"hello": None, "pings": [], "metas": [], "finish_texts": [],
                   "acks": 0, "pongs": 0, "last_seg": None,
                   "order": []}
@@ -233,21 +229,18 @@ async def rtc(request):
         await ws.send_str(json.dumps(obj, ensure_ascii=False))
         return obj
 
-    # 首次连接延迟 session.created：让客户端的 open() 在等首帧时卡住，
-    # 用它验证 supervisor 的建流看门狗会取消并重连（第二次起秒回）。
     if FIRST_SESSION_DELAY_MS and len(_HANDSHAKES) == 1:
         await asyncio.sleep(FIRST_SESSION_DELAY_MS / 1000.0)
 
     await send(EV_SESSION_CREATED, session_id=sid, session_request_id=sid,
-               request_id=sid, protocol_version=5, configure_required=True,
-               features=_FEATURES, codec=codec,
-               rate=(DECODE_RATE if codec == CODEC_OPUS else 16000),
-               output_codec=output_codec,
+               request_id=sid, protocol_version=6, configure_required=True,
+               capabilities=make_capabilities(codec, output_codec, _FEATURES),
+               rejected_features={}, limits={},
                conversation_id=conv or sid, resumed=resumed,
                history_turns=(2 if resumed else 0))
     print(f"[mock] + {sid}", flush=True)
 
-    async def _do_cancel(played, reason="client_cancel"):
+    async def _do_cancel(played, reason="client_cancel", client_event_id=None):
         """取消当前回答并回 response.canceled（语义 barge-in 的落地事件）。"""
         nonlocal dropped_ms, last_canceled
         if current is None or current.done():
@@ -267,7 +260,6 @@ async def rtc(request):
         cut = ""
         if cur["answer"]:
             if played is None:
-                # §4.4 更新：server_sent 也给 best-effort 前缀，
                 # 它可能比实际播放多（客户端还有缓冲）。
                 cut = cur["answer"]
             elif end > 0 and sent > 0:
@@ -279,6 +271,7 @@ async def rtc(request):
                    audio_end_ms=int(end), audio_end_ms_source=source,
                    truncated_text=cut, truncated_chars=len(cut),
                    truncated_approximate=True, cancel_ms=1,
+                   client_event_id=client_event_id,
                    dropped_input_ms=int(dropped_ms), request_id=tid)
         last_canceled = tid
         dropped_ms = 0
@@ -488,9 +481,8 @@ async def rtc(request):
                 if k in m:
                     cfg[k] = m[k]
             applied = {k: cfg[k] for k in _CFG_FIELDS if k in m}
-            unsupported = [k for k in m if k not in _CFG_FIELDS and k != "event"]
             await send(EV_SESSION_READY, ready=True, applied=applied,
-                       unsupported=unsupported, effective_at="now",
+                       effective_at="now", **config_receipt(m, _CFG_FIELDS),
                        request_id="cfg-%d" % (seq + 1))
             if DROP_AFTER_MS > 0 and replaced_task is None:
                 async def _drop():
@@ -516,9 +508,8 @@ async def rtc(request):
                 if k in m:
                     cfg[k] = m[k]
             applied = {k: cfg[k] for k in _CFG_FIELDS if k in m}
-            unsupported = [k for k in m if k not in _CFG_FIELDS and k != "event"]
             await send(EV_SESSION_CONFIG_PATCHED, applied=applied,
-                       unsupported=unsupported, effective_at="next_turn",
+                       effective_at="next_turn", **config_receipt(m, _CFG_FIELDS),
                        request_id="cfg-%d" % (seq + 1))
         elif ev == EV_CLOCK_HELLO:
             clock_info["hello"] = {k: m.get(k) for k in
@@ -584,6 +575,9 @@ async def rtc(request):
                     {k: m.get(k) for k in ("client_time_ms", "played_ms")})
             if ev == EV_FINISH_AUDIO and cfg.get("input") not in ("audio", "both"):
                 continue
+            if ev == EV_SESSION_INJECT and m.get("client_event_id"):
+                await send(EV_SESSION_INJECTED, accepted=True,
+                           client_event_id=m.get("client_event_id"), request_id=sid)
             if current is not None and not current.done():
                 # 回答期间：按 §4.6 回 input.ignored，不排队到下一轮。
                 if ev == EV_FINISH_AUDIO:
@@ -606,12 +600,17 @@ async def rtc(request):
             except (TypeError, ValueError):
                 played = None
             if current is not None and not current.done():
-                await _do_cancel(played, str(m.get("reason") or "client_cancel"))
+                await _do_cancel(
+                    played,
+                    str(m.get("reason") or "client_cancel"),
+                    m.get("client_event_id"),
+                )
             else:
                 await send(EV_CANCEL_ACK, active=False,
                            state="canceled" if last_canceled else "idle",
                            turn_id=None, already_canceled=bool(last_canceled),
-                           cancel_ms=1, request_id="ack-%d" % (seq + 1))
+                           cancel_ms=1, client_event_id=m.get("client_event_id"),
+                           request_id="ack-%d" % (seq + 1))
         elif ev == EV_FINISH:
             # sid 是 "mock-xxxx" 字符串，不能按 %d 格式化 —— 否则客户端一
             # 主动收会话（刷新/续期/收场都会发 finish），替身就抛异常掉线。
@@ -631,7 +630,7 @@ async def rtc(request):
 
 async def healthz(request):
     return web.json_response({"status": "ok", "service": "xknot-rtc-mock",
-                              "protocol_version": 5})
+                              "protocol_version": 6})
 
 
 async def handshakes(request):

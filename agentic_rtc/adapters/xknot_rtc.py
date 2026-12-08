@@ -32,11 +32,13 @@ from ..protocol import (
     EV_ASSIST_FETCH_FAILED, EV_ASSIST_REQUEST, EV_ASSIST_RESULT,
     EV_AUDIO_META, EV_CANCEL, EV_CANCEL_ACK, EV_CLOCK_HELLO, EV_CLOCK_PING,
     EV_DONE, EV_FINISH, EV_FINISH_AUDIO,
-    EV_FINISH_TEXT, EV_INPUT_IGNORED, EV_LLM_DELTA, EV_RESPONSE_AUDIO_STARTED,
-    EV_RESPONSE_CANCELED, EV_RESPONSE_CREATED, EV_RESPONSE_DONE, EV_SESSION_CONFIG,
+    EV_FINISH_TEXT, EV_INPUT_IGNORED, EV_INPUT_REJECTED, EV_LLM_DELTA,
+    EV_RESPONSE_AUDIO_STARTED,
+    EV_RESPONSE_CANCELED, EV_RESPONSE_CREATED, EV_RESPONSE_DONE,
     EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCH, EV_SESSION_CONFIG_PATCHED,
-    EV_SESSION_CONFIGURE, EV_SESSION_CREATED, EV_SESSION_READY, EV_SESSION_STATE,
-    EV_SPEECH_TEXT, EV_TEXT, FEATURE_AUDIO_STARTED, FEATURE_CLOCK,
+    EV_SESSION_CONFIGURE, EV_SESSION_CREATED, EV_SESSION_INJECT, EV_SESSION_INTERRUPT,
+    EV_SESSION_READY, EV_SESSION_STATE,
+    EV_SPEECH_TEXT, EV_TEXT, FEATURE_CLOCK,
     FINISH_BUSY, FINISH_CONFIG_REQUIRED,
     FINISH_INVALID_INPUT, FINISH_NORMAL, FINISH_RATE_LIMITED, FINISH_REPLACED,
     FINISH_SERVICE_ERROR,
@@ -49,6 +51,7 @@ from ..downlink import DownlinkCodec
 from ..opus import OpusError
 from ..protocol import CODEC_OPUS
 from ..uplink import UplinkCodec
+from ..v6 import COMMAND_EVENTS, connection_state, new_command_id
 
 try:                                   # websockets >= 13
     from websockets.asyncio.client import connect as ws_connect
@@ -75,12 +78,7 @@ def _opt_int(v):
 
 
 def _ws_open(ws) -> bool:
-    """这条 WS 还活着吗。
-
-    别用 `ws.closed`：websockets 13 起的 asyncio 实现删了它，
-    `getattr(ws, "closed", True)` 会把**活着的连接当成死的**，于是 open()
-    另拨一条，旧连接既不关也不再读，云端那条会话就成了没人认领的僵尸。
-    """
+    """这条 WS 还活着吗；兼容 websockets 新旧实现的 state/closed 属性。"""
     if ws is None:
         return False
     state = getattr(ws, "state", None)
@@ -147,7 +145,7 @@ class XknotRTC(VoiceEngine):
                  timeout: float = 20.0, open_timeout: float | None = None,
                  conversation_id: str = ""):
         self.uri = _with_features(uri)
-        # /rtc v5 §9.7：conversation_id 是「对话」的身份，session_id 只是连接。
+        # /rtc v6 §9.7：conversation_id 是「对话」的身份，session_id 只是连接。
         # 一场直播一个 id，重连时带回来，服务端就能把 config/history 接上。
         self.conversation_id = conversation_id
         self.resumed = False
@@ -161,11 +159,7 @@ class XknotRTC(VoiceEngine):
         # speech_text:true，下行 speech.text 事件只记录日志、不参与业务。
         self.speech_text = bool(speech_text)
         self.timeout = timeout
-        # WSS 握手（TCP+TLS+Upgrade）单独一个超时。实测：llmworld.net 的 TCP
-        # 连接 50ms、TLS 100ms（max 285ms），但 TLS 握手偶发挂住（160 次里 6 次
-        # ≈3.8%，github 也有 2.5%——是本机网络的瞬时抖动，不是某家服务商）。
-        # 挂住时不会自愈，只能超时后重连；3s 已是正常握手的 10 倍余量，
-        # 一次抖动只付 3s 而不是 20s。
+        # WSS 握手单独设 3s 超时，避免偶发 TLS 挂起拖住重连。
         self.open_timeout = float(
             open_timeout if open_timeout is not None
             else (os.environ.get("RTC_OPEN_TIMEOUT") or 3.0))
@@ -176,10 +170,14 @@ class XknotRTC(VoiceEngine):
         # protocol v2 握手/回执
         self.protocol_version = 1
         self.features: set[str] = set()
+        self.capabilities: dict = {}
+        self.rejected_features: dict = {}
         self.limits: dict = {}
+        self.command_ids: dict[str, str] = {}
         self.session_request_id = ""
         self.config_applied: dict = {}
         self.unsupported: list = []
+        self.invalid_fields: list = []
         self.configure_required = False
         self.configured = False
         self.configure_payload: dict = {}
@@ -191,12 +189,9 @@ class XknotRTC(VoiceEngine):
         self.finish_code = ""
         # features=clock：本条连接是否已经发过 clock.hello（重连要重发）。
         self.clock_bound = False
-        # 上行编码：默认 opus，以 session.created.codec 回显为准；老网关没这个
-        # 字段就整条会话退回 PCM（见 agentic_rtc/uplink.py）。
+        # v6 上下行编码以 capabilities.audio 为准，与请求不一致就报错。
         self.uplink = UplinkCodec(_uri_param(self.uri, "codec") or _cfg.rtc_codec,
                                    logger=_adapter_log())
-        # 下行编码：默认 opus（服务端 0.7.0 起 output_codec=opus，20 ms/包）；
-        # 老网关没有这个字段，按 24k PCM 收（见 agentic_rtc/downlink.py）。
         self.downlink = DownlinkCodec(
             _uri_param(self.uri, "output_codec") or _cfg.rtc_output_codec,
             logger=_adapter_log())
@@ -303,63 +298,40 @@ class XknotRTC(VoiceEngine):
         except Exception:
             await self._drop_ws()
             raise
-        self.session_id = m.get("session_id") or m.get("id") or ""
-        self.session_request_id = m.get("session_request_id") or ""
+        self._accept_created(m)
+
+    def _accept_created(self, m: dict) -> None:
         try:
-            self.protocol_version = int(m.get("protocol_version") or 1)
-        except (TypeError, ValueError):
-            self.protocol_version = 1
-        self.features = set(m.get("features") or [])
-        self.limits = dict(m.get("limits") or {})
-        # v5 §9.7：服务端回声 conversation_id / resumed / history_turns。
-        # 不传 id 的旧客户端拿到的 conversation_id 就是本次 session_id。
-        self.conversation_id = str(m.get("conversation_id") or self.conversation_id)
-        self.resumed = bool(m.get("resumed"))
-        try:
-            self.history_turns = int(m.get("history_turns") or 0)
-        except (TypeError, ValueError):
-            self.history_turns = 0
+            state = connection_state(m, self.conversation_id)
+        except ValueError as exc:
+            raise EngineError(str(exc)) from exc
+        self.__dict__.update(state)
         if self.resumed:
             _adapter_log().info(
                 "RTC 会话续接：conversation=%s 恢复 %d 轮历史",
                 self.conversation_id, self.history_turns)
         elif self.conversation_id:
             _adapter_log().info(
-                "RTC 新会话：conversation=%s（服务端没有可续历史）",
-                self.conversation_id)
-        self.configure_required = bool(m.get("configure_required"))
-        self.last_seq = int(m.get("seq") or 0)
-        # 新连接 = 新会话：上一条会话的回执/配置不能带过来，否则 turn()
-        # 会以为「已经 configure 过」，对一条没配过的新会话发 patch，
-        # 服务端等不到 configure 就按 config_required 收掉。
-        self.configured = False
-        self.config_applied = {}
-        self.unsupported = []
-        self.configure_payload = {}
-        self.audio_active = False
-        self.current_turn_id = ""
-        self.dropped_audio_frames = 0
-        self.finish_code = ""
-        self.clock_bound = False
+                "RTC 新会话：conversation=%s（服务端没有可续历史）", self.conversation_id)
         self.uplink.on_created(m)
         self.downlink.on_created(m)
-        if self.protocol_version >= 5:
-            _adapter_log().info("RTC protocol v%d features=%s",
-                                self.protocol_version, sorted(self.features))
-        else:
-            _adapter_log().warning(
-                "RTC 服务端是 protocol v%d（本适配器按 v5 决策核心实现，旧协议不兼容）",
-                self.protocol_version)
+        _adapter_log().info("RTC protocol v6 features=%s", sorted(self.features))
+        if self.rejected_features:
+            _adapter_log().warning("RTC 拒绝特性：%s", self.rejected_features)
 
     async def _configure(self, prompt: str | None, cfg: dict,
                          *, wait_ready: bool = True) -> None:
-        event = EV_SESSION_CONFIGURE if self.configure_required else EV_SESSION_CONFIG
-        payload = {"event": event, "language": self.language, **self._cfg_base(), **cfg}
+        payload = {
+            "event": EV_SESSION_CONFIGURE,
+            "language": self.language,
+            **self._cfg_base(),
+            **cfg,
+        }
         if prompt:
             payload["prompt"] = prompt
         self.configure_payload = {k: v for k, v in payload.items() if k != "event"}
         await self._send(payload)
-        if not self.configure_required or not wait_ready:
+        if not wait_ready:
             self.configured = True
             return
         loop = asyncio.get_running_loop()
@@ -371,9 +343,15 @@ class XknotRTC(VoiceEngine):
             m = json.loads(raw)
             ev = m.get("event")
             if ev == EV_SESSION_READY:
+                expected = self.command_ids.get(EV_SESSION_CONFIGURE)
+                if m.get("client_event_id") != expected:
+                    raise EngineError("session.ready 的 client_event_id 不匹配")
                 self.config_applied = dict(m.get("applied") or {})
                 self.unsupported = list(m.get("unsupported") or [])
+                self.invalid_fields = list(m.get("invalid_fields") or [])
                 self._track_seq(m)   # 这里也占一个 seq，别让它断档报警
+                if self.invalid_fields:
+                    raise EngineError("配置字段无效: %s" % self.invalid_fields)
                 if not m.get("ready", True):
                     raise EngineError(f"{EV_SESSION_READY} false: %s" % m.get("reason"))
                 self.configured = True
@@ -419,18 +397,33 @@ class XknotRTC(VoiceEngine):
             pass
 
     async def cancel(self, played_ms: float | None = None,
-                     reason: str = "client_cancel") -> None:
+                     reason: str = "client_cancel",
+                     client_event_id: str | None = None) -> None:
         """protocol v2：cancel 带 reason + played_ms。
 
         played_ms 是客户端实际播放位置；不带的话服务端只能按已发送量估算，
         且不会返回 truncated_text（见 rtc-client-api.md §4.4/§7）。
         """
         obj = {"event": EV_CANCEL, "reason": reason or "client_cancel"}
+        if client_event_id:
+            obj["client_event_id"] = client_event_id
         if played_ms is not None:
             try:
                 obj["played_ms"] = max(0, int(round(float(played_ms))))
             except (TypeError, ValueError):
                 pass
+        await self._send(obj)
+
+    async def session_inject(self, text: str, client_event_id: str | None = None) -> None:
+        obj = {"event": EV_SESSION_INJECT, "text": text}
+        if client_event_id:
+            obj["client_event_id"] = client_event_id
+        await self._send(obj)
+
+    async def session_interrupt(self, client_event_id: str | None = None) -> None:
+        obj = {"event": EV_SESSION_INTERRUPT}
+        if client_event_id:
+            obj["client_event_id"] = client_event_id
         await self._send(obj)
 
     def has_feature(self, name: str) -> bool:
@@ -442,7 +435,7 @@ class XknotRTC(VoiceEngine):
     # 服务端用 origin_epoch_ms 把它映射到 UTC，用 hello/ping 估 monotonic 偏移。
 
     def clock_ok(self) -> bool:
-        """服务端是否回显了 clock。没回显就当老网关：一个时间帧都不发。"""
+        """服务端是否通过 capabilities.clock.enabled 开启了时钟协商。"""
         return FEATURE_CLOCK in self.features
 
     async def clock_hello(self, clock_id: str, origin_epoch_ms: int,
@@ -533,6 +526,9 @@ class XknotRTC(VoiceEngine):
         self.config_applied = m.get("applied") or {}
         uns = m.get("unsupported") or []
         self.unsupported = list(uns)
+        self.invalid_fields = list(m.get("invalid_fields") or [])
+        if self.invalid_fields:
+            _adapter_log().warning("RTC 配置字段无效：%s", self.invalid_fields)
         new = {str(x) for x in uns} - self._unsupported_logged
         if new:
             self._unsupported_logged |= new
@@ -600,12 +596,17 @@ class XknotRTC(VoiceEngine):
                 n, self.dropped_audio_frames)
 
     def _audio_gate_required(self) -> bool:
-        # v1 没有 response.audio_started；只有 v2 明确声明了才按它丢迟到音频。
-        return self.protocol_version >= 2 and FEATURE_AUDIO_STARTED in self.features
+        return self.protocol_version == 6
 
     async def _send(self, obj: dict) -> None:
         if self._ws is None:
             raise EngineError("未连接")
+        event = obj.get("event")
+        if event in COMMAND_EVENTS:
+            obj = dict(obj)
+            command_id = new_command_id(str(event), obj.get("client_event_id"))
+            obj["client_event_id"] = command_id
+            self.command_ids[str(event)] = command_id
         await self._ws.send(json.dumps(obj, ensure_ascii=False))
 
     # ---------------- 流式（常开） ----------------
@@ -632,9 +633,7 @@ class XknotRTC(VoiceEngine):
                "bypass_llm": bypass_llm, "agent": _cfg.agent_tool}
         if self.voice:
             cfg["voice_id"] = self.voice
-        # v5 要求 configure 必填 prompt；老门面允许不传。
-        if self.configure_required:
-            prompt = prompt or "你是实时语音助手。"
+        prompt = prompt or "你是实时语音助手。"
         await self._configure(prompt, cfg)
         self._streamed = True
 
@@ -773,6 +772,10 @@ class XknotRTC(VoiceEngine):
                 self.audio_active = True
             if self._stale(m):
                 continue
+            if ev == EV_INPUT_REJECTED:
+                _adapter_log().warning(
+                    "RTC 输入被拒：code=%s event=%s command=%s",
+                    m.get("code"), m.get("event_name"), m.get("client_event_id"))
             return m
 
     def _audio_chunks(self, raw: bytes) -> list[AudioChunk]:
@@ -797,7 +800,7 @@ class XknotRTC(VoiceEngine):
         if self._ws is None:
             await self.open()
 
-        cfg = {"event": EV_SESSION_CONFIG, "language": req.language or self.language}
+        cfg = {"event": EV_SESSION_CONFIGURE, "language": req.language or self.language}
         cfg.update(self._cfg_base())
         if req.prompt:
             cfg["prompt"] = req.prompt
@@ -815,14 +818,11 @@ class XknotRTC(VoiceEngine):
         else:
             cfg.update(input="audio", output="audio+text", bypass_llm=False)
 
-        if self.configure_required:
-            if not self.configured:
-                await self._configure(req.prompt or "你是实时语音助手。",
-                                      {k: v for k, v in cfg.items() if k != "event"})
-            else:
-                cfg["event"] = EV_SESSION_CONFIG_PATCH
-                await self._send(cfg)
+        if not self.configured:
+            await self._configure(req.prompt or "你是实时语音助手。",
+                                  {k: v for k, v in cfg.items() if k != "event"})
         else:
+            cfg["event"] = EV_SESSION_CONFIG_PATCH
             await self._send(cfg)
 
         if req.mode in (Mode.TTS, Mode.CHAT, Mode.PLAN):
@@ -913,10 +913,8 @@ class XknotRTC(VoiceEngine):
             elif ev == EV_FINISH_TEXT:
                 yield AsrFinal(text=m.get("text", ""))
                 if mode is Mode.ASR:
-                    # 纯转写在 finish_text 就该结束，但**必须把后面的帧扫干净**：
-                    # 服务端随后还会补发 response.created + response.done。不读完，
-                    # 这些帧会留到下一轮，被当成"下一轮已结束" —— TTS 直接拿不到音频。
-                    # 1.5s 是兜底：旧版门面不补发 done 时，别在这里无限等。
+                    # 扫掉 finish_text 后的 response.created/done，避免旧轮终态污染下一轮；
+                    # 1.5s 是没收到终态时的兜底。
                     try:
                         while True:
                             raw2 = await asyncio.wait_for(self._ws.recv(), 1.5)
@@ -954,6 +952,8 @@ class XknotRTC(VoiceEngine):
                                    dropped_input_ms=int(m.get("dropped_input_ms") or 0),
                                    canceled=bool(m.get("canceled")))
                 return
+            elif ev == EV_INPUT_REJECTED:
+                raise EngineError("RTC 输入被拒 %s: %s" % (m.get("code"), m.get("message")))
             elif ev == EV_RESPONSE_CANCELED:
                 self.audio_active = False
                 yield ResponseCanceled(
@@ -980,7 +980,7 @@ class XknotRTC(VoiceEngine):
                                        m.get("reason"), m.get("dropped_ms"))
             elif ev == EV_SESSION_CREATED:
                 yield SessionOpened(session_id=m.get("session_id", ""),
-                                    features=tuple(m.get("features") or ()),
+                                    features=tuple(sorted(self.features)),
                                     limits=dict(m.get("limits") or {}))
             elif ev == EV_ASSIST_REQUEST:
                 yield AssistRequest(call_id=str(m.get("id") or ""),

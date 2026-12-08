@@ -252,7 +252,7 @@ async def ws_handler(request):
                 if ACT.get("leader") is not ws:
                     return
                 if getattr(sess, "rtc_stop", False):
-                    # /rtc v5 §9.7：同一个 conversation_id 只允许一条活连接。
+                    # /rtc v6 §9.7：同一个 conversation_id 只允许一条活连接。
                     # 本页被另一条连接接管了，再重连会互相顶，永远在抢。
                     log("本页停止重连：会话已被另一条连接接管", kind=KIND_SESSION,
                         warn=True)

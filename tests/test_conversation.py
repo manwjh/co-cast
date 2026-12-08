@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""回归：conversation_id 会话续接（/rtc v5 §9.7）。
+"""回归：conversation_id 会话续接（/rtc v6 §9.7）。
 
 长直播里断线/刷新/NAT 超时是常态。服务端按 conversation_id 把 config/history
 接上，客户端不必在 prompt 里补「最近几轮」：

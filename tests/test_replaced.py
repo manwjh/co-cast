@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""回归：收到 finish(code=replaced) 后绝不能自动重连（/rtc v5 §9.7）。
+"""回归：收到 finish(code=replaced) 后绝不能自动重连（/rtc v6 §9.7）。
 
 同一个 conversation_id 只允许一条活连接。另一条连接（双开/旧连接没死透）
 接管时，本连接收 finish{code:"replaced"} 并以 4001 关闭。这时候如果还按

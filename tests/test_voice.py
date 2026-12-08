@@ -150,12 +150,11 @@ async def main() -> int:
     try:
         await eng.open()
         r.add("握手 session.created", bool(eng.session_id), eng.session_id)
-        if eng.protocol_version >= 2:
-            r.add("protocol v2 features",
-                  {"audio_started", "cancel_ack", "seq"} <= eng.features,
-                  ",".join(sorted(eng.features))[:70])
-        else:
-            r.skip("protocol v2 features", f"server v{eng.protocol_version}")
+        r.add("protocol v6 capabilities",
+              eng.protocol_version == 6
+              and eng.capabilities.get("control", {}).get("client_event_id") is True
+              and eng.capabilities.get("errors", {}).get("version") == 2,
+              ",".join(sorted(eng.features))[:70])
 
         t0 = time.perf_counter()
         evs, audio, first = await usage(eng, TurnRequest(mode=Mode.FULL, pcm=pcm, sr=16000))

@@ -45,6 +45,7 @@ jobs:
           VOICE_ENGINE: "xknot://wss://example.invalid/rtc?token=x"
         run: |
           python tests/test_engine.py
+          python tests/test_rtc_api_v6.py
           python tests/test_peaks.py
           python tests/test_prompts.py
           python tests/test_research.py

@@ -5,7 +5,7 @@
 服务端 0.6.0 起 `?codec=opus` 是上行 Opus，0.7.0 起 `?output_codec=opus` 是下行
 Opus（48 kHz 裸包，20 ms/包）。端侧必须做到：
 
-  1. 服务端**回显** opus 才按 Opus 收发（老网关没这些字段，不能瞎发瞎解）；
+  1. v6 capabilities 与请求必须一致，不能瞎发瞎解；
   2. 本机没 libopus、或服务端装不上 libopus，整条会话退回 PCM 而不是半路换编码；
   3. 一个 WS 二进制帧 = 一个 Opus 包，20 ms 一包，解出来的时长和送进去的一致；
   4. 下行解不开只丢那一包，不终止本轮。
@@ -101,6 +101,13 @@ def last_uplink(port):
 
 # ---------------------------------------------------------------- 编码器单元
 
+def created_codec(uplink="pcm", downlink="pcm"):
+    return {"capabilities": {"audio": {
+        "uplink": {"codec": uplink, "sample_rate": 48000, "channels": 1},
+        "downlink": {"codec": downlink, "sample_rate": 48000, "channels": 1},
+    }}}
+
+
 def unit_codec():
     print("编码器 / 协商（进程内）")
     if not available():
@@ -141,18 +148,21 @@ def unit_codec():
         enc.close()
         dec.close()
 
-    # 协商：只有服务端回显 opus 才真的发 opus。
+    # v6 协商：capabilities 与实际请求必须一致。
     u = UplinkCodec("opus")
     u.prepare()
-    ok("回显 opus → opus", u.on_created({"codec": "opus", "rate": 48000}) == "opus")
+    ok("回显 opus → opus", u.on_created(created_codec(uplink="opus")) == "opus")
     ok("opus 包按帧切", len(u.frames(tone_pcm(0.04))) == 2)
     u.close()
 
-    legacy = UplinkCodec("opus")
-    legacy.prepare()
-    ok("老网关没回显 → pcm", legacy.on_created({"event": "session.created"}) == "pcm")
-    ok("降级有原因（%s）" % (legacy.reason or "-"), "没有回显" in (legacy.reason or ""))
-    legacy.close()
+    mismatch = UplinkCodec("opus")
+    mismatch.prepare()
+    try:
+        mismatch.on_created(created_codec(uplink="pcm"))
+        bad("上行协商不一致被拒", "居然退回了 pcm")
+    except Exception:
+        ok("上行协商不一致被拒")
+    mismatch.close()
 
     rejected = UplinkCodec("opus")
     rejected.prepare()
@@ -169,7 +179,7 @@ def unit_codec():
     # 下行协商：同样是回显为准。
     down = DownlinkCodec("opus")
     down.prepare()
-    ok("下行回显 opus → 48k", down.on_created({"output_codec": "opus"}) == "opus"
+    ok("下行回显 opus → 48k", down.on_created(created_codec(downlink="opus")) == "opus"
        and down.sr == 48000)
     enc48 = OpusEncoder(48000)
     try:
@@ -178,12 +188,14 @@ def unit_codec():
     finally:
         enc48.close()
         down.close()
-    down_legacy = DownlinkCodec("opus")
-    down_legacy.prepare()
-    ok("老网关没回显 → 24k pcm",
-       down_legacy.on_created({}) == "pcm" and down_legacy.sr == 24000)
-    ok("下行降级有原因", "没有回显" in (down_legacy.reason or ""))
-    down_legacy.close()
+    down_mismatch = DownlinkCodec("opus")
+    down_mismatch.prepare()
+    try:
+        down_mismatch.on_created(created_codec(downlink="pcm"))
+        bad("下行协商不一致被拒", "居然退回了 pcm")
+    except Exception:
+        ok("下行协商不一致被拒")
+    down_mismatch.close()
 
 
 # ---------------------------------------------------------------- 替身网关端到端
@@ -320,8 +332,6 @@ async def e2e():
         # CI（ubuntu 默认没装 libopus）走这条：默认值也要能干净地退回 PCM。
         skip("本机没有 libopus，默认配置按 PCM 跑")
         await mock_case("没装 libopus 自动退回", {}, "pcm", expect_out="pcm")
-    await mock_case("老网关只回显 pcm", {"MOCK_NO_OPUS": "1"}, "pcm",
-                    expect_out="pcm")
     # 只回滚一个方向时，另一个方向仍按本机能力走：CI 没装 libopus 就都是 pcm。
     side = "opus" if available() else "pcm"
     await mock_case("配置 pcm", {"VOICE_CODEC": "pcm"}, "pcm", expect_out=side)

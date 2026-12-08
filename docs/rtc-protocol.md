@@ -1,7 +1,8 @@
-# /rtc 智能协议与话轮生命周期（protocol v5 · LLM 决策核心）
+# /rtc 智能协议与话轮生命周期（protocol v6 · LLM 决策核心）
 
-> 权威规范：`xknot_tools_api/doc/rtc.md`（v5）。本文件是 **Live 端侧的对接说明**，
-> 讲清楚「我们是怎么理解并接住这个协议的」。wire 常量唯一真源在 `agentic_rtc/protocol.py`。
+> 权威规范：`xknot_tools_api/doc/rtc.md`（v6）。本文件是 **Live 端侧的对接说明**。
+> wire 常量在 `agentic_rtc/protocol.py`，v6 纯解析/命令关联在 `agentic_rtc/v6.py`；
+> 权威 JSON Schema 与黄金序列在 `xknot_tools_api/schema/rtc/v6/`。
 
 ---
 
@@ -74,7 +75,7 @@
 `INIT → CONFIGURING → ACTIVE → DRAINING → CLOSED`
 
 握手后**不立即聆听**，进入 `CONFIGURING`：等 `session.configure`（含必填 `prompt`），
-回 `session.ready` 后才 `ACTIVE`。缺 `prompt` / 超时（默认 10s）都拒绝启动
+回 `session.ready` 后才 `ACTIVE`。缺 `prompt` / 超时（默认 30s）都拒绝启动
 （`finish {code:"config_required"}`）——云端不预设提示词，「无脑状态」不被允许。
 
 ### 3.2 对话状态轴（4 语义状态）
@@ -122,12 +123,13 @@ AWAITING   → RESPONDING            （求助返回）
 
 | 事件 | 说明 |
 | --- | --- |
-| 二进制音频 | 默认 **Opus（`?codec=opus`）**：一个二进制帧 = 一个 Opus 包，常用 20 ms，16 kHz 单声道编码；服务端 `session.created.codec` 回显 `opus` 才这么发。老网关没回显时整条会话退回 PCM s16le 16k。持续发不补静音，说完发 `finish_audio`。**帧内没有时间字段**：端侧帧头 v2（`magic/seq/flags/cap_ms`）只到网关；`features=clock` 时用下面的 `clock.*` / `audio.meta` 把时间轴随包给 /rtc（见本文 §9） |
+| 二进制音频 | 默认 **Opus（`?codec=opus`）**：一个二进制帧 = 一个 Opus 包，常用 20 ms，16 kHz 单声道编码；v6 以 `session.created.capabilities.audio.uplink.codec` 为准，必须与请求一致。持续发不补静音，说完发 `finish_audio`。**帧内没有时间字段**：端侧帧头 v2（`magic/seq/flags/cap_ms`）只到网关；`features=clock` 时用下面的 `clock.*` / `audio.meta` 把时间轴随包给 /rtc（见本文 §9） |
 | `clock.hello` | `features=clock`：`{clock_id, origin_epoch_ms, origin_mono_ms:0, client_mono_ms}`，绑定端侧时钟域（场次开播 = 原点）；控制事件，configure 前后都受理，每连接一次 |
 | `clock.ping` | `features=clock`：`{id, client_mono_ms}`，周期同步（15s，重连立即一次），服务端回 `clock.pong` |
 | `audio.meta` | `features=clock`：VAD 段元数据。`phase:"start"` 在该段第一帧 PCM 之前带 `{seg,t0_ms,played_ms,src}`；`phase:"end"` 在 `finish_audio` 之前带 `{seg,t1_ms,frames}`。`features=hold` 时 start 会让服务端先暂停下行 |
 | `session.configure` | 一次性必填（`prompt` 必填），回 `session.ready`；`speech_text:true` 开启下行逐段朗读文本回声（默认关，Live 侧对应 `VOICE_SPEECH_TEXT`）；`input` 见 §4.3 |
-| `session.config.patch` | 就绪后增量，`effective_at:"next_turn"` |
+| `session.config.patch` | 就绪后增量，`effective_at:"next_turn"`；回执另带 `invalid_fields` |
+| `client_event_id` | configure / patch / cancel / inject / interrupt 均可携带；适配器自动生成，回执必须原样带回 |
 | `text` + `finish_text` | 键盘文本输入（`input` 为 `text`/`both` 时）；一次提交 = 一或多个 `text` + 一个 `finish_text`，见 §4.3。回答期间的 `finish_text` 可带 `client_time_ms`/`played_ms` 作为打断切点（`features=clock`） |
 | `finish_audio` | 结束聆听轮 |
 | `cancel` | `{reason, played_ms}`；`played_ms` 强烈建议传（否则 best-effort 截断） |
@@ -141,7 +143,7 @@ AWAITING   → RESPONDING            （求助返回）
 
 | 值 | 含义 |
 | --- | --- |
-| `audio` | 默认，只听麦克风；此时 `text` 帧会被忽略 |
+| `audio` | 默认，只听麦克风；此时 `text` 帧回 `input.rejected(code=text_input_disabled)` |
 | `text` | 纯键盘（无麦克风输入） |
 | `both` | 语音 + 键盘并行；Live 的直播常开流用这个 |
 
@@ -156,14 +158,15 @@ AWAITING   → RESPONDING            （求助返回）
 自动带「术语表」纠正专名；词表按 `conversation_id` 隔离、断线可恢复，服务端可用
 `XKNOT_TOOLS_ASR_GLOSSARY_ENABLED=false` 关闭。
 
-文本长度受 `max_text_chars` 限制，超限收到 `finish(code=invalid_input)`（会话结束）。
+文本长度受 `limits.max_text_chars` 限制，超限回 `input.rejected(code=text_too_long)`；
+待提交缓冲清空，会话继续。
 
 ### 4.2 下行（/rtc → Live）
 
 | 事件 | 说明 |
 | --- | --- |
-| `session.created` | `session_id`/`conversation_id`/`resumed`/`history_turns`/`protocol_version:5`/`server_version`/`features`/`codec`（上行实际编码，0.6.0 起）/`rate`（`codec=opus` 时为 48000，即网关解码采样率）/`output_codec`（下行实际编码，0.7.0 起） |
-| `session.ready` | `{ready, applied, unsupported}` |
+| `session.created` | `session_id`/`conversation_id`/`resumed`/`history_turns`/`protocol_version:6`/`server_version` + `capabilities`/`rejected_features`/`limits`；音频格式看 `capabilities.audio` |
+| `session.ready` | `{ready, applied, unsupported, invalid_fields, client_event_id}` |
 | `clock.ack` | `features=clock`：确认时钟域绑定，带 `client_mono_ms/server_mono_ms/server_origin_epoch_ms/boot_id` |
 | `clock.pong` | `features=clock`：回 `clock.ping` 的同一 `id` + 服务端时刻 |
 | `t_server_ms` | `features=clock` 时所有下行事件都带（服务端会话单调毫秒）；排序仍只认 `seq` |
@@ -176,17 +179,17 @@ AWAITING   → RESPONDING            （求助返回）
 | `response.done` | 正常收尾（`status` / `audio_end_ms` / `canceled`） |
 | `response.canceled` | 该轮最后事件（`truncated_text` = 已播前缀） |
 | `cancel.ack` | 空闲/重复 cancel，`active:false` |
-| `input.ignored` | `not_configured` / `already_configured` / `finish_in_progress` / … |
+| `input.rejected` | 非法 JSON、未知事件、未配置/模式冲突、字段/长度/帧大小错误；默认不断链 |
+| `input.ignored` | 重复 configure、空闲/重复 cancel 等幂等空操作 |
+| `session.injected` | 带命令 ID 的 inject 已受理，`accepted:true` |
 | `assist.request` / `assist.canceled` | 反向求助帧 |
 | `session.state` | `{phase, turn_id, pending_tools}`，相位变化即广播 |
 | `finish` | 会话终止，带 `code` |
 
-> `server_version` 是服务端**产品版本**（如 `0.3.0`），只用于排查，不参与能力协商；
-> wire 协议号仍是 **5**。产品版本与协议号分离，新增字段/事件走 `features`。
->
-> `features` 是加法能力：`assist`、`assist.pull`、`clock`、`hold`（`hold` 依赖 `clock`）。
-> Live 默认协商 `assist,assist.pull,clock,hold`；服务端没回显的那一项自动降级，
-> `clock` 没回显时一个时间帧都不发，老网关零感知。
+> `server_version` 只用于排查，不参与能力协商；wire 协议号是 **6**。
+> Live 请求 `assist,assist.pull,clock,hold`，实际能力只认 `capabilities`；非法依赖或未知
+> feature 看 `rejected_features`。`clock.enabled=false` 时一个时间帧都不发。
+> v6 不提供旧握手字段和旧错误语义适配。
 
 ### 4.3 finish code
 
@@ -195,7 +198,7 @@ AWAITING   → RESPONDING            （求助返回）
 | `success` | 正常收尾 | 降级 INFO |
 | `input_timeout` | 空闲 60s | 降级 INFO |
 | `busy` | 同 token 已有别的会话 | 单独日志 + 退避，不自动重连 |
-| `config_required` | 10s 内没 configure / 缺 prompt | 配置错误 |
+| `config_required` | 30s 内没 configure / 缺 prompt | 配置错误 |
 | `rate_limited` | 限流 | 退避 |
 | `invalid_input` / `service_error` | 输入非法 / 引擎内部失败 | 告警 |
 | `replaced` | 另一连接用同一 `conversation_id` 接管（close 4001） | **不自动重连**，否则两个实例互相抢 |
@@ -222,7 +225,7 @@ AWAITING   → RESPONDING            （求助返回）
 
 ## 5.1 pull 契约（`features=assist.pull`）
 
-协商成功（`session.created.features` 含 `assist.pull`）后，委托可以走 pull：
+协商成功（`session.created.capabilities.assist.pull=true`）后，委托走 pull：
 **正文留端侧，/rtc 只收有界摘要，需要细节时再 fetch。**
 
 | 方向 | 帧 | 说明 |
@@ -271,8 +274,8 @@ AWAITING   → RESPONDING            （求助返回）
   `ResponseCanceled` / `AssistRequest` / `SessionState` / …）+ `Capabilities`
   （`owns_vad=False`、`owns_barge_in=True`、`owns_memory=True`）。
 - **上下行编码**：`agentic_rtc/uplink.py`（上行）与 `agentic_rtc/downlink.py`
-  （下行）负责协商与降级，默认都是 opus、都以 `session.created` 回显为准；
-  本机没 libopus、老网关没回显、服务端装不上 libopus，都退回 PCM（上行只退一次）。
+  （下行）读取 `capabilities.audio`；请求与服务端不一致会报错。本机缺 libopus 时先选 PCM；
+  服务端明确拒绝 Opus 时只降级重连一次。
   `agentic_rtc/opus.py` 是 ctypes 版编码器/解码器；`/__health.engine_protocol`
   的 `codec / output_codec` 及其 `*_want / *_server / *_reason` 是现场判据。
   下行解不开只丢那一包（`output_decode_errors` 计数），不终止本轮。
@@ -337,8 +340,8 @@ wss://…/v1/tools/rtc?features=assist,assist.pull,clock,hold
 - `clock`：`clock.hello` / `clock.ping` / `audio.meta`；
 - `hold`：用户开口时服务端先暂停下行音频（依赖 `clock`）；
 - Live 默认值见 `app/config.py::features`，可用 `VOICE_FEATURES` 覆盖；
-- 服务端在 `session.created.features` 回显；**没回显就一个时间帧都不发**，
-  老网关/老端侧行为完全不变。
+- 服务端在 `session.created.capabilities.clock` 回显；`enabled=false` 时一个时间帧都不发。
+  缺依赖的请求会出现在 `rejected_features`，不能当作已启用。
 
 ### 9.3. 端侧发出的帧
 
@@ -438,9 +441,8 @@ wss://…/v1/tools/rtc?codec=opus&output_codec=opus&features=…
 | 上行 | `codec` | `opus`：一个 WS 帧 = 一个包（16k 编码，20 ms）；`pcm`：16k s16le | `agentic_rtc/uplink.py` 编码，服务端解到 48k→16k 喂 ASR |
 | 下行 | `output_codec` | `opus`：一个 WS 帧 = 一个包（48k，20 ms）；`pcm`：24k s16le 切片 | `agentic_rtc/downlink.py` 解成 48k PCM 直接给播放 |
 
-- 默认都发 `opus`，但**只有回显才算数**：`session.created.codec` /
-  `session.created.output_codec` 里没有 `opus`（0.6.0 之前没有这两个字段）时，
-  对应方向整条会话退回 PCM，不会半路换编码。
+- 默认都请求 `opus`，以 `capabilities.audio.uplink/downlink.codec` 为准；
+  v6 请求与服务端结果不一致就报错，不会半路换编码。
 - `response.done.audio_end_ms` / `response.canceled.audio_end_ms` 仍按**源 PCM
   时长**计，与编码无关；`cancel` 时服务端丢弃未发出的尾包。
 - 配置：`VOICE_CODEC` / `VOICE_OUTPUT_CODEC`（都默认 `opus`，设 `pcm` 可单独回滚）；

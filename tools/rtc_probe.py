@@ -28,11 +28,10 @@ from app.config import cfg                      # noqa: E402
 from agentic_rtc.adapters.xknot_rtc import ws_connect  # noqa: E402
 from agentic_rtc.protocol import (                     # noqa: E402
     ERROR_ALIASES, EV_DONE, EV_FINISH, EV_FINISH_TEXT, EV_RESPONSE_CANCELED,
-    EV_RESPONSE_DONE, EV_SESSION_CONFIG, EV_SESSION_CONFIGURE,
+    EV_RESPONSE_DONE, EV_SESSION_CONFIGURE,
     EV_SESSION_CREATED, EV_SESSION_READY, EV_TEXT, KNOWN_EVENTS,
 )
 
-# 适配器目前认识的事件。出现不在表里的 = 新协议线索。
 KNOWN = KNOWN_EVENTS | ERROR_ALIASES
 SKIP_KEYS = {"seq", "request_id", "turn_id", "item_id", "content_index"}
 
@@ -51,7 +50,6 @@ async def live_is_busy() -> bool:
 
 
 async def probe(seconds: float, prompt: str) -> tuple[list[dict], dict]:
-    # 服务进程读 VOICE_ENGINE；裸脚本也按同一套规则取，别只认 VOICE_URI。
     uri = cfg.uri
     tok = cfg.token_or()
     if not uri and cfg.engine.startswith("xknot://"):
@@ -79,14 +77,14 @@ async def probe(seconds: float, prompt: str) -> tuple[list[dict], dict]:
         rec("in", event=m.get("event"), raw=m)
         if m.get("event") != EV_SESSION_CREATED:
             print("⚠ 第一条不是 %s，而是 %r" % (EV_SESSION_CREATED, m.get("event")))
-        handshake = {k: m.get(k) for k in
-                     ("event", "protocol_version", "server_version", "features",
-                      "limits", "configure_required", "session_id")}
+        handshake = {k: m.get(k) for k in ("event", "protocol_version", "server_version",
+                     "capabilities", "rejected_features", "limits", "configure_required", "session_id")}
         handshake["raw"] = m
 
         configure_required = bool(m.get("configure_required"))
         payload = {
-            "event": EV_SESSION_CONFIGURE if configure_required else EV_SESSION_CONFIG,
+            "event": EV_SESSION_CONFIGURE,
+            "client_event_id": "rtc-probe-config",
             "language": "zh",
             "input": "text",
             "output": "audio+text",
@@ -96,7 +94,6 @@ async def probe(seconds: float, prompt: str) -> tuple[list[dict], dict]:
         await ws.send(json.dumps(payload, ensure_ascii=False))
         rec("out", event=payload["event"], raw=payload)
 
-        # 等 ready（最多 12s），把期间所有帧记下
         end = time.monotonic() + 12
         ready = not configure_required
         while time.monotonic() < end and not ready:
@@ -110,7 +107,9 @@ async def probe(seconds: float, prompt: str) -> tuple[list[dict], dict]:
             m = json.loads(raw)
             rec("in", event=m.get("event"), raw=m)
             if m.get("event") == EV_SESSION_READY:
-                ready = True
+                if m.get("client_event_id") != "rtc-probe-config":
+                    raise RuntimeError("session.ready 的 client_event_id 不匹配")
+                ready = bool(m.get("ready"))
             elif m.get("event") == EV_FINISH:
                 break
 
@@ -120,7 +119,6 @@ async def probe(seconds: float, prompt: str) -> tuple[list[dict], dict]:
             await ws.send(json.dumps({"event": EV_FINISH_TEXT}))
             rec("out", event="text+finish_text")
 
-        # 收这一轮，直到终止帧或超时
         end = time.monotonic() + seconds
         done = False
         while time.monotonic() < end and not done:
@@ -151,7 +149,8 @@ def summarize(frames: list[dict], handshake: dict) -> dict:
     return {
         "protocol_version": handshake.get("protocol_version"),
         "server_version": handshake.get("server_version"),
-        "features": handshake.get("features"),
+        "capabilities": handshake.get("capabilities"),
+        "rejected_features": handshake.get("rejected_features"),
         "limits": handshake.get("limits"),
         "configure_required": handshake.get("configure_required"),
         "events": events,
@@ -166,8 +165,8 @@ def diff(old_path: Path, new: dict) -> None:
     if isinstance(old, list):
         old = old[-1]
     print("\n== 对比 %s" % old_path.name)
-    for k in ("protocol_version", "server_version", "features", "limits",
-              "configure_required"):
+    for k in ("protocol_version", "server_version", "capabilities", "rejected_features",
+              "limits", "configure_required"):
         a, b = old.get(k), new.get(k)
         if a != b:
             print("  变化 %-18s %r → %r" % (k, a, b))
@@ -205,8 +204,9 @@ async def main() -> int:
         for fr in frames:
             f.write(json.dumps(fr, ensure_ascii=False) + "\n")
 
-    print("protocol v%s  server %s  features=%s" % (
-        summary["protocol_version"], summary["server_version"], summary["features"]))
+    print("protocol v%s  server %s  rejected_features=%s" % (
+        summary["protocol_version"], summary["server_version"],
+        summary["rejected_features"]))
     print("limits=%s  configure_required=%s" % (summary["limits"], summary["configure_required"]))
     print("事件：%s" % " → ".join(summary["events"]))
     print("音频：%d 帧 / %d 字节" % (summary["binary_frames"], summary["binary_bytes"]))

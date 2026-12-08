@@ -1,17 +1,10 @@
 # -*- coding: utf-8 -*-
-"""上行编码的协商与降级（PCM ↔ Opus）。
+"""上行编码的 v6 协商与本地降级（PCM ↔ Opus）。
 
-一条连接分三步定稿：
-
-1. **连接前** ``prepare()``：真想发 Opus 就先建编码器。没装 libopus 就当场把
-   意愿改成 PCM —— 不能带着 ``codec=opus`` 去连、再用 PCM 发帧，那样网关会把
-   PCM 当 Opus 解，整条会话直接 ``finish(service_error)``。
-2. **握手** ``on_created(session.created)``：以服务端**回显**为准。回显 opus 才
-   真的发 Opus；没回显（0.6.0 之前的老网关）或回显 pcm，就退回 PCM。
-3. **被拒** ``note_reject(finish)`` + ``retry_pcm()``：服务端装不上 libopus 会在
-   握手前就 ``finish(service_error)``。这一次降级重连用 PCM，避免无限重连。
-
-老网关只认 PCM；端侧默认 opus 但每次都以回显为准，所以换网关不需要改配置。
+连接前 ``prepare()`` 先建 Opus 编码器；本机没有 libopus 时明确改发 PCM。
+握手后 ``on_created(session.created)`` 要求 ``capabilities.audio.uplink.codec``
+与请求一致，不一致就报错。服务端因缺库拒绝 Opus 时，``note_reject`` 与
+``retry_pcm`` 只允许一次 PCM 重连，避免无限重试。
 """
 
 from __future__ import annotations
@@ -23,6 +16,7 @@ from .protocol import (
     CODEC_OPUS, CODEC_PCM, CODECS,
     FINISH_INVALID_INPUT, FINISH_SERVICE_ERROR,
 )
+from .v6 import audio_format
 
 
 class UplinkCodec:
@@ -31,7 +25,7 @@ class UplinkCodec:
     def __init__(self, want: str = CODEC_OPUS, logger=None) -> None:
         self.want = want if want in CODECS else CODEC_OPUS
         self.codec = CODEC_PCM        # 协商后**实际**在发的编码
-        self.server_codec = ""        # 服务端回显（空 = 老网关没这个字段）
+        self.server_codec = ""        # capabilities.audio.uplink.codec
         self.reason = ""              # 退回 PCM 的原因（health/日志用）
         self._log = logger
         self._encoder: Optional[OpusEncoder] = None
@@ -56,24 +50,25 @@ class UplinkCodec:
             self._warn("上行退回 PCM：%s", exc)
 
     def on_created(self, created: dict) -> str:
-        """按 session.created 的回显定稿，返回实际编码。"""
-        self.server_codec = str(created.get("codec") or "")
-        if self.want != CODEC_OPUS:
-            self._settle_pcm("")
-            return self.codec
+        """按 v6 ``capabilities.audio.uplink`` 定稿，返回实际编码。"""
+        try:
+            self.server_codec = str(audio_format(created, "uplink")["codec"])
+        except ValueError as exc:
+            raise OpusError(str(exc)) from exc
+        if self.server_codec != self.want:
+            raise OpusError(
+                "上行编码协商不一致：请求 %s，服务端 %s" % (self.want, self.server_codec)
+            )
         if self.server_codec == CODEC_OPUS:
             if self._encoder is None:
                 self.prepare()
             if self._encoder is None:
-                # 服务端已经按 Opus 解了，这边绝不能改发 PCM；交给上层重连。
                 raise OpusError("服务端按 Opus 解，但本机编码器建不起来")
             self.codec = CODEC_OPUS
             self._info("上行编码 Opus（%d kHz / %d ms 一包）",
                        self._encoder.rate // 1000, FRAME_MS)
             return self.codec
-        # 没回显或回显 pcm：老网关只认 PCM，绝不能按 Opus 发。
-        self._settle_pcm(
-            "网关没有回显 codec=opus（回显 %r）" % (self.server_codec or None))
+        self._settle_pcm("")
         return self.codec
 
     def note_reject(self, message: dict) -> None:

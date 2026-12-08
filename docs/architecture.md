@@ -118,12 +118,12 @@ prompt 带过去（`view.slice_for()`，≤600 字，追加在准备记录之后
 - **随包给 /rtc**：`features=clock,hold` 协商成功后，端侧把同一把尺子交给网关
   ——`clock.hello`（`origin_epoch_ms` + `client_mono_ms`）、15s `clock.ping`、
   每段 VAD 的 `audio.meta start/end`。服务端据此做打断切点（`played_ms`）和
-  开口即停声（`hold`）。没回显时一个时间帧都不发。
+  开口即停声（`hold`）。`capabilities.clock.enabled=false` 时一个时间帧都不发。
 
 上行到 `/rtc` 与下行都默认 **Opus**（`?codec=opus&output_codec=opus`，一个二进制
-帧一个包：上行 16 kHz / 20 ms，下行 48 kHz / 20 ms）；哪一侧的
-`session.created` 回显里没有 `opus`，哪一侧就整条会话退回 PCM（上行 16k、
-下行 24k）。帧内都没有元数据位，时间轴走同一条 WS 的控制帧，细节见
+帧一个包：上行 16 kHz / 20 ms，下行 48 kHz / 20 ms）；v6 实际编码看
+`capabilities.audio.uplink/downlink`，请求与结果不一致会明确报错。PCM 路径为上行 16k、
+下行 24k。帧内都没有元数据位，时间轴走同一条 WS 的控制帧，细节见
 [`rtc-protocol.md`](rtc-protocol.md) §4.1 / §4.2 / §10。
 
 ---
@@ -139,7 +139,8 @@ Live/
 │
 ├── agentic_rtc/           # ★ /rtc 智能对话引擎适配层
 │   ├── ports.py           #   VoiceEngine 端口协议 + 事件流 dataclass
-│   ├── protocol.py        #   /rtc wire 协议唯一真源（事件名/finish code/features/相位）
+│   ├── protocol.py        #   /rtc wire 常量（事件名/finish code/features/相位）
+│   ├── v6.py              #   v6 握手解析、能力构造、命令关联与卡带重绑
 │   ├── registry.py        #   装配点：按配置造引擎（允许读 app.config）
 │   ├── adapters/          #   xknot_rtc（云端）· local_say（本地 TTS 兜底）
 │   └── mock_server.py     #   协议替身服务（无云端时回归/联调）

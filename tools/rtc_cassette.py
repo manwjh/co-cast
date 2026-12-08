@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from agentic_rtc.adapters.xknot_rtc import ws_connect  # noqa: E402
+from agentic_rtc.v6 import note_command_id, rebind_command_id  # noqa: E402
 
 
 # ---------------------------------------------------------------- cassette IO
@@ -107,7 +108,7 @@ def make_record_app(rec: Recorder) -> web.Application:
         headers = {}
         if request.headers.get("Authorization"):
             headers["Authorization"] = request.headers["Authorization"]
-        rec.meta = {"protocol": 5, "query": {k: v for k, v in q.items()
+        rec.meta = {"protocol": 6, "query": {k: v for k, v in q.items()
                                              if k not in ("token", "api_key")}}
         if os.environ.get("CASSETTE_DEBUG"):
             print("[cassette] client connected, upstream=%s" % url, flush=True)
@@ -205,14 +206,13 @@ def make_replay_app(frames: list[dict], speed: float,
         loop = asyncio.get_running_loop()
         t0 = loop.time()
         state = {"drop": 0, "drop_kind": "bin"}
-
+        command_ids = {}
         closed = asyncio.Event()
-
-        # 客户端上行只需读掉，避免背压；不驱动回放。
         async def drain():
             try:
-                async for _ in ws:
-                    pass
+                async for msg in ws:
+                    if msg.type == WSMsgType.TEXT:
+                        note_command_id(command_ids, msg.data)
             finally:
                 closed.set()
 
@@ -243,7 +243,7 @@ def make_replay_app(frames: list[dict], speed: float,
                 if fr["kind"] == "bin":
                     await ws.send_bytes(base64.b64decode(data))
                 else:
-                    await ws.send_str(data)
+                    await ws.send_str(rebind_command_id(data, command_ids))
             # 不要主动关连接：服务端看到上游结束会立刻重连，
             # 同一份 cassette 会被再播一遍（回合翻倍）。保持到客户端自己断开。
             await closed.wait()

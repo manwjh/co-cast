@@ -78,6 +78,7 @@
   "agentic_rtc/protocol.py": 121,
   "agentic_rtc/registry.py": 83,
   "agentic_rtc/uplink.py": 134,
+  "agentic_rtc/v6.py": 165,
   "tools/audio_e2e.py": 63,
   "tools/bench_hotpath.py": 135,
   "tools/bench_turns.py": 137,

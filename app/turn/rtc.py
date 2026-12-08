@@ -40,7 +40,7 @@ from agentic_rtc.protocol import (
     EV_LLM_REASONING, EV_RESPONSE_AUDIO_STARTED, EV_RESPONSE_CANCELED, EV_RESPONSE_CREATED,
     EV_RESPONSE_DONE, EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCH,
     EV_SESSION_CONFIG_PATCHED, EV_SESSION_CREATED, EV_SESSION_READY,
-    EV_SESSION_INJECT, EV_SESSION_STATE, EV_TEXT,
+    EV_SESSION_INJECTED, EV_SESSION_STATE, EV_TEXT,
     PHASE_AWAITING, PHASE_LISTENING,
     PHASE_RESPONDING,
 )
@@ -57,7 +57,7 @@ _KNOWN_IGNORED_EVENTS = frozenset({
     EV_AGENT_THINKING, EV_LLM_REASONING,
     # 握手/回执与控制帧：已在 rtc_loop 显式处理，这里只为聆听循环免报警
     EV_SESSION_READY, EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCHED,
-    EV_RESPONSE_AUDIO_STARTED, EV_CANCEL_ACK, EV_INPUT_IGNORED,
+    EV_RESPONSE_AUDIO_STARTED, EV_CANCEL_ACK, EV_INPUT_IGNORED, EV_SESSION_INJECTED,
 })
 
 
@@ -305,7 +305,7 @@ async def rtc_loop(ws, sess, emit, R):
     if getattr(eng, "stream_ready", lambda: False)():
         log("复用现有流（不重发配置，保留上下文）", kind=KIND_SESSION)
     else:
-        # v5 §9.7：先按基础 prompt 握手，再看服务端有没有把历史续上。
+        # v6 §9.7：先按基础 prompt 握手，再看服务端有没有把历史续上。
         #  - resumed=true：history 已经在服务端，prompt 里再补一遍就是重复；
         #  - resumed=false：历史过期/换场，补最近几轮，别失忆。
         base = build_prompt(sess, persona_prompt())
@@ -363,7 +363,7 @@ async def rtc_loop(ws, sess, emit, R):
     sess.engine = eng
 
     # features=clock：每条连接绑定一次端侧时钟域（场次开播 = 原点），
-    # 之后每 15s ping。没回显 clock 就整段跳过 —— 老网关零感知。
+    # 之后每 15s ping；capabilities.clock.enabled=false 时整段跳过。
     try:
         from show import clock as _clock
     except Exception:
@@ -1401,7 +1401,7 @@ async def nudge(ws, sess, emit):
         hint = (recent + "王哥把话头递给你了。"
                 "挑一个刚才提到的具体点，说一句你自己的判断，一句话。")
         try:
-            await eng._send({"event": EV_SESSION_INJECT, "text": hint})
+            await eng.session_inject(hint)
         except Exception as e:
             log("主动发言注入失败：%s", e, kind=KIND_CUE, warn=True)
             return False

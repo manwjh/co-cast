@@ -158,9 +158,8 @@ class Config:
     def rtc_codec(self) -> str:
         """上行编码：opus（默认）/ pcm。
 
-        只有服务端在 `session.created.codec` 回显 opus 才真的按 Opus 发
-        （/rtc 0.6.0 起）；老网关没这个字段、或本机没装 libopus，都会自动
-        退回 PCM —— 换网关不需要改配置。
+        v6 以 `session.created.capabilities.audio.uplink.codec` 为准；
+        本机没装 libopus 时先选 PCM，协商不一致会明确报错。
         """
         v = (os.environ.get("VOICE_CODEC") or CODEC_OPUS).strip().lower()
         return v if v in CODECS else CODEC_OPUS
@@ -169,9 +168,9 @@ class Config:
     def rtc_output_codec(self) -> str:
         """下行编码：opus（默认）/ pcm。
 
-        服务端 0.7.0 起 `output_codec=opus` 下发 48 kHz 裸包（20 ms/包）；
-        只有 `session.created.output_codec` 回显 opus 才真按 Opus 收。老网关、
-        本机没 libopus，都会自动退回 24k PCM —— 和上行独立协商。
+        `output_codec=opus` 下发 48 kHz 裸包（20 ms/包）；v6 以
+        `capabilities.audio.downlink.codec` 为准。本机没 libopus 时先选 PCM，
+        与上行独立协商。
         """
         v = (os.environ.get("VOICE_OUTPUT_CODEC") or CODEC_OPUS).strip().lower()
         return v if v in CODECS else CODEC_OPUS

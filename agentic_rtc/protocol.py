@@ -40,6 +40,8 @@ EV_CLOCK_ACK = "clock.ack"
 EV_CLOCK_PONG = "clock.pong"
 EV_CANCEL_ACK = "cancel.ack"
 EV_INPUT_IGNORED = "input.ignored"
+EV_INPUT_REJECTED = "input.rejected"
+EV_SESSION_INJECTED = "session.injected"
 EV_DONE = "done"          # 兼容收尾帧：某些路径补发 done 而非 response.done
 EV_FINISH = "finish"      # 会话终止帧（带 code）
 EV_ERROR = "error"        # 标准错误帧
@@ -47,7 +49,6 @@ EV_ERROR = "error"        # 标准错误帧
 # ---------------------------------------------------------------- 上行事件（客户端 → 服务端）
 
 EV_SESSION_CONFIGURE = "session.configure"      # 一次性、必填（含 prompt）
-EV_SESSION_CONFIG = "session.config"            # 无需 configure 的旧门面用的配置帧
 EV_SESSION_CONFIG_PATCH = "session.config.patch"
 EV_FINISH_AUDIO = "finish_audio"
 EV_CANCEL = "cancel"
@@ -65,7 +66,7 @@ EV_AUDIO_META = "audio.meta"                     # VAD 段起止（phase=start/e
 FINISH_SUCCESS = "success"
 FINISH_INPUT_TIMEOUT = "input_timeout"
 FINISH_BUSY = "busy"                        # 同 token 已有别的会话 / 并发上限
-FINISH_CONFIG_REQUIRED = "config_required"  # 10s 内没 configure / 缺 prompt
+FINISH_CONFIG_REQUIRED = "config_required"  # 默认 30s 内没 configure / 缺 prompt
 FINISH_RATE_LIMITED = "rate_limited"
 FINISH_INVALID_INPUT = "invalid_input"
 FINISH_SERVICE_ERROR = "service_error"
@@ -88,9 +89,7 @@ FEATURE_PLAYED_MS_TRUNCATE = "played_ms_truncate"
 FEATURE_INPUT_IGNORED = "input_ignored"
 
 # ---------------------------------------------------------------- 上行编码（连接时 ?codec= 协商）
-
-# pcm 是历史行为；opus 自服务端 0.6.0 起生效：一个二进制帧 = 一个 Opus 包。
-# 服务端在 session.created.codec 回显协商结果，没回显就按 pcm 发（老网关）。
+# v6：一个二进制帧 = 一个 Opus 包；实际编码看 capabilities.audio 的协商结果。
 CODEC_PCM = "pcm"
 CODEC_OPUS = "opus"
 CODECS = (CODEC_PCM, CODEC_OPUS)
@@ -113,8 +112,9 @@ KNOWN_EVENTS = frozenset({
     EV_TEXT, EV_FINISH_TEXT, EV_LLM_DELTA, EV_LLM_REASONING, EV_AGENT_THINKING,
     EV_ASSIST_REQUEST, EV_ASSIST_CANCELED,
     EV_CLOCK_ACK, EV_CLOCK_PONG,
-    EV_CANCEL_ACK, EV_INPUT_IGNORED, EV_FINISH, EV_ERROR,
+    EV_CANCEL_ACK, EV_INPUT_IGNORED, EV_INPUT_REJECTED, EV_SESSION_INJECTED,
+    EV_ASSIST_FETCH, EV_FINISH, EV_ERROR,
 })
 
 # 早期门面/错误路径用过的 error 别名。判断「是错误吗」时一起认。
-ERROR_ALIASES = frozenset({EV_ERROR, "failed", "exception"})
+ERROR_ALIASES = frozenset({EV_ERROR, EV_INPUT_REJECTED, "failed", "exception"})

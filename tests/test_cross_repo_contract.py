@@ -19,6 +19,7 @@ DeepSeek TTS 门面专属的 delta / commit / content_filter 不会误报。
 定位云端源码：默认取 Live 的兄弟目录 `../xknot_tools_api`，
 可用 `XKNOT_SRC=/path/to/xknot_tools_api` 覆盖。
 """
+import json
 import os
 import re
 import sys
@@ -71,6 +72,9 @@ def main():
         "wsutil.py": xknot / "wsutil.py",
         "limiter.py": xknot / "limiter.py",
         "agentic_rtc/protocol.py": live_proto,
+        "session.created.schema.json": (
+            xknot.parent.parent / "schema" / "rtc" / "v6" / "session.created.schema.json"
+        ),
     }
     missing = [name for name, p in needed.items() if not p.is_file()]
     if missing:
@@ -115,6 +119,22 @@ def main():
     live_only = sorted(live_events - rtc_events)
     if live_only:
         note("Live 独有事件常量（云端 /rtc 不再发）", ", ".join(repr(x) for x in live_only))
+
+    known_match = re.search(r"KNOWN_EVENTS\s*=\s*frozenset\(\{(.*?)\}\)", live_py, re.S)
+    known_names = set(re.findall(r"\bEV_[A-Z0-9_]+", known_match.group(1))) if known_match else set()
+    known_events = {live_ev[name] for name in known_names if name in live_ev}
+    for value in ("assist.fetch", "input.rejected", "session.injected"):
+        (ok if value in known_events else bad)("探针认识下行事件 %r" % value)
+
+    schema = json.loads(read("session.created.schema.json"))
+    match = re.search(r"^PROTOCOL_VERSION\s*=\s*(\d+)", proto_py, re.M)
+    cloud_version = int(match.group(1)) if match else None
+    schema_version = schema.get("properties", {}).get("protocol_version", {}).get("const")
+    (ok if schema_version == cloud_version else bad)(
+        "握手 Schema 对齐 protocol_version", "%r / %r" % (schema_version, cloud_version))
+    required = set(schema.get("required") or [])
+    for field in ("capabilities", "rejected_features", "limits"):
+        (ok if field in required else bad)("握手 Schema 必填 %s" % field)
 
     # ---- 2. finish code 对齐 ----
     # /rtc 实际发送面 = session/routers/wsutil/limiter 引用 + limiter 字面量。
