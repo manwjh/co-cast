@@ -581,7 +581,7 @@ const phaseLabel = computed(() => ({ prep: '准备', live: '直播', pause: '暂
 const studioLabel = computed(() => ({ listen: '聆听', talk: '对话' } as Record<string, string>)[S.studio || ''] || '')
 const floorLabel = computed(() => ({ auto: '自动', human: '人' } as Record<string, string>)[S.floor || ''] || '')
 const layoutLabel = computed(() => ({ dual: '同台', media: '观看', blank: '黑场', solo: '看人', ai: '看她', card: '卡片', intro: '开场', outro: '结束' } as Record<string, string>)[S.scene || ''] || S.scene || '')
-const orientLabel = computed(() => ({ portrait: '竖屏', landscape: '横屏' } as Record<string, string>)[S.orient || ''] || '自动')
+const orientLabel = computed(() => ({ portrait: '竖屏', landscape: '横屏', auto: '自动' } as Record<string, string>)[S.orient || ''] || '自动')
 const voiceNow = computed(() => (S.voice || '服务默认') + ' · ' + Number(S.rate || 1).toFixed(2) + 'x')
 
 const rtcCfg = ref<any>(null)
@@ -973,6 +973,7 @@ onUnmounted(() => {
     <div class="grid" id="orientRow">
       <button class="ph" :class="{ on: S.orient === 'portrait' }" @click="setStage({ orient: 'portrait' }, '画幅：竖屏 9:16')">竖屏 9:16</button>
       <button class="ph" :class="{ on: S.orient === 'landscape' }" @click="setStage({ orient: 'landscape' }, '画幅：横屏 16:9')">横屏 16:9</button>
+      <button class="ph" :class="{ on: S.orient !== 'portrait' && S.orient !== 'landscape' }" @click="setStage({ orient: 'auto' }, '画幅：跟随窗口')">自动</button>
     </div>
     <div class="media-hint">画幅 = 录制窗口比例。锁竖屏按 9:16 居中、锁横屏按 16:9；不选跟随窗口。录制请共享这个窗口，不要共享整个屏幕。</div>
   </div>

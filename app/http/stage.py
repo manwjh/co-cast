@@ -127,7 +127,7 @@ def _snapshot() -> dict:
         for k in ("phase", "muted", "work", "title", "subtitle", "scene",
                   "studio", "translate", "translateDir", "subtitle_ext", "floor",
                   "voice", "rate", "agc", "micDevice",
-                  "media", "rundown", "rundownIndex", "live_at"):
+                  "media", "rundown", "rundownIndex", "live_at", "orient"):
             if k in ss:
                 body[k] = ss[k]
         rev = max(int(STATE["rev"]), int(ss.get("rev") or 0))
@@ -225,6 +225,8 @@ async def get_state(request):
             "translateDir": ss.get("translateDir") or "en2zh",
             "subtitle_ext": bool(ss.get("subtitle_ext", True)),
             "floor": ss.get("floor") or "auto",
+            # 画幅锁：auto 跟随窗口，portrait/landscape 锁比例（read 已 merge DEFAULT）。
+            "orient": ss.get("orient") or "auto",
             "voice": ss.get("voice") or "",
             "rate": float(ss.get("rate") or 1.0),
             "agc": bool(ss.get("agc", True)),
@@ -350,11 +352,11 @@ async def post_stage(request):
             s["scene"] = scene
             persist["scene"] = scene
         if "orient" in data:
-            o = data.get("orient")
-            if o not in ORIENTS and o not in (None, "", "auto"):
+            o = str(data.get("orient") or "auto")
+            if o not in ORIENTS:
                 raise ValueError("未知画幅：%s" % o)
-            s["orient"] = o if o in ORIENTS else None
-            persist["orient"] = s["orient"]
+            s["orient"] = o
+            persist["orient"] = o
         if "studio" in data:
             studio = str(data.get("studio") or "talk")
             if studio not in STUDIOS:

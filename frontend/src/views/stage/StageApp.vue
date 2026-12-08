@@ -52,7 +52,7 @@ const S = reactive<Record<string, any>>({
   translate: true,
   translateDir: 'en2zh',
   floor: 'auto',
-  orient: null,
+  orient: 'auto',
   ai: { text: '', status: 'idle', since: 0 },
   muted: false,
   title: '',
