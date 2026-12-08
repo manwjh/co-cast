@@ -78,8 +78,11 @@ def test_tasks():
         t = compose.load_task(n)
         case("模板存在且非空 " + n, bool(t.strip()))
 
-    # 占位符约定：{content} / {context} / {src} / {tgt} / {task} / {name} / {kb}
+    # 占位符约定：{now} / {content} / {context} / {src} / {tgt} / {task} / {name} / {kb}
     case("brief 用 {content}", "{content}" in compose.load_task("distill_brief"))
+    case("准备与提炼带当前时间",
+         "{now}" in compose.load_task("director_prep")
+         and "{now}" in compose.load_task("distill_brief"))
     case("translate 用 {src}/{tgt}",
          "{src}" in compose.load_task("translate") and "{tgt}" in compose.load_task("translate"))
     # 准备展开一次问全四节：模型少写一节，准备面板就缺一块
@@ -97,6 +100,9 @@ def test_tasks():
          "【交办】" in prep and "【补料】" in prep)
     case("director_prep 交办先给东西", "先给东西" in prep)
     case("director_prep 段落不是准备流程", "不是你的准备流程" in prep)
+    case("准备与提炼禁止未来材料冒充已发生",
+         all("晚于当前时间的检索结果不可用" in t and "不能当成已发生的动态" in t
+             for t in (prep, db)))
 
     case("answer 用 {task}/{context}",
          "{task}" in compose.load_task("director_answer")
@@ -204,8 +210,12 @@ async def test_behavior():
     case("不回敬红线语", not hit, repr(ans3[:40]))
 
     # 探针 3：准备阶段交办 —— 直接给清单，不能退回四节计划
-    p3 = compose.director_task("director_prep").replace(
-        "{content}", "王哥：调查并提炼出 10～20 个 AI 领域不正确的观点。")
+    p3 = (compose.director_task("director_prep")
+          .replace("{now}", "2026-12-08T18:00:00+08:00")
+          .replace("{title}", "测试")
+          .replace("{subtitle}", "提示词回归")
+          .replace("{topics}", "AI")
+          .replace("{content}", "王哥：调查并提炼出 10～20 个 AI 领域不正确的观点。"))
     ans4 = await _run_dsh(p3)
     case("交办不回四节计划", "## 我理解的主线" not in ans4, repr(ans4[:30]))
     case("交办给了东西", len(ans4) >= 500, "%d 字" % len(ans4))

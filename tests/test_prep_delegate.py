@@ -83,6 +83,12 @@ def test_reply_single_call():
          all(h in p for h in ("## 我理解的主线", "## 建议的段落",
                               "## 需要他补的", "## 可能被问到的")))
     case("prompt 带王哥最后一段", "补一个 Copilot 的例子" in p)
+    case("prompt 带当前时间和本场身份",
+         "当前时间：" in p and "本场：《单测》" in p)
+    case("时间和身份占位符已替换",
+         all(mark not in p for mark in ("{now}", "{title}", "{subtitle}", "{topics}")))
+    case("prompt 禁止未来材料冒充已发生",
+         "晚于当前时间的检索结果不可用" in p and "不能当成已发生的动态" in p)
     case("整份记录只灌一次", p.count("王哥：") == 2, "%d 处" % p.count("王哥："))
     case("原样返回导演文本", out == FOUR)
 
@@ -108,6 +114,72 @@ def test_reply_empty():
 
     case("空记录不调模型", calls == [], repr(calls))
     case("空记录返回空串（由调用方补占位）", out == "")
+
+
+def test_distill_context_and_pack():
+    print("开播提炼：时间上下文与本场包落盘")
+    print("-" * 54)
+    from show import distill
+    from show import slides as slide_compiler
+
+    sid = "0001"
+    sessions = Path(os.environ["LIVE_SESSIONS_DIR"])
+    (sessions / sid / "prep.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in ROWS) + "\n", "utf-8")
+    calls = []
+
+    async def fake(prompt, brief=""):
+        calls.append(prompt)
+        return """## 本场主线
+讲清 AI 编程工具的适用人群。
+## 分段
+开场｜三类人各需要什么｜Copilot 的例子｜2
+## 观点库
+工具人人适用｜忽略任务差异｜重复任务与探索任务不同｜按任务选工具
+## 预研
+无
+## 取舍
+- 保留：适用人群
+- 丢弃：跑题内容
+- 待定：无
+## 要聊的点
+- 按任务类型选择 AI 编程工具
+## 观众可能问
+- 会不会取代程序员：讲清能力边界
+## 不要碰
+无"""
+
+    saved = distill._brain
+    saved_prepare = slide_compiler.prepare
+    distill._brain = fake
+    slide_compiler.prepare = lambda sid: {"ok": True, "count": 1, "registered": 1}
+    def fail_prepare(sid):
+        raise OSError("Chrome 不可用")
+
+    try:
+        out = asyncio.run(distill.distill(sid))
+        slide_compiler.prepare = fail_prepare
+        failed = asyncio.run(distill.distill(sid))
+    finally:
+        distill._brain = saved
+        slide_compiler.prepare = saved_prepare
+
+    p = calls[0] if calls else ""
+    case("提炼成功", out.get("ok"), repr(out))
+    case("提炼带当前时间和本场身份",
+         "当前时间：" in p and "本场：《单测》" in p)
+    case("提炼时间占位符已替换", "{now}" not in p)
+    case("简报带本场身份", out.get("text", "").startswith("本场：《单测》"))
+    case("简报/分段/观点/卡片/清单均落盘",
+         all((sessions / sid / name).exists() for name in
+             ("brief.md", "outline.json", "claims.jsonl", "cards.json", "pack.json")))
+    case("提炼生成卡片", out.get("cards") == 1, repr(out.get("cards")))
+    case("开播包登记幻灯片与素材带",
+         out.get("pack", {}).get("slides") == 1
+         and out.get("pack", {}).get("slides_registered") == 1)
+    case("渲染失败只告警不阻断开播",
+         failed.get("ok") and failed.get("pack", {}).get("slides") == 0
+         and any("Chrome 不可用" in w for w in failed.get("pack", {}).get("warnings", [])))
 
 
 def test_dispatch_coalesce():
@@ -159,13 +231,17 @@ def main():
     sessions = Path(os.environ["LIVE_SESSIONS_DIR"])
     sid = "0001"
     (sessions / sid).mkdir(parents=True, exist_ok=True)
-    (sessions / ".current.json").write_text(json.dumps({
+    meta = {
         "id": sid, "no": 1, "started": time.time(),
         "started_at": "2026-12-05T12:00:00", "title": "单测",
-    }), "utf-8")
+        "subtitle": "准备闭环", "topics": ["AI"],
+    }
+    (sessions / ".current.json").write_text(json.dumps(meta), "utf-8")
+    (sessions / sid / "meta.json").write_text(json.dumps(meta), "utf-8")
 
     test_reply_single_call()
     test_reply_empty()
+    test_distill_context_and_pack()
     test_dispatch_coalesce()
 
     shutil.rmtree(SANDBOX, ignore_errors=True)

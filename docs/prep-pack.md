@@ -11,7 +11,7 @@
 | 身份 | `meta.json` | 标题 / 副标题 / 话题 / 类目 / 人设 | 舞台、平台分发 | 已有 |
 | 叙事 | `brief.md` / `outline.json` | 一句话主线、3–5 个必讲点、观众可能问、不要碰；3–6 段分段 | `/rtc` prompt / 舞台 | 已有 |
 | 弹药 | `hotwords.json` / `claims.jsonl` / `research.jsonl` | 专名与误听、10–20 条观点、事实数据 | ASR、prompt、话题、assist | 已落盘，claims 已进委托知识库 |
-| 呈现 | `cards.json` | 舞台卡片 | 舞台 | 已有 |
+| 呈现 | `cards.json` / `slides.json` | 舞台卡片、带 cue 的幻灯片与 PNG | 舞台、自动翻图 | 已有 |
 | 原始 | `prep.jsonl` | 谁说了什么 | 复盘、重提炼、兜底 | 已有 |
 
 ## 文件与消费方
@@ -26,6 +26,7 @@
 | `sessions/<id>/outline.json` | `compile_brief` | 舞台分段 / 卡片 |
 | `sessions/<id>/claims.jsonl` | `compile_brief` | `knowledge.block`（assist 先查） |
 | `sessions/<id>/cards.json` | `compile_brief`（优先从 outline） | 舞台 |
+| `sessions/<id>/slides.json` | `show/slides.py`（outline + 热词生成 cues） | 自动翻图、手动翻图 |
 | `sessions/<id>/pack.json` | `compile_pack` | 观测台 / 排障 |
 | `sessions/<id>/research.jsonl` | 委托 `knowledge.remember` | 导演先查库 |
 
@@ -33,7 +34,8 @@
 
 ```json
 {"version": 1, "compiled_at": "...", "brief_chars": 812,
- "cards": 4, "hotwords": 12, "outline": 4, "claims": 18,
+ "cards": 4, "slides": 4, "slides_registered": 4,
+ "hotwords": 12, "outline": 4, "claims": 18,
  "warnings": ["话题为空（平台分发没抓手）"]}
 ```
 
@@ -43,8 +45,8 @@
 
 1. **身份校验**：`show/schema.py:problems` 查标题 / 副标题 / 话题，不合格 409。
 2. **过渡页三步**：确认本场身份 → 生成本场简报与热词 → 连接引擎。
-3. **`distill()`**：`prep.jsonl` → `brief.md` + `outline.json` + `claims.jsonl` + `cards.json`（分段/观点库从 brief 里剥出）。
-4. **`compile_pack()`**：存 `hotwords.json` → 给 brief 补身份行 → 写 `pack.json` → 警告。
+3. **`distill()`**：`prep.jsonl` → `brief.md` + `outline.json` + `claims.jsonl` + `cards.json`（分段/观点库从 brief 里剥出）；再由 `show/slides.py` 生成带 cue 的 `slides.json` 和 PNG，注册进素材带但不主动切画面。渲染失败只警告，不阻断开播。
+4. **`compile_pack()`**：存 `hotwords.json` → 给 brief 补身份行 → 写 `pack.json`（含幻灯片数量与注册数）→ 警告。
 5. **`prewarm_show_stream()`**：`build_prompt` 拼 prompt → `session.configure {prompt, input:"both"}`。
 6. **`set_phase("live")`**：phase=live、scene=dual、live_at。
 7. **`rtc_loop` 接管**：流在就复用（不重发 configure）；不在就重开；`conversation_id` 续接。

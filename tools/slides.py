@@ -245,17 +245,9 @@ def _show_name(sid: str, spec: dict) -> str:
 
 
 def _spec_from_cards(sid: str) -> dict:
-    """没有 slides.json：按 cards.json 出简版，标题 + 正文。"""
-    try:
-        cards = json.loads((SESSIONS / sid / "cards.json").read_text("utf-8"))
-    except Exception:
-        cards = []
-    return {
-        "show": _show_name(sid, {}),
-        "slides": [{"layout": "simple", "kicker": c.get("kicker", ""),
-                    "title": c.get("title", ""), "body": c.get("body", "")}
-                   for c in cards if c.get("title")],
-    }
+    """没有 slides.json：与开播编译共用 outline/cards → spec。"""
+    from show.slides import spec_from_cards
+    return spec_from_cards(sid)
 
 
 def render(sid: str, spec: dict, only: int | None = None, html_only: bool = False) -> list[Path]:

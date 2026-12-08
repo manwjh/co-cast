@@ -10,7 +10,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from datetime import datetime
 
 from .pack import compile_brief, compile_pack, fallback_brief
 from .recorder import SESSIONS, current_session
@@ -18,7 +20,7 @@ from .compose import director_task
 
 MAX_INPUT = 6000        # 准备记录太长会挤爆上下文，截断
 
-# 开播前提炼简报的模板，外置到 prompts/tasks/distill_brief.md，占位符 {content}。
+# 开播前提炼简报的模板，外置到 prompts/tasks/distill_brief.md；代码替换时间与身份占位符及 {content}。
 
 
 async def _brain(prompt: str, brief: str = "") -> str:
@@ -161,7 +163,8 @@ async def distill(sid: str | None = None) -> dict:
         return {"ok": False, "why": "准备阶段没有内容，跳过提炼", "chars": len(content), "cards": 0, "pack": compile_pack(sid)}
 
     prompt = director_task("distill_brief").replace("{content}", content)
-    prompt = (prompt.replace("{title}", meta.get("title") or "未命名")
+    prompt = (prompt.replace("{now}", datetime.now().astimezone().isoformat(timespec="seconds"))
+              .replace("{title}", meta.get("title") or "未命名")
               .replace("{subtitle}", meta.get("subtitle") or "")
               .replace("{topics}", "、".join(meta.get("topics") or []) or "（未设）"))
     text = await _brain(prompt, brief="开播前：整理本场包")
@@ -173,7 +176,12 @@ async def distill(sid: str | None = None) -> dict:
     snap = snapshot(sid)
     try:
         brief, cards = compile_brief(sid, text, cards_from_brief)
-        pack = compile_pack(sid)
+        from .slides import prepare
+        try:
+            slide_result = await asyncio.get_running_loop().run_in_executor(None, prepare, sid)
+        except Exception as e:
+            slide_result = {"ok": False, "count": 0, "error": str(e)}
+        pack = compile_pack(sid, slides=slide_result)
     except Exception as e:
         if snap:
             restore(sid)

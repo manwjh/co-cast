@@ -95,6 +95,7 @@ prompt 带过去（`view.slice_for()`，≤600 字，追加在准备记录之后
 | 模块 | 作用 | 延迟 |
 | --- | --- | --- |
 | `show/view.py` | 最近 8 句、当前图/段、悬空问题；节流落 `sessions/<id>/view.json` | 微秒 |
+| `show/slides.py` | 开播时把 outline/cards 编成带 cue 的 `slides.json` 与 PNG，注册素材带但不抢画面 | 秒级 |
 | `show/cues.py` | 按 `slides.json` 的 cues 自动翻图；只认王哥定稿、只看下一张、只前进 | 毫秒 |
 | `app/state.show_media()` | 自动翻图与控制台共用的上屏入口（校验 + scene + rundown 对齐） | — |
 | `show/jobs.py` | DSH 调用账本：每次一单一行，按 kind 算 p50/p95（`GET /__jobs`） | — |

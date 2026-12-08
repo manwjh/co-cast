@@ -569,7 +569,7 @@ def fallback_brief(sid: str | None = None, sessions=None) -> str:
     return brief
 
 
-def compile_pack(sid: str | None = None, sessions=None) -> dict:
+def compile_pack(sid: str | None = None, sessions=None, slides=None) -> dict:
     """开播那一刻：存热词 → 补身份行 → 写清单 → 返回警告。"""
     sid = sid or current_id()
     if not sid:
@@ -619,6 +619,15 @@ def compile_pack(sid: str | None = None, sessions=None) -> dict:
         "tradeoffs": trade,
         "warnings": warnings,
     }
+    if slides is not None:
+        count = int(slides.get("count") or 0)
+        manifest["slides"] = count
+        manifest["slides_registered"] = int(slides.get("registered") or 0)
+        if slides.get("error"):
+            manifest["slides_error"] = slides["error"]
+            warnings.append("幻灯片未生成：%s" % slides["error"])
+        elif isinstance(cards, list) and cards and count < len(cards):
+            warnings.append("幻灯片不完整：%d/%d 张" % (count, len(cards)))
     if not _write(d / "pack.json",
                   json.dumps(manifest, ensure_ascii=False, indent=2)):
         warnings.append("pack.json 没写进去")

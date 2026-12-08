@@ -9,9 +9,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
-# 模板外置到 prompts/tasks/*.md，占位符 {content}。
+# 模板外置到 prompts/tasks/*.md，准备回复占位符 {now}/{title}/{subtitle}/{topics}/{content}。
 
 
 async def reply(rows: list[dict]) -> str:
@@ -24,11 +25,18 @@ async def reply(rows: list[dict]) -> str:
     """
     from .distill import render
     from .compose import director_task
+    from .recorder import current_session
     from app.brain import ask as _brain
     content = render(rows)
     if not content.strip():
         return ""
-    prompt = director_task("director_prep").replace("{content}", content)
+    meta = current_session()
+    prompt = (director_task("director_prep")
+              .replace("{now}", datetime.now().astimezone().isoformat(timespec="seconds"))
+              .replace("{title}", meta.get("title") or "未命名")
+              .replace("{subtitle}", meta.get("subtitle") or "")
+              .replace("{topics}", "、".join(meta.get("topics") or []) or "（未设）")
+              .replace("{content}", content))
     # 观测台/舞台要看到「这一轮在查什么」，brief 用王哥最后一条原话，不用泛标签。
     brief = "准备：展开"
     for r in reversed(rows):

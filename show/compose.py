@@ -178,7 +178,7 @@ def director_task(name: str) -> str:
 def load_task(name: str) -> str:
     """加载一个任务 prompt 模板。
 
-    占位符：{content} / {context} / {task} / {name} / {kb} / {src} / {tgt}。
+    占位符：{now} / {content} / {context} / {task} / {name} / {kb} / {src} / {tgt}。
     措辞外置为 prompts/tasks/*.md，改话术不碰代码。不缓存：几 KB 的模板
     读盘可忽略；缓存反而让改完提示词必须重启服务。
     """

@@ -56,6 +56,65 @@ def _setup(sid="0003"):
     return sid
 
 
+def test_prepare():
+    print("开播配图编译")
+    print("-" * 54)
+    from app import state as _st
+    from show import cues, slides
+
+    sid = "0004"
+    sessions = Path(os.environ["LIVE_SESSIONS_DIR"])
+    d = sessions / sid
+    d.mkdir(parents=True, exist_ok=True)
+    (sessions / ".current.json").write_text(json.dumps({
+        "id": sid, "no": 4, "started": time.time(),
+        "started_at": "2026-12-08T18:00:00", "title": "配图场",
+    }), "utf-8")
+    (d / "meta.json").write_text(json.dumps({"title": "配图场", "subtitle": "闭环"}), "utf-8")
+    (d / "outline.json").write_text(json.dumps([
+        {"title": "英伟达：谁来签字", "goal": "内控缺陷", "material": "NVIDIA 与 PwC"},
+        {"title": "国产模型上国产卡", "goal": "跑通不说替代", "material": "MiniMax M4 上昇腾"},
+    ], ensure_ascii=False), "utf-8")
+    (d / "cards.json").write_text(json.dumps([
+        {"kicker": "01", "title": "英伟达：谁来签字", "body": "内控缺陷"},
+        {"kicker": "02", "title": "国产模型上国产卡", "body": "跑通不说替代"},
+    ], ensure_ascii=False), "utf-8")
+    (d / "hotwords.json").write_text(json.dumps([
+        {"canonical": "NVIDIA", "variants": ["英伟达"]},
+        {"canonical": "MiniMax M4", "variants": ["M4"]},
+    ], ensure_ascii=False), "utf-8")
+
+    def fake_render(render_sid, spec):
+        files = []
+        for i, slide in enumerate(spec["slides"], 1):
+            p = Path(SANDBOX) / ("%s-%02d.png" % (render_sid, i))
+            p.write_bytes(b"png")
+            files.append(p)
+        return files
+
+    result = slides.prepare(sid, renderer=fake_render)
+    spec = json.loads((d / "slides.json").read_text("utf-8"))
+    case("生成两张幻灯片", result["count"] == 2 and len(spec["slides"]) == 2)
+    case("幻灯片使用完整 outline 材料",
+         spec["slides"][0]["body"] == "内控缺陷 · NVIDIA 与 PwC")
+    case("从 outline 和热词生成 cues",
+         "谁来签字" in spec["slides"][0]["cues"]
+         and "NVIDIA" in spec["slides"][0]["cues"]
+         and "MiniMax M4" in spec["slides"][1]["cues"])
+    case("PNG 注册进素材带且不抢画面",
+         len(_st.read().get("rundown") or []) == 2
+         and _st.read().get("rundownIndex") == -1
+         and _st.read().get("scene") != "media")
+
+    _st.update(phase="live")
+    cues.reset()
+    case("生成后可被 ASR cue 自动翻图",
+         cues.feed("先看 NVIDIA 谁来签字", True, "王哥", True) is True)
+    case("自动上的是刚生成的 PNG",
+         (_st.read().get("media") or {}).get("url") ==
+         "/media/slides/0004-01-simple.png")
+
+
 def main():
     sid = _setup()
     from app import state as _st
@@ -116,6 +175,8 @@ def main():
 
     _st.update(phase="prep")
     case("准备阶段不翻", cues.feed("参数 660 亿", True, "王哥", True) is False)
+
+    test_prepare()
 
     print("-" * 56)
     print("%d/%d 通过" % (sum(OK), len(OK)))

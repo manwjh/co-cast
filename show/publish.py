@@ -12,7 +12,7 @@ import shutil
 from .recorder import SESSIONS
 
 FILES = ("brief.md", "outline.json", "claims.jsonl", "prepared.jsonl",
-         "cards.json", "hotwords.json", "tradeoffs.json", "pack.json")
+         "cards.json", "slides.json", "hotwords.json", "tradeoffs.json", "pack.json")
 
 
 def _dirs(sid: str, sessions=None):

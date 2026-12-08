@@ -97,6 +97,22 @@ export function useVoice(isControl: boolean): VoiceState {
     },
   )
 
+  watch(
+    () => store.state?.phase,
+    (next, previous) => {
+      if (next === previous) return
+      if (next === 'prep' || (next === 'live' && previous === 'prep')) {
+        aiText.value = ''
+        thinking.value = false
+        hostCaption.value = ''
+        hostCaptionOn.value = false
+        hostCaptionPending.value = false
+        prepStream.value = ''
+        prepStreamOn.value = false
+      }
+    },
+  )
+
   let hostCaptionTimer: ReturnType<typeof setTimeout> | null = null
   let chipTimer: ReturnType<typeof setTimeout> | null = null
   let decideTimer: ReturnType<typeof setTimeout> | null = null
