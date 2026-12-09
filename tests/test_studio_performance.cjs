@@ -1,6 +1,6 @@
 const path = require('path')
 const { createStudioPerformance } = require(path.resolve(__dirname, '..', '.vc-test', 'lib', 'studio-performance.js'))
-const { POSITIONS, DEMO_SEQUENCE } = require(path.resolve(__dirname, '..', '.vc-test', 'lib', 'studio-capabilities.js'))
+const { POSITIONS, DEMO_SEQUENCE, STATION_SHOTS, PERFORMANCE_LIMITS, OBSTACLES } = require(path.resolve(__dirname, '..', '.vc-test', 'lib', 'studio-capabilities.js'))
 
 let pass = 0
 let fail = 0
@@ -35,6 +35,47 @@ invalid.execute([{ action: 'walk_to', target: 'moon' }])
 invalid.update(0.1)
 check('非法站位返回 failed', events.some((event) => event.status === 'failed'))
 check('非法计划不会写人物坐标', transforms.length === beforeInvalid)
+
+// 排练序列不能被 maxActions 截断，否则界面 STEP n / N 会和实际不符
+check('排练序列不被动作上限截断', DEMO_SEQUENCE.length <= PERFORMANCE_LIMITS.maxActions)
+
+// 站位与机位配对：每个 walk_to 必须紧跟一个该站位允许的机位
+{
+  let paired = true
+  DEMO_SEQUENCE.forEach((step, i) => {
+    if (step.action !== 'walk_to') return
+    const next = DEMO_SEQUENCE[i + 1]
+    if (!next || next.action !== 'camera' || !STATION_SHOTS[step.target].includes(next.target)) paired = false
+  })
+  check('每个 walk_to 都紧跟配对机位', paired)
+}
+
+// 避障：把障碍放在 host → exhibit 的连线上，路径必须绕开且仍精确到站
+{
+  const obstacle = { x: 2.67, z: -6, r: 0.8 }
+  const seen = []
+  const detourScene = { ...scene, setAvatarTransform: (position, yaw) => seen.push(position) }
+  const detour = createStudioPerformance(detourScene, () => {}, [obstacle])
+  detour.execute([{ action: 'walk_to', target: 'exhibit' }])
+  check('穿障路径插入绕行点', detour.getState().pathLength > 2, String(detour.getState().pathLength))
+  let nearest = Infinity
+  for (let i = 0; i < 400; i += 1) {
+    detour.update(0.05)
+    const pos = detour.getState().position
+    nearest = Math.min(nearest, Math.hypot(pos.x - obstacle.x, pos.z - obstacle.z))
+  }
+  check('行走全程不进入障碍', nearest >= obstacle.r - 1e-6, nearest.toFixed(3))
+  const end = detour.getState()
+  check('绕行后仍精确到站', Math.abs(end.position.x - POSITIONS.exhibit.x) < 0.001 && Math.abs(end.position.z - POSITIONS.exhibit.z) < 0.001)
+}
+
+// 默认障碍表：展台桌子已移除，地面无障碍，host → exhibit 走直线即可
+{
+  const plain = createStudioPerformance({ ...scene, setAvatarTransform: () => {} }, () => {})
+  plain.execute([{ action: 'walk_to', target: 'exhibit' }])
+  check('默认无障碍走直线不误伤', plain.getState().pathLength === 2, String(plain.getState().pathLength))
+  check('展台移除后障碍表已清空', Array.isArray(OBSTACLES) && OBSTACLES.length === 0)
+}
 
 console.log('----------------------------------------------')
 console.log(pass + '/' + (pass + fail) + ' 通过')

@@ -67,7 +67,7 @@ def main():
     _vue_src = _vue.read_text(encoding="utf-8") if _vue.is_file() else ""
     for btn in ("开始直播", "暂停", "结束", "聆听", "对话", "说完了",
                 "声音", "试听", "应用", "字幕", "版面", "同台", "看人", "看她",
-                "AI 只看不说", "导演", "自动增益", "删除",
+                "AI 只看不说", "静音半拍", "放开半拍", "导演", "自动增益", "删除",
                 "竖屏 9:16", "横屏 16:9", "跟随窗口", "画幅"):
         (ok if btn in _vue_src else bad)("按钮存在：%s" % btn)
     _stu = Path(ROOT, "frontend", "src", "views", "studio", "StudioApp.vue")

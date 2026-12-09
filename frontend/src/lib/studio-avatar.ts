@@ -214,6 +214,13 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   const angleDelta = (target: number, current: number) => Math.atan2(Math.sin(target - current), Math.cos(target - current))
   const root = new THREE.Group()
   root.position.copy(position)
+  // 走路片段与模型并行加载：模型（~4.7MB）远慢于走路片段（~372KB），
+  // 等模型就绪时走路片段早已 ready，避免 walkAction 未就绪期间走路退化成僵尸滑行。
+  const walkClipPromise = new FBXLoader().loadAsync('/animations/walking.fbx').catch((cause) => {
+    // 走路片段加载失败不能静默：没有 walkAction 会退化成僵尸滑行（只有手动腿摆动）。
+    console.error('[avatar] 走路动画 walking.fbx 加载失败：', cause)
+    return null
+  })
   let level = 0
   let shownLevel = 0
   let phase: AvatarPhase = 'listening'
@@ -777,8 +784,8 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
 
   function setupWalkClip() {
     if (!model) return
-    void new FBXLoader().loadAsync('/animations/walking.fbx').then((fbx) => {
-      if (!model || !fbx.animations.length) return
+    void walkClipPromise.then((fbx) => {
+      if (!model || !fbx || !fbx.animations.length) return
       const clip = fbx.animations[0]
       // 片段用 Mixamo 命名（mixamorigHips…），本模型骨骼没有这个前缀，剥掉才绑得上。
       for (const track of clip.tracks) track.name = track.name.replace(/^mixamorig/, '')
@@ -821,8 +828,6 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       walkAction.setEffectiveWeight(0)
       walkAction.play()
       noteClipTracks(clip)
-    }).catch(() => {
-      walkAction = null
     })
   }
 
@@ -1146,6 +1151,9 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       // 重心摆动交给 idle 动画；这里只在动画没驱动髋部时用 bind 位置。
       const weight = Math.sin(elapsed * 0.42) * idleWeight
       // 髋部位置每帧由 primeClipBones 摆回动画输出（见 update 开头），这里只在动画结果上叠加。
+      // walkAction 未就绪时 mixer 不驱动髋部位置、primeClipBones 也无输出可回摆：
+      // 必须先回到 bind 再叠加，否则 y 的 += 会逐帧累积，髋部一路飘上天。
+      if (!walkAction) hips.position.copy(baseHipsPosition)
       hips.position.x += weight * 0.006
       if (!walkAction) hips.position.y += Math.abs(Math.sin(walkCycle)) * 0.022 * walkShown
       euler.set(0, weight * 0.006, weight * 0.008)

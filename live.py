@@ -953,12 +953,12 @@ def main():
             secs = " %.0fs" % (time.time() - ai["since"] / 1000.0)
         media = s.get("media") or {}
         print(
-            "scene=%-5s cam=%s panel=%s card=%d  media=%s  ai=%s%s %r"
+            "scene=%-5s cam=%s panel=%s mute=%s card=%d  media=%s  ai=%s%s %r"
             % (
                 s.get("scene"),
                 "on" if s.get("camVisible") else "off",
                 "on" if s.get("aiVisible") else "off",
-                s.get("cardIndex", 0) + 1,
+                "on" if s.get("muted") else "off", s.get("cardIndex", 0) + 1,
                 (media.get("kind") or "none") if media.get("url") else "none",
                 ai.get("status", "idle"),
                 secs,

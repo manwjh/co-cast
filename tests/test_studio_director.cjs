@@ -165,6 +165,40 @@ console.log('演播室语义导播（TS 编译后）')
   check('继续当前发言会取消旧候选', d.focus === 'ai' && calls.join(',') === 'human,ai', calls.join(','))
 }
 
+// ---- 7 动作导演持有机位（hold / release）----
+{
+  const calls = []
+  const d = createStudioDirector((shot) => calls.push(shot))
+  d.phase('live')
+  d.hold('exhibit')
+  check('hold 接管机位且不回调 onChange', d.held === true && d.focus === 'exhibit' && calls.length === 0, calls.join(','))
+
+  advance(10000)
+  d.human()
+  d.ai()
+  d.content()
+  advance(6000)
+  d.update(now)
+  check('hold 期间语义导播不抢机位', d.focus === 'exhibit' && calls.length === 0, calls.join(','))
+
+  d.phase('prep')
+  check('hold 期间非 live 也不回 wide', d.focus === 'exhibit' && calls.length === 0, calls.join(','))
+
+  d.release()
+  check('release 交还机位', d.held === false)
+
+  d.phase('live')
+  advance(6000)
+  d.human()
+  advance(900)
+  d.update(now)
+  check('release 后语义导播恢复', d.focus === 'human' && calls.join(',') === 'human', calls.join(','))
+
+  d.hold('telemetry')
+  d.manual('wide')
+  check('手动接管清除 hold', d.held === false && d.focus === 'wide' && calls.join(',') === 'human,wide', calls.join(','))
+}
+
 console.log('----------------------------------------------')
 console.log(pass + '/' + (pass + fail) + ' 通过')
 process.exit(fail ? 1 : 0)

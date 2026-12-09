@@ -15,5 +15,4 @@ export interface AvatarMotion {
   brows: number
   reason?: string
 }
-export type ExhibitMode = 'object' | 'data' | 'story'
 export type StudioLight = 'neutral' | 'warm' | 'cool' | 'violet' | 'cyan' | 'mint' | 'rose'

@@ -2,6 +2,7 @@
 // 本地工具刷新就该是新状态，不允许浏览器缓存。
 
 import type {
+  Card,
   PrepSnapshot,
   StageWriteResp,
   StateEnvelope,
@@ -49,7 +50,7 @@ export const api = {
 
   // 只读
   getSummary: () => jsonFetch<unknown>('/__summary'),
-  getCards: () => jsonFetch<unknown>('/__cards'),
+  getCards: () => jsonFetch<{ cards: Card[] }>('/__cards'),
   getMeta: () => jsonFetch<unknown>('/__meta'),
   getSessions: () => jsonFetch<unknown>('/__sessions'),
 

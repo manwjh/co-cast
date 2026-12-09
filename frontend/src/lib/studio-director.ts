@@ -13,6 +13,7 @@ const SHOT_PRIORITY: Record<StudioShot, number> = {
 
 export function createStudioDirector(onChange: (shot: StudioShot) => void) {
   let auto = true
+  let held = false
   let focus: StudioShot = 'wide'
   let candidate: StudioShot | null = null
   let candidateDue = 0
@@ -21,7 +22,7 @@ export function createStudioDirector(onChange: (shot: StudioShot) => void) {
   let programPhase = 'prep'
 
   function request(shot: StudioShot, delay: number) {
-    if (!auto) return
+    if (!auto || held) return
     if (shot === focus) {
       candidate = null
       return
@@ -44,6 +45,7 @@ export function createStudioDirector(onChange: (shot: StudioShot) => void) {
   return {
     get auto() { return auto },
     get focus() { return focus },
+    get held() { return held },
     setAuto(value: boolean) {
       auto = value
       candidate = null
@@ -51,8 +53,25 @@ export function createStudioDirector(onChange: (shot: StudioShot) => void) {
     },
     manual(shot: StudioShot) {
       auto = false
+      held = false
       candidate = null
       apply(shot)
+    },
+    // 动作导演接管机位：只记账、不回调 onChange（调用方自己已经切过镜头，
+    // 再回调一次会让相机抖两下），并且在 release() 之前语义导播不得抢机位。
+    hold(shot: StudioShot) {
+      held = true
+      focus = shot
+      candidate = null
+      candidatePriority = 0
+      lastChange = performance.now()
+    },
+    release() {
+      if (!held) return
+      held = false
+      candidate = null
+      candidatePriority = 0
+      lastChange = performance.now()
     },
     human() {
       if (programPhase === 'live') request('human', 900)
@@ -70,11 +89,12 @@ export function createStudioDirector(onChange: (shot: StudioShot) => void) {
       programPhase = value
       if (value !== 'live') {
         candidate = null
+        if (held) return
         if (auto && focus !== 'wide') apply('wide')
       }
     },
     update(now: number) {
-      if (!auto || !candidate || now < candidateDue || now - lastChange < MIN_HOLD_MS) return
+      if (!auto || held || !candidate || now < candidateDue || now - lastChange < MIN_HOLD_MS) return
       apply(candidate)
     },
   }

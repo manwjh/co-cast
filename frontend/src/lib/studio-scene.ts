@@ -3,11 +3,11 @@ import CameraControls from 'camera-controls'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { mountStudioAvatar, type AvatarPhase, type AvatarGaze, type AvatarGesture, type AvatarMotion, type OutfitVariant, type BodyShape, type SkinTone } from '@/lib/studio-avatar'
 import { POSITIONS } from '@/lib/studio-capabilities'
-import type { ExhibitMode, StudioLight, StudioShot, AvatarPoint } from '@/lib/studio-types'
+import type { StudioLight, StudioShot, AvatarPoint } from '@/lib/studio-types'
 
 CameraControls.install({ THREE })
 
-export type { StudioShot, ExhibitMode, StudioLight } from '@/lib/studio-types'
+export type { StudioShot, StudioLight } from '@/lib/studio-types'
 export type { OutfitVariant, BodyShape, SkinTone } from '@/lib/studio-avatar'
 
 type Point = [number, number, number]
@@ -20,10 +20,10 @@ interface ShotDefinition {
 
 export interface StudioSceneHandle {
   setShot: (shot: StudioShot, animate?: boolean) => void
-  setExhibit: (mode: ExhibitMode) => void
   setLight: (mode: StudioLight) => void
   setProgram: (title: string, subtitle: string) => void
   setMedia: (media: { kind: string; url: string; title: string }) => void
+  setCards: (cards: { kicker?: string; title?: string; body?: string }[], index: number) => void
   setHostVideo: (video: HTMLVideoElement | null) => void
   setAvatarLevel: (level: number) => void
   setAvatarPhase: (phase: AvatarPhase) => void
@@ -40,11 +40,8 @@ export interface StudioSceneHandle {
   destroy: () => void
 }
 
-interface StudioSceneOptions {
-  onExhibitChange: (mode: ExhibitMode) => void
-}
-
-const ROOM_RADIUS = 18
+// 直径已缩小到原 2/3（ROOM_RADIUS 18 → 12）：水平坐标与水平尺寸均 ×2/3，垂直（y）保持不变。
+const ROOM_RADIUS = 12
 const ROOM_FLOOR_Y = -0.28
 
 function wallPlacement(x: number, inset = 0.35) {
@@ -53,31 +50,33 @@ function wallPlacement(x: number, inset = 0.35) {
 }
 
 const MAIN_SCREEN_WALL = wallPlacement(0)
-const HUMAN_SCREEN_WALL = wallPlacement(-7.2)
-const TECH_SCREEN_WALL = wallPlacement(7.2)
-const EXHIBIT_WALL = wallPlacement(11.8, 0.65)
+const HUMAN_SCREEN_WALL = wallPlacement(-4.8)
+const TECH_SCREEN_WALL = wallPlacement(4.8)
+const EXHIBIT_WALL = wallPlacement(7.87, 0.65)
 
 const SHOTS: Record<StudioShot, ShotDefinition> = {
-  wide: { position: [9, 5.6, 13.5], target: [0, 2, -5], fov: 48 },
-  human: { position: [-4.3, 3.3, -10.8], target: [HUMAN_SCREEN_WALL.x, 3.3, HUMAN_SCREEN_WALL.z], fov: 38 },
-  ai: { position: [2.0, 3.05, POSITIONS.host.z + 5.95], target: [0.05, 1.65, POSITIONS.host.z], fov: 34 },
-  content: { position: [1.2, 3.5, -7.8], target: [0, 3.35, MAIN_SCREEN_WALL.z], fov: 38 },
-  dialogue: { position: [7, 4.2, 8], target: [-1, 2.05, -6], fov: 44 },
-  telemetry: { position: [4.4, 3.4, -10.6], target: [TECH_SCREEN_WALL.x, 3.3, TECH_SCREEN_WALL.z], fov: 38 },
-  exhibit: { position: [7.4, 3.3, -6.9], target: [EXHIBIT_WALL.x - 0.55, 1.55, EXHIBIT_WALL.z + 0.6], fov: 38 },
+  wide: { position: [6, 5.6, 9], target: [0, 2, -3.33], fov: 48 },
+  human: { position: [-2.87, 3.3, -7.2], target: [HUMAN_SCREEN_WALL.x, 3.3, HUMAN_SCREEN_WALL.z], fov: 38 },
+  ai: { position: [1.33, 3.05, POSITIONS.host.z + 3.97], target: [0.03, 1.65, POSITIONS.host.z], fov: 34 },
+  content: { position: [0.8, 3.5, -5.2], target: [0, 3.35, MAIN_SCREEN_WALL.z], fov: 38 },
+  // 「人 + 屏」中景：相机降到胸口高度、fov 放大，让站位上的人与屏幕同框；
+  // 人站在屏的侧面，不挡屏。human / content 仍是纯屏机位（人不在画内）。
+  dialogue: { position: [-3, 2.1, -6.93], target: [-4.13, 2.3, -10.53], fov: 50 },
+  telemetry: { position: [3, 2.1, -6.93], target: [4.13, 2.3, -10.53], fov: 50 },
+  // 「人 + 展板」：人站在壁挂展板左后方，展板在画面右侧。
+  exhibit: { position: [4.8, 2.3, -4.93], target: [7.87, 2.89, -8.18], fov: 40 },
 }
 
 const PORTRAIT_SHOTS: Record<StudioShot, ShotDefinition> = {
-  wide: { position: [9.8, 6, 14.5], target: [0, 2, -5], fov: 55 },
-  human: { position: [-3.8, 3.45, -9.6], target: [HUMAN_SCREEN_WALL.x, 3.3, HUMAN_SCREEN_WALL.z], fov: 42 },
-  ai: { position: [2.3, 3.2, POSITIONS.host.z + 7.25], target: [0.05, 1.65, POSITIONS.host.z], fov: 39 },
-  content: { position: [2.1, 3.7, -7.8], target: [0, 3.35, MAIN_SCREEN_WALL.z], fov: 48 },
-  dialogue: { position: [7.8, 4.8, 10], target: [-1, 2.05, -6], fov: 50 },
-  telemetry: { position: [4.1, 3.6, -9.8], target: [TECH_SCREEN_WALL.x, 3.3, TECH_SCREEN_WALL.z], fov: 42 },
-  exhibit: { position: [7.6, 3.45, -6.9], target: [EXHIBIT_WALL.x - 0.55, 1.55, EXHIBIT_WALL.z + 0.6], fov: 44 },
+  wide: { position: [6.53, 6, 9.67], target: [0, 2, -3.33], fov: 55 },
+  human: { position: [-2.53, 3.45, -6.4], target: [HUMAN_SCREEN_WALL.x, 3.3, HUMAN_SCREEN_WALL.z], fov: 42 },
+  ai: { position: [1.53, 3.2, POSITIONS.host.z + 4.83], target: [0.03, 1.65, POSITIONS.host.z], fov: 39 },
+  // 竖屏下主屏 5.0 m 宽必须完整入画（屏幕加大后 fov 相应放大）。
+  content: { position: [1.4, 3.7, -5.2], target: [0, 3.35, MAIN_SCREEN_WALL.z], fov: 70 },
+  dialogue: { position: [-2.8, 2.6, -5.73], target: [-4, 2.9, -10.6], fov: 62 },
+  telemetry: { position: [2.8, 2.6, -5.73], target: [4, 2.9, -10.6], fov: 62 },
+  exhibit: { position: [5.47, 2.4, -3.73], target: [7.87, 2.89, -8.18], fov: 62 },
 }
-
-const EXHIBITS: ExhibitMode[] = ['object', 'data', 'story']
 
 // 灯光颜色预设：主光(key)/轮廓光(rim)/氛围光(ambient)/曝光，覆盖 StudioLight 全部取值。
 export interface LightPreset {
@@ -99,7 +98,7 @@ export const LIGHT_PRESETS: Record<StudioLight, LightPreset> = {
   rose: { key: '#ffeaf1', rim: '#ffc2d6', ambient: '#ffd2e0', ambientIntensity: 15, exposure: 1.0, label: '玫瑰粉' },
 }
 
-export function mountStudioScene(container: HTMLElement, options: StudioSceneOptions): StudioSceneHandle {
+export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   const scene = new THREE.Scene()
   scene.background = new THREE.Color('#e9e9ee')
   scene.fog = null
@@ -112,7 +111,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   renderer.toneMappingExposure = 1.02
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFSoftShadowMap
-  renderer.domElement.setAttribute('aria-label', '可交互的开放圆形演播空间，点击壁挂展台切换展示内容')
+  renderer.domElement.setAttribute('aria-label', '可交互的开放圆形演播空间，壁挂内容展板随媒体信号实时切换')
   renderer.domElement.setAttribute('role', 'img')
   container.appendChild(renderer.domElement)
 
@@ -126,8 +125,8 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   pmrem.dispose()
 
   const controls = new CameraControls(camera, renderer.domElement)
-  controls.minDistance = 4
-  controls.maxDistance = 30
+  controls.minDistance = 2.7
+  controls.maxDistance = 20
   controls.minPolarAngle = Math.PI * 0.16
   controls.maxPolarAngle = Math.PI * 0.48
   controls.smoothTime = 0.72
@@ -143,12 +142,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   const luminous = (color: string, intensity = 2) =>
     new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: intensity, roughness: 0.35 })
 
-  const graphite = standard('#c2c2ca', 0.42, 0.72)   // 阳极氧化铝
-  const aluminum = standard('#ececf1', 0.5, 0.06)    // 浅色面板
-  const dark = standard('#2c2c31', 0.5, 0.55)        // 屏幕边框（深）
   const brass = standard('#c8b89a', 0.3, 0.62)       // 香槟金铝
-  const lime = luminous('#0a84ff', 1.7)              // Apple 蓝
-  const softLime = luminous('#8fd0ff', 0.7)          // 淡蓝
 
   function addMesh(
     parent: THREE.Object3D,
@@ -204,7 +198,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     return geometry
   }
 
-  const floor = addMesh(world, new THREE.PlaneGeometry(70, 70), standard('#dedee3', 0.9, 0.04), [0, ROOM_FLOOR_Y, 0])
+  const floor = addMesh(world, new THREE.PlaneGeometry(40, 40), standard('#dedee3', 0.9, 0.04), [0, ROOM_FLOOR_Y, 0])
   floor.rotation.x = -Math.PI / 2
 
   const roomWall = new THREE.Mesh(
@@ -225,7 +219,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   world.add(ceiling)
 
   const ceilingRing = new THREE.Mesh(
-    new THREE.TorusGeometry(6.8, 0.09, 12, 128),
+    new THREE.TorusGeometry(4.53, 0.09, 12, 128),
     luminous('#ffffff', 2.6),
   )
   ceilingRing.rotation.x = Math.PI / 2
@@ -233,14 +227,14 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   world.add(ceilingRing)
 
   const ceilingRingTrim = new THREE.Mesh(
-    new THREE.TorusGeometry(6.98, 0.025, 8, 128),
+    new THREE.TorusGeometry(4.65, 0.025, 8, 128),
     brass,
   )
   ceilingRingTrim.rotation.x = Math.PI / 2
   ceilingRingTrim.position.y = 8.47
   world.add(ceilingRingTrim)
 
-  const ceilingGlow = new THREE.PointLight('#ffffff', 45, 32, 1.6)
+  const ceilingGlow = new THREE.PointLight('#ffffff', 45, 21, 1.6)
   ceilingGlow.position.set(0, 7.9, 0)
   scene.add(ceilingGlow)
 
@@ -293,8 +287,9 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     mainGroup.position.set(p.x, 3.35, p.z)
     mainGroup.rotation.y = p.rotY
     world.add(mainGroup)
-    addMesh(mainGroup, arcPanelGeometry(5.95, 3.52, p.radius), dark, [0, 0, -0.03], false)
-    mainScreen = addMesh(mainGroup, arcPanelGeometry(5.7, 3.21, p.radius), textMaterial(mainScreenTexture), [0, 0, 0.08], false)
+    // 金框贴墙作包边（在屏幕后方，只露出四周一圈），屏幕略凸作显示面（加大到 5.0m 宽）。
+    addMesh(mainGroup, arcPanelGeometry(5.2, 2.97, p.radius), brass, [0, 0, -0.03], false)
+    mainScreen = addMesh(mainGroup, arcPanelGeometry(5.0, 2.81, p.radius), textMaterial(mainScreenTexture), [0, 0, 0.04], false)
   }
 
   const humanPlaceholderTexture = makeTexture(600, 900, (ctx) => {
@@ -334,8 +329,8 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     humanGroup.position.set(p.x, 3.3, p.z)
     humanGroup.rotation.y = p.rotY
     world.add(humanGroup)
-    addMesh(humanGroup, arcPanelGeometry(2.25, 3.28, p.radius), dark, [0, 0, -0.03], false)
-    humanScreen = addMesh(humanGroup, arcPanelGeometry(2.05, 3.08, p.radius), textMaterial(humanPlaceholderTexture), [0, 0, 0.08], false)
+    addMesh(humanGroup, arcPanelGeometry(1.5, 2.19, p.radius), brass, [0, 0, -0.03], false)
+    humanScreen = addMesh(humanGroup, arcPanelGeometry(1.37, 2.05, p.radius), textMaterial(humanPlaceholderTexture), [0, 0, 0.08], false)
   }
 
   const techCanvas = document.createElement('canvas')
@@ -351,12 +346,12 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     techGroup.position.set(p.x, 3.3, p.z)
     techGroup.rotation.y = p.rotY
     world.add(techGroup)
-    addMesh(techGroup, arcPanelGeometry(2.25, 3.28, p.radius), dark, [0, 0, -0.03], false)
-    addMesh(techGroup, arcPanelGeometry(2.05, 3.08, p.radius), textMaterial(techTexture), [0, 0, 0.08], false)
+    addMesh(techGroup, arcPanelGeometry(1.5, 2.19, p.radius), brass, [0, 0, -0.03], false)
+    addMesh(techGroup, arcPanelGeometry(1.37, 2.05, p.radius), textMaterial(techTexture), [0, 0, 0.08], false)
   }
 
   const stripMaterials: THREE.MeshStandardMaterial[] = []
-  for (const x of [-13.8, 13.8]) {
+  for (const x of [-9.2, 9.2]) {
     const material = luminous('#ffffff', 1.5)
     stripMaterials.push(material)
     const p = wallPlacement(x, 0.25)
@@ -364,11 +359,11 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     strip.rotation.y = p.rotY
   }
 
-  // 文字画：两幅一组，挂在左侧灯带（x=-13.8）之外的外圈墙上。
+  // 文字画：两幅一组，挂在左侧灯带（x=-9.2）之外的外圈墙上。
   // 弧形墙按弧长定间距：x 是弦坐标，不是直线距离，所以第二幅的 x 由角度递推。
   const wallArtFrame = standard('#221a14', 0.55, 0.1)
   const wallArtMat = standard('#ece4d3', 0.92, 0.02)
-  const WALL_ART_HEIGHT = 3.15
+  const WALL_ART_HEIGHT = 2.1
   function addWallArt(url: string, x: number, aspect: number) {
     const texture = new THREE.TextureLoader().load(url)
     texture.colorSpace = THREE.SRGBColorSpace
@@ -389,94 +384,52 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     artLight.target.position.set(p.x, 3.65, p.z)
     scene.add(artLight, artLight.target)
   }
-  addWallArt('/wall-art/zuo-ge-su-ren.jpg', -15.5, 690 / 1497)
-  // 第二幅：同高，外框间距拉到 1.8m，沿弧长 3.41m 一跨（角度 +0.1895 rad）。
-  addWallArt('/wall-art/wall-art-02.webp', -16.94, 1371 / 3057)
+  addWallArt('/wall-art/zuo-ge-su-ren.jpg', -10.33, 690 / 1497)
+  // 第二幅：同高，外框间距缩到 1.2m，沿弧长 2.27m 一跨。
+  addWallArt('/wall-art/wall-art-02.webp', -11.29, 1371 / 3057)
 
   const avatar = mountStudioAvatar(new THREE.Vector3(POSITIONS.host.x, POSITIONS.host.y, POSITIONS.host.z))
   world.add(avatar.root)
   const avatarFollowPosition = avatar.root.position.clone()
   const followDelta = new THREE.Vector3()
 
-  const pedestal = new THREE.Group()
-  pedestal.position.set(EXHIBIT_WALL.x, ROOM_FLOOR_Y, EXHIBIT_WALL.z)
-  pedestal.rotation.y = EXHIBIT_WALL.rotY
-  world.add(pedestal)
-  addBox(pedestal, [2.35, 0.12, 0.16], [0, 0.72, -0.02], graphite)
-  for (const x of [-0.72, 0.72]) {
-    addBox(pedestal, [0.1, 0.85, 0.12], [x, 0.43, 0], brass)
-    addBox(pedestal, [0.12, 0.12, 1.15], [x, 0.78, 0.5], brass)
-  }
-  addMesh(pedestal, new THREE.CylinderGeometry(1.02, 1.02, 0.16, 64), aluminum, [0, 0.88, 0.72])
-  addMesh(pedestal, new THREE.CylinderGeometry(0.98, 0.98, 0.06, 64), standard('#2c2c31', 0.3, 0.6), [0, 0.99, 0.72])
-  const pedestalRing = addMesh(pedestal, new THREE.TorusGeometry(0.965, 0.026, 10, 80), lime, [0, 1.025, 0.72], false)
-  pedestalRing.rotation.x = Math.PI / 2
-  addBox(pedestal, [0.36, 0.055, 0.025], [0, 0.82, 1.735], lime, false)
-
-  const exhibitRoot = new THREE.Group()
-  exhibitRoot.position.set(0, 1.08, 0.72)
-  pedestal.add(exhibitRoot)
-
-  const objectExhibit = new THREE.Group()
-  exhibitRoot.add(objectExhibit)
-  const core = addMesh(objectExhibit, new THREE.IcosahedronGeometry(0.58, 1), standard('#d7d0bd', 0.28, 0.62), [0, 0.7, 0])
-  core.rotation.set(0.3, 0.2, -0.12)
-  const orbitA = addMesh(objectExhibit, new THREE.TorusGeometry(0.92, 0.027, 10, 96), lime, [0, 0.7, 0], false)
-  orbitA.rotation.set(0.85, 0.2, 0.2)
-  const orbitB = addMesh(objectExhibit, new THREE.TorusGeometry(0.77, 0.018, 10, 96), brass, [0, 0.7, 0], false)
-  orbitB.rotation.set(-0.4, 0.7, 1.1)
-  for (const point of [[0.73, 1.13, 0.25], [-0.68, 0.25, 0.32], [0.1, 0.62, -0.82]] as Point[]) {
-    addMesh(objectExhibit, new THREE.SphereGeometry(0.07, 16, 12), lime, point, false)
-  }
-
-  const dataExhibit = new THREE.Group()
-  dataExhibit.visible = false
-  exhibitRoot.add(dataExhibit)
-  const bars: THREE.Mesh[] = []
-  const heights = [0.45, 0.78, 0.58, 1.12, 0.88, 1.4, 1.16]
-  heights.forEach((height, index) => {
-    const bar = addBox(dataExhibit, [0.18, height, 0.24], [-0.72 + index * 0.24, height / 2 + 0.08, 0], index === 5 ? lime : standard(index % 2 ? '#5ac8fa' : '#d3d3d8', 0.45, 0.25))
-    bars.push(bar)
-  })
-  addBox(dataExhibit, [2, 0.045, 0.75], [0, 0.045, 0], standard('#d0d0d6', 0.5, 0.3))
-  const dataLine = addMesh(dataExhibit, new THREE.TorusGeometry(1.12, 0.012, 8, 80, Math.PI), softLime, [0, 0.12, -0.18], false)
-  dataLine.rotation.x = Math.PI / 2
-
+  // 内容展板：壁挂在弧形墙上，展示舞台卡片（cards.json，跟 cardIndex 翻）。
+  // 主屏专注媒体，卡片不再和媒体争一块屏；无卡片时显示占位。
   const storyExhibit = new THREE.Group()
-  storyExhibit.visible = false
-  exhibitRoot.add(storyExhibit)
+  storyExhibit.position.set(EXHIBIT_WALL.x, 2.2, EXHIBIT_WALL.z)
+  storyExhibit.rotation.y = EXHIBIT_WALL.rotY
+  world.add(storyExhibit)
   const storyTexture = makeTexture(900, 1000, (ctx) => {
     ctx.fillStyle = '#ffffff'
     ctx.fillRect(0, 0, 900, 1000)
     ctx.fillStyle = '#0a84ff'
+    ctx.fillRect(70, 74, 54, 7)
     ctx.font = '600 30px ui-monospace, monospace'
-    ctx.fillText('EXHIBIT / 003', 70, 90)
-    ctx.fillStyle = '#1d1d1f'
-    ctx.font = '600 82px -apple-system, "PingFang SC", sans-serif'
-    ctx.fillText('内容，拥有', 70, 270)
-    ctx.fillText('自己的位置。', 70, 380)
-    ctx.fillStyle = '#6e6e73'
-    ctx.font = '400 30px -apple-system, "PingFang SC", sans-serif'
-    ctx.fillText('模型、数据、影像与每一次演示', 74, 480)
-    ctx.strokeStyle = '#c7c7cc'
+    ctx.fillText('CARDS  /  本场要点', 70, 150)
+    ctx.strokeStyle = '#d5d5da'
     ctx.lineWidth = 2
-    ctx.strokeRect(74, 585, 750, 190)
-    ctx.fillStyle = '#0a84ff'
-    ctx.font = '500 28px ui-monospace, monospace'
-    ctx.fillText('SPACE  →  CAMERA  →  STORY', 110, 695)
+    ctx.strokeRect(70, 240, 760, 470)
+    ctx.fillStyle = '#1d1d1f'
+    ctx.font = '600 58px -apple-system, "PingFang SC", sans-serif'
+    ctx.fillText('卡片待接入', 70, 430)
     ctx.fillStyle = '#86868b'
-    ctx.fillRect(74, 870, 260, 5)
+    ctx.font = '400 28px -apple-system, "PingFang SC", sans-serif'
+    ctx.fillText('开播编好卡片后，这里跟机位翻页', 70, 520)
+    ctx.fillStyle = '#86868b'
+    ctx.font = '500 22px ui-monospace, monospace'
+    ctx.fillText('CARD 01  /  SYNCED', 70, 900)
+    ctx.fillRect(70, 930, 260, 5)
   })
-  const storyBoard = addPanel(storyExhibit, [1.75, 1.95], [0, 1.03, 0], storyTexture)
+  const storyBoard = addPanel(storyExhibit, [1.17, 1.3], [0, 0.69, 0], storyTexture)
   storyBoard.rotation.y = -0.12
-  const storyBack = addBox(storyExhibit, [1.86, 2.05, 0.055], [0.1, 1.03, -0.08], brass)
+  const storyBack = addBox(storyExhibit, [1.24, 1.37, 0.037], [0.07, 0.69, -0.05], brass)
 
   const particlesGeometry = new THREE.BufferGeometry()
   const particlePositions = new Float32Array(90 * 3)
   for (let i = 0; i < 90; i += 1) {
-    particlePositions[i * 3] = (Math.random() - 0.5) * 28
+    particlePositions[i * 3] = (Math.random() - 0.5) * 18.7
     particlePositions[i * 3 + 1] = Math.random() * 6.8 + 0.4
-    particlePositions[i * 3 + 2] = (Math.random() - 0.5) * 26 - 3
+    particlePositions[i * 3 + 2] = (Math.random() - 0.5) * 17.3 - 2
   }
   particlesGeometry.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3))
   const particles = new THREE.Points(particlesGeometry, new THREE.PointsMaterial({ color: '#b8c4d8', size: 0.016, transparent: true, opacity: 0.2, depthWrite: false }))
@@ -485,37 +438,33 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   const hemisphere = new THREE.HemisphereLight('#ffffff', '#c8c8d0', 1.15)
   scene.add(hemisphere)
   const key = new THREE.DirectionalLight('#ffffff', 2.0)
-  key.position.set(-3, 8, 6)
+  key.position.set(-2, 8, 4)
   key.castShadow = true
   key.shadow.mapSize.set(1536, 1536)
-  key.shadow.camera.left = -9
-  key.shadow.camera.right = 9
+  key.shadow.camera.left = -6
+  key.shadow.camera.right = 6
   key.shadow.camera.top = 8
   key.shadow.camera.bottom = -6
   key.shadow.bias = -0.00025
   scene.add(key)
   const rim = new THREE.DirectionalLight('#eaf4ff', 1.15)
-  rim.position.set(5, 5, -4)
+  rim.position.set(3.33, 5, -2.67)
   scene.add(rim)
-  const exhibitLight = new THREE.SpotLight('#ffffff', 34, 12, Math.PI * 0.22, 0.55, 1.3)
-  exhibitLight.position.set(8, 6, -7)
-  exhibitLight.target.position.set(EXHIBIT_WALL.x - 0.5, 0.8, EXHIBIT_WALL.z + 0.5)
+  const exhibitLight = new THREE.SpotLight('#ffffff', 34, 8, Math.PI * 0.22, 0.55, 1.3)
+  exhibitLight.position.set(5.33, 6, -4.67)
+  exhibitLight.target.position.set(EXHIBIT_WALL.x - 0.33, 0.8, EXHIBIT_WALL.z + 0.33)
   scene.add(exhibitLight, exhibitLight.target)
-  const warmLight = new THREE.PointLight('#fff2e0', 12, 9, 1.7)
-  warmLight.position.set(-4.5, 3.5, 1.5)
+  const warmLight = new THREE.PointLight('#fff2e0', 12, 6, 1.7)
+  warmLight.position.set(-3, 3.5, 1)
   scene.add(warmLight)
 
   let activeShot: StudioShot = 'wide'
   let targetFov = camera.fov
-  let exhibitMode: ExhibitMode = 'object'
   let portrait = false
   let alive = true
   let frame = 0
   let lastRenderAt = 0
   const clock = new THREE.Clock()
-  const raycaster = new THREE.Raycaster()
-  const pointer = new THREE.Vector2()
-  let pointerStart: [number, number] | null = null
 
   function setShot(shot: StudioShot, animate = true) {
     activeShot = shot
@@ -536,13 +485,6 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
       camera.updateProjectionMatrix()
     }
     controls.normalizeRotations().setLookAt(...definition.position, ...definition.target, animate)
-  }
-
-  function setExhibit(mode: ExhibitMode) {
-    exhibitMode = mode
-    objectExhibit.visible = mode === 'object'
-    dataExhibit.visible = mode === 'data'
-    storyExhibit.visible = mode === 'story'
   }
 
   function setLight(mode: StudioLight) {
@@ -618,11 +560,77 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     storyBack.visible = true
   }
 
-  function fitStoryBoard(width: number, height: number) {
-    const aspect = width > 0 && height > 0 ? width / height : 16 / 9
-    const boardWidth = aspect > 1.25 ? 2.8 : Math.min(1.75, 2 * aspect)
-    const boardHeight = boardWidth / aspect
-    storyBoard.scale.set(boardWidth / 1.75, boardHeight / 1.95, 1)
+  let cardsTexture: THREE.CanvasTexture | null = null
+  let cardsContext: CanvasRenderingContext2D | null = null
+
+  /** 展板显示卡片：cards 是 cards.json，index 是 cardIndex（0 起）。越界/空则回占位。 */
+  function setCards(cards: { kicker?: string; title?: string; body?: string }[], index: number) {
+    const card = cards && Number.isFinite(index) && cards[index] ? cards[index] : null
+    if (!card) {
+      resetStoryBoard()
+      return
+    }
+    if (!cardsTexture || !cardsContext) {
+      const canvas = document.createElement('canvas')
+      canvas.width = 900
+      canvas.height = 1000
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      cardsTexture = new THREE.CanvasTexture(canvas)
+      cardsTexture.colorSpace = THREE.SRGBColorSpace
+      cardsContext = ctx
+    }
+    const ctx = cardsContext
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, 900, 1000)
+    ctx.fillStyle = '#0a84ff'
+    ctx.fillRect(70, 74, 54, 7)
+    ctx.font = '600 30px ui-monospace, monospace'
+    ctx.fillText((card.kicker || ('CARD ' + String(index + 1).padStart(2, '0'))) + '  /  本场', 70, 150)
+    ctx.strokeStyle = '#d5d5da'
+    ctx.lineWidth = 2
+    ctx.strokeRect(70, 220, 760, 540)
+    // 标题：长标题自动折行，最多 3 行。
+    ctx.fillStyle = '#1d1d1f'
+    ctx.font = '600 64px -apple-system, "PingFang SC", sans-serif'
+    const title = (card.title || '').trim() || '未命名'
+    const titleLines: string[] = []
+    let line = ''
+    for (const ch of Array.from(title)) {
+      if (ctx.measureText(line + ch).width > 690 && line) {
+        titleLines.push(line)
+        line = ch
+      } else {
+        line += ch
+      }
+    }
+    if (line) titleLines.push(line)
+    titleLines.slice(0, 3).forEach((text, i) => ctx.fillText(text, 70, 330 + i * 90))
+    // 正文：要点/说明。
+    ctx.fillStyle = '#6e6e73'
+    ctx.font = '400 32px -apple-system, "PingFang SC", sans-serif'
+    const body = (card.body || '').trim()
+    const bodyLines: string[] = []
+    let bline = ''
+    for (const ch of Array.from(body)) {
+      if (ctx.measureText(bline + ch).width > 690 && bline) {
+        bodyLines.push(bline)
+        bline = ch
+      } else {
+        bline += ch
+      }
+    }
+    if (bline) bodyLines.push(bline)
+    bodyLines.slice(0, 4).forEach((text, i) => ctx.fillText(text, 70, 640 + i * 44))
+    ctx.fillStyle = '#86868b'
+    ctx.font = '500 22px ui-monospace, monospace'
+    ctx.fillText('CARD ' + String(index + 1).padStart(2, '0') + '  /  ' + String(Math.max(1, cards.length)), 70, 900)
+    ctx.fillRect(70, 930, 260, 5)
+    cardsTexture.needsUpdate = true
+    storyBoardMaterial.map = cardsTexture
+    storyBoardMaterial.needsUpdate = true
+    storyBoard.scale.set(1, 1, 1)
+    storyBack.visible = true
   }
 
   function clearMedia() {
@@ -635,19 +643,12 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
       mediaVideo.load()
       mediaVideo = null
     }
-    resetStoryBoard()
     applyScreenTexture()
   }
 
-  function showMedia(texture: THREE.Texture, width: number, height: number) {
+  function showMedia(texture: THREE.Texture) {
     mediaTexture = texture
     applyScreenTexture()
-    storyBoardMaterial.map = texture
-    storyBoardMaterial.needsUpdate = true
-    storyBack.visible = false
-    fitStoryBoard(width, height)
-    setExhibit('story')
-    options.onExhibitChange('story')
   }
 
   function setMedia(media: { kind: string; url: string; title: string }) {
@@ -665,7 +666,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
             return
           }
           texture.colorSpace = THREE.SRGBColorSpace
-          showMedia(texture, texture.image.width, texture.image.height)
+          showMedia(texture)
         },
         undefined,
         () => {},
@@ -681,10 +682,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     mediaVideo = video
     const texture = new THREE.VideoTexture(video)
     texture.colorSpace = THREE.SRGBColorSpace
-    showMedia(texture, 16, 9)
-    video.addEventListener('loadedmetadata', () => {
-      if (mediaVideo === video) fitStoryBoard(video.videoWidth, video.videoHeight)
-    })
+    showMedia(texture)
     void video.play().catch(() => {})
   }
 
@@ -706,7 +704,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     const crop = () => {
       if (!hostVideoTexture || hostVideoElement !== video || !video.videoWidth || !video.videoHeight) return
       const videoAspect = video.videoWidth / video.videoHeight
-      const targetAspect = 2.05 / 3.08
+      const targetAspect = 1.37 / 2.05
       if (videoAspect > targetAspect) {
         hostVideoTexture.repeat.set(targetAspect / videoAspect, 1)
         hostVideoTexture.offset.set((1 - targetAspect / videoAspect) / 2, 0)
@@ -846,37 +844,6 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
 
   drawTelemetry()
 
-  function updatePointer(event: PointerEvent) {
-    const bounds = renderer.domElement.getBoundingClientRect()
-    pointer.x = ((event.clientX - bounds.left) / bounds.width) * 2 - 1
-    pointer.y = -((event.clientY - bounds.top) / bounds.height) * 2 + 1
-    raycaster.setFromCamera(pointer, camera)
-  }
-
-  function hitsExhibit(event: PointerEvent) {
-    updatePointer(event)
-    return raycaster.intersectObject(pedestal, true).length > 0
-  }
-
-  function onPointerDown(event: PointerEvent) {
-    pointerStart = [event.clientX, event.clientY]
-  }
-
-  function onPointerUp(event: PointerEvent) {
-    if (!pointerStart) return
-    const distance = Math.hypot(event.clientX - pointerStart[0], event.clientY - pointerStart[1])
-    pointerStart = null
-    if (distance > 7 || !hitsExhibit(event)) return
-    const next = EXHIBITS[(EXHIBITS.indexOf(exhibitMode) + 1) % EXHIBITS.length]
-    setExhibit(next)
-    options.onExhibitChange(next)
-  }
-
-  function onPointerMove(event: PointerEvent) {
-    if (pointerStart) return
-    renderer.domElement.style.cursor = hitsExhibit(event) ? 'pointer' : 'grab'
-  }
-
   function resize() {
     const width = container.clientWidth
     const height = container.clientHeight
@@ -890,9 +857,6 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     if (orientationChanged) setShot(activeShot, false)
   }
 
-  renderer.domElement.addEventListener('pointerdown', onPointerDown)
-  renderer.domElement.addEventListener('pointerup', onPointerUp)
-  renderer.domElement.addEventListener('pointermove', onPointerMove)
   const resizeObserver = new ResizeObserver(resize)
   resizeObserver.observe(container)
   resize()
@@ -918,15 +882,6 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
       camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 8, delta)
       camera.updateProjectionMatrix()
     }
-    objectExhibit.rotation.y = elapsed * 0.24
-    objectExhibit.position.y = Math.sin(elapsed * 1.25) * 0.055
-    orbitA.rotation.z = elapsed * 0.18
-    orbitB.rotation.y = elapsed * 0.16
-    dataExhibit.rotation.y = Math.sin(elapsed * 0.42) * 0.14
-    bars.forEach((bar, index) => {
-      bar.scale.y = 1 + Math.sin(elapsed * 1.35 + index * 0.65) * 0.025
-    })
-    storyExhibit.position.y = Math.sin(elapsed * 0.9) * 0.035
     avatar.update(elapsed, delta)
     if (telemetryDirty && (activeShot === 'wide' || activeShot === 'telemetry') && elapsed - lastTelemetryPaint > 0.2) {
       lastTelemetryPaint = elapsed
@@ -944,9 +899,6 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     alive = false
     cancelAnimationFrame(frame)
     resizeObserver.disconnect()
-    renderer.domElement.removeEventListener('pointerdown', onPointerDown)
-    renderer.domElement.removeEventListener('pointerup', onPointerUp)
-    renderer.domElement.removeEventListener('pointermove', onPointerMove)
     controls.dispose()
     clearMedia()
     setHostVideo(null)
@@ -967,5 +919,5 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     renderer.domElement.remove()
   }
 
-  return { setShot, setExhibit, setLight, setProgram, setMedia, setHostVideo, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setTelemetry, destroy }
+  return { setShot, setLight, setProgram, setMedia, setCards, setHostVideo, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setTelemetry, destroy }
 }

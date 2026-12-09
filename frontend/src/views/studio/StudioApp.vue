@@ -3,7 +3,6 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   LIGHT_PRESETS,
   mountStudioScene,
-  type ExhibitMode,
   type StudioLight,
   type StudioSceneHandle,
   type StudioShot,
@@ -13,7 +12,7 @@ import { createMotionGate } from '@/lib/studio-motion'
 import AvatarDemoPanel from '@/views/studio/AvatarDemoPanel.vue'
 import { createStudioPerformance, type PerformanceEvent } from '@/lib/studio-performance'
 import { DEMO_SEQUENCE } from '@/lib/studio-capabilities'
-import type { MotionEvent } from '@/api/types'
+import type { Card, MotionEvent } from '@/api/types'
 import type { AvatarPhase, OutfitVariant, BodyShape, SkinTone } from '@/lib/studio-avatar'
 import { useStageStore } from '@/stores/stage'
 import { useVoice } from '@/composables/useVoice'
@@ -29,14 +28,9 @@ const primaryShots: { id: StudioShot; number: string; name: string; english: str
 const secondaryShots: { id: StudioShot; number: string; name: string; english: string }[] = [
   { id: 'dialogue', number: '05', name: '双人对话', english: 'THE DIALOGUE' },
   { id: 'telemetry', number: '06', name: '语音技术屏', english: 'VOICE TELEMETRY' },
-  { id: 'exhibit', number: '07', name: '壁挂展台特写', english: 'THE EXHIBIT' },
+  { id: 'exhibit', number: '07', name: '内容展板特写', english: 'THE EXHIBIT' },
 ]
 const shots = [...primaryShots, ...secondaryShots]
-const exhibits: { id: ExhibitMode; name: string }[] = [
-  { id: 'object', name: '概念模型' },
-  { id: 'data', name: '数据演示' },
-  { id: 'story', name: '内容展板' },
-]
 const lightModes: { id: StudioLight; name: string; color: string }[] =
   (Object.keys(LIGHT_PRESETS) as StudioLight[]).map((id) => ({
     id,
@@ -75,7 +69,6 @@ if (new URLSearchParams(location.search).has('debug')) {
 const sceneEl = ref<HTMLElement | null>(null)
 const hostVideoEl = ref<HTMLVideoElement | null>(null)
 const activeShot = ref<StudioShot>('wide')
-const exhibitMode = ref<ExhibitMode>('object')
 const lightMode = ref<StudioLight>('neutral')
 const outfitMode = ref<OutfitVariant>('studio')
 const bodyShape = ref<BodyShape>('standard')
@@ -115,6 +108,7 @@ let performance: ReturnType<typeof createStudioPerformance> | null = null
 let performanceContext: { session_id: string; turn_id: number } | null = null
 let performanceFrame = 0
 let performanceLast = 0
+let performanceDriving = false
 const performanceStatus = ref<PerformanceEvent | null>(null)
 let healthPending = false
 let aiBuffer = ''
@@ -211,6 +205,9 @@ function stopDemo() {
 function onPerformanceEvent(event: PerformanceEvent) {
   performanceStatus.value = event
   const terminal = event.status === 'done' || event.status === 'stopped' || event.status === 'failed'
+  // 动作导演跑序列期间持有导播台；结束后把机位还给语义导播。
+  performanceDriving = !terminal
+  if (terminal) director.release()
   if ((event.status === 'done' || event.status === 'failed') && performanceDemoActive.value) stopPerformanceDemo()
   if (!terminal || !performanceContext) return
   const context = performanceContext
@@ -285,11 +282,6 @@ function toggleAuto() {
   notify(autoDirector.value ? '语义导播已开启' : '已切换为手动机位')
 }
 
-function setExhibit(mode: ExhibitMode) {
-  exhibitMode.value = mode
-  scene?.setExhibit(mode)
-}
-
 function selectLight(id: StudioLight) {
   lightMode.value = id
   scene?.setLight(id)
@@ -359,10 +351,34 @@ function syncTelemetry() {
   scene?.setTelemetry(telemetryHealth.value, telemetryLevels.value)
 }
 
+const cards = ref<Card[]>([])
+const cardIndex = computed(() => {
+  const idx = store.state?.cardIndex
+  return typeof idx === 'number' && idx >= 0 ? idx : 0
+})
+
+function syncCards() {
+  scene?.setCards(cards.value, cardIndex.value)
+}
+
+async function refreshCards() {
+  if (!signalConnected.value) return
+  try {
+    const response = await fetch('/__cards', { cache: 'no-store' })
+    if (!response.ok) return
+    const data = await response.json() as { cards?: Card[] }
+    cards.value = Array.isArray(data.cards) ? data.cards : []
+    syncCards()
+  } catch {
+    /* 卡片拉取失败不影响直播 */
+  }
+}
+
 function syncAll() {
   syncProgram()
   syncMedia()
   syncTelemetry()
+  syncCards()
   director.phase(phase.value)
 }
 
@@ -416,10 +432,17 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 watch([programTitle, programSubtitle], syncProgram)
+watch(cardIndex, syncCards)
+watch(() => store.state?.scene, (scene, previous) => {
+  if (scene === 'card' && scene !== previous) void refreshCards()
+})
 watch(() => store.state?.rate, (rate) => voice.client.setRate(Number(rate) || 1), { immediate: true })
 watch(() => store.state?.title, () => void refreshSessionMeta())
 watch(activeShot, (shot) => {
-  scene?.setAvatarGaze(shot === 'human' ? 'human' : shot === 'content' || shot === 'exhibit' ? 'content' : 'camera')
+  // 表演进行中视线由 face / gaze 动作决定，机位切换不能盖掉它。
+  if (!performanceDriving) {
+    scene?.setAvatarGaze(shot === 'human' ? 'human' : shot === 'content' || shot === 'exhibit' ? 'content' : 'camera')
+  }
   void refreshHealth()
 })
 watch(() => store.state?.media, (next, previous) => {
@@ -428,8 +451,12 @@ watch(() => store.state?.media, (next, previous) => {
 }, { deep: true })
 watch(phase, (next, previous) => {
   director.phase(next)
-  if (next === 'live') void voice.client.setMic(true)
-  else if (next === 'prep' || next === 'end') void voice.client.setMic(false)
+  if (next === 'live') {
+    void voice.client.setMic(true)
+    void refreshCards()
+  } else if (next === 'prep' || next === 'end') {
+    void voice.client.setMic(false)
+  }
   if (next === previous || next !== 'prep') return
   liveCaption.value = ''
   liveLines.value = []
@@ -452,13 +479,25 @@ onMounted(async () => {
   await nextTick()
   try {
     if (!sceneEl.value) return
-    scene = mountStudioScene(sceneEl.value, {
-      onExhibitChange: (mode) => { exhibitMode.value = mode },
-    })
+    scene = mountStudioScene(sceneEl.value)
     scene.setAvatarOutfit(outfitMode.value)
     scene.setAvatarBodyShape(bodyShape.value)
     scene.setAvatarSkinTone(skinTone.value)
-    performance = createStudioPerformance(scene, onPerformanceEvent)
+    // 适配器：表演的机位切换必须同步到导播读数（activeShot）并让语义导播让位，
+    // 否则读数会停在旧机位、语义导播还会在表演中途抢镜。
+    performance = createStudioPerformance({
+      setAvatarTransform: (position, yaw) => { scene?.setAvatarTransform(position, yaw) },
+      setAvatarWalk: (amount) => { scene?.setAvatarWalk(amount) },
+      setAvatarGesture: (gesture) => { scene?.setAvatarGesture(gesture) },
+      setAvatarGaze: (target) => { scene?.setAvatarGaze(target) },
+      setAvatarLookAt: (position) => { scene?.setAvatarLookAt(position) },
+      setAvatarMotion: (motion) => { scene?.setAvatarMotion(motion) },
+      setShot: (shot, animate) => {
+        activeShot.value = shot
+        director.hold(shot)
+        scene?.setShot(shot, animate)
+      },
+    }, onPerformanceEvent)
     performanceFrame = requestAnimationFrame(performanceLoop)
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) transition.value = 'cut'
     ready.value = true
@@ -692,12 +731,6 @@ onUnmounted(() => {
           <button type="button" @click="transition = transition === 'smooth' ? 'cut' : 'smooth'"><span>转场</span><b>{{ transition === 'smooth' ? '平滑移动' : '直接硬切' }}</b></button>
           <button type="button" @click="subtitlesOn = !subtitlesOn"><span>字幕</span><b>{{ subtitlesOn ? '显示' : '隐藏' }}</b></button>
           <button type="button" @click="commentsOn = !commentsOn"><span>现场文本</span><b>{{ commentsOn ? '显示' : '隐藏' }}</b></button>
-        </section>
-        <section>
-          <h3>壁挂展台内容</h3>
-          <div class="secondary-shots">
-            <button v-for="item in exhibits" :key="item.id" type="button" :class="{ active: exhibitMode === item.id }" @click="setExhibit(item.id)">{{ item.name }}</button>
-          </div>
         </section>
         <section v-if="activeMotion" class="motion-status">
           <h3>动作导演 · TURN {{ activeMotion.turn_id }}</h3>

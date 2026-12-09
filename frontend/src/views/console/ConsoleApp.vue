@@ -8,6 +8,7 @@ const S = reactive<Partial<StageState>>({
   scene: '',
   media: { kind: 'none', url: '', title: '', sound: false, mute_ai: true },
   phase: 'prep',
+  muted: false,
   studio: 'talk',
   floor: 'auto',
   translate: true,
@@ -494,6 +495,20 @@ async function doYield() {
   toast(r && r.ok ? '说完了 · 让她接' : '没接上：' + ((r && r.why) || '服务没应'))
 }
 
+// 全局静音：她只听不说。不是麦克风开关，也不影响 ASR/记录。
+// 后端只在 /__mute 里写它；state.json 里的旧值会跨重启保留，所以必须给一个可见入口。
+async function toggleMute() {
+  const on = !S.muted
+  const r = await post('/__mute', { on })
+  if (r && r.ok) {
+    S.muted = typeof r.muted === 'boolean' ? r.muted : on
+    toast(on ? '静音 · 半拍只听不说' : '放开 · 半拍会回答')
+    loadStage()
+  } else {
+    toast('没切成：' + ((r && r.why) || '服务没应'))
+  }
+}
+
 async function workMode(w: string) {
   if (w === 'pause') {
     const r = await post('/__phase', { phase: 'pause' })
@@ -824,6 +839,7 @@ const nowStrip = computed(() => {
     parts.push('已播 ' + String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0'))
   }
   if (onAir) parts.push(layoutLabel.value)
+  if (S.muted) parts.push('静音中')
   const lst = S.rundown || []
   if (lst.length) {
     const ri = Number(S.rundownIndex)
@@ -1186,6 +1202,10 @@ onUnmounted(() => {
     </div>
     <button id="yield" class="ph" :disabled="!talkOn || S.floor !== 'human'" @click="doYield">说完了 <small>让 AI 接</small></button>
     <button id="hold" class="ph" :class="{ on: S.hold }" :disabled="!talkOn || S.floor !== 'auto'" @click="toggleHold">这一轮别接 <small>下次停顿不接话</small></button>
+    <button id="muteAi" class="ph" :class="{ on: S.muted }" :aria-pressed="S.muted ? 'true' : 'false'" @click="toggleMute">
+      {{ S.muted ? '放开半拍' : '静音半拍' }} <small>{{ S.muted ? '她只听不说' : '她会正常回答' }}</small>
+    </button>
+    <div class="media-hint">静音只关她的回答，不关你的麦克风；ASR 和记录照常。</div>
   </div>
 
   <div class="block" id="voiceBlock" data-block-id="voice" data-order="6">
@@ -1563,6 +1583,13 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
 }
 .ph.stop:disabled {
   opacity: 0.4;
+}
+/* 全局静音是“她不出声”，不是普通功能开启：用警示色，别和 .ph.on 的暖色混在一起。 */
+#muteAi.on {
+  border-color: rgba(255, 77, 61, 0.55);
+  color: #ff8579;
+  background: rgba(255, 77, 61, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(255, 77, 61, 0.22);
 }
 .grid2 {
   display: grid;
