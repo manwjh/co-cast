@@ -26,7 +26,6 @@ EXEMPT = {
     "test_console": "真开浏览器点控制台按钮",
     "test_browser_audio": "Chrome 假麦克风 → 真实舞台页，需浏览器",
     "test_clock_live_real": "接真 /rtc 网关，需真实 token（直播中共用会 busy）",
-    "test_cross_repo_contract": "读兄弟仓 xknot_tools_api 的协议真源，CI 无该仓",
 }
 
 fails: list[str] = []

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1500px; height: 844px; overflow: hidden; }
+  body { font-family: "PingFang SC", "Helvetica Neue", sans-serif; background: #55606b; }
+
+  .scene {
+    position: relative; width: 1500px; height: 844px;
+    background:
+      radial-gradient(120% 90% at 50% 0%, rgba(255,255,255,.10), rgba(0,0,0,0) 55%),
+      radial-gradient(70% 55% at 50% 46%, #78848f 0%, #64707b 42%, #4e5964 78%, #414b55 100%);
+    overflow: hidden;
+  }
+  .grain {
+    position: absolute; inset: 0; pointer-events: none; opacity: .13; mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.6'/%3E%3C/svg%3E");
+  }
+  .spot {
+    position: absolute; left: 50%; top: 6%; width: 760px; height: 700px;
+    transform: translateX(-50%);
+    background: radial-gradient(46% 44% at 50% 40%, rgba(255,246,226,.30) 0%, rgba(255,246,226,.12) 42%, rgba(255,246,226,0) 72%);
+    filter: blur(6px);
+  }
+  .vignette {
+    position: absolute; inset: 0; pointer-events: none;
+    background: radial-gradient(115% 95% at 50% 42%, rgba(0,0,0,0) 52%, rgba(10,14,18,.42) 100%);
+  }
+  .baseboard {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 30px;
+    background: linear-gradient(180deg, #39424c 0%, #2c343c 100%);
+    box-shadow: 0 -1px 0 rgba(255,255,255,.16), 0 -18px 30px rgba(0,0,0,.28);
+  }
+
+  .art-wrap {
+    position: absolute; left: 50%; top: 375px; transform: translate(-50%, -50%);
+    filter: drop-shadow(0 26px 32px rgba(8,10,12,.55)) drop-shadow(0 8px 10px rgba(8,10,12,.35));
+  }
+  .frame {
+    position: relative; padding: 5px;
+    background: linear-gradient(135deg, #46464b 0%, #17171a 22%, #2c2c31 52%, #101012 78%, #3b3b41 100%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.22), inset 0 0 0 1px rgba(0,0,0,.6);
+  }
+  .mat {
+    padding: 22px; background: linear-gradient(180deg, #f3edde 0%, #e9e1cf 100%);
+    box-shadow: inset 0 1px 6px rgba(0,0,0,.22), inset 0 0 0 1px rgba(0,0,0,.06);
+  }
+  .art { position: relative; display: block; width: 131px; }
+  .art img { display: block; width: 100%; height: auto; box-shadow: 0 1px 4px rgba(0,0,0,.28); }
+  .art::after {
+    content: ""; position: absolute; inset: 0;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.75' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23p)' opacity='0.5'/%3E%3C/svg%3E");
+    opacity: .07; mix-blend-mode: multiply;
+  }
+  .glass {
+    position: absolute; inset: 5px; pointer-events: none;
+    background:
+      linear-gradient(116deg, rgba(255,255,255,.20) 0%, rgba(255,255,255,.05) 20%, rgba(255,255,255,0) 40%, rgba(255,255,255,0) 64%, rgba(255,255,255,.09) 84%, rgba(255,255,255,.02) 100%);
+  }
+
+  .hint { position: absolute; left: 44px; bottom: 62px; color: rgba(235,238,240,.62); }
+  .hint .k { font-size: 10px; letter-spacing: .32em; text-transform: uppercase; }
+  .hint .v { margin-top: 9px; font-size: 12px; letter-spacing: .10em; }
+  .corner { position: absolute; right: 44px; top: 40px; color: rgba(235,238,240,.45); font-size: 10px; letter-spacing: .30em; }
+</style>
+</head>
+<body>
+  <div class="scene">
+    <div class="spot"></div>
+    <div class="art-wrap">
+      <div class="frame">
+        <div class="mat">
+          <div class="art"><img src="../source/calligraphy-framed.jpg" alt="做個俗人"></div>
+        </div>
+        <div class="glass"></div>
+      </div>
+    </div>
+    <div class="grain"></div>
+    <div class="vignette"></div>
+    <div class="baseboard"></div>
+    <div class="corner">SCENE 02 · WALL</div>
+    <div class="hint">
+      <div class="k">Hanging Height</div>
+      <div class="v">中心离地 1500 mm　·　外框 590 × 1080 mm　·　深灰蓝墙</div>
+    </div>
+  </div>
+</body>
+</html>

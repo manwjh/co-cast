@@ -16,6 +16,7 @@ import { DEMO_SEQUENCE } from '@/lib/studio-capabilities'
 import type { MotionEvent } from '@/api/types'
 import type { AvatarPhase, OutfitVariant, BodyShape, SkinTone } from '@/lib/studio-avatar'
 import { useStageStore } from '@/stores/stage'
+import { useVoice } from '@/composables/useVoice'
 import { connectSse } from '@/api/sse'
 import { embedUrl } from '@/lib/media'
 
@@ -67,6 +68,10 @@ const skinTones: { id: SkinTone; name: string; hint: string }[] = [
 interface LiveLine { id: number; speaker: string; text: string }
 
 const store = useStageStore()
+const voice = useVoice(false)
+if (new URLSearchParams(location.search).has('debug')) {
+  ;(window as unknown as Record<string, unknown>).__voice = voice.client
+}
 const sceneEl = ref<HTMLElement | null>(null)
 const hostVideoEl = ref<HTMLVideoElement | null>(null)
 const activeShot = ref<StudioShot>('wide')
@@ -205,8 +210,9 @@ function stopDemo() {
 
 function onPerformanceEvent(event: PerformanceEvent) {
   performanceStatus.value = event
-  if (event.status === 'done' && performanceDemoActive.value) stopPerformanceDemo()
-  if (event.status !== 'done' || !performanceContext) return
+  const terminal = event.status === 'done' || event.status === 'stopped' || event.status === 'failed'
+  if ((event.status === 'done' || event.status === 'failed') && performanceDemoActive.value) stopPerformanceDemo()
+  if (!terminal || !performanceContext) return
   const context = performanceContext
   performanceContext = null
   void fetch('/__performance/ack', {
@@ -218,6 +224,7 @@ function onPerformanceEvent(event: PerformanceEvent) {
       action: event.action?.action || '',
       index: event.index,
       position: event.position,
+      reason: event.message || '',
     }),
   }).catch(() => {})
 }
@@ -236,8 +243,24 @@ function startPerformanceDemo() {
   settingsOpen.value = false
   performanceDemoActive.value = true
   performanceContext = null
+  performance?.reset()
   setShot('wide')
   performance?.execute(DEMO_SEQUENCE)
+}
+
+function startGaitDemo() {
+  demoPreviousShot = activeShot.value
+  demoPreviousAuto = autoDirector.value
+  settingsOpen.value = false
+  performanceDemoActive.value = true
+  performanceContext = null
+  performance?.reset()
+  setShot('wide')
+  performance?.execute([
+    { action: 'walk_to', target: 'exhibit' },
+    { action: 'face', target: 'audience' },
+    { action: 'gesture', name: 'point', duration: 2 },
+  ])
 }
 
 function stopPerformanceDemo() {
@@ -393,6 +416,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 watch([programTitle, programSubtitle], syncProgram)
+watch(() => store.state?.rate, (rate) => voice.client.setRate(Number(rate) || 1), { immediate: true })
 watch(() => store.state?.title, () => void refreshSessionMeta())
 watch(activeShot, (shot) => {
   scene?.setAvatarGaze(shot === 'human' ? 'human' : shot === 'content' || shot === 'exhibit' ? 'content' : 'camera')
@@ -404,6 +428,8 @@ watch(() => store.state?.media, (next, previous) => {
 }, { deep: true })
 watch(phase, (next, previous) => {
   director.phase(next)
+  if (next === 'live') void voice.client.setMic(true)
+  else if (next === 'prep' || next === 'end') void voice.client.setMic(false)
   if (next === previous || next !== 'prep') return
   liveCaption.value = ''
   liveLines.value = []
@@ -450,6 +476,7 @@ onMounted(async () => {
     },
     onerror: () => { signalConnected.value = false },
     asr: (event) => {
+      if (demoActive.value || performanceDemoActive.value) return
       if (!event.text || event.filler) return
       liveSpeaker.value = '王哥'
       liveCaption.value = event.text
@@ -506,18 +533,17 @@ onMounted(async () => {
     motion: (event) => {
       if (demoActive.value || performanceDemoActive.value || phase.value !== 'live' || !motionGate.accept(event)) return
       activeMotion.value = event
+      scene?.setAvatarMotion({
+        mood: event.mood,
+        head: event.head,
+        arms: event.arms,
+        smile: event.smile,
+        brows: event.brows,
+        reason: event.reason,
+      })
       if (event.sequence?.length) {
         performanceContext = { session_id: event.session_id, turn_id: event.turn_id }
         performance?.execute(event.sequence)
-      } else {
-        scene?.setAvatarMotion({
-          mood: event.mood,
-          head: event.head,
-          arms: event.arms,
-          smile: event.smile,
-          brows: event.brows,
-          reason: event.reason,
-        })
       }
     },
   })
@@ -527,6 +553,10 @@ onMounted(async () => {
     syncAll()
     void refreshHealth()
   }
+
+  voice.client.setDevice(String(store.state?.micDevice || ''))
+  await voice.start()
+  await voice.client.setMic(store.state?.phase === 'live')
 
   clockTimer = setInterval(() => {
     elapsed.value += 1
@@ -541,6 +571,7 @@ onUnmounted(() => {
   stopStateSync?.()
   stopVoiceSync?.()
   stopHostVideo()
+  voice.client.stop()
   cancelAnimationFrame(performanceFrame)
   scene?.destroy()
   for (const timer of [clockTimer, directorTimer, healthTimer]) {
@@ -554,13 +585,13 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="studio-shell" :class="[`shot-${activeShot}`, `light-${lightMode}`, { 'is-clean': cleanMode, 'is-connected': signalConnected }]">
+  <main class="studio-shell" :class="[`shot-${activeShot}`, { 'is-clean': cleanMode, 'is-connected': signalConnected }]">
     <div ref="sceneEl" class="scene-canvas"></div>
     <div class="scene-vignette" aria-hidden="true"></div>
     <div class="scene-grain" aria-hidden="true"></div>
 
     <header class="studio-top interface-layer">
-      <a class="studio-brand" href="/" title="返回原直播前台" aria-label="返回原直播前台">
+      <div class="studio-brand">
         <svg class="brand-mark" viewBox="0 0 34 34" aria-hidden="true">
           <path d="M4 7h10v20H4zM20 3h10v20H20z" fill="currentColor" />
           <path d="M13 27h17v4H13z" fill="currentColor" opacity=".45" />
@@ -568,14 +599,13 @@ onUnmounted(() => {
         <span class="brand-word">同台</span>
         <span class="brand-divider"></span>
         <span class="brand-sub">SPATIAL<br />STUDIO</span>
-      </a>
+      </div>
       <div class="broadcast-name"><span>{{ programTitle }}</span><em>{{ signalConnected ? 'LIVE SIGNAL' : 'STUDIO 02' }}</em></div>
       <div class="top-actions">
         <button class="human-connect" :class="{ active: hostVideoOn }" type="button" :disabled="hostVideoBusy" @click="toggleHostVideo">
           <i></i>{{ hostVideoBusy ? '接入中' : hostVideoOn ? '人物已接入' : '人物接入' }}
         </button>
         <div class="live-status" :data-phase="phase"><i></i><span>{{ phaseLabel }}</span><b>{{ timecode }}</b></div>
-        <a class="original-link" href="/" target="_blank" rel="noopener">原界面 ↗</a>
         <button class="icon-button" type="button" title="纯净画面 H" aria-label="切换纯净画面" @click="cleanMode = true">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5" /></svg>
         </button>
@@ -591,7 +621,7 @@ onUnmounted(() => {
 
     <aside class="shot-readout interface-layer" aria-live="polite">
       <span class="readout-label">NOW SHOWING</span>
-      <div class="readout-number">{{ currentShot.number }}<small>/ 07</small></div>
+      <div class="readout-number">{{ currentShot.number }}<small>/ {{ String(shots.length).padStart(2, '0') }}</small></div>
       <h2>{{ currentShot.name }}</h2>
       <p>{{ currentShot.english }}</p>
       <div class="readout-line"><i></i><span>PROGRAM</span></div>
@@ -684,6 +714,9 @@ onUnmounted(() => {
           <button class="demo-launch performance-launch" type="button" @click="startPerformanceDemo">
             <span>完整节目排练</span><em>行走 · 交流 · 指示 · 返回</em>
           </button>
+          <button class="demo-launch performance-launch" type="button" @click="startGaitDemo">
+            <span>步态专项</span><em>主持位 → 展示位</em>
+          </button>
         </section>
         <section>
           <h3>主播形象</h3>
@@ -711,7 +744,7 @@ onUnmounted(() => {
 
     <AvatarDemoPanel v-if="demoActive" :scene="scene" @close="stopDemo" />
     <aside v-if="performanceDemoActive" class="performance-rehearsal interface-layer">
-      <div><span>完整节目排练</span><em>LOCAL PERFORMANCE</em></div>
+      <div><span>完整节目排练</span><em>{{ performanceStatus?.status || 'prepare' }}</em></div>
       <b>{{ performanceStatus?.action?.action || 'prepare' }}</b>
       <small>STEP {{ (performanceStatus?.index || 0) + 1 }} / {{ DEMO_SEQUENCE.length }}</small>
       <button type="button" @click="stopPerformanceDemo">停止排练</button>
@@ -720,6 +753,6 @@ onUnmounted(() => {
     <div v-if="toast" class="studio-toast" role="status">{{ toast }}</div>
     <button v-if="cleanMode" class="restore-ui" type="button" @click="cleanMode = false">显示导播界面 <kbd>H</kbd></button>
     <div v-if="!ready && !error" class="scene-loading"><span class="loading-mark"></span><p>正在布置未来演播空间</p><em>LOCAL AVATAR + REAL-TIME 3D</em></div>
-    <div v-if="error" class="scene-error"><h1>3D 场景暂时无法启动</h1><p>{{ error }}</p><a href="/">返回原直播前台</a></div>
+    <div v-if="error" class="scene-error"><h1>3D 场景暂时无法启动</h1><p>{{ error }}</p></div>
   </main>
 </template>

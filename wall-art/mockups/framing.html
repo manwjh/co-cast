@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1500px; height: 1000px; overflow: hidden; }
+  body {
+    font-family: "PingFang SC", "Helvetica Neue", sans-serif;
+    color: #2b2721;
+    background: #c9c5bc;
+  }
+  .wall {
+    position: relative; width: 1500px; height: 1000px;
+    background:
+      radial-gradient(120% 85% at 50% 8%, #efebe2 0%, #ddd8ce 38%, #c3beb3 72%, #aaa59a 100%);
+    display: flex; flex-direction: column;
+    padding: 58px 96px 44px;
+  }
+  .grain {
+    position: absolute; inset: 0; pointer-events: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+    opacity: .16; mix-blend-mode: multiply;
+  }
+  .vignette {
+    position: absolute; inset: 0; pointer-events: none;
+    background: radial-gradient(130% 100% at 50% 40%, rgba(0,0,0,0) 45%, rgba(40,32,22,.20) 100%);
+  }
+  header { position: relative; z-index: 2; display: flex; align-items: flex-end; justify-content: space-between; }
+  .eyebrow { font-size: 11px; letter-spacing: .30em; color: #6d665a; text-transform: uppercase; }
+  h1 { font-size: 26px; font-weight: 500; letter-spacing: .08em; margin-top: 12px; color: #26221c; }
+  h1 small { font-size: 13px; font-weight: 400; color: #6d665a; letter-spacing: .06em; margin-left: 14px; }
+  .meta { text-align: right; font-size: 11px; line-height: 1.9; color: #6d665a; letter-spacing: .05em; }
+  .meta b { font-weight: 500; color: #3b362e; }
+
+  .row {
+    position: relative; z-index: 2; flex: 1;
+    display: flex; align-items: flex-start; justify-content: center;
+    gap: 86px; padding-top: 6px;
+  }
+  .item { display: flex; flex-direction: column; align-items: center; }
+  .hanging { height: 640px; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+
+  /* ---------- shared frame ---------- */
+  .frame { position: relative; padding: var(--fw, 11px); }
+  .frame--black {
+    background:
+      linear-gradient(135deg, #45454a 0%, #17171a 22%, #2b2b30 52%, #101012 78%, #3a3a40 100%);
+    box-shadow:
+      0 34px 54px -16px rgba(28,22,15,.52),
+      0 10px 20px -6px rgba(28,22,15,.28),
+      inset 0 1px 0 rgba(255,255,255,.22),
+      inset 0 0 0 1px rgba(0,0,0,.55);
+  }
+  .frame--oak {
+    background:
+      repeating-linear-gradient(93deg, rgba(96,62,28,.13) 0 1px, rgba(96,62,28,0) 1px 9px),
+      linear-gradient(100deg, #d2ac7d 0%, #b78b58 26%, #c9a06d 48%, #a87c4c 72%, #c59a66 100%);
+    box-shadow:
+      0 34px 54px -16px rgba(28,22,15,.50),
+      0 10px 20px -6px rgba(28,22,15,.26),
+      inset 0 1px 0 rgba(255,244,226,.55),
+      inset 0 0 0 1px rgba(74,48,22,.45);
+  }
+  .mat {
+    position: relative; padding: var(--mat, 40px);
+    background: linear-gradient(180deg, #f2ecdd 0%, #e9e1cf 100%);
+    box-shadow:
+      inset 0 2px 9px rgba(0,0,0,.20),
+      inset 0 0 0 1px rgba(0,0,0,.06);
+  }
+  .mat::after {
+    content: ""; position: absolute; inset: var(--mat, 40px);
+    box-shadow: inset 0 0 0 1px rgba(0,0,0,.10);
+    pointer-events: none;
+  }
+  .art {
+    position: relative; display: block; width: 216px;
+    box-shadow: 0 1px 5px rgba(0,0,0,.26);
+    filter: contrast(1.03) saturate(.97);
+  }
+  .art img { display: block; width: 100%; height: auto; }
+  .art::after {
+    content: ""; position: absolute; inset: 0;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.75' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23p)' opacity='0.5'/%3E%3C/svg%3E");
+    opacity: .07; mix-blend-mode: multiply;
+  }
+  .glass {
+    position: absolute; inset: var(--fw, 11px); pointer-events: none;
+    background:
+      linear-gradient(118deg, rgba(255,255,255,.26) 0%, rgba(255,255,255,.06) 22%, rgba(255,255,255,0) 42%, rgba(255,255,255,0) 62%, rgba(255,255,255,.10) 82%, rgba(255,255,255,.02) 100%),
+      radial-gradient(60% 40% at 30% 12%, rgba(255,255,255,.20), rgba(255,255,255,0) 70%);
+  }
+
+  /* ---------- B: float ---------- */
+  .board {
+    position: relative; padding: 9px;
+    background: #f4efe4;
+    box-shadow: 0 0 0 1px rgba(0,0,0,.06), 0 6px 14px rgba(0,0,0,.18);
+  }
+  .board .art { box-shadow: 0 2px 7px rgba(0,0,0,.30); }
+  .frame--oak .glass { inset: var(--fw,14px); }
+
+  /* ---------- C: scroll ---------- */
+  .scroll { display: flex; flex-direction: column; align-items: center; position: relative; }
+  .nail {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #f0d9a8, #8a6b33 70%, #4d3616);
+    box-shadow: 0 2px 3px rgba(0,0,0,.5); position: relative; z-index: 3;
+  }
+  .cord { width: 2px; height: 40px; background: linear-gradient(180deg,#6e5836,#9a7a4a); position: relative; z-index: 2; }
+  .silk {
+    position: relative; padding: 42px 46px;
+    background:
+      linear-gradient(180deg, #ece2cc 0%, #e6dac0 55%, #ddcfb2 100%);
+    box-shadow: 0 26px 40px -14px rgba(28,22,15,.45), 0 6px 12px rgba(28,22,15,.20);
+  }
+  .silk::before {
+    content: ""; position: absolute; inset: 0;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='s'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.5 0.9' numOctaves='3'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23s)' opacity='0.35'/%3E%3C/svg%3E");
+    opacity: .2; mix-blend-mode: multiply;
+  }
+  .silk .art { box-shadow: 0 1px 4px rgba(0,0,0,.35); }
+  .silk .art::after { opacity: .08; }
+  .rod {
+    position: relative; z-index: 4; height: 15px; width: calc(100% + 44px);
+    border-radius: 8px;
+    background: linear-gradient(180deg, #7d5836 0%, #4d301c 42%, #2a170c 78%, #5c3d24 100%);
+    box-shadow: 0 5px 9px rgba(0,0,0,.42), inset 0 1px 0 rgba(255,220,170,.35);
+  }
+  .rod::before, .rod::after {
+    content: ""; position: absolute; top: 50%; width: 13px; height: 21px; border-radius: 4px;
+    transform: translateY(-50%);
+    background: linear-gradient(180deg,#6b4a2c,#2c180c);
+    box-shadow: inset 0 1px 0 rgba(255,220,170,.3), 0 2px 4px rgba(0,0,0,.4);
+  }
+  .rod::before { left: -7px; } .rod::after { right: -7px; }
+  .rod--top { margin-bottom: -2px; }
+  .rod--bottom { margin-top: -2px; }
+
+  /* ---------- captions ---------- */
+  .cap { margin-top: 18px; text-align: center; }
+  .cap .tag {
+    display: inline-flex; align-items: center; gap: 9px;
+    font-size: 12px; letter-spacing: .18em; color: #514b41;
+  }
+  .cap .tag i {
+    font-style: normal; width: 17px; height: 17px; border-radius: 50%;
+    border: 1px solid rgba(60,52,40,.5); display: inline-flex; align-items: center; justify-content: center;
+    font-size: 9px; letter-spacing: 0;
+  }
+  .cap p { margin-top: 8px; font-size: 11px; line-height: 1.7; color: #7a7266; letter-spacing: .05em; }
+  footer {
+    position: relative; z-index: 2; display: flex; justify-content: space-between;
+    font-size: 10px; letter-spacing: .18em; color: #837b6e; text-transform: uppercase;
+  }
+</style>
+</head>
+<body>
+  <div class="wall">
+    <div class="grain"></div>
+    <div class="vignette"></div>
+
+    <header>
+      <div>
+        <div class="eyebrow">Wall Art · Study 01</div>
+        <h1>装裱三式<small>同一个画心，三种上墙方式</small></h1>
+      </div>
+      <div class="meta">
+        画心 <b>420 × 910 mm</b>　纸本水墨<br>
+        中心挂高 <b>1500 mm</b>　·　画心中心对齐视线
+      </div>
+    </header>
+
+    <div class="row">
+      <!-- A -->
+      <figure class="item">
+        <div class="hanging">
+          <div class="frame frame--black" style="--fw:10px;--mat:36px">
+            <div class="mat">
+              <div class="art"><img src="../source/calligraphy-framed.jpg" alt="做個俗人"></div>
+            </div>
+            <div class="glass"></div>
+          </div>
+        </div>
+        <figcaption class="cap">
+          <div class="tag"><i>A</i>黑铝窄框 · 卡纸</div>
+          <p>框 15mm／卡纸 70mm／外框 590 × 1080mm<br>现代、克制，最稳的直播背景</p>
+        </figcaption>
+      </figure>
+
+      <!-- B -->
+      <figure class="item">
+        <div class="hanging">
+          <div class="frame frame--oak" style="--fw:14px">
+            <div class="board">
+              <div class="art"><img src="../source/calligraphy-framed.jpg" alt="做個俗人"></div>
+            </div>
+            <div class="glass"></div>
+          </div>
+        </div>
+        <figcaption class="cap">
+          <div class="tag"><i>B</i>白蜡木 · 悬浮</div>
+          <p>框 20mm／无卡纸／外框 480 × 970mm<br>纸边留缝，手作感，适合近景</p>
+        </figcaption>
+      </figure>
+
+      <!-- C -->
+      <figure class="item">
+        <div class="hanging">
+          <div class="scroll">
+            <div class="nail"></div>
+            <div class="cord"></div>
+            <div class="rod rod--top"></div>
+            <div class="silk">
+              <div class="art"><img src="../source/calligraphy-framed.jpg" alt="做個俗人"></div>
+            </div>
+            <div class="rod rod--bottom"></div>
+          </div>
+        </div>
+        <figcaption class="cap">
+          <div class="tag"><i>C</i>绫绢立轴</div>
+          <p>绫边 70mm／无玻璃／外框 600 × 1100mm<br>无眩光，最像“挂上去”的一幅</p>
+        </figcaption>
+      </figure>
+    </div>
+
+    <footer>
+      <span>Co-cast Studio · Wall Art Draft</span>
+      <span>2026.12 · 版式 v0.1</span>
+    </footer>
+  </div>
+</body>
+</html>

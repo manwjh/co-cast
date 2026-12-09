@@ -594,6 +594,7 @@ const DIR_PURPOSE: Record<string, string> = {
   vision: '视觉',
   delegate: '委托',
   ask: '查询',
+  motion: '动作',
   test: '测试',
 }
 let logAnchor: string | null = null

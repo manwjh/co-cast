@@ -3,7 +3,7 @@ import CameraControls from 'camera-controls'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { mountStudioAvatar, type AvatarPhase, type AvatarGaze, type AvatarGesture, type AvatarMotion, type OutfitVariant, type BodyShape, type SkinTone } from '@/lib/studio-avatar'
 import { POSITIONS } from '@/lib/studio-capabilities'
-import type { ExhibitMode, StudioLight, StudioShot } from '@/lib/studio-types'
+import type { ExhibitMode, StudioLight, StudioShot, AvatarPoint } from '@/lib/studio-types'
 
 CameraControls.install({ THREE })
 
@@ -28,6 +28,7 @@ export interface StudioSceneHandle {
   setAvatarLevel: (level: number) => void
   setAvatarPhase: (phase: AvatarPhase) => void
   setAvatarGaze: (target: AvatarGaze) => void
+  setAvatarLookAt: (point: AvatarPoint) => void
   setAvatarWalk: (amount: number) => void
   setAvatarGesture: (gesture: AvatarGesture) => void
   setAvatarTransform: (position: { x: number; y: number; z: number }, yaw: number) => void
@@ -59,7 +60,7 @@ const EXHIBIT_WALL = wallPlacement(11.8, 0.65)
 const SHOTS: Record<StudioShot, ShotDefinition> = {
   wide: { position: [9, 5.6, 13.5], target: [0, 2, -5], fov: 48 },
   human: { position: [-4.3, 3.3, -10.8], target: [HUMAN_SCREEN_WALL.x, 3.3, HUMAN_SCREEN_WALL.z], fov: 38 },
-  ai: { position: [2.0, 3.05, 5.3], target: [0.05, 1.65, -0.65], fov: 34 },
+  ai: { position: [2.0, 3.05, POSITIONS.host.z + 5.95], target: [0.05, 1.65, POSITIONS.host.z], fov: 34 },
   content: { position: [1.2, 3.5, -7.8], target: [0, 3.35, MAIN_SCREEN_WALL.z], fov: 38 },
   dialogue: { position: [7, 4.2, 8], target: [-1, 2.05, -6], fov: 44 },
   telemetry: { position: [4.4, 3.4, -10.6], target: [TECH_SCREEN_WALL.x, 3.3, TECH_SCREEN_WALL.z], fov: 38 },
@@ -69,7 +70,7 @@ const SHOTS: Record<StudioShot, ShotDefinition> = {
 const PORTRAIT_SHOTS: Record<StudioShot, ShotDefinition> = {
   wide: { position: [9.8, 6, 14.5], target: [0, 2, -5], fov: 55 },
   human: { position: [-3.8, 3.45, -9.6], target: [HUMAN_SCREEN_WALL.x, 3.3, HUMAN_SCREEN_WALL.z], fov: 42 },
-  ai: { position: [2.3, 3.2, 6.6], target: [0.05, 1.65, -0.65], fov: 39 },
+  ai: { position: [2.3, 3.2, POSITIONS.host.z + 7.25], target: [0.05, 1.65, POSITIONS.host.z], fov: 39 },
   content: { position: [2.1, 3.7, -7.8], target: [0, 3.35, MAIN_SCREEN_WALL.z], fov: 48 },
   dialogue: { position: [7.8, 4.8, 10], target: [-1, 2.05, -6], fov: 50 },
   telemetry: { position: [4.1, 3.6, -9.8], target: [TECH_SCREEN_WALL.x, 3.3, TECH_SCREEN_WALL.z], fov: 42 },
@@ -363,52 +364,39 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     strip.rotation.y = p.rotY
   }
 
-  function nameplate(name: string, role: string) {
-    return makeTexture(640, 180, (ctx) => {
-      ctx.fillStyle = 'rgba(247,247,250,.16)'
-      ctx.roundRect(4, 4, 632, 172, 22)
-      ctx.fill()
-      ctx.strokeStyle = 'rgba(255,255,255,.62)'
-      ctx.lineWidth = 3
-      ctx.stroke()
-      ctx.fillStyle = '#0a84ff'
-      ctx.fillRect(30, 32, 5, 114)
-      ctx.fillStyle = '#1d1d1f'
-      ctx.font = '600 55px -apple-system, "PingFang SC", sans-serif'
-      ctx.fillText(name, 62, 85)
-      ctx.fillStyle = '#6e6e73'
-      ctx.font = '500 25px -apple-system, sans-serif'
-      ctx.fillText(role, 64, 132)
-    })
+  // 文字画：两幅一组，挂在左侧灯带（x=-13.8）之外的外圈墙上。
+  // 弧形墙按弧长定间距：x 是弦坐标，不是直线距离，所以第二幅的 x 由角度递推。
+  const wallArtFrame = standard('#221a14', 0.55, 0.1)
+  const wallArtMat = standard('#ece4d3', 0.92, 0.02)
+  const WALL_ART_HEIGHT = 3.15
+  function addWallArt(url: string, x: number, aspect: number) {
+    const texture = new THREE.TextureLoader().load(url)
+    texture.colorSpace = THREE.SRGBColorSpace
+    texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8)
+    // 画面用 Basic：纸白和墨色保持原样，不被环境光洗灰；墙上的光斑负责“被照亮”。
+    const material = new THREE.MeshBasicMaterial({ map: texture, toneMapped: false })
+    const p = wallPlacement(x, 0.1)
+    const group = new THREE.Group()
+    group.position.set(p.x, 3.65, p.z)
+    group.rotation.y = p.rotY
+    world.add(group)
+    const width = WALL_ART_HEIGHT * aspect
+    addBox(group, [width + 0.18, WALL_ART_HEIGHT + 0.18, 0.06], [0, 0, 0], wallArtFrame)
+    addMesh(group, new THREE.PlaneGeometry(width + 0.04, WALL_ART_HEIGHT + 0.04), wallArtMat, [0, 0, 0.026], false)
+    addMesh(group, new THREE.PlaneGeometry(width, WALL_ART_HEIGHT), material, [0, 0, 0.032], false)
+    const artLight = new THREE.SpotLight('#fff1dc', 55, 10, 0.5, 0.9, 1.2)
+    artLight.position.set(p.x, 6.2, p.z + 1.4)
+    artLight.target.position.set(p.x, 3.65, p.z)
+    scene.add(artLight, artLight.target)
   }
+  addWallArt('/wall-art/zuo-ge-su-ren.jpg', -15.5, 690 / 1497)
+  // 第二幅：同高，外框间距拉到 1.8m，沿弧长 3.41m 一跨（角度 +0.1895 rad）。
+  addWallArt('/wall-art/wall-art-02.webp', -16.94, 1371 / 3057)
 
   const avatar = mountStudioAvatar(new THREE.Vector3(POSITIONS.host.x, POSITIONS.host.y, POSITIONS.host.z))
   world.add(avatar.root)
-  const aiPlate = addPanel(world, [1.25, 0.35], [0.05, 0.16, 0.1], nameplate('半拍', 'AI HOST / 搭档'))
-  const aiPlateBaseMaterial = aiPlate.material as THREE.MeshBasicMaterial
-  const aiPlateTexture = aiPlateBaseMaterial.map
-  aiPlateBaseMaterial.dispose()
-  aiPlate.material = new THREE.MeshPhysicalMaterial({
-    map: aiPlateTexture,
-    transparent: true,
-    opacity: 0.82,
-    transmission: 0.48,
-    roughness: 0.12,
-    metalness: 0,
-    thickness: 0.025,
-    ior: 1.45,
-    clearcoat: 1,
-    clearcoatRoughness: 0.08,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-    toneMapped: false,
-  })
-  aiPlate.rotation.x = -0.12
-  aiPlate.visible = false
-  void avatar.ready.then((loaded) => {
-    if (!loaded || !alive) return
-    aiPlate.visible = true
-  })
+  const avatarFollowPosition = avatar.root.position.clone()
+  const followDelta = new THREE.Vector3()
 
   const pedestal = new THREE.Group()
   pedestal.position.set(EXHIBIT_WALL.x, ROOM_FLOOR_Y, EXHIBIT_WALL.z)
@@ -531,7 +519,17 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
 
   function setShot(shot: StudioShot, animate = true) {
     activeShot = shot
-    const definition = (portrait ? PORTRAIT_SHOTS : SHOTS)[shot]
+    let definition = (portrait ? PORTRAIT_SHOTS : SHOTS)[shot]
+    if (shot === 'ai') {
+      const dx = avatar.root.position.x - POSITIONS.host.x
+      const dz = avatar.root.position.z - POSITIONS.host.z
+      definition = {
+        ...definition,
+        position: [definition.position[0] + dx, definition.position[1], definition.position[2] + dz],
+        target: [avatar.root.position.x, avatar.root.position.y + 1.65, avatar.root.position.z],
+      }
+    }
+    avatarFollowPosition.copy(avatar.root.position)
     targetFov = definition.fov
     if (!animate) {
       camera.fov = targetFov
@@ -813,6 +811,10 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     avatar.setGaze(value)
   }
 
+  function setAvatarLookAt(point: AvatarPoint) {
+    avatar.setGazePoint(point)
+  }
+
   function setAvatarWalk(value: number) {
     avatar.setWalk(value)
   }
@@ -904,6 +906,14 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     const delta = Math.min(clock.getDelta(), 0.05)
     const elapsed = clock.elapsedTime
     controls.update(delta)
+    if (activeShot === 'ai') {
+      followDelta.subVectors(avatar.root.position, avatarFollowPosition)
+      if (followDelta.lengthSq() > 1e-8) {
+        camera.position.add(followDelta)
+        controls.setTarget(avatar.root.position.x, avatar.root.position.y + 1.65, avatar.root.position.z, false)
+        avatarFollowPosition.copy(avatar.root.position)
+      }
+    }
     if (Math.abs(camera.fov - targetFov) > 0.01) {
       camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 8, delta)
       camera.updateProjectionMatrix()
@@ -957,5 +967,5 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     renderer.domElement.remove()
   }
 
-  return { setShot, setExhibit, setLight, setProgram, setMedia, setHostVideo, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setTelemetry, destroy }
+  return { setShot, setExhibit, setLight, setProgram, setMedia, setHostVideo, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setTelemetry, destroy }
 }

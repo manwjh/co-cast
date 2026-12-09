@@ -60,6 +60,8 @@ def main():
     # 1 页面
     st, _ = req(STAGE + "/console")
     ok("控制台页面可访问", "") if st == 200 else bad("控制台页面可访问", str(st))
+    st, _ = req(STAGE + "/studio")
+    ok("演播室页面可访问", "") if st == 200 else bad("演播室页面可访问", str(st))
     # 按钮在 Vue 组件源码里（运行时 HTML 只是 Vue 壳），直接查源码确认按钮没丢。
     _vue = Path(ROOT, "frontend", "src", "views", "console", "ConsoleApp.vue")
     _vue_src = _vue.read_text(encoding="utf-8") if _vue.is_file() else ""
@@ -68,6 +70,10 @@ def main():
                 "AI 只看不说", "导演", "自动增益", "删除",
                 "竖屏 9:16", "横屏 16:9", "跟随窗口", "画幅"):
         (ok if btn in _vue_src else bad)("按钮存在：%s" % btn)
+    _stu = Path(ROOT, "frontend", "src", "views", "studio", "StudioApp.vue")
+    _stu_src = _stu.read_text(encoding="utf-8") if _stu.is_file() else ""
+    for ui in ("人物接入", "自动导播", "设置", "演播室设置", "壁挂展台内容"):
+        (ok if ui in _stu_src else bad)("演播室界面存在：%s" % ui)
 
     # 2 版面：观看 + 主画面，全部只改传入字段
     st, d = req(STAGE + "/__stage", "POST", {

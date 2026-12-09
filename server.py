@@ -24,15 +24,17 @@ from aiohttp import web
 from app.config import cfg
 from app.singleton import acquire as _acquire_singleton
 from app.http.hotwords import get_hotwords, post_hotwords
+from app.http.rtc_config import get_rtc_config, post_rtc_config
 from app.http.stage import (
     MEDIA_MAX, console_page, delete_persona, events, get_cards, get_meta,
     get_jobs, get_personas, get_prep, get_sessions, get_state, get_summary,
     get_work, post_slide,
     media_file, observe_page, post_identity, post_link, post_media_file, post_newshow,
     post_persona, post_prep, post_reply, post_restart, post_rundown,
+    post_performance_ack,
     post_session_delete, post_stage,
     post_state, post_touch, post_upload, post_voice_preview, post_work,
-    post_yield, stage_index, static_file, tail_log, _watch_loop,
+    post_yield, stage_index, static_file, studio_page, tail_log, _watch_loop,
 )
 from app.http.voice import (
     busy_endpoint, health_endpoint, hold_endpoint,
@@ -62,11 +64,15 @@ def make_app():
     app.router.add_get("/console/", console_page)
     app.router.add_get("/observe", observe_page)
     app.router.add_get("/observe/", observe_page)
+    app.router.add_get("/studio", studio_page)
+    app.router.add_get("/studio/", studio_page)
 
     # 语音通道（app/http/voice + app/turn/ws）
     app.router.add_get("/__session", session_info)
     app.router.add_post("/__busy", busy_endpoint)
     app.router.add_get("/__health", health_endpoint)
+    app.router.add_get("/__rtc/config", get_rtc_config)
+    app.router.add_post("/__rtc/config", post_rtc_config)
     app.router.add_get("/__mic.wav", mic_wav_endpoint)
     app.router.add_get("/__push.wav", push_wav_endpoint)
     app.router.add_get("/__push.jsonl", push_jsonl_endpoint)
@@ -87,6 +93,7 @@ def make_app():
     app.router.add_post("/__identity", post_identity)
     app.router.add_post("/__restart", post_restart)
     app.router.add_post("/__rundown", post_rundown)
+    app.router.add_post("/__performance/ack", post_performance_ack)
     app.router.add_get("/__work", get_work)
     app.router.add_get("/__jobs", get_jobs)
     app.router.add_post("/__slide", post_slide)
@@ -129,6 +136,7 @@ def _selfcheck():
             "post_session_delete",
             "post_yield",
             "post_voice_preview",
+            "studio_page",
             "events", "_watch_loop")
     missing = [n for n in need if n not in globals()]
 
@@ -199,12 +207,13 @@ async def main():
     print(line)
     print("  co-cast v%s · 已启动（单机）" % VERSION)
     print(line)
-    if (_core.HERE / "frontend" / "dist" / "index.html").is_file():
+    if (_core.HERE / "frontend" / "dist" / "studio.html").is_file():
         print("  页面    Vue 构建产物（frontend/dist）")
     else:
         print("  页面    [warn] frontend/dist 未构建，页面 404：请 `cd frontend && npm run build`")
-    print("  舞台    http://localhost:%d/" % PORT)
+    print("  演播室  http://localhost:%d/（运行 live.py open 自动打开应用窗口）" % PORT)
     print("  控制台  http://localhost:%d/console" % PORT)
+    print("  观测台  http://localhost:%d/observe" % PORT)
     print("  语音引擎：%s" % (_core.ENGINE.name if _core.ENGINE else "本地 say"))
     _sid = recorder.current_id()
     print("  本场记录：%s" % (("sessions/" + _sid) if _sid else "（还没有场次，live.py start 开一场）"))

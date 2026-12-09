@@ -1,0 +1,1026 @@
+import * as THREE from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js'
+import type { AvatarMood, AvatarGesture, AvatarGaze, AvatarPoint, AvatarMotion } from '@/lib/studio-types'
+
+export type { AvatarHead, AvatarMood, AvatarGesture, AvatarGaze, AvatarMotion } from '@/lib/studio-types'
+
+export type AvatarPhase = 'idle' | 'listening' | 'thinking' | 'speaking' | 'interrupted'
+
+/** 服装变体：程序化换色/图案，不改模型几何。 */
+export type OutfitVariant = 'studio' | 'classic' | 'jk' | 'scholar' | 'casual' | 'formal' | 'sport'
+
+/** 体型变体：程序化调整骨骼比例（身高/肩宽/躯干）。 */
+export type BodyShape = 'standard' | 'tall' | 'petite' | 'athletic'
+/** 肤色变体：程序化调整皮肤贴图色调（脸 + 身体）。 */
+export type SkinTone = 'fair' | 'natural' | 'tan' | 'deep'
+
+export interface StudioAvatarHandle {
+  root: THREE.Group
+  ready: Promise<boolean>
+  setLevel: (level: number) => void
+  setPhase: (phase: AvatarPhase) => void
+  setGaze: (target: AvatarGaze) => void
+  setGazePoint: (point: AvatarPoint) => void
+  setWalk: (amount: number) => void
+  setGesture: (gesture: AvatarGesture) => void
+  setMotion: (motion: AvatarMotion | null) => void
+  setOutfit: (variant: OutfitVariant) => void
+  setBodyShape: (shape: BodyShape) => void
+  setSkinTone: (tone: SkinTone) => void
+  update: (elapsed: number, delta: number) => void
+}
+
+// ---------------------------------------------------------------------------
+// 自主行为（无 DSH 驱动时的「自持动作」）：情绪状态机 + 每态的表情/姿态/手势组合。
+// ---------------------------------------------------------------------------
+type AutoMood = 'calm' | 'curious' | 'thoughtful' | 'warm' | 'engaged'
+type HandPose = 'relax' | 'open' | 'fist' | 'point' | 'grasp'
+
+interface MoodProfile {
+  smile: number
+  browInnerUp: number
+  browOuterUp: number
+  eyeWide: number
+  eyeSquint: number
+  headTilt: number
+  headTurnBias: number
+  nodRate: number
+  handPose: HandPose
+  gestureEnergy: number
+  holdMin: number
+  holdMax: number
+}
+
+/** MoodProfile 里可平滑插值的数值字段。 */
+type MoodBlend = Omit<MoodProfile, 'handPose' | 'holdMin' | 'holdMax'>
+
+const MOODS: Record<AutoMood, MoodProfile> = {
+  calm: {
+    smile: 0.10, browInnerUp: 0.02, browOuterUp: 0.0, eyeWide: 0.0, eyeSquint: 0.0,
+    headTilt: 0.015, headTurnBias: 0.0, nodRate: 0.55,
+    handPose: 'relax', gestureEnergy: 0.05, holdMin: 5, holdMax: 11,
+  },
+  curious: {
+    smile: 0.06, browInnerUp: 0.10, browOuterUp: 0.16, eyeWide: 0.22, eyeSquint: 0.0,
+    headTilt: 0.07, headTurnBias: 0.06, nodRate: 0.0,
+    handPose: 'open', gestureEnergy: 0.14, holdMin: 4, holdMax: 8,
+  },
+  thoughtful: {
+    smile: 0.03, browInnerUp: 0.22, browOuterUp: 0.0, eyeWide: 0.0, eyeSquint: 0.05,
+    headTilt: -0.05, headTurnBias: -0.04, nodRate: 0.0,
+    handPose: 'grasp', gestureEnergy: 0.03, holdMin: 5, holdMax: 10,
+  },
+  warm: {
+    smile: 0.34, browInnerUp: 0.05, browOuterUp: 0.04, eyeWide: 0.04, eyeSquint: 0.16,
+    headTilt: 0.03, headTurnBias: 0.02, nodRate: 1.1,
+    handPose: 'open', gestureEnergy: 0.20, holdMin: 4, holdMax: 9,
+  },
+  engaged: {
+    smile: 0.16, browInnerUp: 0.06, browOuterUp: 0.02, eyeWide: 0.10, eyeSquint: 0.06,
+    headTilt: 0.02, headTurnBias: 0.0, nodRate: 1.6,
+    handPose: 'relax', gestureEnergy: 0.10, holdMin: 3, holdMax: 7,
+  },
+}
+
+const MOTION_MOOD_PROFILES: Record<AvatarMood, {
+  smile: number
+  browInnerUp: number
+  browOuterUp: number
+  eyeWide: number
+  eyeSquint: number
+  headTilt: number
+  gesture: number
+}> = {
+  warm: { smile: 0.32, browInnerUp: 0.05, browOuterUp: 0.04, eyeWide: 0.04, eyeSquint: 0.14, headTilt: 0.025, gesture: 0.55 },
+  neutral: { smile: 0.08, browInnerUp: 0.03, browOuterUp: 0, eyeWide: 0.02, eyeSquint: 0.02, headTilt: 0, gesture: 0.3 },
+  serious: { smile: 0, browInnerUp: 0.12, browOuterUp: 0, eyeWide: 0, eyeSquint: 0.14, headTilt: -0.015, gesture: 0.12 },
+  excited: { smile: 0.38, browInnerUp: 0.18, browOuterUp: 0.2, eyeWide: 0.2, eyeSquint: 0, headTilt: 0.035, gesture: 0.9 },
+  curious: { smile: 0.07, browInnerUp: 0.24, browOuterUp: 0.16, eyeWide: 0.18, eyeSquint: 0.02, headTilt: 0.075, gesture: 0.38 },
+  empathetic: { smile: 0.18, browInnerUp: 0.12, browOuterUp: 0.02, eyeWide: 0.03, eyeSquint: 0.09, headTilt: 0.045, gesture: 0.24 },
+}
+
+const MOOD_ORDER: AutoMood[] = ['calm', 'curious', 'thoughtful', 'warm', 'engaged']
+
+// 说话嘴型循环序列（模块级常量，避免每帧重复创建数组）。
+const VOWELS = ['viseme_aa', 'viseme_E', 'viseme_O', 'viseme_U']
+
+// 服装调色板：hue/sat/light 用 CSS filter 语义；pattern 只作用于下装（裙/裤）。
+interface OutfitStyle {
+  top?: { hue: number; sat: number; light: number }
+  bottom?: { hue: number; sat: number; light: number }
+  footwear?: { hue: number; sat: number; light: number }
+  hair?: { hue: number; sat: number; light: number }
+  pattern?: 'none' | 'plaid' | 'stripe'
+  patternColor?: string
+}
+
+const OUTFITS: Record<OutfitVariant, OutfitStyle> = {
+  studio: {
+    top: { hue: 205, sat: 0.48, light: 0.68 },
+    bottom: { hue: 210, sat: 0.34, light: 0.58 },
+    footwear: { hue: 205, sat: 0.25, light: 0.42 },
+    pattern: 'none',
+  },
+  classic: {},
+  jk: {
+    top: { hue: -8, sat: 0.9, light: 1.12 },        // 亮白衬衫
+    bottom: { hue: -40, sat: 1.35, light: 0.9 },    // 深藏青格裙
+    footwear: { hue: 0, sat: 0.5, light: 0.75 },    // 深色鞋
+    pattern: 'plaid', patternColor: '#c0392b',      // 红格纹
+  },
+  scholar: {
+    top: { hue: 15, sat: 0.95, light: 0.98 },
+    bottom: { hue: -28, sat: 1.2, light: 0.86 },
+    footwear: { hue: 0, sat: 0.4, light: 0.7 },
+    pattern: 'plaid', patternColor: '#8e44ad',      // 紫格纹
+  },
+  casual: {
+    top: { hue: 190, sat: 0.8, light: 1.05 },       // 浅蓝 T
+    bottom: { hue: 200, sat: 1.5, light: 0.8 },     // 牛仔裤蓝
+    footwear: { hue: 0, sat: 0.3, light: 0.85 },
+    pattern: 'none',
+  },
+  formal: {
+    top: { hue: 0, sat: 0.25, light: 0.6 },         // 深灰西装
+    bottom: { hue: 0, sat: 0.2, light: 0.55 },
+    footwear: { hue: 0, sat: 0.2, light: 0.5 },
+    pattern: 'none',
+  },
+  sport: {
+    top: { hue: 120, sat: 1.4, light: 1.0 },        // 亮绿运动
+    bottom: { hue: 120, sat: 1.1, light: 0.82 },
+    footwear: { hue: 0, sat: 0.5, light: 0.9 },
+    pattern: 'stripe', patternColor: '#ffffff',
+  },
+}
+
+// 体型：骨骼 scale 编辑（相对 bind pose 的 scale）。Armature 整体缩放改身高（原点在脚底，脚位几乎不动）；
+// 肩/臂/躯干横向缩放改体宽。切换时先整体恢复 bind pose，再应用目标体型，避免叠加。
+const BODY_BONE_NAMES = ['Armature', 'LeftShoulder', 'RightShoulder', 'LeftArm', 'RightArm', 'Spine', 'Spine1', 'Spine2']
+
+const BODY_SHAPES: Record<BodyShape, Record<string, [number, number, number]>> = {
+  standard: {},
+  tall: { Armature: [1.045, 1.045, 1.045] },
+  petite: { Armature: [0.945, 0.945, 0.945] },
+  athletic: {
+    LeftShoulder: [1.14, 1, 1], RightShoulder: [1.14, 1, 1],
+    LeftArm: [1.06, 1, 1], RightArm: [1.06, 1, 1],
+    Spine: [1.05, 1, 1], Spine1: [1.05, 1, 1], Spine2: [1.03, 1, 1],
+  },
+}
+
+// 肤色：hue/sat/light（CSS filter 语义），作用于脸（Wolf3D_Head）与身体（Wolf3D_Body）两张皮肤贴图。
+const SKIN_TONES: Record<SkinTone, { hue: number; sat: number; light: number }> = {
+  fair: { hue: 0, sat: 0.82, light: 1.1 },     // 白皙
+  natural: { hue: 0, sat: 1, light: 1 },       // 自然（默认，恢复原贴图）
+  tan: { hue: 12, sat: 1.15, light: 0.9 },     // 小麦
+  deep: { hue: 16, sat: 1.3, light: 0.72 },    // 深肤色
+}
+
+interface PoseState {
+  leftArm: number
+  rightArm: number
+  leftFore: number
+  rightFore: number
+  headYaw: number
+  headTilt: number
+}
+
+const POSES: Record<AvatarPhase, PoseState> = {
+  idle: { leftArm: -0.46, rightArm: 0.4, leftFore: 0.07, rightFore: 0.05, headYaw: 0, headTilt: 0.01 },
+  listening: { leftArm: -0.44, rightArm: 0.38, leftFore: 0.08, rightFore: 0.055, headYaw: -0.035, headTilt: 0.025 },
+  thinking: { leftArm: -0.3, rightArm: 0.28, leftFore: 0.26, rightFore: 0.15, headYaw: 0.06, headTilt: 0.075 },
+  speaking: { leftArm: -0.38, rightArm: 0.32, leftFore: 0.11, rightFore: 0.08, headYaw: 0, headTilt: 0.015 },
+  interrupted: { leftArm: -0.3, rightArm: 0.26, leftFore: 0.045, rightFore: 0.035, headYaw: -0.04, headTilt: -0.06 },
+}
+
+const POSE_KEYS = Object.keys(POSES.idle) as (keyof PoseState)[]
+
+export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
+  const angleDelta = (target: number, current: number) => Math.atan2(Math.sin(target - current), Math.cos(target - current))
+  const root = new THREE.Group()
+  root.position.copy(position)
+  let level = 0
+  let shownLevel = 0
+  let phase: AvatarPhase = 'listening'
+  let gaze: AvatarGaze = 'camera'
+  let gazePoint: AvatarPoint | null = null
+  let gazeYaw = 0
+  let pose: PoseState = { ...POSES.listening }
+  let poseFrom: PoseState = { ...POSES.listening }
+  let poseTarget: PoseState = { ...POSES.listening }
+  let poseStarted = 0
+  let poseDuration = 0.7
+  let lastElapsed = 0
+  let gestureStarted = -10
+  let nextGesture = 2.4
+  let gestureIndex = 0
+  let walkAmount = 0
+  let walkShown = 0
+  let walkCycle = 0
+  let avatarGesture: AvatarGesture = 'neutral'
+
+  // 语义动作（动作导演下发）：持续 MOTION_LIFE 秒后自然衰减回程序化基线。
+  let motion: AvatarMotion | null = null
+  let motionAt = -1
+  const MOTION_LIFE = 6.0
+
+  // 自主情绪状态机（无 DSH 驱动时）。
+  let autoMood: AutoMood = 'calm'
+  let autoHoldUntil = 0
+  const moodValue: MoodBlend = {
+    smile: MOODS.calm.smile,
+    browInnerUp: MOODS.calm.browInnerUp,
+    browOuterUp: MOODS.calm.browOuterUp,
+    eyeWide: MOODS.calm.eyeWide,
+    eyeSquint: MOODS.calm.eyeSquint,
+    headTilt: MOODS.calm.headTilt,
+    headTurnBias: MOODS.calm.headTurnBias,
+    nodRate: MOODS.calm.nodRate,
+    gestureEnergy: MOODS.calm.gestureEnergy,
+  }
+
+  let model: THREE.Group | null = null
+  let walkMixer: THREE.AnimationMixer | null = null
+  let walkAction: THREE.AnimationAction | null = null
+  let head: THREE.Object3D | null = null
+  let neck: THREE.Object3D | null = null
+  let spine: THREE.Object3D | null = null
+  let spine1: THREE.Object3D | null = null
+  let hips: THREE.Object3D | null = null
+  let leftArm: THREE.Object3D | null = null
+  let rightArm: THREE.Object3D | null = null
+  let leftForeArm: THREE.Object3D | null = null
+  let rightForeArm: THREE.Object3D | null = null
+  let leftUpLeg: THREE.Object3D | null = null
+  let rightUpLeg: THREE.Object3D | null = null
+  let leftLeg: THREE.Object3D | null = null
+  let rightLeg: THREE.Object3D | null = null
+  let leftFoot: THREE.Object3D | null = null
+  let rightFoot: THREE.Object3D | null = null
+  let baseHead: THREE.Quaternion | null = null
+  let baseNeck: THREE.Quaternion | null = null
+  let baseSpine: THREE.Quaternion | null = null
+  let baseSpine1: THREE.Quaternion | null = null
+  let baseHips: THREE.Quaternion | null = null
+  let baseHipsPosition: THREE.Vector3 | null = null
+  let baseLeftArm: THREE.Quaternion | null = null
+  let baseRightArm: THREE.Quaternion | null = null
+  let baseLeftForeArm: THREE.Quaternion | null = null
+  let baseRightForeArm: THREE.Quaternion | null = null
+  let baseLeftUpLeg: THREE.Quaternion | null = null
+  let baseRightUpLeg: THREE.Quaternion | null = null
+  let baseLeftLeg: THREE.Quaternion | null = null
+  let baseRightLeg: THREE.Quaternion | null = null
+  let baseLeftFoot: THREE.Quaternion | null = null
+  let baseRightFoot: THREE.Quaternion | null = null
+
+  let nextBlink = 2.4
+  let blinkStarted = -1
+  let nextWink = 6.0
+  let winkSide: 'left' | 'right' = 'left'
+  let winkStarted = -1
+
+  const morphIndices = new Map<string, { mesh: THREE.Mesh; index: number }[]>()
+  const outfitMeshes = new Map<string, THREE.Mesh>()
+  const target = new THREE.Quaternion()
+  const euler = new THREE.Euler()
+
+  // 手指关节（每指 4 节），用于手势。
+  const fingers: Record<string, THREE.Object3D[]> = {}
+  const fingerBase: Record<string, THREE.Quaternion[]> = {}
+  const FINGER_NAMES = ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky']
+
+  // 换装缓存：原贴图（每次从原图生成变体，避免反复叠加失真）。
+  const originalMaps = new Map<string, THREE.Texture>()
+  // 程序化生成的 CanvasTexture 集合：换装/换肤色替换贴图时，把旧的生成纹理 dispose，避免 GPU 显存泄漏。
+  const generatedMaps = new Set<THREE.Texture>()
+  let pendingOutfit: OutfitVariant = 'studio'
+  // 肤色缓存：皮肤原贴图（脸 + 身体），独立于服装贴图缓存。
+  const skinOriginalMaps = new Map<string, THREE.Texture>()
+  // 体型缓存：受控骨骼的 bind pose scale。
+  const boneBaseScales = new Map<string, THREE.Vector3>()
+  let pendingBodyShape: BodyShape = 'standard'
+  let pendingSkinTone: SkinTone = 'natural'
+
+  /** 释放程序化生成的贴图；原贴图（不在 generatedMaps 里）不受影响。 */
+  function releaseMap(texture: THREE.Texture | null | undefined) {
+    if (texture && generatedMaps.has(texture)) {
+      generatedMaps.delete(texture)
+      texture.dispose()
+    }
+  }
+
+  function morph(name: string, value: number) {
+    const targets = morphIndices.get(name)
+    if (!targets) return
+    for (const { mesh, index } of targets) {
+      if (mesh.morphTargetInfluences) {
+        mesh.morphTargetInfluences[index] = THREE.MathUtils.clamp(value, 0, 1)
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 材质细化：按 material.name 把关键材质升级为物理材质（皮肤光泽/眼睛高光/眼镜反光）。
+  // 用「找材质 → 升级 → 全模型替换引用」的方式，正确处理共享材质（如左右眼共用 Wolf3D_Eye）。
+  // -------------------------------------------------------------------------
+  function upgradeByMaterial(matName: string, makeMat: (old: THREE.MeshStandardMaterial) => THREE.MeshPhysicalMaterial) {
+    let old: THREE.MeshStandardMaterial | null = null
+    model?.traverse((item) => {
+      if (!old && item instanceof THREE.Mesh && (item.material as THREE.MeshStandardMaterial).name === matName) {
+        old = item.material as THREE.MeshStandardMaterial
+      }
+    })
+    if (!old) return
+    const mat = makeMat(old)
+    model?.traverse((item) => {
+      if (item instanceof THREE.Mesh && item.material === old) item.material = mat
+    })
+    ;(old as THREE.MeshStandardMaterial).dispose()
+  }
+
+  function copyTextures(dst: THREE.MeshPhysicalMaterial, src: THREE.MeshStandardMaterial) {
+    dst.name = src.name
+    dst.color.copy(src.color)
+    if (src.map) dst.map = src.map
+    if (src.normalMap) dst.normalMap = src.normalMap
+    if (src.roughnessMap) dst.roughnessMap = src.roughnessMap
+    if (src.metalnessMap) dst.metalnessMap = src.metalnessMap
+    if (src.aoMap) dst.aoMap = src.aoMap
+    dst.roughness = src.roughness
+    dst.metalness = src.metalness
+  }
+
+  function polishMaterials() {
+    upgradeByMaterial('Wolf3D_Skin', (old) => {
+      const mat = new THREE.MeshPhysicalMaterial()
+      copyTextures(mat, old)
+      mat.sheen = 0.9
+      mat.sheenColor = new THREE.Color('#ffe0d0')
+      mat.sheenRoughness = 0.55
+      mat.roughness = Math.max(old.roughness, 0.55)
+      return mat
+    })
+    upgradeByMaterial('Wolf3D_Eye', (old) => {
+      const mat = new THREE.MeshPhysicalMaterial()
+      copyTextures(mat, old)
+      mat.clearcoat = 1.0
+      mat.clearcoatRoughness = 0.12
+      mat.roughness = 0.15
+      return mat
+    })
+    upgradeByMaterial('Wolf3D_Glasses', (old) => {
+      const mat = new THREE.MeshPhysicalMaterial()
+      copyTextures(mat, old)
+      mat.clearcoat = 1.0
+      mat.clearcoatRoughness = 0.2
+      mat.roughness = 0.25
+      mat.metalness = 0.4
+      return mat
+    })
+    upgradeByMaterial('Wolf3D_Hair', (old) => {
+      const mat = new THREE.MeshPhysicalMaterial()
+      copyTextures(mat, old)
+      mat.sheen = 0.6
+      mat.sheenColor = new THREE.Color('#ffffff')
+      mat.sheenRoughness = 0.4
+      mat.roughness = 0.5
+      return mat
+    })
+  }
+
+  // -------------------------------------------------------------------------
+  // 服装换装：程序化换色 + 图案（格纹/条纹）。
+  // -------------------------------------------------------------------------
+  function applyOutfit(variant: OutfitVariant) {
+    const style = OUTFITS[variant]
+    if (!style) return
+    const setMap = (meshName: string, tint: { hue: number; sat: number; light: number } | undefined, pattern: boolean) => {
+      const mesh = outfitMeshes.get(meshName)
+      if (!mesh) return
+      const mat = mesh.material as THREE.MeshStandardMaterial
+      if (!originalMaps.has(meshName)) originalMaps.set(meshName, mat.map as THREE.Texture)
+      const src = originalMaps.get(meshName)
+      if (!src?.image) return
+      // classic（无 tint 无 pattern）直接恢复原贴图，避免无谓的 canvas 重绘。
+      if (!tint && !pattern) {
+        releaseMap(mat.map)
+        mat.map = src
+        mat.needsUpdate = true
+        return
+      }
+      const tex = transformTexture(src, (ctx, w, h) => {
+        if (tint) recolor(ctx, w, h, tint.hue, tint.sat, tint.light)
+        if (pattern && style.pattern === 'plaid') drawPlaid(ctx, w, h, style.patternColor || '#c0392b')
+        if (pattern && style.pattern === 'stripe') drawStripes(ctx, w, h, style.patternColor || '#ffffff')
+      })
+      releaseMap(mat.map)
+      mat.map = tex
+      mat.needsUpdate = true
+    }
+    setMap('Wolf3D_Outfit_Top', style.top, false)
+    setMap('Wolf3D_Outfit_Bottom', style.bottom, true)
+    setMap('Wolf3D_Outfit_Footwear', style.footwear, false)
+    setMap('Wolf3D_Hair', style.hair, false)
+  }
+
+  function transformTexture(src: THREE.Texture, paint: (ctx: CanvasRenderingContext2D, w: number, h: number) => void): THREE.Texture {
+    const img = src.image as HTMLImageElement
+    const canvas = document.createElement('canvas')
+    canvas.width = img.width || 1024
+    canvas.height = img.height || 1024
+    const ctx = canvas.getContext('2d')!
+    ctx.drawImage(img, 0, 0)
+    paint(ctx, canvas.width, canvas.height)
+    const tex = new THREE.CanvasTexture(canvas)
+    tex.colorSpace = THREE.SRGBColorSpace
+    tex.flipY = src.flipY
+    tex.wrapS = src.wrapS
+    tex.wrapT = src.wrapT
+    tex.repeat.copy(src.repeat)
+    tex.offset.copy(src.offset)
+    tex.anisotropy = src.anisotropy
+    generatedMaps.add(tex)
+    return tex
+  }
+
+  function recolor(ctx: CanvasRenderingContext2D, w: number, h: number, hue: number, sat: number, light: number) {
+    if (hue === 0 && sat === 1 && light === 1) return
+    const tmp = document.createElement('canvas')
+    tmp.width = w
+    tmp.height = h
+    const tctx = tmp.getContext('2d')!
+    tctx.filter = `hue-rotate(${hue}deg) saturate(${sat}) brightness(${light})`
+    tctx.drawImage(ctx.canvas, 0, 0)
+    ctx.clearRect(0, 0, w, h)
+    ctx.drawImage(tmp, 0, 0)
+  }
+
+  function drawPlaid(ctx: CanvasRenderingContext2D, w: number, h: number, color: string) {
+    // 苏格兰格纹：粗细不一的横竖线，半透明叠加，保留原贴图明暗。
+    const cell = Math.max(24, Math.round(w / 22))
+    ctx.save()
+    ctx.globalAlpha = 0.42
+    ctx.fillStyle = color
+    for (let x = 0; x < w; x += cell) ctx.fillRect(x, 0, cell * 0.42, h)
+    for (let y = 0; y < h; y += cell) ctx.fillRect(0, y, w, cell * 0.42)
+    ctx.globalAlpha = 0.24
+    for (let x = 0; x < w; x += cell * 3) ctx.fillRect(x, 0, cell * 0.16, h)
+    for (let y = 0; y < h; y += cell * 3) ctx.fillRect(0, y, w, cell * 0.16)
+    ctx.restore()
+  }
+
+  function drawStripes(ctx: CanvasRenderingContext2D, w: number, h: number, color: string) {
+    const band = Math.max(18, Math.round(h / 16))
+    ctx.save()
+    ctx.globalAlpha = 0.28
+    ctx.fillStyle = color
+    for (let y = 0; y < h; y += band * 2) ctx.fillRect(0, y, w, band)
+    ctx.restore()
+  }
+
+  // -------------------------------------------------------------------------
+  // 体型：骨骼 scale（改身高/肩宽/躯干）。切换时先恢复 bind pose 再应用，避免叠加。
+  // -------------------------------------------------------------------------
+  function captureBodyBones() {
+    for (const name of BODY_BONE_NAMES) {
+      const bone = root.getObjectByName(name)
+      if (bone) boneBaseScales.set(name, bone.scale.clone())
+    }
+  }
+
+  function applyBodyShape(shape: BodyShape) {
+    for (const [name, base] of boneBaseScales) {
+      const bone = root.getObjectByName(name)
+      if (bone) bone.scale.copy(base)
+    }
+    const edits = BODY_SHAPES[shape]
+    for (const [name, s] of Object.entries(edits)) {
+      const bone = root.getObjectByName(name)
+      if (bone) bone.scale.set(s[0], s[1], s[2])
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 肤色：对脸（Wolf3D_Head）+ 身体（Wolf3D_Body）两张皮肤贴图做色调调整。
+  // -------------------------------------------------------------------------
+  function applySkinTone(tone: SkinTone) {
+    const tint = SKIN_TONES[tone]
+    for (const meshName of ['Wolf3D_Head', 'Wolf3D_Body']) {
+      const mesh = outfitMeshes.get(meshName)
+      if (!mesh) continue
+      const mat = mesh.material as THREE.MeshStandardMaterial
+      if (!skinOriginalMaps.has(meshName)) skinOriginalMaps.set(meshName, mat.map as THREE.Texture)
+      const src = skinOriginalMaps.get(meshName)
+      if (!src?.image) continue
+      if (tone === 'natural') {
+        releaseMap(mat.map)
+        mat.map = src
+        mat.needsUpdate = true
+        continue
+      }
+      const tex = transformTexture(src, (ctx, w, h) => {
+        recolor(ctx, w, h, tint.hue, tint.sat, tint.light)
+      })
+      releaseMap(mat.map)
+      mat.map = tex
+      mat.needsUpdate = true
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 手势：手指骨骼弯曲。
+  // -------------------------------------------------------------------------
+  function applyHandPose(hand: 'Left' | 'Right', pose: HandPose, strength: number) {
+    for (const finger of FINGER_NAMES) {
+      const joints = fingers[hand + finger]
+      const bases = fingerBase[hand + finger]
+      if (!joints || !bases) continue
+      let curl = 0
+      if (pose === 'fist') curl = 1.0
+      else if (pose === 'point') curl = finger === 'Index' ? 0.15 : 0.85
+      else if (pose === 'grasp') curl = finger === 'Thumb' ? 0.6 : 0.35
+      else if (pose === 'open') curl = 0.05
+      else curl = 0.25 // relax：自然微弯
+      // 手指各节弯曲：近端大、远端小，模拟真实握拳。
+      const per = finger === 'Thumb' ? [0.0, 0.5, 0.35, 0.25] : [0.45, 0.35, 0.22, 0.12]
+      joints.forEach((joint, i) => {
+        const base = bases[i]
+        if (!base) return
+        const angle = -curl * per[i] * strength
+        target.setFromEuler(euler.set(angle, 0, 0))
+        joint.quaternion.copy(base).multiply(target)
+      })
+    }
+  }
+
+  function setupHands() {
+    for (const side of ['Left', 'Right']) {
+      for (const finger of FINGER_NAMES) {
+        const key = side + finger
+        fingers[key] = []
+        fingerBase[key] = []
+        for (let i = 1; i <= 4; i += 1) {
+          const joint = root.getObjectByName(`${side}Hand${finger}${i}`)
+          if (joint) {
+            fingers[key].push(joint)
+            fingerBase[key].push(joint.quaternion.clone())
+          }
+        }
+      }
+    }
+  }
+
+  function setupWalkClip() {
+    if (!model) return
+    void new FBXLoader().loadAsync('/animations/walking.fbx').then((fbx) => {
+      if (!model || !fbx.animations.length) return
+      const clip = fbx.animations[0]
+      let strideDistance = 0
+      for (const track of clip.tracks) {
+        track.name = track.name.replace(/^mixamorig:/, '')
+        if (track.name !== 'Hips.position') continue
+        const values = track.values as Float32Array
+        let minX = Infinity
+        let maxX = -Infinity
+        let minZ = Infinity
+        let maxZ = -Infinity
+        for (let i = 0; i < values.length; i += 3) {
+          minX = Math.min(minX, values[i])
+          maxX = Math.max(maxX, values[i])
+          minZ = Math.min(minZ, values[i + 2])
+          maxZ = Math.max(maxZ, values[i + 2])
+        }
+        if (values.length >= 6) {
+          strideDistance = Math.max(strideDistance, Math.hypot(maxX - minX, maxZ - minZ))
+        }
+        for (let i = 0; i < values.length; i += 3) {
+          values[i] = 0
+          values[i + 2] = 0
+        }
+      }
+      walkMixer = new THREE.AnimationMixer(model)
+      walkAction = walkMixer.clipAction(clip)
+      walkAction.setLoop(THREE.LoopRepeat, Infinity)
+      const cycleSpeed = clip.duration > 0 ? (strideDistance > 0.1 ? strideDistance : 1.2) / clip.duration : 1.2
+      walkAction.setEffectiveTimeScale(THREE.MathUtils.clamp(0.8 / cycleSpeed, 0.5, 1.6))
+      walkAction.setEffectiveWeight(0)
+      walkAction.play()
+    }).catch(() => {
+      walkMixer = null
+      walkAction = null
+    })
+  }
+
+  // -------------------------------------------------------------------------
+  // 加载模型。
+  // -------------------------------------------------------------------------
+  const ready = new GLTFLoader().loadAsync('/avatars/brunette.glb').then((gltf) => {
+    model = gltf.scene
+    model.scale.setScalar(1.67)
+    model.rotation.y = -0.08
+    root.add(model)
+    model.traverse((item) => {
+      if (item instanceof THREE.Mesh) {
+        item.castShadow = true
+        item.receiveShadow = false
+        if (item.morphTargetDictionary) {
+          for (const [name, index] of Object.entries(item.morphTargetDictionary)) {
+            const targets = morphIndices.get(name) || []
+            targets.push({ mesh: item, index })
+            morphIndices.set(name, targets)
+          }
+        }
+        outfitMeshes.set(item.name, item)
+      }
+    })
+    polishMaterials()
+    head = root.getObjectByName('Head') || null
+    neck = root.getObjectByName('Neck') || null
+    spine = root.getObjectByName('Spine2') || null
+    spine1 = root.getObjectByName('Spine1') || null
+    hips = root.getObjectByName('Hips') || null
+    leftArm = root.getObjectByName('LeftArm') || null
+    rightArm = root.getObjectByName('RightArm') || null
+    leftForeArm = root.getObjectByName('LeftForeArm') || null
+    rightForeArm = root.getObjectByName('RightForeArm') || null
+    leftUpLeg = root.getObjectByName('LeftUpLeg') || null
+    rightUpLeg = root.getObjectByName('RightUpLeg') || null
+    leftLeg = root.getObjectByName('LeftLeg') || null
+    rightLeg = root.getObjectByName('RightLeg') || null
+    leftFoot = root.getObjectByName('LeftFoot') || null
+    rightFoot = root.getObjectByName('RightFoot') || null
+    baseHead = head?.quaternion.clone() || null
+    baseNeck = neck?.quaternion.clone() || null
+    baseSpine = spine?.quaternion.clone() || null
+    baseSpine1 = spine1?.quaternion.clone() || null
+    baseHips = hips?.quaternion.clone() || null
+    baseHipsPosition = hips?.position.clone() || null
+    baseLeftArm = leftArm?.quaternion.clone() || null
+    baseRightArm = rightArm?.quaternion.clone() || null
+    baseLeftForeArm = leftForeArm?.quaternion.clone() || null
+    baseRightForeArm = rightForeArm?.quaternion.clone() || null
+    baseLeftUpLeg = leftUpLeg?.quaternion.clone() || null
+    baseRightUpLeg = rightUpLeg?.quaternion.clone() || null
+    baseLeftLeg = leftLeg?.quaternion.clone() || null
+    baseRightLeg = rightLeg?.quaternion.clone() || null
+    baseLeftFoot = leftFoot?.quaternion.clone() || null
+    baseRightFoot = rightFoot?.quaternion.clone() || null
+    setupHands()
+    captureBodyBones()
+    setupWalkClip()
+    if (pendingBodyShape !== 'standard') applyBodyShape(pendingBodyShape)
+    if (pendingSkinTone !== 'natural') applySkinTone(pendingSkinTone)
+    if (pendingOutfit !== 'classic') applyOutfit(pendingOutfit)
+    return true
+  }).catch(() => false)
+
+  function setLevel(value: number) {
+    level = THREE.MathUtils.clamp(value, 0, 1)
+  }
+
+  function setPhase(value: AvatarPhase) {
+    if (value === phase) return
+    phase = value
+    poseFrom = { ...pose }
+    poseTarget = { ...POSES[value] }
+    poseStarted = lastElapsed
+    poseDuration = value === 'interrupted' ? 0.28 : 0.72
+  }
+
+  function setGaze(value: AvatarGaze) {
+    gaze = value
+    gazePoint = null
+  }
+
+  function setGazePoint(value: AvatarPoint) {
+    gazePoint = { ...value }
+  }
+
+  function setWalk(value: number) {
+    walkAmount = THREE.MathUtils.clamp(value, 0, 1)
+  }
+
+  function setGesture(value: AvatarGesture) {
+    avatarGesture = value
+  }
+
+  function setMotion(value: AvatarMotion | null) {
+    motion = value
+    motionAt = -1
+  }
+
+  function setOutfit(variant: OutfitVariant) {
+    pendingOutfit = variant
+    if (model) applyOutfit(variant)
+  }
+
+  function setBodyShape(shape: BodyShape) {
+    pendingBodyShape = shape
+    if (model) applyBodyShape(shape)
+  }
+
+  function setSkinTone(tone: SkinTone) {
+    pendingSkinTone = tone
+    if (model) applySkinTone(tone)
+  }
+
+  // -------------------------------------------------------------------------
+  // 每帧：协调呼吸 / 眨眼 / 表情 / 头部 / 手势 / 身体。
+  // -------------------------------------------------------------------------
+  function update(elapsed: number, delta: number) {
+    lastElapsed = elapsed
+    const poseT = THREE.MathUtils.clamp((elapsed - poseStarted) / poseDuration, 0, 1)
+    const poseEase = poseT * poseT * (3 - 2 * poseT)
+    for (const key of POSE_KEYS) {
+      pose[key] = THREE.MathUtils.lerp(poseFrom[key], poseTarget[key], poseEase)
+    }
+    let gazeTarget = gaze === 'human' ? -0.16 : gaze === 'content' ? 0.14 : 0
+    if (gazePoint) {
+      const worldYaw = Math.atan2(gazePoint.x - root.position.x, gazePoint.z - root.position.z)
+      gazeTarget = THREE.MathUtils.clamp(angleDelta(worldYaw, root.rotation.y), -0.65, 0.65)
+    }
+    gazeYaw = THREE.MathUtils.damp(gazeYaw, gazeTarget, 3.5, delta)
+    walkShown = THREE.MathUtils.damp(walkShown, walkAmount, 8, delta)
+    walkCycle += delta * (3 + walkShown * 3)
+    if (!model) return
+    if (walkAction) walkAction.setEffectiveWeight(THREE.MathUtils.smoothstep(walkShown, 0, 1))
+    walkMixer?.update(delta)
+    shownLevel = THREE.MathUtils.damp(shownLevel, level, 12, delta)
+    const speaking = phase === 'speaking'
+    const energy = speaking ? shownLevel : 0
+
+    // —— 自主状态机：无 DSH motion 且非说话时，随机切换情绪。 ——
+    if (!motion && !speaking) {
+      if (elapsed >= autoHoldUntil) {
+        const cur = MOOD_ORDER.indexOf(autoMood)
+        const next = MOOD_ORDER[(cur + 1 + Math.floor(Math.random() * (MOOD_ORDER.length - 1))) % MOOD_ORDER.length]
+        autoMood = next
+        const prof = MOODS[next]
+        autoHoldUntil = elapsed + prof.holdMin + Math.random() * (prof.holdMax - prof.holdMin)
+      }
+      // 平滑逼近目标情绪 profile。
+      const prof = MOODS[autoMood]
+      for (const key of Object.keys(moodValue) as (keyof MoodBlend)[]) {
+        moodValue[key] = THREE.MathUtils.damp(moodValue[key], prof[key], 2.2, delta)
+      }
+    }
+
+    // —— 语义动作（DSH）衰减。 ——
+    let mSmile = 0
+    let mBrows = 0
+    let mArms = 0
+    let mNod = 0
+    let mShake = 0
+    let mTilt = 0
+    if (motion) {
+      if (motionAt < 0) motionAt = elapsed
+      const k = Math.max(0, 1 - (elapsed - motionAt) / MOTION_LIFE)
+      if (k <= 0) {
+        motion = null
+        motionAt = -1
+      } else {
+        mSmile = motion.smile * k
+        mBrows = motion.brows * k
+        mArms = motion.arms * k
+        if (motion.head === 'nod') mNod = k
+        else if (motion.head === 'shake') mShake = k
+        else if (motion.head === 'tilt') mTilt = k
+      }
+    }
+
+    // —— 嘴型 viseme（说话）。 ——
+    const vowel = Math.floor(elapsed * 7) % 4
+    VOWELS.forEach((name, index) => {
+      const modulation = 0.7 + Math.sin(elapsed * 15 + index) * 0.18
+      morph(name, index === vowel ? energy * modulation : energy * 0.08)
+    })
+    morph('mouthOpen', energy * 0.32)
+
+    // —— 表情（优先级：DSH motion > phase > 自主情绪）。 ——
+    let smile = 0
+    let browInnerUp = 0
+    let browOuterUp = 0
+    let eyeWide = 0
+    let eyeSquint = 0
+    if (motion) {
+      const profile = MOTION_MOOD_PROFILES[motion.mood] || MOTION_MOOD_PROFILES.neutral
+      smile = mSmile * 0.55 + profile.smile * 0.45
+      browInnerUp = mBrows * 0.65 + profile.browInnerUp * 0.35
+      browOuterUp = profile.browOuterUp
+      eyeWide = profile.eyeWide
+      eyeSquint = profile.eyeSquint
+    } else if (phase === 'thinking') {
+      smile = 0.02
+      browInnerUp = 0.24
+      browOuterUp = 0.0
+      eyeWide = 0.0
+      eyeSquint = 0.08
+    } else if (phase === 'interrupted') {
+      smile = 0.0
+      browInnerUp = 0.3
+      browOuterUp = 0.2
+      eyeWide = 0.2
+    } else if (phase === 'speaking') {
+      smile = 0.14
+      browInnerUp = 0.06
+      eyeWide = 0.06
+    } else {
+      // idle / listening：用自主情绪 profile。
+      smile = moodValue.smile
+      browInnerUp = moodValue.browInnerUp
+      browOuterUp = moodValue.browOuterUp
+      eyeWide = moodValue.eyeWide
+      eyeSquint = moodValue.eyeSquint
+    }
+    morph('mouthSmileLeft', smile)
+    morph('mouthSmileRight', smile)
+    morph('mouthSmile', smile * 0.5)
+    morph('browInnerUp', browInnerUp)
+    morph('browOuterUpLeft', browOuterUp)
+    morph('browOuterUpRight', browOuterUp)
+    morph('eyeWideLeft', eyeWide)
+    morph('eyeWideRight', eyeWide)
+    morph('eyeSquintLeft', eyeSquint)
+    morph('eyeSquintRight', eyeSquint)
+    morph('cheekSquintLeft', smile * 0.55)
+    morph('cheekSquintRight', smile * 0.55)
+
+    // —— 眨眼 + 偶尔单眼眨眼（wink）。 ——
+    if (elapsed >= nextBlink) {
+      blinkStarted = elapsed
+      nextBlink = elapsed + 2.2 + Math.random() * 3.2
+    }
+    const blinkProgress = blinkStarted < 0 ? 1 : (elapsed - blinkStarted) / 0.16
+    const blink = blinkProgress < 1 ? Math.sin(blinkProgress * Math.PI) : 0
+    if (elapsed >= nextWink && !speaking) {
+      winkStarted = elapsed
+      winkSide = Math.random() < 0.5 ? 'left' : 'right'
+      nextWink = elapsed + 9 + Math.random() * 12
+    }
+    const winkProgress = winkStarted < 0 ? 1 : (elapsed - winkStarted) / 0.22
+    const wink = winkProgress < 1 ? Math.sin(winkProgress * Math.PI) : 0
+    morph('eyeBlinkLeft', Math.max(blink, winkSide === 'left' ? wink : 0))
+    morph('eyeBlinkRight', Math.max(blink, winkSide === 'right' ? wink : 0))
+    const eyeTurn = gazeYaw * 0.7
+    morph('eyeLookOutLeft', eyeTurn < 0 ? -eyeTurn : 0)
+    morph('eyeLookInRight', eyeTurn < 0 ? -eyeTurn : 0)
+    morph('eyeLookInLeft', eyeTurn > 0 ? eyeTurn : 0)
+    morph('eyeLookOutRight', eyeTurn > 0 ? eyeTurn : 0)
+
+    // —— 头部姿态。 ——
+    if (head && baseHead) {
+      const listenNod = phase === 'listening' ? Math.pow((1 + Math.sin(elapsed * 0.6)) / 2, 4) * 0.018 : 0
+      const autoNod = (!motion && !speaking) ? Math.sin(elapsed * moodValue.nodRate) * 0.008 : 0
+      const nod = (speaking ? Math.sin(elapsed * 0.82) * 0.013 : Math.sin(elapsed * 0.4) * 0.006)
+        + listenNod + autoNod
+        + (mNod > 0 ? Math.sin(elapsed * 3.2) * 0.05 * mNod : 0)
+      const tilt = pose.headTilt
+        + (!motion && !speaking ? moodValue.headTilt : 0)
+        + (mTilt > 0 ? 0.1 * mTilt : 0)
+        + (motion ? MOTION_MOOD_PROFILES[motion.mood].headTilt : 0)
+      const turn = gazeYaw + pose.headYaw
+        + (!motion && !speaking ? moodValue.headTurnBias : 0)
+        + (mShake > 0 ? Math.sin(elapsed * 4.5) * 0.07 * mShake : 0)
+      euler.set(nod, THREE.MathUtils.clamp(turn, -0.45, 0.45), THREE.MathUtils.clamp(tilt, -0.22, 0.22))
+      target.setFromEuler(euler)
+      head.quaternion.copy(baseHead).multiply(target)
+    }
+    if (neck && baseNeck) {
+      euler.set(0, Math.sin(elapsed * 0.4) * 0.01, 0)
+      target.setFromEuler(euler)
+      neck.quaternion.copy(baseNeck).multiply(target)
+    }
+
+    // —— 身体 / 重心 / 呼吸。 ——
+    if (spine && baseSpine) {
+      const breathe = Math.sin(elapsed * 1.1) * 0.006
+      const sway = Math.sin(elapsed * 0.3) * 0.006
+      euler.set(Math.sin(elapsed * 0.85) * 0.008 + breathe, sway, Math.sin(elapsed * 0.4) * 0.006)
+      target.setFromEuler(euler)
+      spine.quaternion.copy(baseSpine).multiply(target)
+    }
+    if (spine1 && baseSpine1) {
+      euler.set(Math.sin(elapsed * 0.85) * 0.005, 0, 0)
+      target.setFromEuler(euler)
+      spine1.quaternion.copy(baseSpine1).multiply(target)
+    }
+    if (hips && baseHips && baseHipsPosition) {
+      const weight = Math.sin(elapsed * 0.42)
+      hips.position.copy(baseHipsPosition)
+      hips.position.x += weight * 0.014
+      hips.position.y += walkMixer ? 0 : Math.abs(Math.sin(walkCycle)) * 0.022 * walkShown
+      euler.set(0, weight * 0.012, weight * 0.018)
+      target.setFromEuler(euler)
+      hips.quaternion.copy(baseHips).multiply(target)
+    }
+
+    const legSwing = walkMixer ? 0 : Math.sin(walkCycle) * 0.34 * walkShown
+    if (!walkMixer || walkShown < 0.02) {
+      if (leftUpLeg && baseLeftUpLeg) {
+      euler.set(legSwing, 0, 0)
+      target.setFromEuler(euler)
+      leftUpLeg.quaternion.copy(baseLeftUpLeg).multiply(target)
+    }
+    if (rightUpLeg && baseRightUpLeg) {
+      euler.set(-legSwing, 0, 0)
+      target.setFromEuler(euler)
+      rightUpLeg.quaternion.copy(baseRightUpLeg).multiply(target)
+    }
+    if (leftLeg && baseLeftLeg) {
+      euler.set(Math.max(0, -legSwing) * 0.72, 0, 0)
+      target.setFromEuler(euler)
+      leftLeg.quaternion.copy(baseLeftLeg).multiply(target)
+    }
+    if (rightLeg && baseRightLeg) {
+      euler.set(Math.max(0, legSwing) * 0.72, 0, 0)
+      target.setFromEuler(euler)
+      rightLeg.quaternion.copy(baseRightLeg).multiply(target)
+    }
+    if (leftFoot && baseLeftFoot) {
+      euler.set(-legSwing * 0.42, 0, 0)
+      target.setFromEuler(euler)
+      leftFoot.quaternion.copy(baseLeftFoot).multiply(target)
+    }
+    if (rightFoot && baseRightFoot) {
+      euler.set(legSwing * 0.42, 0, 0)
+      target.setFromEuler(euler)
+      rightFoot.quaternion.copy(baseRightFoot).multiply(target)
+    }
+    }
+
+    // —— 手臂手势。 ——
+    const gestureAmp = motion
+      ? mArms * (0.02 + MOTION_MOOD_PROFILES[motion.mood].gesture * 0.04)
+      : speaking ? 0.035 + shownLevel * 0.025 : 0.025
+    if (elapsed >= nextGesture) {
+      gestureStarted = elapsed
+      gestureIndex += 1
+      nextGesture = elapsed + (speaking ? 2.4 + Math.random() * 2.5 : 5 + Math.random() * 4)
+    }
+    const gestureProgress = (elapsed - gestureStarted) / 1.8
+    const gestureEnvelope = gestureProgress <= 0 || gestureProgress >= 1
+      ? 0
+      : gestureProgress < 0.22
+        ? THREE.MathUtils.smoothstep(gestureProgress, 0, 0.22)
+        : gestureProgress < 0.68
+          ? 1
+          : 1 - THREE.MathUtils.smoothstep(gestureProgress, 0.68, 1)
+    const gestureVariant = [0.8, 1, 0.55][gestureIndex % 3]
+    const gesture = gestureEnvelope * gestureVariant * gestureAmp
+    if (leftArm && baseLeftArm) {
+      euler.set(0, 0, THREE.MathUtils.clamp(pose.leftArm + gesture * 0.72, -0.65, 0.25))
+      target.setFromEuler(euler)
+      leftArm.quaternion.copy(baseLeftArm).multiply(target)
+    }
+    if (rightArm && baseRightArm) {
+      euler.set(0, 0, THREE.MathUtils.clamp(pose.rightArm - gesture * 0.38, -0.25, 0.65))
+      target.setFromEuler(euler)
+      rightArm.quaternion.copy(baseRightArm).multiply(target)
+    }
+    if (leftForeArm && baseLeftForeArm) {
+      euler.set(-THREE.MathUtils.clamp(pose.leftFore + (speaking ? shownLevel * 0.025 : 0), 0.02, 0.45), 0, 0)
+      target.setFromEuler(euler)
+      leftForeArm.quaternion.copy(baseLeftForeArm).multiply(target)
+    }
+    if (rightForeArm && baseRightForeArm) {
+      euler.set(-THREE.MathUtils.clamp(pose.rightFore + (speaking ? shownLevel * 0.018 : 0), 0.02, 0.4), 0, 0)
+      target.setFromEuler(euler)
+      rightForeArm.quaternion.copy(baseRightForeArm).multiply(target)
+    }
+    if (avatarGesture === 'point' && rightArm && baseRightArm && rightForeArm && baseRightForeArm) {
+      euler.set(0, 0, -0.18)
+      target.setFromEuler(euler)
+      rightArm.quaternion.copy(baseRightArm).multiply(target)
+      euler.set(-0.58, 0, 0)
+      target.setFromEuler(euler)
+      rightForeArm.quaternion.copy(baseRightForeArm).multiply(target)
+    } else if (avatarGesture === 'wave' && rightArm && baseRightArm && rightForeArm && baseRightForeArm) {
+      euler.set(0, 0, -0.34)
+      target.setFromEuler(euler)
+      rightArm.quaternion.copy(baseRightArm).multiply(target)
+      euler.set(-0.72 + Math.sin(elapsed * 6) * 0.16, 0, 0)
+      target.setFromEuler(euler)
+      rightForeArm.quaternion.copy(baseRightForeArm).multiply(target)
+    } else if (avatarGesture === 'open' && leftForeArm && baseLeftForeArm && rightForeArm && baseRightForeArm) {
+      euler.set(-0.3, 0, 0)
+      target.setFromEuler(euler)
+      leftForeArm.quaternion.copy(baseLeftForeArm).multiply(target)
+      rightForeArm.quaternion.copy(baseRightForeArm).multiply(target)
+    }
+
+    // —— 手指手势（说话时随能量张合；非说话时按情绪 profile）。 ——
+    const handPose: HandPose = motion
+      ? (mArms > 0.5 ? 'open' : 'relax')
+      : speaking
+        ? (energy > 0.4 ? 'open' : 'relax')
+        : (phase === 'thinking' ? 'grasp' : (MOODS[autoMood]?.handPose || 'relax'))
+    const handStrength = speaking ? 0.4 + energy * 0.6 : 1.0
+    applyHandPose('Left', handPose, handStrength)
+    applyHandPose('Right', handPose, handStrength)
+  }
+
+  return { root, ready, setLevel, setPhase, setGaze, setGazePoint, setWalk, setGesture, setMotion, setOutfit, setBodyShape, setSkinTone, update }
+}

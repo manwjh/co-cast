@@ -13,6 +13,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: xknot 契约源码
+        uses: actions/checkout@v5
+        with:
+          repository: manwjh/xknot_tools_api
+          path: .contract/xknot_tools_api
+
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
@@ -35,6 +41,11 @@ jobs:
       - name: 门禁清单防漂移（CI / opt_loop / tests 三方对齐）
         run: python tests/test_loop_manifest.py
 
+      - name: Live ↔ xknot 跨仓契约（55 项）
+        env:
+          XKNOT_SRC: ${{ github.workspace }}/.contract/xknot_tools_api
+        run: python tests/test_cross_repo_contract.py
+
       - name: 逻辑测试
         env:
           VOICE_ENGINE: "xknot://wss://example.invalid/rtc?token=x"
@@ -46,6 +57,9 @@ jobs:
         run: |
           python tests/test_engine.py
           python tests/test_rtc_api_v6.py
+          python tests/test_rtc_config.py
+          python tests/test_studio_route.py
+          python tests/test_motion.py
           python tests/test_peaks.py
           python tests/test_prompts.py
           python tests/test_research.py

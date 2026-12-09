@@ -586,6 +586,18 @@ const voiceNow = computed(() => (S.voice || '服务默认') + ' · ' + Number(S.
 
 const rtcCfg = ref<any>(null)
 const rtcCfgError = ref('')
+const rtcUri = ref('')
+const rtcToken = ref('')
+const rtcHasToken = ref(false)
+const rtcStream = ref(false)
+const rtcSaveBusy = ref(false)
+const rtcSaveError = ref('')
+const dshStats = ref<any>(null)
+const healthConfig = ref<any>({})
+const healthLoaded = ref(false)
+const healthError = ref('')
+const rtcStreamAge = ref<number | null>(null)
+const rtcReconnects = ref(0)
 const rtcRows = computed(() => {
   const c = rtcCfg.value
   if (!c) return [] as [string, string][]
@@ -597,26 +609,128 @@ const rtcRows = computed(() => {
 const rtcPrompt = computed(() => String((rtcCfg.value && (rtcCfg.value.configure || {}).prompt_head) || ''))
 const rtcPromptChars = computed(() => Number((rtcCfg.value && (rtcCfg.value.configure || {}).prompt_chars) || 0))
 const rtcTitle = computed(() => {
+  if (rtcSaveBusy.value) return '保存并重启中…'
   const c = rtcCfg.value
-  if (!c) return rtcCfgError.value || '未连接'
-  return 'v' + (c.version || '?') + (c.configured ? ' · ready' : c.configure_required ? ' · 待 configure' : '')
+  if (!c) return rtcHealth.value.label
+  return rtcHealth.value.label + ' · v' + (c.version || '?') + (c.configured ? ' · ready' : c.configure_required ? ' · 待 configure' : '')
 })
 const rtcLimits = computed(() => {
   const l = (rtcCfg.value && rtcCfg.value.limits) || {}
   return Object.entries(l).map(([k, v]) => k + '=' + v).join(' · ')
 })
 const rtcUnsupported = computed(() => ((rtcCfg.value && rtcCfg.value.unsupported) || []).join(', '))
+
+const dshHealth = computed(() => {
+  const d = dshStats.value
+  if (healthError.value) return { label: '状态未知', tone: 'bad' }
+  if (!healthLoaded.value || !d) return { label: '检测中', tone: 'idle' }
+  if (Number(d.active) > 0 || d.last_state === 'running') return { label: '执行中', tone: 'work' }
+  if (d.ready === false) return { label: '配置缺失', tone: 'bad' }
+  if (['failed', 'timeout'].includes(d.last_state)) return { label: '最近调用失败', tone: 'bad' }
+  if (['empty', 'cancelled'].includes(d.last_state)) return { label: d.last_state === 'empty' ? '最近回答为空' : '最近调用取消', tone: 'warn' }
+  if (Number(d.calls) > 0) return { label: '正常', tone: 'good' }
+  return { label: d.ready === false ? '配置缺失' : '就绪', tone: d.ready === false ? 'bad' : 'good' }
+})
+const dshConfig = computed(() => {
+  const d = dshStats.value || {}
+  const profile = String(d.profile || 'headless')
+  const model = String(d.model || 'deepseek-flash')
+  return profile.charAt(0).toUpperCase() + profile.slice(1) + ' · ' + model
+})
+const dshEnvironment = computed(() => {
+  const d = dshStats.value
+  if (!d || d.installed == null) return '本地 CLI · 配置检测中'
+  const cli = d.installed ? 'CLI 就绪' : 'CLI 未就绪'
+  const key = d.has_credentials ? '凭据已配置' : '凭据缺失'
+  return cli + ' · ' + key
+})
+const dshActivity = computed(() => {
+  const n = Number((dshStats.value || {}).active) || 0
+  return n ? n + ' 个任务执行中' : '空闲 · 等待导演任务'
+})
+const dshLast = computed(() => {
+  const d = dshStats.value
+  if (!d || !Number(d.calls)) return '本次服务还没有调用'
+  const purposes: Record<string, string> = { prep: '准备', vision: '视觉', delegate: '委托', ask: '查询', motion: '动作', test: '测试' }
+  const states: Record<string, string> = { running: '执行中', ok: '成功', failed: '失败', timeout: '超时', cancelled: '已取消', empty: '空回答' }
+  const purpose = purposes[d.last_purpose] || d.last_purpose || '调用'
+  const state = states[d.last_state] || '已完成'
+  const ms = Number(d.last_ms) || 0
+  const duration = d.last_state === 'running' || !ms ? '' : ' · ' + (ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms) + 'ms')
+  return '最近：' + purpose + ' · ' + state + duration
+})
+const dshTotals = computed(() => {
+  const d = dshStats.value || {}
+  const problems = Number(d.failed || 0) + Number(d.timeouts || 0) + Number(d.empty || 0)
+  return '调用 ' + Number(d.calls || 0) + ' · 成功 ' + Number(d.ok || 0) + ' · 异常 ' + problems
+})
+const rtcHealth = computed(() => {
+  if (rtcSaveBusy.value) return { label: '重启中', tone: 'work' }
+  if (healthError.value) return { label: '状态未知', tone: 'bad' }
+  if (!healthLoaded.value) return { label: '检测中', tone: 'idle' }
+  if (rtcCfg.value && rtcCfg.value.configure_required) return { label: '待完成配置', tone: 'warn' }
+  if (rtcStream.value) return { label: '连接正常', tone: 'good' }
+  if (rtcUri.value && rtcHasToken.value) return { label: '待命', tone: 'idle' }
+  return { label: '配置不全', tone: 'bad' }
+})
+const rtcEndpoint = computed(() => {
+  const raw = rtcUri.value || String(healthConfig.value.engine || '')
+  if (!raw) return '未配置'
+  try {
+    const u = new URL(raw)
+    return u.host + (u.pathname || '')
+  } catch {
+    return raw
+  }
+})
+const rtcConnection = computed(() => {
+  if (rtcStream.value) {
+    const age = rtcStreamAge.value == null ? '' : ' · ' + Math.floor(rtcStreamAge.value) + 's'
+    return '音频流已连接' + age
+  }
+  return rtcHasToken.value ? '按需连接 · 开播时建立' : 'Token 未配置'
+})
+const rtcCodec = computed(() => {
+  const c = rtcCfg.value || {}
+  const up = c.codec || healthConfig.value.codec || '—'
+  const down = c.output_codec || healthConfig.value.output_codec || '—'
+  return '上行 ' + up + ' · 下行 ' + down
+})
+const rtcProtocol = computed(() => rtcCfg.value && rtcCfg.value.version
+  ? '协议 v' + rtcCfg.value.version
+  : '协议待握手')
+
 const personaCurLabel = computed(() => {
   const p = personaList.value.find((x) => x.id === personaCur.value)
   return p ? `${p.name} · ${p.tag}` : '默认'
 })
 const editingPersona = computed(() => personaList.value.find((x) => x.id === personaEditId.value))
 
+async function loadRtcConnection() {
+  try {
+    const r = await fetch('/__rtc/config', { cache: 'no-store' })
+    const d = await r.json()
+    if (!r.ok || !d.ok) throw new Error(d.why || String(r.status))
+    rtcUri.value = d.uri || 'wss://llmworld.net/v1/tools/rtc'
+    rtcHasToken.value = !!d.has_token
+  } catch {
+    rtcSaveError.value = '读不到 RTC 配置'
+  }
+}
+
 async function loadRtcCfg() {
   try {
     const r = await fetch('/__health', { cache: 'no-store' })
     const h = await r.json()
     rtcCfg.value = h.engine_protocol || null
+    rtcStream.value = !!h.stream
+    rtcStreamAge.value = h.stream_age == null ? null : Number(h.stream_age)
+    rtcReconnects.value = Number(h.reconnects || 0)
+    dshStats.value = h.director || null
+    healthConfig.value = h.config || {}
+    rtcHasToken.value = !!(h.config && h.config.has_token) || rtcHasToken.value
+    healthLoaded.value = true
+    healthError.value = ''
     rtcCfgError.value = rtcCfg.value ? '' : '引擎未连接'
     const m = h.mic || {}
     micDevs.value = Array.isArray(m.devices) ? m.devices : []
@@ -625,7 +739,50 @@ async function loadRtcCfg() {
     micDevNow.value = m.want || m.device || ''
   } catch (e) {
     rtcCfg.value = null
+    rtcStream.value = false
+    rtcStreamAge.value = null
+    healthLoaded.value = false
+    healthError.value = '读不到 /__health'
     rtcCfgError.value = '读不到 /__health'
+  }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function saveRtcConfig() {
+  if (rtcSaveBusy.value) return
+  rtcSaveBusy.value = true
+  rtcSaveError.value = ''
+  try {
+    const d = await post('/__rtc/config', { uri: rtcUri.value.trim(), token: rtcToken.value })
+    if (!d.ok) {
+      rtcSaveError.value = d.why || '保存失败'
+      rtcSaveBusy.value = false
+      return
+    }
+    const oldBoot = d.boot_id
+    await sleep(1200)
+    for (let i = 0; i < 40; i++) {
+      try {
+        const r = await fetch('/__rtc/config', { cache: 'no-store' })
+        const next = await r.json()
+        if (r.ok && next.ok && next.boot_id !== oldBoot) {
+          rtcToken.value = ''
+          rtcHasToken.value = !!next.has_token
+          rtcSaveBusy.value = false
+          window.location.reload()
+          return
+        }
+      } catch {
+        /* 服务重启期间连接会短暂中断 */
+      }
+      await sleep(750)
+    }
+    rtcSaveError.value = '配置已保存，但服务没有自动恢复；请手动刷新页面'
+    rtcSaveBusy.value = false
+  } catch {
+    rtcSaveError.value = '保存请求失败，请检查服务是否还在运行'
+    rtcSaveBusy.value = false
   }
 }
 
@@ -793,6 +950,7 @@ onMounted(() => {
   loadPrep()
   loadHist()
   loadPersonas()
+  loadRtcConnection()
   loadRtcCfg()
 
   nextTick(() => {
@@ -828,6 +986,7 @@ onMounted(() => {
         }, 200)
       }
     },
+    director: () => loadRtcCfg(),
   })
 
   // 准备中点 ⌘↵ = 开播（和舞台页那颗按钮是同一个动作，这里只是快捷键）
@@ -915,6 +1074,43 @@ onUnmounted(() => {
   <h1>导演台 <a class="obs" href="/observe" target="_blank" rel="noopener">观测台 ↗</a></h1>
 
   <div class="now" id="nowStrip">{{ nowStrip }}</div>
+
+  <section class="systems" aria-label="核心系统配置与健康">
+    <article class="system-card system-dsh" :class="'is-' + dshHealth.tone">
+      <div class="sys-head">
+        <div class="sys-ident">
+          <span class="sys-mark">DS</span>
+          <div><h2>DSH</h2><p>本地 · 导演与调研</p></div>
+        </div>
+        <span class="sys-status"><i></i>{{ dshHealth.label }}</span>
+      </div>
+      <div class="sys-facts">
+        <div><span>运行配置</span><b>{{ dshConfig }}</b></div>
+        <div><span>本地环境</span><b>{{ dshEnvironment }}</b></div>
+        <div><span>当前任务</span><b>{{ dshActivity }}</b></div>
+        <div><span>职责</span><b>准备 · 视觉 · 委托</b></div>
+      </div>
+      <div class="sys-foot"><span>{{ dshLast }}</span><b>{{ dshTotals }}</b></div>
+    </article>
+
+    <article class="system-card system-rtc" :class="'is-' + rtcHealth.tone">
+      <div class="sys-head">
+        <div class="sys-ident">
+          <span class="sys-mark">/R</span>
+          <div><h2>/rtc</h2><p>云端 · 实时语音引擎</p></div>
+        </div>
+        <span class="sys-status"><i></i>{{ rtcHealth.label }}</span>
+      </div>
+      <div class="sys-facts">
+        <div class="sys-wide"><span>云端地址</span><b :title="rtcUri">{{ rtcEndpoint }}</b></div>
+        <div><span>连接配置</span><b>{{ rtcHasToken ? 'Token 已配置' : 'Token 未配置' }} · {{ rtcProtocol }}</b></div>
+        <div><span>音频流</span><b>{{ rtcConnection }}</b></div>
+        <div><span>音频编码</span><b>{{ rtcCodec }}</b></div>
+        <div><span>连接恢复</span><b>重连 {{ rtcReconnects }} 次</b></div>
+      </div>
+      <div class="sys-foot"><span>ASR · LLM · TTS 实时链路</span><a href="#rtcBlock">连接设置 ↓</a></div>
+    </article>
+  </section>
 
   <!-- 宽屏三栏：左＝直播控制，中＝对话/声音，右＝准备/场次；窄屏靠 data-order 回到单列顺序 -->
   <div class="board" @mousedown="onDragMouseDown" @dragstart="onDragStart" @dragover="onDragOver" @drop="onDrop" @dragend="onDragEnd">
@@ -1068,8 +1264,24 @@ onUnmounted(() => {
   </div>
 
   <div class="block" id="rtcBlock" data-block-id="rtc" data-order="10">
-    <div class="sec-h"><span>RTC 配置</span><span>{{ rtcTitle }}</span></div>
-    <div class="cfg-list">
+    <div class="sec-h"><span>/rtc 连接设置</span><span :class="'rtc-' + rtcHealth.tone">{{ rtcTitle }}</span></div>
+    <form class="rtc-form" autocomplete="off" @submit.prevent="saveRtcConfig">
+      <label for="rtcUri">WebSocket 地址</label>
+      <input id="rtcUri" v-model="rtcUri" type="text" inputmode="url" spellcheck="false"
+             placeholder="wss://llmworld.net/v1/tools/rtc" :disabled="rtcSaveBusy" required />
+      <label for="rtcToken">Token</label>
+      <input id="rtcToken" v-model="rtcToken" type="password" spellcheck="false"
+             autocomplete="new-password" :placeholder="rtcHasToken ? '已配置 · 留空保持不变' : '填写 /rtc Token'"
+             :disabled="rtcSaveBusy" />
+      <button class="ph rtc-save" type="submit" :disabled="rtcSaveBusy || !rtcUri.trim()">
+        {{ rtcSaveBusy ? '保存并重启中…' : '保存并重启生效' }}
+      </button>
+    </form>
+    <div v-if="rtcSaveError" class="rtc-error" role="alert">{{ rtcSaveError }}</div>
+    <div class="media-hint">只能用 ws:// 或 wss://，不能填 http/https。Token 不会回显；保存后服务自动重启，舞台页会重连。</div>
+    <details class="cfg-protocol">
+      <summary>协议现场</summary>
+      <div class="cfg-list">
       <div v-for="row in rtcRows" :key="row[0]" class="cfg-row">
         <span>{{ row[0] }}</span><b>{{ row[1] }}</b>
       </div>
@@ -1077,9 +1289,10 @@ onUnmounted(() => {
     </div>
     <div v-if="rtcLimits" class="media-hint">{{ rtcLimits }}</div>
     <div v-if="rtcUnsupported" class="media-hint">unsupported: {{ rtcUnsupported }}</div>
-    <details v-if="rtcPrompt" class="cfg-prompt">
-      <summary>prompt · {{ rtcPromptChars }} 字</summary>
-      <pre>{{ rtcPrompt }}</pre>
+      <details v-if="rtcPrompt" class="cfg-prompt">
+        <summary>prompt · {{ rtcPromptChars }} 字</summary>
+        <pre>{{ rtcPrompt }}</pre>
+      </details>
     </details>
   </div>
 
@@ -1531,6 +1744,51 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   padding: 6px 10px;
   font-size: 12.5px;
 }
+.rtc-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.rtc-form label {
+  color: var(--dim);
+  font-size: 11.5px;
+}
+.rtc-form input {
+  width: 100%;
+  box-sizing: border-box;
+  font: 12.5px/1.4 var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line-hi);
+  border-radius: 9px;
+  padding: 8px 10px;
+}
+.rtc-form input:focus {
+  border-color: var(--cool);
+}
+.rtc-save {
+  margin-top: 4px;
+}
+.rtc-bad { color: var(--stop); }
+.rtc-good { color: #4ade80; }
+.rtc-warn { color: #f0b34a; }
+.rtc-work { color: var(--cool); }
+.rtc-error {
+  margin-bottom: 6px;
+  color: #ff8579;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.cfg-protocol {
+  margin-top: 10px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.cfg-protocol > summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+}
 .cfg-list {
   display: flex;
   flex-direction: column;
@@ -1629,6 +1887,142 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   background: var(--live);
   box-shadow: 0 0 6px rgba(255, 59, 48, 0.7);
 }
+.systems {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+.system-card {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  padding: 13px 14px 11px;
+  border: 1px solid var(--line-hi);
+  border-radius: 14px;
+  background: linear-gradient(145deg, var(--panel-2), var(--panel));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 10px 26px rgba(0, 0, 0, 0.28);
+}
+.system-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--dim);
+  opacity: 0.75;
+}
+.system-dsh::before { background: var(--warm); }
+.system-rtc::before { background: var(--cool); }
+.system-card.is-bad { border-color: rgba(255, 77, 61, 0.48); }
+.system-card.is-warn { border-color: rgba(240, 179, 74, 0.42); }
+.sys-head,
+.sys-ident,
+.sys-foot {
+  display: flex;
+  align-items: center;
+}
+.sys-head { justify-content: space-between; gap: 12px; }
+.sys-ident { gap: 10px; min-width: 0; }
+.sys-mark {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line-hi);
+  border-radius: 10px;
+  color: var(--warm);
+  background: var(--warm-soft);
+  font: 700 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.03em;
+}
+.system-rtc .sys-mark { color: var(--cool); background: var(--cool-soft); }
+.sys-ident h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1.15;
+  letter-spacing: 0.08em;
+}
+.sys-ident p {
+  margin: 3px 0 0;
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+}
+.sys-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border: 1px solid var(--line-hi);
+  border-radius: 999px;
+  color: var(--dim);
+  background: rgba(0, 0, 0, 0.14);
+  font-size: 11px;
+  letter-spacing: 0.05em;
+}
+.sys-status i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 7px currentColor;
+}
+.is-good .sys-status { color: #4ade80; border-color: rgba(74, 222, 128, 0.34); }
+.is-work .sys-status { color: var(--cool); border-color: rgba(63, 224, 255, 0.34); }
+.is-warn .sys-status { color: #f0b34a; border-color: rgba(240, 179, 74, 0.34); }
+.is-bad .sys-status { color: #ff8579; border-color: rgba(255, 77, 61, 0.42); }
+.sys-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 11px;
+}
+.sys-facts > div {
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.12);
+}
+.sys-facts .sys-wide { grid-column: 1 / -1; }
+.sys-facts span,
+.sys-facts b { display: block; }
+.sys-facts span {
+  margin-bottom: 2px;
+  color: var(--dim);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}
+.sys-facts b {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sys-foot {
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 9px;
+  color: var(--dim);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+.sys-foot > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sys-foot b { flex: 0 0 auto; color: var(--ink); font-weight: 500; }
+.sys-foot a { flex: 0 0 auto; color: var(--cool); text-decoration: none; }
+.sys-foot a:hover { text-decoration: underline; }
+#rtcBlock { scroll-margin-top: 16px; }
 .sec {
   flex: 0 0 auto;
   min-height: 0;
@@ -1940,6 +2334,12 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   color: var(--cool);
 }
 
+@media (max-width: 420px) {
+  .sys-facts { grid-template-columns: 1fr; }
+  .sys-facts .sys-wide { grid-column: auto; }
+  .sys-foot { align-items: flex-start; flex-direction: column; gap: 4px; }
+}
+
 /* 桌面：三栏导演台；窄屏（手机/侧栏）保持单列和原顺序 */
 .board,
 .col {
@@ -1987,6 +2387,8 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
     overflow-y: auto;
     overscroll-behavior: contain;
   }
+  .systems { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .system-card { padding: 12px; }
   .block,
   .sec,
   .newshow {

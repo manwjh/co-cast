@@ -41,6 +41,10 @@ def test_ok():
     finally:
         dsh._cmd = saved
     case("解析 final_response", r == "ok-answer", repr(r))
+    s = dsh.stats()
+    case("完成后没有残留活动任务", s["active"] == 0 and s["last_state"] == "ok", str(s))
+    case("账本带本地配置健康", s["runtime"] == "local" and s["profile"] == dsh.PROFILE
+         and isinstance(s["installed"], bool) and isinstance(s["has_credentials"], bool), str(s))
 
 
 def test_content():
@@ -99,6 +103,8 @@ def test_timeout():
     dt = time.monotonic() - t0
     case("抛 DshTimeout", raised)
     case("按预算返回，不干等", dt < 2.0, "%.2fs" % dt)
+    case("超时后活动任务归零", dsh.stats()["active"] == 0
+         and dsh.stats()["last_state"] == "timeout")
 
 
 async def _cancel_case():

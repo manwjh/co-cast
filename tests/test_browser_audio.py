@@ -143,7 +143,11 @@ async def main():
         post(srv_port, "/__phase", {"phase": "live"})
 
         chrome = subprocess.Popen(
-            [CHROME, "--headless=new", "--no-sandbox", "--disable-gpu",
+            # 与 test_ui 一致：演播室要真 WebGL，走 SwiftShader 软件渲染，
+            # --disable-gpu 会让页面直接落到「3D 场景暂时无法启动」。
+            [CHROME, "--headless=new", "--no-sandbox",
+             "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
+             "--ignore-gpu-blocklist",
              "--use-fake-ui-for-media-stream",
              "--use-fake-device-for-media-stream",
              "--use-file-for-fake-audio-capture=" + str(wav),

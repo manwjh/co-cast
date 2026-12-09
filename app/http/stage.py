@@ -66,7 +66,7 @@ _SID_RE = re.compile(r"[0-9A-Za-z_-]{1,64}")
 # 静态兜底只放行这些扩展名，别把仓库里的 .py/.json 源码当静态文件泄出去。
 _STATIC_EXT = (".html", ".js", ".css", ".svg", ".ico", ".png", ".jpg", ".jpeg",
                ".gif", ".webp", ".avif", ".woff", ".woff2", ".ttf", ".map",
-               ".mp4", ".webm", ".mov", ".m4v", ".wav", ".mp3", ".webmanifest")
+               ".mp4", ".webm", ".mov", ".m4v", ".wav", ".mp3", ".webmanifest", ".glb", ".gltf")
 
 RUNDOWN_ACTIONS = ("add", "next", "prev", "close", "clear")
 
@@ -180,7 +180,8 @@ def _page(name: str):
 
 
 async def stage_index(request):
-    return _page("index.html")
+    """默认直播前台：3D 空间演播室。"""
+    return _page("studio.html")
 
 
 async def console_page(request):
@@ -190,6 +191,11 @@ async def console_page(request):
 async def observe_page(request):
     """观测台：只读，看数据流和控制信号，不碰任何写接口。"""
     return _page("observe.html")
+
+
+async def studio_page(request):
+    """3D 空间演播室：独立页面，复用 /__state 和 /__events 的信号。"""
+    return _page("studio.html")
 
 
 async def get_state(request):
@@ -864,6 +870,7 @@ async def get_meta(request):
     try:
         m = current_session()
         out.update({"title": m.get("title", ""), "subtitle": m.get("subtitle", ""),
+                    "id": m.get("id", ""),
                     "topics": m.get("topics") or [], "category": m.get("category", ""),
                     "persona": m.get("persona", "")})
     except Exception:
@@ -1265,6 +1272,18 @@ async def post_link(request):
     except Exception as e:
         log("链接后导演没起来：%s", e, kind=KIND_ALERT, warn=True)
     return web.json_response({"ok": True, "title": title or url, "summary": summary[:600]})
+
+
+async def post_performance_ack(request):
+    from app.turn.motion import record_feedback
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    record_feedback(data)
+    return web.json_response({"ok": True})
 
 
 async def post_touch(request):

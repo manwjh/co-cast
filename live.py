@@ -4,7 +4,7 @@
 同台 · 控制台客户端
 把命令推给正在跑的 server.py，页面通过 SSE 推送即时跟上。
 
-  python3 live.py open [--landscape]  # 应用模式开窗口（默认竖屏 9:16，--landscape 横屏 16:9）
+  python3 live.py open             # 自动打开 3D 演播室独立应用窗口（横屏 16:9）
   python3 live.py status
   python3 live.py scene dual        # intro solo dual ai card blank media
   python3 live.py media <url>       # 观看版面：主画面放视频/图片/嵌入（默认 AI 只看不说）
@@ -566,18 +566,16 @@ def cmd_category(args):
 
 
 def cmd_open(args=None):
-    """用 Chrome 应用模式开页面（无地址栏、无标签页）。--landscape 横屏 16:9，默认竖屏 9:16。"""
+    """自动打开 3D 演播室独立应用窗口，无地址栏、无标签页。"""
     import subprocess
-    size = "960,540" if "--landscape" in (args or []) else "540,960"
     chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     if not os.path.exists(chrome):
         die("没找到 Chrome")
     subprocess.Popen([chrome, "--app=%s/" % BASE,
-                      "--window-size=" + size,
+                      "--window-size=1280,720",
                       "--user-data-dir=" + os.path.expanduser("~/.live-app")],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print("✓ 已用应用模式打开（无地址栏、无标签页，%s）"
-          % ("横屏 16:9" if size == "960,540" else "竖屏 9:16"))
+    print("✓ 已自动打开 3D 演播室独立应用窗口（无地址栏、无标签页，横屏 16:9）")
     print("  共享这个窗口，不要共享整个屏幕")
 
 

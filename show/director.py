@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from pathlib import Path
 
@@ -77,3 +78,22 @@ async def answer(task: str, context: str = "", kb: str = "") -> str:
               .replace("{task}", task or "")
               .replace("{context}", context[-1500:] or "（暂无）"))
     return await _brain(prompt, purpose="delegate", brief=task)
+
+
+async def motion(asr_text: str, ai_text: str, feedback: dict | None = None) -> str:
+    """动作导演：由交互语音生成数字人动作指令（一行 JSON）。
+
+    只在直播回合收尾后异步触发，不在热路径上阻塞；DSH 的延迟由 spawn
+    （fire-and-forget）吞掉，结果晚到就晚一点上情绪。返回 DSH 原文，解析在
+    app/turn/motion.py 里做，保持这里只负责「拼 prompt + 调大脑」。
+    """
+    from app.brain import ask as _brain
+    from app.turn.capabilities import capabilities_json
+    from .compose import director_task
+    prompt = (director_task("director_motion")
+              .replace("{asr}", (asr_text or "").strip()[:400] or "（王哥这段没说话）")
+              .replace("{ai}", (ai_text or "").strip()[:600] or "（半拍这段没回话）")
+              .replace("{capabilities}", capabilities_json())
+              .replace("{feedback}", json.dumps(feedback or {}, ensure_ascii=False)))
+    return await _brain(prompt, purpose="motion",
+                        brief=(asr_text or "").strip()[:40] or "动作导演")

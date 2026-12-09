@@ -25,6 +25,9 @@
     "ignoreDeprecations": "6.0"
   },
   "files": [
-    "src/lib/voice-client.ts"
+    "src/lib/voice-client.ts",
+    "src/lib/studio-director.ts",
+    "src/lib/studio-motion.ts",
+    "src/lib/studio-performance.ts"
   ]
 }

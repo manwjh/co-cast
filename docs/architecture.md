@@ -18,7 +18,7 @@
 
 | 角色 | 实现 | 职责 | 权威边界 |
 | --- | --- | --- | --- |
-| **王哥**（主播） | 舞台页 `frontend/src/views/stage` + 麦克风/摄像头 | 说、听、被直播工具捕获 | 语义、意图、业务 persona |
+| **王哥**（主播） | 演播室页 `frontend/src/views/studio` + 麦克风/摄像头 | 说、听、被直播工具捕获 | 语义、意图、业务 persona |
 | **半拍**（对话引擎） | 云端 `/v1/tools/rtc`，经 `agentic_rtc/` 适配 | 「听—想—说」，话轮决策 | 音频时序、轮次身份、取消边界、会话内 history |
 | **导演**（主 agent） | `app/brain/`（DSH headless，三级兜底） | 准备阶段展开、暗线问答、承接委托 | 能力目录、任务执行、跨会话上下文 |
 
@@ -177,7 +177,7 @@ Live/
 │
 ├── show/                  # 数据与 prompt 侧：recorder/clock/speech/brief/knowledge/memory/…
 ├── prompts/               # 人设/任务/skill（措辞改文件，不碰代码）
-├── frontend/              # Vue 3 前端：stage（舞台）/console（控制台）/observe（观测台）
+├── frontend/              # Vue 3 前端：studio（演播室）/console（控制台）/observe（观测台）
 └── docs/                  # 本文档
 ```
 
@@ -357,7 +357,7 @@ Live/
 - **画幅锁（`orient`）是视觉态里的例外，落盘**：它是「录制画布」的规格。控制台切
   `orient` → `POST /__stage` 落 state.json → SSE 推到舞台窗口 → `body[data-fit]` 把
   `.stage` 锁进 9:16 / 16:9（居中、四周黑边），录制/共享才不会被窗口拖变形。窗口
-  本身的横竖靠 `live.py open --landscape / --portrait` 定——页面 JS 无权重置 OS 窗口
+  窗口由 `live.py open` 以横屏 16:9 独立应用窗口打开——页面 JS 无权重置 OS 窗口
   尺寸；`orient="auto"` 时跟随窗口比例。用字符串哨兵而非 `None`——`state.update`
   会过滤 `None`，用 `None` 表示「跟随窗口」永远清不回默认。横竖窗口 + 同比例画布
   锁 = 录整个窗口即标准比例、无黑边。横竖屏切换按钮（`ConsoleApp.vue` 画幅区块：

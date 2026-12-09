@@ -51,6 +51,7 @@ GATES_FAST = {
     "view": [sys.executable, "tests/test_view.py"],
     "cues": [sys.executable, "tests/test_cues.py"],
     "jobs": [sys.executable, "tests/test_jobs.py"],
+    "motion": [sys.executable, "tests/test_motion.py"],
 }
 
 GATES_FULL = {

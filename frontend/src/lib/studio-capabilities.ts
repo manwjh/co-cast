@@ -21,16 +21,30 @@ export interface PerformanceAction {
 export interface BodyPosition { x: number; y: number; z: number }
 
 export const POSITIONS: Record<PositionId, BodyPosition> = {
-  host: { x: 0.05, y: -0.23, z: -0.65 },
-  exhibit: { x: 10.1, y: -0.23, z: -9.8 },
-  human: { x: -5.8, y: -0.23, z: -12.4 },
-  tech: { x: 5.8, y: -0.23, z: -12.4 },
+  host: { x: 0.05, y: -0.23, z: -5 },
+  exhibit: { x: 10.2, y: -0.23, z: -10.5 },
+  human: { x: -6, y: -0.23, z: -12.7 },
+  tech: { x: 6, y: -0.23, z: -12.7 },
 }
 
 export const PERFORMANCE_LIMITS = {
   walkSpeed: 0.8,
   maxActions: 24,
   maxWait: 10,
+}
+
+const wallTarget = (x: number, inset = 0.35) => {
+  const radius = 18 - inset
+  return { x, y: 3.3, z: -Math.sqrt(radius * radius - x * x) }
+}
+
+export const TARGETS: Record<string, BodyPosition> = {
+  audience: { x: 0, y: 1.65, z: 8 },
+  camera: { x: 0, y: 1.65, z: 8 },
+  human: wallTarget(-7.2),
+  tech: wallTarget(7.2),
+  content: { x: 0, y: 3.35, z: -17.65 },
+  exhibit: { ...wallTarget(11.8, 0.65), y: 1.55 },
 }
 
 export const DEMO_SEQUENCE: PerformanceAction[] = [

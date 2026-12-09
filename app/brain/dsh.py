@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -35,7 +36,7 @@ INSTALL = os.environ.get("DSH_INSTALL_DIR") or \
 PROFILE = os.environ.get("DSH_DIRECTOR_PROFILE") or "headless"
 
 # 一次调用的账本。/__health 和观测台直接读它，别再靠 stdout 猜。
-STATS = {"calls": 0, "ok": 0, "empty": 0, "timeouts": 0,
+STATS = {"calls": 0, "ok": 0, "empty": 0, "timeouts": 0, "active": 0, "last_state": "idle",
          "cancelled": 0, "failed": 0, "last_ms": 0, "last_purpose": ""}
 
 # 事件里带内容的长度上限：观测台要读原文，但 SSE 不能被一份长简报塞死。
@@ -66,10 +67,10 @@ class DshError(RuntimeError):
 class DshTimeout(DshError, asyncio.TimeoutError):
     """超过预算：进程已经被杀掉。"""
 
-
 def stats() -> dict:
-    return dict(STATS)
-
+    installed = bool(shutil.which(NODE)) and (Path(INSTALL) / "lib" / "bin.js").is_file()
+    return {**STATS, "runtime": "local", "profile": PROFILE, "model": "deepseek-flash",
+            "installed": installed, "has_credentials": KEY_FILE.is_file(), "ready": installed and KEY_FILE.is_file()}
 
 def _env() -> dict:
     env = dict(os.environ)
@@ -88,12 +89,10 @@ def _env() -> dict:
         pass
     return env
 
-
 def _cmd(task: str) -> list[str]:
     """命令行。测试会替换它来模拟超时/输出，不要内联到 ask() 里。"""
     return [NODE, str(Path(INSTALL) / "lib" / "bin.js"),
             "--profile", PROFILE, "--json", task]
-
 
 def _parse_json_events(out: str) -> str:
     """--json 输出：取最后一条带文本的事件。"""
@@ -113,7 +112,6 @@ def _parse_json_events(out: str) -> str:
             if isinstance(v, str) and v.strip():
                 text = v.strip()
     return text
-
 
 def _log(msg: str, warn: bool = False) -> None:
     """写进 agentic-rtc.log（观测台能看见），不 import turn，避免反向依赖。"""
@@ -164,8 +162,8 @@ async def ask(task: str, *, deadline: float | None = None,
     if not (task or "").strip():
         return ""
     t0 = time.monotonic()
-    STATS["calls"] += 1
-    STATS["last_purpose"] = purpose
+    STATS["calls"] += 1; STATS["active"] += 1
+    STATS["last_purpose"] = purpose; STATS["last_state"] = "running"
 
     def _rec(status: str) -> None:
         """记一单账：purpose / 任务 / 毫秒 / 状态。失败绝不打断调用。"""
@@ -189,7 +187,7 @@ async def ask(task: str, *, deadline: float | None = None,
             stderr=asyncio.subprocess.PIPE,
         )
     except Exception as e:
-        STATS["failed"] += 1
+        STATS["active"] = max(0, STATS["active"] - 1); STATS["failed"] += 1; STATS["last_state"] = "failed"
         _rec("failed")
         _log("DSH[%s] %s起不来：%s" % (purpose, _label(brief), e), warn=True)
         await _pub({**base, "state": "failed", "msg": str(e)[:120]})
@@ -204,8 +202,8 @@ async def ask(task: str, *, deadline: float | None = None,
     except asyncio.TimeoutError:
         await _kill(proc)
         dt = time.monotonic() - t0
-        STATS["timeouts"] += 1
-        STATS["last_ms"] = int(dt * 1000)
+        STATS["active"] = max(0, STATS["active"] - 1); STATS["timeouts"] += 1
+        STATS["last_ms"] = int(dt * 1000); STATS["last_state"] = "timeout"
         _rec("timeout")
         _log("DSH[%s] %s超时 %.1fs（预算 %.1fs），已杀掉"
              % (purpose, _label(brief), dt, deadline), warn=True)
@@ -213,19 +211,21 @@ async def ask(task: str, *, deadline: float | None = None,
         raise DshTimeout("DSH[%s] 超时 %.1fs" % (purpose, dt)) from None
     except asyncio.CancelledError:
         await _kill(proc)
-        STATS["cancelled"] += 1
+        STATS["active"] = max(0, STATS["active"] - 1); STATS["cancelled"] += 1; STATS["last_state"] = "cancelled"
         _rec("cancelled")
         _log("DSH[%s] %s被取消，进程已杀" % (purpose, _label(brief)), warn=True)
         await _pub({**base, "state": "cancelled"})
         raise
+    except Exception:
+        STATS["active"] = max(0, STATS["active"] - 1); STATS["failed"] += 1; STATS["last_state"] = "failed"; _rec("failed"); raise
 
     dt = time.monotonic() - t0
-    STATS["last_ms"] = int(dt * 1000)
+    STATS["active"] = max(0, STATS["active"] - 1); STATS["last_ms"] = int(dt * 1000)
     out = (out_b or b"").decode("utf-8", "replace").strip()
     err = (err_b or b"").decode("utf-8", "replace").strip()
 
     if proc.returncode != 0 and not out:
-        STATS["failed"] += 1
+        STATS["failed"] += 1; STATS["last_state"] = "failed"
         _rec("failed")
         _log("DSH[%s] %s退出码 %s：%s"
              % (purpose, _label(brief), proc.returncode, err[-200:]), warn=True)
@@ -235,14 +235,14 @@ async def ask(task: str, *, deadline: float | None = None,
 
     text = _parse_json_events(out) or (out if not out.startswith("{") else "")
     if text:
-        STATS["ok"] += 1
+        STATS["ok"] += 1; STATS["last_state"] = "ok"
         _rec("ok")
         _log("DSH[%s] %s%.1fs · %d字 → %s"
              % (purpose, _label(brief), dt, len(text), preview(text, 80)))
         await _pub({**base, "state": "ok", "ms": int(dt * 1000),
                     "chars": len(text), "text": _clip(text, TEXT_MAX)})
     else:
-        STATS["empty"] += 1
+        STATS["empty"] += 1; STATS["last_state"] = "empty"
         _rec("empty")
         _log("DSH[%s] %s%.1fs · 空回答（退出码 %s）"
              % (purpose, _label(brief), dt, proc.returncode), warn=True)

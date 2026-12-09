@@ -1,3 +1,5 @@
+import type { PerformanceAction } from '@/lib/studio-capabilities'
+
 // 与后端契约对齐的 TS 类型。
 //
 // 字段以 app/http/stage.py `_snapshot()` / `get_state()`、
@@ -82,7 +84,7 @@ export interface StageWriteResp {
 export type SseEventName =
   | 'state' | 'prep' | 'busy' | 'stop_play' | 'directive' | 'mic' | 'levels'
   | 'asr' | 'ai_text' | 'ai_done' | 'turn' | 'translation'
-  | 'say' | 'log' | 'role' | 'director'
+  | 'say' | 'log' | 'role' | 'director' | 'motion'
 
 export interface SseBusyPayload {
   on: boolean
@@ -145,6 +147,7 @@ export interface AiCutEvent {
 
 export interface AiDoneEvent {
   type: 'ai_done'
+  turn_id?: number
   canceled?: boolean
   timeout?: boolean
   empty?: boolean
@@ -153,6 +156,7 @@ export interface AiDoneEvent {
 export interface TurnEvent {
   type: 'turn'
   state: string
+  turn_id?: number
   /** 'proactive' = 主动递话/自述（不是应答王哥）。 */
   reason?: string
 }
@@ -223,7 +227,7 @@ export interface LogEvent {
 /** 导演/委托（DSH 第二脑）活动事件（SSE `director`）。 */
 export interface DirectorEvent {
   type: 'director'
-  purpose: string // prep / vision / delegate / ask / ...
+  purpose: string // prep / vision / delegate / ask / motion / ...
   state: 'start' | 'ok' | 'timeout' | 'cancelled' | 'empty' | 'failed'
   ms?: number
   chars?: number
@@ -232,6 +236,28 @@ export interface DirectorEvent {
   /** 结论原文（ok 事件带；超长时服务端截断，chars 仍是全文字数）。 */
   text?: string
   msg?: string
+}
+
+/** 动作导演（DSH 子 agent）动作指令（SSE `motion` 事件 payload）。驱动数字人半拍的神情/姿态。 */
+export type AvatarMood = 'warm' | 'neutral' | 'serious' | 'excited' | 'curious' | 'empathetic'
+export type AvatarHead = 'nod' | 'shake' | 'tilt' | 'neutral'
+
+/** 与 SseLevelsPayload 同理：SSE 事件名 `motion` 即类型，payload 不带 type 字段。 */
+export interface MotionEvent {
+  session_id: string
+  turn_id: number
+  issued_at: number
+  sequence?: PerformanceAction[]
+  mood: AvatarMood
+  head: AvatarHead
+  /** 手臂手势幅度 0~1 */
+  arms: number
+  /** 微笑幅度 0~1 */
+  smile: number
+  /** 眉部动作 0~1（挑眉/思考） */
+  brows: number
+  /** 一句话原因，供后台观测 */
+  reason?: string
 }
 
 export type StageEvent =

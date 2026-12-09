@@ -61,7 +61,19 @@ _KNOWN_IGNORED_EVENTS = frozenset({
 })
 
 
-async def _pump(ws, req, emit, sess, R, tag, engine=None):
+def _spawn_motion(said: str, ai: str, turn_id: int = 0) -> None:
+    """回合收尾后 fire-and-forget 触发动作导演（DSH 子 agent）。
+
+    失败绝不影响对话主流程；惰性 import 避免启动期 import 链。
+    """
+    try:
+        from app.turn import motion as _motion
+        _motion.spawn(said, ai, turn_id)
+    except Exception:
+        pass
+
+
+async def _pump(ws, req, emit, sess, R, tag, engine=None, turn_id=0):
     """跑一轮临时会话，把文字和音频推给客户端，并把双方原话落记录。
 
     每跑一次就是**一条新的引擎会话**。常开流在跑的时候绝不能进来：
@@ -81,6 +93,7 @@ async def _pump(ws, req, emit, sess, R, tag, engine=None):
         except Exception:
             pass
     log("%s 开了一条临时会话", tag, kind=KIND_SESSION)
+    turn_id = turn_id or int(time.time() * 1000)
     said, answer, skip = "", [], False
     completed = False
     sess.engine = ENGINE_
@@ -101,6 +114,7 @@ async def _pump(ws, req, emit, sess, R, tag, engine=None):
                 _attr = _attribution_now()
                 _record_said(said, R, _attr)
                 await _emit_asr(emit, ev.text, True, _attr)
+                ACT["last_heard"] = said
             elif isinstance(ev, TextDelta):
                 if skip:
                     continue
@@ -134,6 +148,7 @@ async def _pump(ws, req, emit, sess, R, tag, engine=None):
         R.emit("ai.said", text="".join(answer), heard=said)
     log("%s %r → %d 字", tag, "".join(answer)[:14], len("".join(answer)), kind=KIND_CUE)
     await emit({"type": "ai_done"})
+    _spawn_motion(said, "".join(answer), turn_id)
 
     ACT["last_ai_done"] = time.monotonic()
     return said, "".join(answer)
@@ -527,7 +542,7 @@ async def rtc_loop(ws, sess, emit, R):
         _wt = asyncio.create_task(_watch_turn(turn.id))
         _turn_tasks.add(_wt)
         _wt.add_done_callback(_turn_tasks.discard)
-        await emit({"type": "turn", "state": "start"})
+        await emit({"type": "turn", "state": "start", "turn_id": turn.id})
         return True
 
     def _abort_turn_for_text():
@@ -905,6 +920,7 @@ async def rtc_loop(ws, sess, emit, R):
                         await emit({"type": "ai_done", "empty": True})
                     continue
                 if said:
+                    ACT["last_heard"] = said
                     _record_said(said, R, _attr)
                     # 留一段最近 10 秒的现场音频，出怪话时可以回听。
                     try:
@@ -1106,8 +1122,9 @@ async def rtc_loop(ws, sess, emit, R):
                             pass
                         _ans.clear()
                     turn.t0 = turn.first_audio = 0.0
-                    await emit({"type": "ai_done"})
+                    await emit({"type": "ai_done", "turn_id": turn.id})
                     ACT["last_ai_done"] = time.monotonic()
+                    _spawn_motion(ACT.get("last_heard", ""), ACT.get("last_ai_said", ""), turn.id)
                 else:
                     _ans.clear()
                 if _text_pending:
@@ -1413,9 +1430,10 @@ async def nudge(ws, sess, emit):
     req = TurnRequest(mode=Mode.CHAT, text=hint,
                       prompt=build_prompt(sess, persona_prompt()))
     R = recorder_get()
-    await emit({"type": "turn", "state": "start", "reason": "proactive"})
+    turn_id = int(time.time() * 1000)
+    await emit({"type": "turn", "state": "start", "reason": "proactive", "turn_id": turn_id})
     try:
-        _, ans = await _pump(ws, req, emit, sess, R, "自述")
+        _, ans = await _pump(ws, req, emit, sess, R, "自述", turn_id=turn_id)
         if len(ans.strip(" 。.！!，,~～无")) < 2:
             # 它选择不说。屏幕上不能留一个句号。
             await emit({"type": "ai_done", "empty": True})
