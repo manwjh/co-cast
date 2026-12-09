@@ -66,7 +66,7 @@ _SID_RE = re.compile(r"[0-9A-Za-z_-]{1,64}")
 # 静态兜底只放行这些扩展名，别把仓库里的 .py/.json 源码当静态文件泄出去。
 _STATIC_EXT = (".html", ".js", ".css", ".svg", ".ico", ".png", ".jpg", ".jpeg",
                ".gif", ".webp", ".avif", ".woff", ".woff2", ".ttf", ".map",
-               ".mp4", ".webm", ".mov", ".m4v", ".wav", ".mp3", ".webmanifest", ".glb", ".gltf")
+               ".mp4", ".webm", ".mov", ".m4v", ".wav", ".mp3", ".webmanifest", ".glb", ".gltf", ".fbx")
 
 RUNDOWN_ACTIONS = ("add", "next", "prev", "close", "clear")
 

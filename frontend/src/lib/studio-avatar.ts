@@ -3,6 +3,9 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js'
 import type { AvatarMood, AvatarGesture, AvatarGaze, AvatarPoint, AvatarMotion } from '@/lib/studio-types'
 
+/** 模型自身单位 → 场景单位的缩放（模型骨骼位移是米，场景里放大到真人比例）。 */
+const AVATAR_SCALE = 1.67
+
 export type { AvatarHead, AvatarMood, AvatarGesture, AvatarGaze, AvatarMotion } from '@/lib/studio-types'
 
 export type AvatarPhase = 'idle' | 'listening' | 'thinking' | 'speaking' | 'interrupted'
@@ -178,21 +181,31 @@ const SKIN_TONES: Record<SkinTone, { hue: number; sat: number; light: number }> 
   deep: { hue: 16, sat: 1.3, light: 0.72 },    // 深肤色
 }
 
+/**
+ * 各阶段在 idle 动画之上的「相位修正」（弧度，骨骼局部轴）。
+ * 站立基线由 idle 动画负责，这里只做阶段差异：
+ *   手臂 / 前臂 +X = 往身侧收（左右同号），−X = 外展上抬；
+ *   左臂 +Z / 右臂 −Z = 往前抬，屈肘同理（左右 Z 反号）。
+ */
 interface PoseState {
-  leftArm: number
-  rightArm: number
-  leftFore: number
-  rightFore: number
+  leftArmX: number
+  leftArmZ: number
+  rightArmX: number
+  rightArmZ: number
+  leftForeX: number
+  leftForeZ: number
+  rightForeX: number
+  rightForeZ: number
   headYaw: number
   headTilt: number
 }
 
 const POSES: Record<AvatarPhase, PoseState> = {
-  idle: { leftArm: -0.46, rightArm: 0.4, leftFore: 0.07, rightFore: 0.05, headYaw: 0, headTilt: 0.01 },
-  listening: { leftArm: -0.44, rightArm: 0.38, leftFore: 0.08, rightFore: 0.055, headYaw: -0.035, headTilt: 0.025 },
-  thinking: { leftArm: -0.3, rightArm: 0.28, leftFore: 0.26, rightFore: 0.15, headYaw: 0.06, headTilt: 0.075 },
-  speaking: { leftArm: -0.38, rightArm: 0.32, leftFore: 0.11, rightFore: 0.08, headYaw: 0, headTilt: 0.015 },
-  interrupted: { leftArm: -0.3, rightArm: 0.26, leftFore: 0.045, rightFore: 0.035, headYaw: -0.04, headTilt: -0.06 },
+  idle: { leftArmX: 0, leftArmZ: 0, rightArmX: 0, rightArmZ: 0, leftForeX: 0, leftForeZ: 0, rightForeX: 0, rightForeZ: 0, headYaw: 0, headTilt: 0.01 },
+  listening: { leftArmX: 0.02, leftArmZ: 0.03, rightArmX: 0.02, rightArmZ: -0.03, leftForeX: 0.03, leftForeZ: 0.06, rightForeX: 0.03, rightForeZ: -0.06, headYaw: -0.035, headTilt: 0.025 },
+  thinking: { leftArmX: 0.06, leftArmZ: 0.1, rightArmX: 0.04, rightArmZ: -0.06, leftForeX: 0.12, leftForeZ: 0.42, rightForeX: 0.08, rightForeZ: -0.2, headYaw: 0.06, headTilt: 0.075 },
+  speaking: { leftArmX: 0.02, leftArmZ: 0.05, rightArmX: 0.02, rightArmZ: -0.05, leftForeX: 0.04, leftForeZ: 0.1, rightForeX: 0.04, rightForeZ: -0.1, headYaw: 0, headTilt: 0.015 },
+  interrupted: { leftArmX: -0.06, leftArmZ: -0.02, rightArmX: -0.06, rightArmZ: 0.02, leftForeX: -0.04, leftForeZ: 0, rightForeX: -0.04, rightForeZ: 0, headYaw: -0.04, headTilt: -0.06 },
 }
 
 const POSE_KEYS = Object.keys(POSES.idle) as (keyof PoseState)[]
@@ -242,8 +255,59 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   }
 
   let model: THREE.Group | null = null
-  let walkMixer: THREE.AnimationMixer | null = null
+  let mixer: THREE.AnimationMixer | null = null
   let walkAction: THREE.AnimationAction | null = null
+  let idleAction: THREE.AnimationAction | null = null
+  /** 走路片段在 timeScale=1 时每秒走过的场景单位（步幅 ÷ 周期），用来对齐实际移动速度。 */
+  let walkCycleSpeed = 1.2
+  /** 上一帧根节点的水平位置与平滑后的移动速度（场景单位/秒）。 */
+  let lastRootX = position.x
+  let lastRootZ = position.z
+  let walkGroundSpeed = 0
+  /** 每根骨骼的 bind 姿态：程序化层「无动画」时的基线，也是 mixer 记下的原始状态。 */
+  const bindQuats = new Map<string, THREE.Quaternion>()
+  /** 被动画片段驱动的骨骼名：这些骨骼每帧以动画结果为基线叠加，其余以 bind 为基线。 */
+  const clipBones = new Set<string>()
+  /** 骨骼名 → 骨骼对象（片段轨道按名字找骨骼）。 */
+  const boneObjects = new Map<string, THREE.Bone>()
+  /** 动画片段的输出。mixer 只在累计值变化时才写回骨骼；没写时骨骼会停在程序化层上一次的结果上，
+   *  所以每帧先把骨骼摆回这份输出、mixer 之后再读回来，程序化层才不会把偏移逐帧累加。 */
+  const clipOut = new Map<string, THREE.Quaternion>()
+  const clipOutPosition = new Map<string, THREE.Vector3>()
+  const noteClipTracks = (clip: THREE.AnimationClip) => {
+    for (const track of clip.tracks) {
+      const [bone, prop] = track.name.split('.')
+      clipBones.add(bone)
+      const object = boneObjects.get(bone)
+      if (!object) continue
+      if (prop === 'quaternion' && !clipOut.has(bone)) clipOut.set(bone, object.quaternion.clone())
+      else if (prop === 'position' && !clipOutPosition.has(bone)) clipOutPosition.set(bone, object.position.clone())
+    }
+  }
+  /** mixer 之前：把被片段驱动的骨骼摆回上一次的动画输出，去掉程序化层的叠加。 */
+  function primeClipBones() {
+    for (const [bone, out] of clipOut) {
+      const object = boneObjects.get(bone)
+      if (object) object.quaternion.copy(out)
+    }
+    for (const [bone, out] of clipOutPosition) {
+      const object = boneObjects.get(bone)
+      if (object) object.position.copy(out)
+    }
+  }
+  /** mixer 之后：记下动画输出（mixer 没写回时保持上一次的值）。 */
+  function captureClipBones() {
+    for (const [bone, out] of clipOut) {
+      const object = boneObjects.get(bone)
+      if (object) out.copy(object.quaternion)
+    }
+    for (const [bone, out] of clipOutPosition) {
+      const object = boneObjects.get(bone)
+      if (object) out.copy(object.position)
+    }
+  }
+  /** 程序化层写回的骨骼与它当前的基线（每帧由 refreshBases 刷新）。 */
+  const layers: [THREE.Object3D | null, THREE.Quaternion | null][] = []
   let head: THREE.Object3D | null = null
   let neck: THREE.Object3D | null = null
   let spine: THREE.Object3D | null = null
@@ -290,6 +354,7 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   // 手指关节（每指 4 节），用于手势。
   const fingers: Record<string, THREE.Object3D[]> = {}
   const fingerBase: Record<string, THREE.Quaternion[]> = {}
+  const fingerBind: Record<string, THREE.Quaternion[]> = {}
   const FINGER_NAMES = ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky']
 
   // 换装缓存：原贴图（每次从原图生成变体，避免反复叠加失真）。
@@ -562,15 +627,152 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
         const key = side + finger
         fingers[key] = []
         fingerBase[key] = []
+        fingerBind[key] = []
         for (let i = 1; i <= 4; i += 1) {
           const joint = root.getObjectByName(`${side}Hand${finger}${i}`)
           if (joint) {
             fingers[key].push(joint)
             fingerBase[key].push(joint.quaternion.clone())
+            fingerBind[key].push(joint.quaternion.clone())
           }
         }
       }
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // bind 快照 / 基线刷新
+  // -------------------------------------------------------------------------
+  function captureBind() {
+    model?.traverse((item) => {
+      if (item instanceof THREE.Bone) {
+        bindQuats.set(item.name, item.quaternion.clone())
+        boneObjects.set(item.name, item)
+      }
+    })
+  }
+
+  /** 把所有骨骼还原到 bind：mixer 在动作第一次 play 时快照「原始状态」，必须先还原。 */
+  function restoreBind() {
+    model?.traverse((item) => {
+      const bind = bindQuats.get(item.name)
+      if (bind) item.quaternion.copy(bind)
+    })
+    // 动画输出也要跟着回到 bind，否则下一帧会被摆回旧值。
+    for (const [bone, out] of clipOut) {
+      const object = boneObjects.get(bone)
+      if (object) out.copy(object.quaternion)
+    }
+    for (const [bone, out] of clipOutPosition) {
+      const object = boneObjects.get(bone)
+      if (object) out.copy(object.position)
+    }
+  }
+
+  function collectLayers() {
+    layers.push(
+      [head, baseHead], [neck, baseNeck], [spine, baseSpine], [spine1, baseSpine1], [hips, baseHips],
+      [leftArm, baseLeftArm], [rightArm, baseRightArm], [leftForeArm, baseLeftForeArm], [rightForeArm, baseRightForeArm],
+      [leftUpLeg, baseLeftUpLeg], [rightUpLeg, baseRightUpLeg], [leftLeg, baseLeftLeg], [rightLeg, baseRightLeg],
+      [leftFoot, baseLeftFoot], [rightFoot, baseRightFoot],
+    )
+  }
+
+  /** 动画跑完后刷新程序化层的基线：有动画的骨骼取动画结果，其余回到 bind。 */
+  function refreshBases() {
+    for (const [bone, base] of layers) {
+      if (!bone || !base) continue
+      const bind = bindQuats.get(bone.name)
+      if (clipBones.has(bone.name)) base.copy(bone.quaternion)
+      else if (bind) base.copy(bind)
+    }
+    for (const key of Object.keys(fingers)) {
+      const joints = fingers[key]
+      const bases = fingerBase[key]
+      const binds = fingerBind[key]
+      if (!joints || !bases || !binds) continue
+      joints.forEach((joint, i) => {
+        const bind = binds[i]
+        const base = bases[i]
+        if (!bind || !base) return
+        if (clipBones.has(joint.name)) base.copy(joint.quaternion)
+        else base.copy(bind)
+      })
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // idle 动画：按本模型骨骼约定在代码里烘焙关键帧，不依赖外部片段。
+  // 每条轨道都是「bind 姿态 × 偏移」的绝对四元数，与程序化层同一套约定，
+  // 所以天然对得上骨架；以后换成外部录制的 idle，只需换掉这个片段。
+  // -------------------------------------------------------------------------
+  const IDLE_SECONDS = 12
+  const IDLE_FPS = 8
+
+  function buildIdleClip(): THREE.AnimationClip {
+    const times: number[] = []
+    for (let i = 0; i <= IDLE_SECONDS * IDLE_FPS; i += 1) times.push(i / IDLE_FPS)
+    const tracks: THREE.KeyframeTrack[] = []
+    const euler = new THREE.Euler()
+    const delta = new THREE.Quaternion()
+    const out = new THREE.Quaternion()
+    const key = (bone: string, fn: (t: number, e: THREE.Euler) => void) => {
+      const bind = bindQuats.get(bone)
+      if (!bind) return
+      const values = new Float32Array(times.length * 4)
+      times.forEach((t, i) => {
+        euler.set(0, 0, 0)
+        fn(t, euler)
+        delta.setFromEuler(euler)
+        out.copy(bind).multiply(delta)
+        values[i * 4] = out.x
+        values[i * 4 + 1] = out.y
+        values[i * 4 + 2] = out.z
+        values[i * 4 + 3] = out.w
+      })
+      tracks.push(new THREE.QuaternionKeyframeTrack(`${bone}.quaternion`, times, values))
+    }
+    // 12 秒循环：呼吸 3 次（4 秒一次）、重心 1 次、手臂微漂 2 次（错相）。
+    const wave = (t: number, cycles: number, phase = 0) => Math.sin((t / IDLE_SECONDS) * Math.PI * 2 * cycles + phase)
+    const breath = (t: number) => wave(t, 3)
+    const sway = (t: number) => wave(t, 1)
+    const drift = (t: number) => wave(t, 2, 0.7)
+
+    // 主持人站姿：双手自然下垂在体侧，手肘贴身微屈（约 15°），掌心朝大腿。
+    // 手臂角度是用骨骼正运动学数值求解出来的（目标：手 x≈±0.235 / y≈0.93 / z≈0.035，
+    // 肘贴身、手指朝下、掌心朝大腿），不是手调；带 Y 的分量是上臂 / 前臂的旋内。
+    key('LeftShoulder', (t, e) => { e.x = 0.05 - breath(t) * 0.012; e.z = 0.04 })
+    key('RightShoulder', (t, e) => { e.x = 0.05 - breath(t) * 0.012; e.z = -0.04 })
+    key('LeftArm', (t, e) => { e.x = 0.236 + drift(t) * 0.010 + sway(t) * 0.005; e.y = 0.256; e.z = 0.034 + breath(t) * 0.006 })
+    key('RightArm', (t, e) => { e.x = 0.351 - drift(t) * 0.010 - sway(t) * 0.005; e.y = -0.065; e.z = 0.009 - breath(t) * 0.006 })
+    key('LeftForeArm', (t, e) => { e.x = 0.146 + drift(t) * 0.012; e.y = -0.052; e.z = -0.275 + breath(t) * 0.008 + sway(t) * 0.010 })
+    key('RightForeArm', (t, e) => { e.x = -0.038 - drift(t) * 0.012; e.y = 0.023; e.z = 0.245 - breath(t) * 0.008 + sway(t) * 0.010 })
+    key('LeftHand', (_t, e) => { e.x = 0.091; e.y = -0.164; e.z = 0.016 })
+    key('RightHand', (_t, e) => { e.x = 0.173; e.y = -0.066; e.z = 0.077 })
+    // 两脚并拢（bind 是 ±0.155），右脚略往前错开半步
+    key('LeftUpLeg', (_t, e) => { e.z = -0.07 })
+    key('RightUpLeg', (_t, e) => { e.x = 0.07; e.z = 0.07 })
+    key('Spine', (t, e) => { e.x = 0.01 + breath(t) * 0.004; e.z = -sway(t) * 0.006 })
+    key('Spine1', (t, e) => { e.x = breath(t) * 0.005; e.y = sway(t) * 0.008 })
+    key('Spine2', (t, e) => { e.x = -0.02 + breath(t) * 0.007; e.z = -sway(t) * 0.008 })
+    key('Hips', (t, e) => { e.y = -sway(t) * 0.01; e.z = sway(t) * 0.012 })
+    // 头微侧：头顶向主播左侧（观众右侧）倾约 5°，颈部和头部分摊。
+    // 轴向是试旋实测的：x 是低头、y 是转头、z 才是纯侧倾（+z 朝主播右侧倾，所以取负）。
+    key('Neck', (_t, e) => { e.z = -0.035 })
+    key('Head', (_t, e) => { e.z = -0.06 })
+    return new THREE.AnimationClip('studio-idle', IDLE_SECONDS, tracks)
+  }
+
+  function startIdle() {
+    if (!model) return
+    const clip = buildIdleClip()
+    if (!clip.tracks.length) return
+    mixer = new THREE.AnimationMixer(model)
+    idleAction = mixer.clipAction(clip)
+    idleAction.setLoop(THREE.LoopRepeat, Infinity)
+    idleAction.setEffectiveWeight(1)
+    idleAction.play()
+    noteClipTracks(clip)
   }
 
   function setupWalkClip() {
@@ -578,38 +780,48 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     void new FBXLoader().loadAsync('/animations/walking.fbx').then((fbx) => {
       if (!model || !fbx.animations.length) return
       const clip = fbx.animations[0]
+      // 片段用 Mixamo 命名（mixamorigHips…），本模型骨骼没有这个前缀，剥掉才绑得上。
+      for (const track of clip.tracks) track.name = track.name.replace(/^mixamorig/, '')
+      // 髋部位移是厘米，而且带前向根运动（每周期约 1.6m）：换算到本模型单位，
+      // 保留上下起伏与左右重心摆动，去掉前向位移（人物由场景代码移动）。
       let strideDistance = 0
-      for (const track of clip.tracks) {
-        track.name = track.name.replace(/^mixamorig:/, '')
-        if (track.name !== 'Hips.position') continue
-        const values = track.values as Float32Array
-        let minX = Infinity
-        let maxX = -Infinity
+      const hipsTrack = clip.tracks.find((track) => track.name === 'Hips.position')
+      if (hipsTrack) {
+        const values = hipsTrack.values as Float32Array
+        const frames = Math.max(1, values.length / 3)
+        const restY = fbx.getObjectByName('mixamorigHips')?.position.y || 0
+        let sumX = 0
         let minZ = Infinity
         let maxZ = -Infinity
         for (let i = 0; i < values.length; i += 3) {
-          minX = Math.min(minX, values[i])
-          maxX = Math.max(maxX, values[i])
+          sumX += values[i]
           minZ = Math.min(minZ, values[i + 2])
           maxZ = Math.max(maxZ, values[i + 2])
         }
-        if (values.length >= 6) {
-          strideDistance = Math.max(strideDistance, Math.hypot(maxX - minX, maxZ - minZ))
-        }
+        const scale = baseHipsPosition && restY > 1e-6 ? baseHipsPosition.y / restY : 0.01
+        const avgX = sumX / frames
+        strideDistance = (maxZ - minZ) * scale
+        const baseX = baseHipsPosition?.x ?? 0
+        const baseY = baseHipsPosition?.y ?? restY * scale
+        const baseZ = baseHipsPosition?.z ?? 0
         for (let i = 0; i < values.length; i += 3) {
-          values[i] = 0
-          values[i + 2] = 0
+          values[i] = baseX + (values[i] - avgX) * scale
+          values[i + 1] = baseY + (values[i + 1] - restY) * scale
+          values[i + 2] = baseZ
         }
       }
-      walkMixer = new THREE.AnimationMixer(model)
-      walkAction = walkMixer.clipAction(clip)
+      // mixer 在动作第一次 play 时快照「原始状态」：先把骨骼还原到 bind，
+      // 否则程序化层已经写进去的偏移会被当成原始值，权重 0 时会被叠加两次。
+      restoreBind()
+      mixer = mixer || new THREE.AnimationMixer(model)
+      walkAction = mixer.clipAction(clip)
       walkAction.setLoop(THREE.LoopRepeat, Infinity)
-      const cycleSpeed = clip.duration > 0 ? (strideDistance > 0.1 ? strideDistance : 1.2) / clip.duration : 1.2
-      walkAction.setEffectiveTimeScale(THREE.MathUtils.clamp(0.8 / cycleSpeed, 0.5, 1.6))
+      walkCycleSpeed = clip.duration > 0 ? Math.max(strideDistance * AVATAR_SCALE, 0.6) / clip.duration : 1.2
+      walkAction.setEffectiveTimeScale(THREE.MathUtils.clamp(0.8 / walkCycleSpeed, 0.4, 1.6))
       walkAction.setEffectiveWeight(0)
       walkAction.play()
+      noteClipTracks(clip)
     }).catch(() => {
-      walkMixer = null
       walkAction = null
     })
   }
@@ -619,7 +831,7 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   // -------------------------------------------------------------------------
   const ready = new GLTFLoader().loadAsync('/avatars/brunette.glb').then((gltf) => {
     model = gltf.scene
-    model.scale.setScalar(1.67)
+    model.scale.setScalar(AVATAR_SCALE)
     model.rotation.y = -0.08
     root.add(model)
     model.traverse((item) => {
@@ -670,12 +882,19 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     baseRightFoot = rightFoot?.quaternion.clone() || null
     setupHands()
     captureBodyBones()
+    captureBind()
+    collectLayers()
+    startIdle()
     setupWalkClip()
     if (pendingBodyShape !== 'standard') applyBodyShape(pendingBodyShape)
     if (pendingSkinTone !== 'natural') applySkinTone(pendingSkinTone)
     if (pendingOutfit !== 'classic') applyOutfit(pendingOutfit)
     return true
-  }).catch(() => false)
+  }).catch((cause) => {
+    // 加载链里任何一步失败都不能静默：没有 mixer / 没有换装时页面看起来只是「姿势不对」。
+    console.error('[avatar] 加载失败：', cause)
+    return false
+  })
 
   function setLevel(value: number) {
     level = THREE.MathUtils.clamp(value, 0, 1)
@@ -746,8 +965,24 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     walkShown = THREE.MathUtils.damp(walkShown, walkAmount, 8, delta)
     walkCycle += delta * (3 + walkShown * 3)
     if (!model) return
-    if (walkAction) walkAction.setEffectiveWeight(THREE.MathUtils.smoothstep(walkShown, 0, 1))
-    walkMixer?.update(delta)
+    // 动画片段先跑（idle 与 walk 按权重交叉淡入），程序化层再在动画结果上叠加。
+    const walkWeight = walkAction ? THREE.MathUtils.smoothstep(walkShown, 0, 1) : 0
+    const idleWeight = 1 - walkWeight
+    if (walkAction) walkAction.setEffectiveWeight(walkWeight)
+    if (idleAction) idleAction.setEffectiveWeight(idleWeight)
+    // 步频跟着实际移动速度走，脚才不打滑；站着不动时退回固定步速。
+    const moved = Math.hypot(root.position.x - lastRootX, root.position.z - lastRootZ)
+    lastRootX = root.position.x
+    lastRootZ = root.position.z
+    walkGroundSpeed = THREE.MathUtils.damp(walkGroundSpeed, delta > 1e-4 ? Math.min(moved / delta, 4) : 0, 6, delta)
+    if (walkAction) {
+      const speed = walkGroundSpeed > 0.05 ? walkGroundSpeed : 0.8
+      walkAction.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / walkCycleSpeed, 0.4, 1.8))
+    }
+    primeClipBones()
+    mixer?.update(delta)
+    captureClipBones()
+    refreshBases()
     shownLevel = THREE.MathUtils.damp(shownLevel, level, 12, delta)
     const speaking = phase === 'speaking'
     const energy = speaking ? shownLevel : 0
@@ -908,17 +1143,18 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       spine1.quaternion.copy(baseSpine1).multiply(target)
     }
     if (hips && baseHips && baseHipsPosition) {
-      const weight = Math.sin(elapsed * 0.42)
-      hips.position.copy(baseHipsPosition)
-      hips.position.x += weight * 0.014
-      hips.position.y += walkMixer ? 0 : Math.abs(Math.sin(walkCycle)) * 0.022 * walkShown
-      euler.set(0, weight * 0.012, weight * 0.018)
+      // 重心摆动交给 idle 动画；这里只在动画没驱动髋部时用 bind 位置。
+      const weight = Math.sin(elapsed * 0.42) * idleWeight
+      // 髋部位置每帧由 primeClipBones 摆回动画输出（见 update 开头），这里只在动画结果上叠加。
+      hips.position.x += weight * 0.006
+      if (!walkAction) hips.position.y += Math.abs(Math.sin(walkCycle)) * 0.022 * walkShown
+      euler.set(0, weight * 0.006, weight * 0.008)
       target.setFromEuler(euler)
       hips.quaternion.copy(baseHips).multiply(target)
     }
 
-    const legSwing = walkMixer ? 0 : Math.sin(walkCycle) * 0.34 * walkShown
-    if (!walkMixer || walkShown < 0.02) {
+    const legSwing = walkAction ? 0 : Math.sin(walkCycle) * 0.34 * walkShown
+    if (!walkAction || walkShown < 0.02) {
       if (leftUpLeg && baseLeftUpLeg) {
       euler.set(legSwing, 0, 0)
       target.setFromEuler(euler)
@@ -952,9 +1188,12 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     }
 
     // —— 手臂手势。 ——
+    // 轴向（模型面朝 +Z）：上臂 / 前臂 +X = 往身侧收（左右同号），−X = 外展上抬；
+    // 左臂 +Z / 右臂 −Z = 往前抬，屈肘同理（左右 Z 反号）。
+    // 站立基线由 idle 动画负责：相位修正按 idleWeight 叠加，手势始终叠加。
     const gestureAmp = motion
-      ? mArms * (0.02 + MOTION_MOOD_PROFILES[motion.mood].gesture * 0.04)
-      : speaking ? 0.035 + shownLevel * 0.025 : 0.025
+      ? mArms * (0.08 + MOTION_MOOD_PROFILES[motion.mood].gesture * 0.2)
+      : speaking ? 0.14 + shownLevel * 0.14 : 0.05
     if (elapsed >= nextGesture) {
       gestureStarted = elapsed
       gestureIndex += 1
@@ -971,43 +1210,64 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     const gestureVariant = [0.8, 1, 0.55][gestureIndex % 3]
     const gesture = gestureEnvelope * gestureVariant * gestureAmp
     if (leftArm && baseLeftArm) {
-      euler.set(0, 0, THREE.MathUtils.clamp(pose.leftArm + gesture * 0.72, -0.65, 0.25))
+      euler.set(
+        THREE.MathUtils.clamp(pose.leftArmX * idleWeight + gesture * 0.3, -0.3, 0.55),
+        0,
+        THREE.MathUtils.clamp(pose.leftArmZ * idleWeight + gesture * 0.8, -0.4, 0.6),
+      )
       target.setFromEuler(euler)
       leftArm.quaternion.copy(baseLeftArm).multiply(target)
     }
     if (rightArm && baseRightArm) {
-      euler.set(0, 0, THREE.MathUtils.clamp(pose.rightArm - gesture * 0.38, -0.25, 0.65))
+      euler.set(
+        THREE.MathUtils.clamp(pose.rightArmX * idleWeight + gesture * 0.3, -0.3, 0.55),
+        0,
+        THREE.MathUtils.clamp(pose.rightArmZ * idleWeight - gesture * 0.8, -0.6, 0.4),
+      )
       target.setFromEuler(euler)
       rightArm.quaternion.copy(baseRightArm).multiply(target)
     }
     if (leftForeArm && baseLeftForeArm) {
-      euler.set(-THREE.MathUtils.clamp(pose.leftFore + (speaking ? shownLevel * 0.025 : 0), 0.02, 0.45), 0, 0)
+      euler.set(
+        THREE.MathUtils.clamp(pose.leftForeX * idleWeight + gesture * 0.35, -0.3, 0.5),
+        0,
+        THREE.MathUtils.clamp(pose.leftForeZ * idleWeight + gesture * 1.5 + (speaking ? shownLevel * 0.2 : 0), -0.35, 1.2),
+      )
       target.setFromEuler(euler)
       leftForeArm.quaternion.copy(baseLeftForeArm).multiply(target)
     }
     if (rightForeArm && baseRightForeArm) {
-      euler.set(-THREE.MathUtils.clamp(pose.rightFore + (speaking ? shownLevel * 0.018 : 0), 0.02, 0.4), 0, 0)
+      euler.set(
+        THREE.MathUtils.clamp(pose.rightForeX * idleWeight + gesture * 0.35, -0.3, 0.5),
+        0,
+        THREE.MathUtils.clamp(pose.rightForeZ * idleWeight - gesture * 1.5 - (speaking ? shownLevel * 0.2 : 0), -1.2, 0.35),
+      )
       target.setFromEuler(euler)
       rightForeArm.quaternion.copy(baseRightForeArm).multiply(target)
     }
     if (avatarGesture === 'point' && rightArm && baseRightArm && rightForeArm && baseRightForeArm) {
-      euler.set(0, 0, -0.18)
+      // 指向目标：上臂前抬，前臂屈起
+      euler.set(0.1, 0, -0.55)
       target.setFromEuler(euler)
       rightArm.quaternion.copy(baseRightArm).multiply(target)
-      euler.set(-0.58, 0, 0)
+      euler.set(0.1, 0, -0.75)
       target.setFromEuler(euler)
       rightForeArm.quaternion.copy(baseRightForeArm).multiply(target)
     } else if (avatarGesture === 'wave' && rightArm && baseRightArm && rightForeArm && baseRightForeArm) {
-      euler.set(0, 0, -0.34)
+      // 挥手：上臂外展前抬，前臂来回摆
+      euler.set(-0.12, 0, -0.8)
       target.setFromEuler(euler)
       rightArm.quaternion.copy(baseRightArm).multiply(target)
-      euler.set(-0.72 + Math.sin(elapsed * 6) * 0.16, 0, 0)
+      euler.set(-0.2, 0, -1.0 + Math.sin(elapsed * 6) * 0.22)
       target.setFromEuler(euler)
       rightForeArm.quaternion.copy(baseRightForeArm).multiply(target)
     } else if (avatarGesture === 'open' && leftForeArm && baseLeftForeArm && rightForeArm && baseRightForeArm) {
-      euler.set(-0.3, 0, 0)
+      // 摊手：前臂外展 + 屈肘（左右 Z 反号）
+      euler.set(-0.12, 0, 0.45)
       target.setFromEuler(euler)
       leftForeArm.quaternion.copy(baseLeftForeArm).multiply(target)
+      euler.set(-0.12, 0, -0.45)
+      target.setFromEuler(euler)
       rightForeArm.quaternion.copy(baseRightForeArm).multiply(target)
     }
 
@@ -1020,6 +1280,29 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     const handStrength = speaking ? 0.4 + energy * 0.6 : 1.0
     applyHandPose('Left', handPose, handStrength)
     applyHandPose('Right', handPose, handStrength)
+  }
+
+  // 调试出口（仅 ?debug）：读动画权重与骨骼世界坐标，验证姿态时不必靠截图猜。
+  if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('debug')) {
+    ;(window as unknown as Record<string, unknown>).__avatar = {
+      root,
+      state: () => ({
+        model: !!model,
+        mixer: !!mixer,
+        bindCount: bindQuats.size,
+        idleWeight: idleAction?.getEffectiveWeight() ?? null,
+        walkWeight: walkAction?.getEffectiveWeight() ?? null,
+        walkAmount,
+        walkShown,
+        clipBones: [...clipBones],
+        bones: Object.fromEntries(['LeftArm', 'LeftForeArm', 'LeftHand', 'RightHand', 'LeftFoot', 'RightFoot', 'Hips']
+          .map((name) => {
+            const bone = root.getObjectByName(name)
+            const e = bone?.matrixWorld.elements
+            return [name, e ? [e[12], e[13], e[14]].map((v) => Number(v.toFixed(3))) : null]
+          })),
+      }),
+    }
   }
 
   return { root, ready, setLevel, setPhase, setGaze, setGazePoint, setWalk, setGesture, setMotion, setOutfit, setBodyShape, setSkinTone, update }
