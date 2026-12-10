@@ -976,6 +976,10 @@ onMounted(() => {
     state: (s) => {
       applyState(s)
     },
+    directive: (d) => {
+      // 「这一轮别接」被后端消费（挡掉一轮）后，复位按钮高亮。
+      if (d && d.name === 'hold' && d.state === 'off') S.hold = false
+    },
     prep: () => loadPrep(),
     busy: (b) => {
       busy.value = !!b.on
@@ -1200,7 +1204,7 @@ onUnmounted(() => {
     </div>
     <button id="yield" class="ph" :disabled="!talkOn || S.floor !== 'human'" @click="doYield">说完了 <small>让 AI 接</small></button>
     <button id="hold" class="ph" :class="{ on: S.hold }" :disabled="!talkOn || S.floor !== 'auto'" @click="toggleHold">这一轮别接 <small>下次停顿不接话</small></button>
-    <button id="muteAi" class="ph" :class="{ on: S.muted }" :aria-pressed="S.muted ? 'true' : 'false'" @click="toggleMute">
+    <button id="muteAi" class="ph" :class="{ on: S.muted }" :aria-pressed="S.muted ? 'true' : 'false'" :disabled="!talkOn" @click="toggleMute">
       {{ S.muted ? '放开半拍' : '静音半拍' }} <small>{{ S.muted ? '她只听不说' : '她会正常回答' }}</small>
     </button>
     <button id="aiWatch" class="ph" :class="{ on: (S.media as any)?.mute_ai !== false }" :disabled="!(S.media && S.media.url && S.media.kind !== 'none')" @click="setStage({ media: Object.assign({}, S.media, { mute_ai: (S.media as any)?.mute_ai === false }) }, (S.media as any)?.mute_ai === false ? 'AI 只看不说' : 'AI 可接话')">AI 只看不说 <small>放主画面素材时</small></button>

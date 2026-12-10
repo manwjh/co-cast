@@ -527,7 +527,12 @@ async def rtc_loop(ws, sess, emit, R):
             return False
         if is_muted(sess) or is_watching():
             return False
+        _was_hold = bool(ACT.get("hold_once"))
         if _floor() == "human" or _hold():
+            if _was_hold and not ACT.get("hold_once"):
+                # 「这一轮别接」已被消费（挡掉了这轮），通知前端复位按钮高亮。
+                await emit({"type": "directive", "name": "hold",
+                            "state": "off", "label": ""})
             return False
         turn.answering = True
         turn.awaiting = False
