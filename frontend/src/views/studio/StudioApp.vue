@@ -42,6 +42,15 @@ const screenLayouts: { id: ScreenLayout; name: string; hint: string }[] = [
   { id: 'dual', name: '主画面 + 人物', hint: '内容为主，人物侧边同框' },
   { id: 'human', name: '人物为主', hint: '真人信号占主导' },
 ]
+// 机位 → 大屏布局联动：切到聚焦大屏某分区的机位时，自动切到对应布局。
+// ai（主播特写）与 exhibit（展板特写）不聚焦大屏，故不在此表，保持当前布局不变。
+const SHOT_LAYOUT: Partial<Record<StudioShot, ScreenLayout>> = {
+  wide: 'triple',
+  human: 'human',
+  content: 'main',
+  dialogue: 'dual',
+  telemetry: 'triple',
+}
 const outfits: { id: OutfitVariant; name: string; hint: string }[] = [
   { id: 'studio', name: '演播室蓝灰', hint: '低饱和主播套装' },
   { id: 'classic', name: '经典', hint: '原版造型' },
@@ -155,6 +164,8 @@ const director = createStudioDirector((shot) => {
   activeShot.value = shot
   activeCustomShotId.value = null
   scene?.setShot(shot, transition.value === 'smooth')
+  const layout = SHOT_LAYOUT[shot]
+  if (layout) selectScreenLayout(layout)
 })
 const motionGate = createMotionGate()
 const activeMotion = ref<MotionEvent | null>(null)
