@@ -727,15 +727,9 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   prepGroup.visible = false
   world.add(prepGroup)
 
-  function prepRoundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
-    const radius = Math.min(r, w / 2, h / 2)
+  function prepRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
     ctx.beginPath()
-    ctx.moveTo(x + radius, y)
-    ctx.arcTo(x + w, y, x + w, y + h, radius)
-    ctx.arcTo(x + w, y + h, x, y + h, radius)
-    ctx.arcTo(x, y + h, x, y, radius)
-    ctx.arcTo(x, y, x + w, y, radius)
-    ctx.closePath()
+    ctx.rect(x, y, w, h)
   }
 
   const prepPanelTexture = makeTexture(1024, 1608, (ctx) => {
@@ -743,7 +737,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     const h = 1608
     const pad = 8
     ctx.clearRect(0, 0, w, h)
-    prepRoundRect(ctx, pad, pad, w - pad * 2, h - pad * 2, 34)
+    prepRect(ctx, pad, pad, w - pad * 2, h - pad * 2)
     const fill = ctx.createLinearGradient(0, 0, 0, h)
     fill.addColorStop(0, 'rgba(255, 255, 255, 0.10)')
     fill.addColorStop(0.42, 'rgba(214, 242, 255, 0.05)')
@@ -755,12 +749,12 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     const topGlow = ctx.createLinearGradient(0, pad, 0, 300)
     topGlow.addColorStop(0, 'rgba(255, 255, 255, 0.18)')
     topGlow.addColorStop(1, 'rgba(255, 255, 255, 0)')
-    prepRoundRect(ctx, pad, pad, w - pad * 2, h - pad * 2, 34)
+    prepRect(ctx, pad, pad, w - pad * 2, h - pad * 2)
     ctx.fillStyle = topGlow
     ctx.fill()
 
     ctx.save()
-    prepRoundRect(ctx, pad, pad, w - pad * 2, h - pad * 2, 34)
+    prepRect(ctx, pad, pad, w - pad * 2, h - pad * 2)
     ctx.clip()
     // 细扫描线 + 淡网格
     ctx.fillStyle = 'rgba(255, 255, 255, 0.04)'
@@ -789,11 +783,11 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     ctx.restore()
 
     // 主边框 + 内侧细线
-    prepRoundRect(ctx, pad + 2, pad + 2, w - pad * 2 - 4, h - pad * 2 - 4, 32)
+    prepRect(ctx, pad + 2, pad + 2, w - pad * 2 - 4, h - pad * 2 - 4)
     ctx.lineWidth = 3
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.46)'
     ctx.stroke()
-    prepRoundRect(ctx, pad + 12, pad + 12, w - pad * 2 - 24, h - pad * 2 - 24, 26)
+    prepRect(ctx, pad + 12, pad + 12, w - pad * 2 - 24, h - pad * 2 - 24)
     ctx.lineWidth = 1
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)'
     ctx.stroke()
@@ -893,7 +887,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     ctx.shadowBlur = 64
     ctx.strokeStyle = 'rgba(120, 242, 255, 0.55)'
     ctx.lineWidth = 10
-    prepRoundRect(ctx, 56, 56, 400, 692, 42)
+    prepRect(ctx, 56, 56, 400, 692)
     ctx.stroke()
     const halo = ctx.createRadialGradient(256, 402, 60, 256, 402, 380)
     halo.addColorStop(0, 'rgba(120, 242, 255, 0.10)')

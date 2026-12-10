@@ -2135,7 +2135,7 @@ a:focus-visible {
   will-change: transform, opacity;
   overflow: hidden;
   isolation: isolate;
-  border-radius: 28px;
+  border-radius: 0;
   border: 1px solid transparent;
   color: #0b1c24;
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
