@@ -1120,8 +1120,47 @@ onUnmounted(() => {
         <div><span>音频编码</span><b>{{ rtcCodec }}</b></div>
         <div><span>连接恢复</span><b>重连 {{ rtcReconnects }} 次</b></div>
       </div>
-      <div class="sys-foot"><span>ASR · LLM · TTS 实时链路</span><a href="#rtcBlock">连接设置 ↓</a></div>
+      <div class="sys-foot"><span>ASR · LLM · TTS 实时链路</span><span class="rtc-foot-hint">设置见下方</span></div>
     </article>
+
+    <details class="rtc-settings">
+      <summary>
+        <span class="rtc-settings-title">连接设置</span>
+        <span class="rtc-settings-status" :class="'rtc-' + rtcHealth.tone">{{ rtcTitle }}</span>
+        <span class="rtc-settings-arrow" aria-hidden="true">▾</span>
+      </summary>
+      <div class="rtc-settings-body">
+        <form class="rtc-form" autocomplete="off" @submit.prevent="saveRtcConfig">
+          <label for="rtcUri">WebSocket 地址</label>
+          <input id="rtcUri" v-model="rtcUri" type="text" inputmode="url" spellcheck="false"
+                 placeholder="wss://llmworld.net/v1/tools/rtc" :disabled="rtcSaveBusy" required />
+          <label for="rtcToken">Token</label>
+          <input id="rtcToken" v-model="rtcToken" type="password" spellcheck="false"
+                 autocomplete="new-password" :placeholder="rtcHasToken ? '已配置 · 留空保持不变' : '填写 /rtc Token'"
+                 :disabled="rtcSaveBusy" />
+          <button class="ph rtc-save" type="submit" :disabled="rtcSaveBusy || !rtcUri.trim()">
+            {{ rtcSaveBusy ? '保存并重启中…' : '保存并重启生效' }}
+          </button>
+        </form>
+        <div v-if="rtcSaveError" class="rtc-error" role="alert">{{ rtcSaveError }}</div>
+        <div class="media-hint">只能用 ws:// 或 wss://，不能填 http/https。Token 不会回显；保存后服务自动重启，舞台页会重连。</div>
+        <details class="cfg-protocol">
+          <summary>协议现场</summary>
+          <div class="cfg-list">
+            <div v-for="row in rtcRows" :key="row[0]" class="cfg-row">
+              <span>{{ row[0] }}</span><b>{{ row[1] }}</b>
+            </div>
+            <div v-if="!rtcRows.length" class="cfg-row"><span>—</span><b>{{ rtcCfgError || '未 configure' }}</b></div>
+          </div>
+          <div v-if="rtcLimits" class="media-hint">{{ rtcLimits }}</div>
+          <div v-if="rtcUnsupported" class="media-hint">unsupported: {{ rtcUnsupported }}</div>
+          <details v-if="rtcPrompt" class="cfg-prompt">
+            <summary>prompt · {{ rtcPromptChars }} 字</summary>
+            <pre>{{ rtcPrompt }}</pre>
+          </details>
+        </details>
+      </div>
+    </details>
   </section>
 
   <!-- 宽屏三栏：左＝直播控制，中＝对话/声音，右＝准备/场次；窄屏靠 data-order 回到单列顺序 -->
@@ -1253,39 +1292,6 @@ onUnmounted(() => {
         <div v-if="openedSummary[m.id]" class="body">{{ openedSummary[m.id] }}</div>
       </article>
     </div>
-  </div>
-
-  <div class="block" id="rtcBlock" data-block-id="rtc" data-order="10">
-    <div class="sec-h"><span>/rtc 连接设置</span><span :class="'rtc-' + rtcHealth.tone">{{ rtcTitle }}</span></div>
-    <form class="rtc-form" autocomplete="off" @submit.prevent="saveRtcConfig">
-      <label for="rtcUri">WebSocket 地址</label>
-      <input id="rtcUri" v-model="rtcUri" type="text" inputmode="url" spellcheck="false"
-             placeholder="wss://llmworld.net/v1/tools/rtc" :disabled="rtcSaveBusy" required />
-      <label for="rtcToken">Token</label>
-      <input id="rtcToken" v-model="rtcToken" type="password" spellcheck="false"
-             autocomplete="new-password" :placeholder="rtcHasToken ? '已配置 · 留空保持不变' : '填写 /rtc Token'"
-             :disabled="rtcSaveBusy" />
-      <button class="ph rtc-save" type="submit" :disabled="rtcSaveBusy || !rtcUri.trim()">
-        {{ rtcSaveBusy ? '保存并重启中…' : '保存并重启生效' }}
-      </button>
-    </form>
-    <div v-if="rtcSaveError" class="rtc-error" role="alert">{{ rtcSaveError }}</div>
-    <div class="media-hint">只能用 ws:// 或 wss://，不能填 http/https。Token 不会回显；保存后服务自动重启，舞台页会重连。</div>
-    <details class="cfg-protocol">
-      <summary>协议现场</summary>
-      <div class="cfg-list">
-      <div v-for="row in rtcRows" :key="row[0]" class="cfg-row">
-        <span>{{ row[0] }}</span><b>{{ row[1] }}</b>
-      </div>
-      <div v-if="!rtcRows.length" class="cfg-row"><span>—</span><b>{{ rtcCfgError || '未 configure' }}</b></div>
-    </div>
-    <div v-if="rtcLimits" class="media-hint">{{ rtcLimits }}</div>
-    <div v-if="rtcUnsupported" class="media-hint">unsupported: {{ rtcUnsupported }}</div>
-      <details v-if="rtcPrompt" class="cfg-prompt">
-        <summary>prompt · {{ rtcPromptChars }} 字</summary>
-        <pre>{{ rtcPrompt }}</pre>
-      </details>
-    </details>
   </div>
 
   <div class="block" id="personaBlock" data-block-id="persona" data-order="11">
@@ -2006,7 +2012,54 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
 .sys-foot b { flex: 0 0 auto; color: var(--ink); font-weight: 500; }
 .sys-foot a { flex: 0 0 auto; color: var(--cool); text-decoration: none; }
 .sys-foot a:hover { text-decoration: underline; }
-#rtcBlock { scroll-margin-top: 16px; }
+
+.rtc-foot-hint {
+  flex: 0 0 auto;
+  color: var(--cool);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+}
+
+/* 连接设置：并进 systems 区块的一条可展开「设置栏」，横贯两卡片下方。 */
+.rtc-settings {
+  grid-column: 1 / -1;
+  border: 1px solid var(--line-hi);
+  border-radius: 14px;
+  background: linear-gradient(145deg, var(--panel-2), var(--panel));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 10px 26px rgba(0, 0, 0, 0.28);
+}
+.rtc-settings > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--dim);
+  font-size: 12px;
+  letter-spacing: 0.16em;
+}
+.rtc-settings > summary::-webkit-details-marker { display: none; }
+.rtc-settings-title {
+  color: var(--cool);
+  letter-spacing: 0.2em;
+}
+.rtc-settings-status {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+.rtc-settings-arrow {
+  margin-left: auto;
+  color: var(--dim);
+  font-size: 11px;
+  transition: transform 0.2s ease;
+}
+.rtc-settings[open] .rtc-settings-arrow {
+  transform: rotate(180deg);
+}
+.rtc-settings-body {
+  padding: 0 14px 14px;
+}
 .sec {
   flex: 0 0 auto;
   min-height: 0;
