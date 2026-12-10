@@ -41,10 +41,12 @@ export const EXHIBIT_OBJECT: BodyPosition = {
 }
 
 // 站位：每个站位都落在「配对机位」的画内，并且不挡主体。
+//   正面墙已一体化成一块大弧屏（内分主画面 / 人物 / 技术三个显示分区），
+//   各分区仍落在原位置（主画面 x=0，人物 x=-4.8，技术 x=+4.8），故下述站位坐标不变。
 //   host    主持位，wide / ai 机位
 //   exhibit 展示位，站在壁挂展板左后方（从 exhibit 机位看是画面左侧），不挡展板
-//   human   真人交流位，站在人类屏旁（从 dialogue 机位看是画面右侧）
-//   tech    技术屏位，站在技术屏旁（从 telemetry 机位看是画面左侧）
+//   human   真人交流位，站在大屏人物分区旁（从 dialogue 机位看是画面右侧）
+//   tech    技术屏位，站在大屏技术分区旁（从 telemetry 机位看是画面左侧）
 export const POSITIONS: Record<PositionId, BodyPosition> = {
   host: { x: 0.03, y: -0.23, z: -3.33 },
   exhibit: { x: 6.03, y: -0.23, z: -8.31 },

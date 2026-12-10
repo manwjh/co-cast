@@ -3,11 +3,11 @@ import CameraControls from 'camera-controls'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { mountStudioAvatar, type AvatarPhase, type AvatarGaze, type AvatarGesture, type AvatarMotion, type OutfitVariant, type BodyShape, type SkinTone } from '@/lib/studio-avatar'
 import { POSITIONS } from '@/lib/studio-capabilities'
-import type { StudioLight, StudioShot, AvatarPoint } from '@/lib/studio-types'
+import type { StudioLight, StudioShot, ScreenLayout, AvatarPoint } from '@/lib/studio-types'
 
 CameraControls.install({ THREE })
 
-export type { StudioShot, StudioLight } from '@/lib/studio-types'
+export type { StudioShot, StudioLight, ScreenLayout } from '@/lib/studio-types'
 export type { OutfitVariant, BodyShape, SkinTone } from '@/lib/studio-avatar'
 
 type Point = [number, number, number]
@@ -25,6 +25,8 @@ export interface StudioSceneHandle {
   /** 应用一个任意视角（自定义机位），等价于 setShot 但不走内置机位表。 */
   applyView: (view: ShotView, animate?: boolean) => void
   setLight: (mode: StudioLight) => void
+  /** 切换一体化大屏的分区布局（triple/main/dual/human）。 */
+  setScreenLayout: (layout: ScreenLayout) => void
   setProgram: (title: string, subtitle: string) => void
   setMedia: (media: { kind: string; url: string; title: string }) => void
   setCards: (cards: { kicker?: string; title?: string; body?: string }[], index: number) => void
@@ -55,7 +57,6 @@ function wallPlacement(x: number, inset = 0.35) {
 
 const MAIN_SCREEN_WALL = wallPlacement(0)
 const HUMAN_SCREEN_WALL = wallPlacement(-4.8)
-const TECH_SCREEN_WALL = wallPlacement(4.8)
 const EXHIBIT_WALL = wallPlacement(7.87, 0.65)
 
 const SHOTS: Record<StudioShot, ShotView> = {
@@ -284,18 +285,6 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     ctx.font = '500 22px ui-monospace, monospace'
     ctx.fillText('EP. 001     /     THE FUTURE OF LIVE', 92, 785)
   })
-  let mainScreen: THREE.Mesh
-  {
-    const p = MAIN_SCREEN_WALL
-    const mainGroup = new THREE.Group()
-    mainGroup.position.set(p.x, 3.35, p.z)
-    mainGroup.rotation.y = p.rotY
-    world.add(mainGroup)
-    // 金框贴墙作包边（在屏幕后方，只露出四周一圈），屏幕略凸作显示面（加大到 5.0m 宽）。
-    addMesh(mainGroup, arcPanelGeometry(5.2, 2.97, p.radius), brass, [0, 0, -0.03], false)
-    mainScreen = addMesh(mainGroup, arcPanelGeometry(5.0, 2.81, p.radius), textMaterial(mainScreenTexture), [0, 0, 0.04], false)
-  }
-
   const humanPlaceholderTexture = makeTexture(600, 900, (ctx) => {
     const gradient = ctx.createLinearGradient(0, 0, 600, 900)
     gradient.addColorStop(0, '#ffffff')
@@ -326,17 +315,6 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     ctx.font = '500 18px ui-monospace, monospace'
     ctx.fillText('CAM 01  /  LOCAL VIDEO', 52, 824)
   })
-  let humanScreen: THREE.Mesh
-  {
-    const p = HUMAN_SCREEN_WALL
-    const humanGroup = new THREE.Group()
-    humanGroup.position.set(p.x, 3.3, p.z)
-    humanGroup.rotation.y = p.rotY
-    world.add(humanGroup)
-    addMesh(humanGroup, arcPanelGeometry(1.5, 2.19, p.radius), brass, [0, 0, -0.03], false)
-    humanScreen = addMesh(humanGroup, arcPanelGeometry(1.37, 2.05, p.radius), textMaterial(humanPlaceholderTexture), [0, 0, 0.08], false)
-  }
-
   const techCanvas = document.createElement('canvas')
   techCanvas.width = 700
   techCanvas.height = 1000
@@ -344,14 +322,106 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   if (!techContext) throw new Error('Canvas 2D is unavailable')
   const techTexture = new THREE.CanvasTexture(techCanvas)
   techTexture.colorSpace = THREE.SRGBColorSpace
+
+  // ===== 一体化大屏：正面一整块连续弧面，内分三个显示分区（主画面 / 人物 / 技术）。
+  // 一整块金框背板 + 深色底衬（分区间隙露出深色，模拟 LED 拼接缝），展板仍在侧面独立。
+  const LED_WALL_WIDTH = 11.2
+  const LED_WALL_HEIGHT = 2.81
+  const ledWallRadius = ROOM_RADIUS - 0.35
+
+  type ScreenZoneId = 'main' | 'human' | 'tech'
+  interface ScreenZoneSpec { center: number; width: number }
+
+  // 各布局下三个分区的 {center(相对大屏中心, 米), width(米)}，width<=0 表示隐藏。
+  const SCREEN_LAYOUTS: Record<ScreenLayout, Record<ScreenZoneId, ScreenZoneSpec>> = {
+    triple: { main: { center: 0, width: 5.0 }, human: { center: -4.8, width: 1.37 }, tech: { center: 4.8, width: 1.37 } },
+    main: { main: { center: 0, width: 10.9 }, human: { center: -5.7, width: 0 }, tech: { center: 5.7, width: 0 } },
+    dual: { main: { center: 2.55, width: 5.7 }, human: { center: -3.15, width: 4.3 }, tech: { center: 5.7, width: 0 } },
+    human: { main: { center: 4.35, width: 2.6 }, human: { center: -2.7, width: 5.4 }, tech: { center: 5.7, width: 0 } },
+  }
+
+  interface ScreenZone {
+    id: ScreenZoneId
+    mesh: THREE.Mesh
+    material: THREE.MeshBasicMaterial
+    fallback: THREE.Texture
+    center: number
+    width: number
+  }
+
+  const ledGroup = new THREE.Group()
   {
-    const p = TECH_SCREEN_WALL
-    const techGroup = new THREE.Group()
-    techGroup.position.set(p.x, 3.3, p.z)
-    techGroup.rotation.y = p.rotY
-    world.add(techGroup)
-    addMesh(techGroup, arcPanelGeometry(1.5, 2.19, p.radius), brass, [0, 0, -0.03], false)
-    addMesh(techGroup, arcPanelGeometry(1.37, 2.05, p.radius), textMaterial(techTexture), [0, 0, 0.08], false)
+    const p = MAIN_SCREEN_WALL
+    ledGroup.position.set(p.x, 3.35, p.z)
+    ledGroup.rotation.y = p.rotY
+    world.add(ledGroup)
+    // 一整块金框 + 深色底衬 + 三个分区 mesh（分区贴底衬前方，只露出底衬的拼接缝）。
+    addMesh(ledGroup, arcPanelGeometry(11.3, 2.97, ledWallRadius), brass, [0, 0, -0.03], false)
+    addMesh(ledGroup, arcPanelGeometry(LED_WALL_WIDTH, LED_WALL_HEIGHT, ledWallRadius), new THREE.MeshBasicMaterial({ color: '#0b0b0e', toneMapped: false }), [0, 0, 0.0], false)
+  }
+
+  function makeZone(id: ScreenZoneId, fallback: THREE.Texture): ScreenZone {
+    const material = textMaterial(fallback)
+    const mesh = addMesh(ledGroup, arcPanelGeometry(1, LED_WALL_HEIGHT, ledWallRadius), material, [0, 0, 0.04], false)
+    mesh.visible = false
+    return { id, mesh, material, fallback, center: 0, width: 0 }
+  }
+
+  const zones: Record<ScreenZoneId, ScreenZone> = {
+    main: makeZone('main', mainScreenTexture),
+    human: makeZone('human', humanPlaceholderTexture),
+    tech: makeZone('tech', techTexture),
+  }
+
+  function textureSize(texture: THREE.Texture): { w: number; h: number } {
+    const img = texture.image as { width?: number; height?: number; videoWidth?: number; videoHeight?: number } | undefined
+    return { w: img?.videoWidth || img?.width || 0, h: img?.videoHeight || img?.height || 0 }
+  }
+
+  // cover 裁剪：内容保持宽高比铺满分区，超出部分居中裁掉。
+  function applyZoneCover(zone: ScreenZone) {
+    const texture = zone.material.map
+    if (!texture) return
+    const { w, h } = textureSize(texture)
+    if (!w || !h || zone.width <= 0) {
+      texture.repeat.set(1, 1)
+      texture.offset.set(0, 0)
+      return
+    }
+    const texAspect = w / h
+    const zoneAspect = zone.width / LED_WALL_HEIGHT
+    if (texAspect > zoneAspect) {
+      texture.repeat.set(zoneAspect / texAspect, 1)
+      texture.offset.set((1 - zoneAspect / texAspect) / 2, 0)
+    } else {
+      texture.repeat.set(1, texAspect / zoneAspect)
+      texture.offset.set(0, (1 - texAspect / zoneAspect) / 2)
+    }
+  }
+
+  function setZoneContent(zone: ScreenZone, texture: THREE.Texture | null) {
+    zone.material.map = texture || zone.fallback
+    zone.material.needsUpdate = true
+    applyZoneCover(zone)
+  }
+
+  function setScreenLayout(layout: ScreenLayout) {
+    const spec = SCREEN_LAYOUTS[layout]
+    ;(Object.keys(spec) as ScreenZoneId[]).forEach((id) => {
+      const zone = zones[id]
+      const { center, width } = spec[id]
+      zone.center = center
+      zone.width = width
+      if (width <= 0.01) {
+        zone.mesh.visible = false
+        return
+      }
+      zone.mesh.visible = true
+      zone.mesh.geometry.dispose()
+      zone.mesh.geometry = arcPanelGeometry(width, LED_WALL_HEIGHT, ledWallRadius)
+      zone.mesh.position.x = center
+      applyZoneCover(zone)
+    })
   }
 
   const stripMaterials: THREE.MeshStandardMaterial[] = []
@@ -517,13 +587,11 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   let hostVideoTexture: THREE.VideoTexture | null = null
   let hostVideoElement: HTMLVideoElement | null = null
   let hostVideoCrop: (() => void) | null = null
-  const mainScreenMaterial = mainScreen.material as THREE.MeshBasicMaterial
-  const humanScreenMaterial = humanScreen.material as THREE.MeshBasicMaterial
   const storyBoardMaterial = storyBoard.material as THREE.MeshBasicMaterial
 
-  function applyScreenTexture() {
-    mainScreenMaterial.map = mediaTexture || programTexture || mainScreenTexture
-    mainScreenMaterial.needsUpdate = true
+  // 主分区优先级：媒体（图片/视频）> 幻灯标题 > 占位。setProgram / setMedia 都走这里，避免互相覆盖。
+  function applyMainZone() {
+    setZoneContent(zones.main, mediaTexture || programTexture || null)
   }
 
   function setProgram(title: string, subtitle: string) {
@@ -563,7 +631,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
         ctx.fillText('REAL-TIME PROGRAM  /  3D STUDIO', 92, 805)
       })
     }
-    applyScreenTexture()
+    applyMainZone()
     previous?.dispose()
   }
 
@@ -657,12 +725,12 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
       mediaVideo.load()
       mediaVideo = null
     }
-    applyScreenTexture()
+    applyMainZone()
   }
 
   function showMedia(texture: THREE.Texture) {
     mediaTexture = texture
-    applyScreenTexture()
+    applyMainZone()
   }
 
   function setMedia(media: { kind: string; url: string; title: string }) {
@@ -707,28 +775,19 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     hostVideoTexture?.dispose()
     hostVideoTexture = null
     if (!video) {
-      humanScreenMaterial.map = humanPlaceholderTexture
-      humanScreenMaterial.needsUpdate = true
+      setZoneContent(zones.human, null)
       return
     }
     hostVideoTexture = new THREE.VideoTexture(video)
     hostVideoTexture.colorSpace = THREE.SRGBColorSpace
-    humanScreenMaterial.map = hostVideoTexture
-    humanScreenMaterial.needsUpdate = true
+    setZoneContent(zones.human, hostVideoTexture)
     const crop = () => {
-      if (!hostVideoTexture || hostVideoElement !== video || !video.videoWidth || !video.videoHeight) return
-      const videoAspect = video.videoWidth / video.videoHeight
-      const targetAspect = 1.37 / 2.05
-      if (videoAspect > targetAspect) {
-        hostVideoTexture.repeat.set(targetAspect / videoAspect, 1)
-        hostVideoTexture.offset.set((1 - targetAspect / videoAspect) / 2, 0)
-      } else {
-        hostVideoTexture.repeat.set(1, videoAspect / targetAspect)
-        hostVideoTexture.offset.set(0, (1 - videoAspect / targetAspect) / 2)
-      }
+      if (!hostVideoTexture || hostVideoElement !== video) return
+      applyZoneCover(zones.human)
     }
     hostVideoCrop = crop
     video.addEventListener('loadedmetadata', crop)
+    video.addEventListener('resize', crop)
     crop()
   }
 
@@ -857,6 +916,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   }
 
   drawTelemetry()
+  setScreenLayout('triple')
 
   function resize() {
     const width = container.clientWidth
@@ -933,5 +993,5 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setLight, setProgram, setMedia, setCards, setHostVideo, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setTelemetry, destroy }
+  return { setShot, getView, applyView, setLight, setScreenLayout, setProgram, setMedia, setCards, setHostVideo, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setTelemetry, destroy }
 }

@@ -16,3 +16,8 @@ export interface AvatarMotion {
   reason?: string
 }
 export type StudioLight = 'neutral' | 'warm' | 'cool' | 'violet' | 'cyan' | 'mint' | 'rose'
+
+// 一体化大屏的显示分区布局。
+// triple = 主画面居中 + 人物左 + 技术右（默认）；main = 主画面全宽；
+// dual = 主画面 + 人物；human = 人物为主。
+export type ScreenLayout = 'triple' | 'main' | 'dual' | 'human'

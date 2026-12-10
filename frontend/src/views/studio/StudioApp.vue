@@ -4,6 +4,7 @@ import {
   LIGHT_PRESETS,
   mountStudioScene,
   type ShotView,
+  type ScreenLayout,
   type StudioLight,
   type StudioSceneHandle,
   type StudioShot,
@@ -35,6 +36,12 @@ const lightModes: { id: StudioLight; name: string; color: string }[] =
     name: LIGHT_PRESETS[id].label,
     color: LIGHT_PRESETS[id].key,
   }))
+const screenLayouts: { id: ScreenLayout; name: string; hint: string }[] = [
+  { id: 'triple', name: '三区并列', hint: '主画面居中 · 人物左 · 技术右' },
+  { id: 'main', name: '主画面全屏', hint: '媒体/幻灯铺满整面大屏' },
+  { id: 'dual', name: '主画面 + 人物', hint: '内容为主，人物侧边同框' },
+  { id: 'human', name: '人物为主', hint: '真人信号占主导' },
+]
 const outfits: { id: OutfitVariant; name: string; hint: string }[] = [
   { id: 'studio', name: '演播室蓝灰', hint: '低饱和主播套装' },
   { id: 'classic', name: '经典', hint: '原版造型' },
@@ -97,6 +104,7 @@ const shotNameDialog = ref<ShotNameDialog | null>(null)
 const shotNameInput = ref('')
 const shotNameInputEl = ref<HTMLInputElement | null>(null)
 const lightMode = ref<StudioLight>('neutral')
+const screenLayout = ref<ScreenLayout>('triple')
 const outfitMode = ref<OutfitVariant>('studio')
 const bodyShape = ref<BodyShape>('standard')
 const skinTone = ref<SkinTone>('natural')
@@ -405,6 +413,11 @@ function toggleAuto() {
 function selectLight(id: StudioLight) {
   lightMode.value = id
   scene?.setLight(id)
+}
+
+function selectScreenLayout(id: ScreenLayout) {
+  screenLayout.value = id
+  scene?.setScreenLayout(id)
 }
 
 function setOutfit(variant: OutfitVariant) {
@@ -859,6 +872,14 @@ onUnmounted(() => {
             <button v-for="item in lightModes" :key="item.id" type="button" :class="{ active: lightMode === item.id }" @click="selectLight(item.id)">
               <i class="light-swatch" :style="{ background: item.color }" aria-hidden="true"></i>
               <span>{{ item.name }}</span>
+            </button>
+          </div>
+        </section>
+        <section>
+          <h3>一体化大屏 · 显示分区</h3>
+          <div class="secondary-shots layout-grid">
+            <button v-for="item in screenLayouts" :key="item.id" type="button" :class="{ active: screenLayout === item.id }" @click="selectScreenLayout(item.id)">
+              <span>{{ item.name }}</span><em>{{ item.hint }}</em>
             </button>
           </div>
         </section>
