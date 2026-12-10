@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   LIGHT_PRESETS,
   mountStudioScene,
+  type ShotView,
   type StudioLight,
   type StudioSceneHandle,
   type StudioShot,
@@ -61,6 +62,29 @@ const skinTones: { id: SkinTone; name: string; hint: string }[] = [
 
 interface LiveLine { id: number; speaker: string; text: string }
 
+interface CustomShot {
+  id: string
+  name: string
+  view: ShotView
+}
+
+const CUSTOM_SHOTS_KEY = 'studio.customShots'
+
+function loadCustomShots(): CustomShot[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_SHOTS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((s): s is CustomShot =>
+      !!s && typeof (s as CustomShot).id === 'string' && typeof (s as CustomShot).name === 'string' &&
+      Array.isArray((s as CustomShot).view?.position) && Array.isArray((s as CustomShot).view?.target) &&
+      typeof (s as CustomShot).view?.fov === 'number')
+  } catch {
+    return []
+  }
+}
+
 const store = useStageStore()
 const voice = useVoice(false)
 if (new URLSearchParams(location.search).has('debug')) {
@@ -69,6 +93,8 @@ if (new URLSearchParams(location.search).has('debug')) {
 const sceneEl = ref<HTMLElement | null>(null)
 const hostVideoEl = ref<HTMLVideoElement | null>(null)
 const activeShot = ref<StudioShot>('wide')
+const customShots = ref<CustomShot[]>(loadCustomShots())
+const activeCustomShotId = ref<string | null>(null)
 const lightMode = ref<StudioLight>('neutral')
 const outfitMode = ref<OutfitVariant>('studio')
 const bodyShape = ref<BodyShape>('standard')
@@ -118,12 +144,22 @@ let liveLineId = 0
 
 const director = createStudioDirector((shot) => {
   activeShot.value = shot
+  activeCustomShotId.value = null
   scene?.setShot(shot, transition.value === 'smooth')
 })
 const motionGate = createMotionGate()
 const activeMotion = ref<MotionEvent | null>(null)
 
 const currentShot = computed(() => shots.find((shot) => shot.id === activeShot.value) || shots[0])
+const activeCustomShot = computed(() => customShots.value.find((s) => s.id === activeCustomShotId.value) || null)
+const readout = computed(() => {
+  const custom = activeCustomShot.value
+  if (custom) {
+    const index = customShots.value.findIndex((s) => s.id === custom.id) + 1
+    return { number: 'C' + String(index).padStart(2, '0'), name: custom.name, english: 'CUSTOM ANGLE' }
+  }
+  return currentShot.value
+})
 const phase = computed(() => signalConnected.value ? store.state?.phase || 'prep' : 'demo')
 const phaseLabel = computed(() => {
   if (!signalConnected.value) return '离线演示'
@@ -178,7 +214,43 @@ function pushLiveLine(speaker: string, text: string) {
 
 function setShot(shot: StudioShot) {
   autoDirector.value = false
+  activeCustomShotId.value = null
   director.manual(shot)
+}
+
+function persistCustomShots() {
+  try {
+    localStorage.setItem(CUSTOM_SHOTS_KEY, JSON.stringify(customShots.value))
+  } catch {}
+}
+
+function saveCurrentView() {
+  if (!scene) return
+  const view = scene.getView()
+  const id = 'custom-' + Date.now().toString(36)
+  const name = `自定义视角 ${customShots.value.length + 1}`
+  customShots.value = [...customShots.value, { id, name, view }]
+  persistCustomShots()
+  activeCustomShotId.value = id
+  autoDirector.value = false
+  director.setAuto(false)
+  notify(`已保存机位「${name}」`)
+}
+
+function applyCustomShot(id: string) {
+  const shot = customShots.value.find((s) => s.id === id)
+  if (!shot || !scene) return
+  activeCustomShotId.value = id
+  autoDirector.value = false
+  director.setAuto(false)
+  scene.applyView(shot.view, transition.value === 'smooth')
+  settingsOpen.value = false
+}
+
+function deleteCustomShot(id: string) {
+  customShots.value = customShots.value.filter((s) => s.id !== id)
+  if (activeCustomShotId.value === id) activeCustomShotId.value = null
+  persistCustomShots()
 }
 
 function startDemo() {
@@ -660,9 +732,9 @@ onUnmounted(() => {
 
     <aside class="shot-readout interface-layer" aria-live="polite">
       <span class="readout-label">NOW SHOWING</span>
-      <div class="readout-number">{{ currentShot.number }}<small>/ {{ String(shots.length).padStart(2, '0') }}</small></div>
-      <h2>{{ currentShot.name }}</h2>
-      <p>{{ currentShot.english }}</p>
+      <div class="readout-number">{{ readout.number }}<small>/ {{ String(shots.length).padStart(2, '0') }}</small></div>
+      <h2>{{ readout.name }}</h2>
+      <p>{{ readout.english }}</p>
       <div class="readout-line"><i></i><span>PROGRAM</span></div>
     </aside>
 
@@ -686,10 +758,15 @@ onUnmounted(() => {
         <button class="auto-director" type="button" :class="{ active: autoDirector }" @click="toggleAuto">
           <i></i>{{ autoDirector ? '自动导播' : '手动机位' }}
         </button>
-        <button class="settings-toggle" type="button" @click="settingsOpen = true">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6M16 14v6" /></svg>
-          设置
-        </button>
+        <div class="dock-meta-actions">
+          <button class="save-view-button" type="button" title="将当前视角保存为自定义机位" @click="saveCurrentView">
+            ＋ 保存机位
+          </button>
+          <button class="settings-toggle" type="button" @click="settingsOpen = true">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6M16 14v6" /></svg>
+            设置
+          </button>
+        </div>
       </div>
       <div class="shot-list" role="group" aria-label="选择演播室机位">
         <button v-for="shot in primaryShots" :key="shot.id" class="shot-button" :class="{ active: activeShot === shot.id }" type="button" :aria-pressed="activeShot === shot.id" @click="setShot(shot.id)">
@@ -716,6 +793,21 @@ onUnmounted(() => {
             <button v-for="shot in secondaryShots" :key="shot.id" type="button" :class="{ active: activeShot === shot.id }" @click="setShot(shot.id); settingsOpen = false">
               <span>{{ shot.number }}</span>{{ shot.name }}
             </button>
+          </div>
+        </section>
+        <section class="custom-shots">
+          <h3>自定义机位</h3>
+          <p class="custom-shot-hint">自由拖动摆好视角后，点「保存当前视角」存为可复用机位。</p>
+          <button class="save-shot-button" type="button" @click="saveCurrentView">
+            <span>＋ 保存当前视角</span><em>{{ customShots.length }} 个已存</em>
+          </button>
+          <div v-if="customShots.length" class="custom-shot-list">
+            <div v-for="(shot, i) in customShots" :key="shot.id" class="custom-shot-item" :class="{ active: activeCustomShotId === shot.id }">
+              <button type="button" class="custom-shot-apply" @click="applyCustomShot(shot.id)">
+                <span>C{{ String(i + 1).padStart(2, '0') }}</span>{{ shot.name }}
+              </button>
+              <button type="button" class="custom-shot-delete" :aria-label="`删除机位 ${shot.name}`" @click="deleteCustomShot(shot.id)">×</button>
+            </div>
           </div>
         </section>
         <section>

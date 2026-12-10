@@ -12,7 +12,7 @@ export type { OutfitVariant, BodyShape, SkinTone } from '@/lib/studio-avatar'
 
 type Point = [number, number, number]
 
-interface ShotDefinition {
+export interface ShotView {
   position: Point
   target: Point
   fov: number
@@ -20,6 +20,10 @@ interface ShotDefinition {
 
 export interface StudioSceneHandle {
   setShot: (shot: StudioShot, animate?: boolean) => void
+  /** 读取当前相机视角（position / target / fov），用于「保存自定义机位」。 */
+  getView: () => ShotView
+  /** 应用一个任意视角（自定义机位），等价于 setShot 但不走内置机位表。 */
+  applyView: (view: ShotView, animate?: boolean) => void
   setLight: (mode: StudioLight) => void
   setProgram: (title: string, subtitle: string) => void
   setMedia: (media: { kind: string; url: string; title: string }) => void
@@ -54,7 +58,7 @@ const HUMAN_SCREEN_WALL = wallPlacement(-4.8)
 const TECH_SCREEN_WALL = wallPlacement(4.8)
 const EXHIBIT_WALL = wallPlacement(7.87, 0.65)
 
-const SHOTS: Record<StudioShot, ShotDefinition> = {
+const SHOTS: Record<StudioShot, ShotView> = {
   wide: { position: [6, 5.6, 9], target: [0, 2, -3.33], fov: 48 },
   human: { position: [-2.87, 3.3, -7.2], target: [HUMAN_SCREEN_WALL.x, 3.3, HUMAN_SCREEN_WALL.z], fov: 38 },
   ai: { position: [1.33, 3.05, POSITIONS.host.z + 3.97], target: [0.03, 1.65, POSITIONS.host.z], fov: 34 },
@@ -67,7 +71,7 @@ const SHOTS: Record<StudioShot, ShotDefinition> = {
   exhibit: { position: [4.8, 2.3, -4.93], target: [7.87, 2.89, -8.18], fov: 40 },
 }
 
-const PORTRAIT_SHOTS: Record<StudioShot, ShotDefinition> = {
+const PORTRAIT_SHOTS: Record<StudioShot, ShotView> = {
   wide: { position: [6.53, 6, 9.67], target: [0, 2, -3.33], fov: 55 },
   human: { position: [-2.53, 3.45, -6.4], target: [HUMAN_SCREEN_WALL.x, 3.3, HUMAN_SCREEN_WALL.z], fov: 42 },
   ai: { position: [1.53, 3.2, POSITIONS.host.z + 4.83], target: [0.03, 1.65, POSITIONS.host.z], fov: 39 },
@@ -466,9 +470,24 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   let lastRenderAt = 0
   const clock = new THREE.Clock()
 
+  function applyView(view: ShotView, animate = true) {
+    targetFov = view.fov
+    if (!animate) {
+      camera.fov = targetFov
+      camera.updateProjectionMatrix()
+    }
+    controls.normalizeRotations().setLookAt(...view.position, ...view.target, animate)
+  }
+
+  function getView(): ShotView {
+    const position = controls.getPosition(new THREE.Vector3())
+    const target = controls.getTarget(new THREE.Vector3())
+    return { position: [position.x, position.y, position.z], target: [target.x, target.y, target.z], fov: camera.fov }
+  }
+
   function setShot(shot: StudioShot, animate = true) {
     activeShot = shot
-    let definition = (portrait ? PORTRAIT_SHOTS : SHOTS)[shot]
+    let definition: ShotView = (portrait ? PORTRAIT_SHOTS : SHOTS)[shot]
     if (shot === 'ai') {
       const dx = avatar.root.position.x - POSITIONS.host.x
       const dz = avatar.root.position.z - POSITIONS.host.z
@@ -479,12 +498,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
       }
     }
     avatarFollowPosition.copy(avatar.root.position)
-    targetFov = definition.fov
-    if (!animate) {
-      camera.fov = targetFov
-      camera.updateProjectionMatrix()
-    }
-    controls.normalizeRotations().setLookAt(...definition.position, ...definition.target, animate)
+    applyView(definition, animate)
   }
 
   function setLight(mode: StudioLight) {
@@ -919,5 +933,5 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     renderer.domElement.remove()
   }
 
-  return { setShot, setLight, setProgram, setMedia, setCards, setHostVideo, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setTelemetry, destroy }
+  return { setShot, getView, applyView, setLight, setProgram, setMedia, setCards, setHostVideo, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setTelemetry, destroy }
 }
