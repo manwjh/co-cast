@@ -35,7 +35,7 @@ class MotionParseTest(unittest.TestCase):
 
     def test_parse_nested_sequence_and_filters(self):
         raw = '{"mood":"curious","head":"tilt","arms":0.4,"smile":0.2,"brows":0.7,"sequence":[' \
-              '{"action":"walk_to","target":"tech"},' \
+              '{"action":"walk_to","target":"human"},' \
               '{"action":"gesture","name":"point","target":"content","duration":2.5},' \
               '{"action":"walk_to","target":"moon"},' \
               '{"action":"dance"}]}'
@@ -43,7 +43,7 @@ class MotionParseTest(unittest.TestCase):
         self.assertIsNotNone(cmd)
         self.assertEqual(len(cmd["sequence"]), 2)
         self.assertEqual(cmd["sequence"][0],
-                         {"action": "walk_to", "target": "tech"})
+                         {"action": "walk_to", "target": "human"})
         self.assertEqual(cmd["sequence"][1]["name"], "point")
         self.assertEqual(cmd["sequence"][1]["duration"], 2.5)
 

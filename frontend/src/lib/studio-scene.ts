@@ -41,7 +41,6 @@ export interface StudioSceneHandle {
   setAvatarOutfit: (variant: OutfitVariant) => void
   setAvatarBodyShape: (shape: BodyShape) => void
   setAvatarSkinTone: (tone: SkinTone) => void
-  setTelemetry: (health: Record<string, unknown> | null, levels: Record<string, unknown> | null) => void
   destroy: () => void
 }
 
@@ -65,7 +64,6 @@ const SHOTS: Record<StudioShot, ShotView> = {
   // 「人 + 屏」中景：相机降到胸口高度、fov 放大，让站位上的人与屏幕同框；
   // 人站在屏的侧面，不挡屏。human / content 仍是纯屏机位（人不在画内）。
   dialogue: { position: [-3, 2.1, -6.93], target: [-4.13, 2.3, -10.53], fov: 50 },
-  telemetry: { position: [3, 2.1, -6.93], target: [4.13, 2.3, -10.53], fov: 50 },
 }
 
 const PORTRAIT_SHOTS: Record<StudioShot, ShotView> = {
@@ -75,7 +73,6 @@ const PORTRAIT_SHOTS: Record<StudioShot, ShotView> = {
   // 竖屏下主屏 5.0 m 宽必须完整入画（屏幕加大后 fov 相应放大）。
   content: { position: [1.4, 3.7, -5.2], target: [0, 3.35, MAIN_SCREEN_WALL.z], fov: 70 },
   dialogue: { position: [-2.8, 2.6, -5.73], target: [-4, 2.9, -10.6], fov: 62 },
-  telemetry: { position: [2.8, 2.6, -5.73], target: [4, 2.9, -10.6], fov: 62 },
 }
 
 // 灯光颜色预设：主光(key)/轮廓光(rim)/氛围光(ambient)/曝光，覆盖 StudioLight 全部取值。
@@ -306,11 +303,14 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     ctx.font = '500 18px ui-monospace, monospace'
     ctx.fillText('CAM 01  /  LOCAL VIDEO', 52, 824)
   })
+  // 技术区留空：只保留一块与底衬一致的空白占位纹理，不画任何诊断内容。
   const techCanvas = document.createElement('canvas')
   techCanvas.width = 700
   techCanvas.height = 1000
   const techContext = techCanvas.getContext('2d')
   if (!techContext) throw new Error('Canvas 2D is unavailable')
+  techContext.fillStyle = '#ffffff'
+  techContext.fillRect(0, 0, 700, 1000)
   const techTexture = new THREE.CanvasTexture(techCanvas)
   techTexture.colorSpace = THREE.SRGBColorSpace
 
@@ -324,6 +324,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   interface ScreenZoneSpec { center: number; width: number }
 
   // 各布局下三个分区的 {center(相对大屏中心, 米), width(米)}，width<=0 表示隐藏。
+  // 技术分区仅作占位留空，位置与尺寸保持不变。
   const SCREEN_LAYOUTS: Record<ScreenLayout, Record<ScreenZoneId, ScreenZoneSpec>> = {
     triple: { main: { center: 0, width: 5.0 }, human: { center: -4.8, width: 1.37 }, tech: { center: 4.8, width: 1.37 } },
     main: { main: { center: 0, width: 10.9 }, human: { center: -5.7, width: 0 }, tech: { center: 5.7, width: 0 } },
@@ -708,85 +709,6 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     crop()
   }
 
-  let telemetryHealth: Record<string, unknown> | null = null
-  let telemetryLevels: Record<string, unknown> | null = null
-  let telemetryDirty = true
-  let lastTelemetryPaint = 0
-
-  function telemetryNumber(source: Record<string, unknown> | null, key: string, fallback = '—') {
-    const value = source?.[key]
-    return value === null || value === undefined || value === '' ? fallback : String(value)
-  }
-
-  function drawTelemetry() {
-    const ctx = techContext!
-    const online = !!telemetryHealth
-    const uplink = (telemetryHealth?.uplink || null) as Record<string, unknown> | null
-    ctx.fillStyle = '#ffffff'
-    ctx.fillRect(0, 0, 700, 1000)
-    ctx.strokeStyle = 'rgba(10,132,255,.1)'
-    ctx.lineWidth = 1
-    for (let y = 0; y < 1000; y += 50) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(700, y); ctx.stroke()
-    }
-    ctx.fillStyle = '#0a84ff'
-    ctx.fillRect(46, 48, 44, 5)
-    ctx.font = '600 22px ui-monospace, monospace'
-    ctx.fillText('VOICE / WEBSOCKET', 46, 100)
-    ctx.fillStyle = online ? '#0a84ff' : '#86868b'
-    ctx.font = '600 54px ui-monospace, monospace'
-    ctx.fillText(online ? 'LINKED' : 'OFFLINE', 46, 182)
-    ctx.fillStyle = '#9a9aa0'
-    ctx.font = '500 17px ui-monospace, monospace'
-    ctx.fillText('REAL-TIME DIAGNOSTICS', 48, 222)
-    const rows = [
-      ['LEADER', telemetryNumber(telemetryHealth, 'leader')],
-      ['STREAM', telemetryNumber(telemetryHealth, 'stream')],
-      ['CLIENTS', telemetryNumber(telemetryHealth, 'clients')],
-      ['ENGINE', telemetryNumber(telemetryHealth, 'engine')],
-      ['ASR AGE', telemetryNumber(telemetryHealth, 'last_asr_age')],
-      ['AI DONE', telemetryNumber(telemetryHealth, 'last_ai_done_age')],
-      ['AUDIO SENT', telemetryNumber(telemetryHealth, 'audio_bytes_sent')],
-      ['UP FRAMES', telemetryNumber(uplink, 'pushed')],
-      ['DROPS', telemetryNumber(uplink, 'drops')],
-    ]
-    rows.forEach(([label, value], index) => {
-      const y = 292 + index * 54
-      ctx.fillStyle = '#86868b'
-      ctx.font = '500 17px ui-monospace, monospace'
-      ctx.fillText(label, 48, y)
-      ctx.fillStyle = '#1d1d1f'
-      ctx.font = '500 20px ui-monospace, monospace'
-      ctx.textAlign = 'right'
-      ctx.fillText(value, 650, y)
-      ctx.textAlign = 'left'
-      ctx.strokeStyle = 'rgba(10,132,255,.1)'
-      ctx.beginPath(); ctx.moveTo(48, y + 17); ctx.lineTo(650, y + 17); ctx.stroke()
-    })
-    const wave = (telemetryLevels?.wave || {}) as Record<string, unknown>
-    const points = Array.isArray(wave.down) ? wave.down.slice(-42) : []
-    ctx.fillStyle = '#86868b'
-    ctx.font = '500 15px ui-monospace, monospace'
-    ctx.fillText('AI OUTPUT / 20MS PEAKS', 48, 816)
-    points.forEach((point, index) => {
-      const values = point as number[]
-      const peak = Math.min(1, Math.max(Math.abs(values[1] || 0), Math.abs(values[2] || 0)) / 32768)
-      ctx.fillStyle = index === points.length - 1 ? '#0a84ff' : '#5ac8fa'
-      ctx.fillRect(48 + index * 14, 920 - peak * 76, 7, Math.max(2, peak * 76))
-    })
-    ctx.fillStyle = '#9a9aa0'
-    ctx.font = '500 14px ui-monospace, monospace'
-    ctx.fillText('SSE + HEALTH / LOCAL ONLY', 48, 962)
-    techTexture.needsUpdate = true
-    telemetryDirty = false
-  }
-
-  function setTelemetry(health: Record<string, unknown> | null, levels: Record<string, unknown> | null) {
-    telemetryHealth = health
-    telemetryLevels = levels
-    telemetryDirty = true
-  }
-
   function setAvatarLevel(value: number) {
     avatar.setLevel(value)
   }
@@ -832,7 +754,6 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     avatar.setSkinTone(value)
   }
 
-  drawTelemetry()
   setScreenLayout('triple')
 
   function resize() {
@@ -875,10 +796,6 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
       camera.updateProjectionMatrix()
     }
     avatar.update(elapsed, delta)
-    if (telemetryDirty && (activeShot === 'wide' || activeShot === 'telemetry') && elapsed - lastTelemetryPaint > 0.2) {
-      lastTelemetryPaint = elapsed
-      drawTelemetry()
-    }
     particles.rotation.y = elapsed * 0.008
     stripMaterials.forEach((material, index) => {
       material.emissiveIntensity = 1.5 + Math.sin(elapsed * 0.7 + index) * 0.18
@@ -911,5 +828,5 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setLight, setScreenLayout, setProgram, setMedia, setHostVideo, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setTelemetry, destroy }
+  return { setShot, getView, applyView, setLight, setScreenLayout, setProgram, setMedia, setHostVideo, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, destroy }
 }

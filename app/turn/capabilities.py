@@ -26,30 +26,28 @@ def _obstacles() -> list[dict]:
 
 CAPABILITIES = {
     # shot = 站位到位后允许用的机位。人只有站在配对机位的画内，指向手势才成立。
-    # 正面墙已一体化成一块大弧屏（主画面/人物/技术三个显示分区），
+    # 正面墙已一体化成一块大弧屏（主画面/人物两个显示分区），
     # 各分区仍落在原位置，故以下站位/目标坐标保持不变。
     "positions": {
         "host": {"x": 0.03, "y": -0.23, "z": -3.33, "role": "主持位", "shot": ["wide", "ai"]},
         "human": {"x": -3.15, "y": -0.23, "z": -9.87, "role": "真人交流位", "shot": ["dialogue"]},
-        "tech": {"x": 3.15, "y": -0.23, "z": -9.87, "role": "技术屏位", "shot": ["telemetry"]},
     },
     "targets": {
         "audience": {"x": 0, "y": 1.65, "z": 5.33},
         "camera": {"x": 0, "y": 1.65, "z": 5.33},
         "human": _wall_target(-4.8),
-        "tech": _wall_target(4.8),
         "content": {"x": 0, "y": 3.35, "z": -11.65},
     },
     "actions": {
-        "walk_to": {"target": "host / human / tech"},
+        "walk_to": {"target": "host / human"},
         "return_home": {},
-        "face": {"target": "audience / human / content / tech / camera"},
-        "gaze": {"target": "human / content / tech / camera", "duration": "0.2~10 秒"},
+        "face": {"target": "audience / human / content / camera"},
+        "gaze": {"target": "human / content / camera", "duration": "0.2~10 秒"},
         "gesture": {"name": "point / wave / open / neutral", "target": "可选内容目标", "duration": "0.2~10 秒"},
         "emotion": {"mood": "warm / neutral / serious / excited / curious / empathetic",
                     "head": "nod / shake / tilt / neutral", "arms": "0~1", "smile": "0~1", "brows": "0~1"},
         "wait": {"duration": "0.2~10 秒"},
-        "camera": {"target": "wide / human / ai / content / dialogue / telemetry"},
+        "camera": {"target": "wide / human / ai / content / dialogue"},
         "idle": {},
     },
     "constraints": {
@@ -63,7 +61,6 @@ CAPABILITIES = {
             "先 gaze 看向目标，再 walk_to 走过去",
             "到达后先 face audience，再做讲解手势",
             "不要连续重复同一动作",
-            "技术屏只处理真正的技术事件，不为了炫技切过去",
             "无法判断时返回 host，保持 wide 与 neutral",
         ],
     },

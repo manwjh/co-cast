@@ -27,7 +27,6 @@ const shots: { id: StudioShot; number: string; name: string; english: string }[]
   { id: 'ai', number: '03', name: 'AI 主播特写', english: 'AI PRESENTER' },
   { id: 'content', number: '04', name: 'Slide 特写', english: 'THE CONTENT' },
   { id: 'dialogue', number: '05', name: '双人对话', english: 'THE DIALOGUE' },
-  { id: 'telemetry', number: '06', name: '语音技术屏', english: 'VOICE TELEMETRY' },
 ]
 const lightModes: { id: StudioLight; name: string; color: string }[] =
   (Object.keys(LIGHT_PRESETS) as StudioLight[]).map((id) => ({
@@ -48,7 +47,6 @@ const SHOT_LAYOUT: Partial<Record<StudioShot, ScreenLayout>> = {
   human: 'human',
   content: 'main',
   dialogue: 'dual',
-  telemetry: 'triple',
 }
 const outfits: { id: OutfitVariant; name: string; hint: string }[] = [
   { id: 'studio', name: '演播室蓝灰', hint: '低饱和主播套装' },
@@ -136,13 +134,10 @@ const liveSpeaker = ref('半拍')
 const liveLines = ref<LiveLine[]>([])
 const hostVideoOn = ref(false)
 const hostVideoBusy = ref(false)
-const telemetryHealth = ref<Record<string, unknown> | null>(null)
-const telemetryLevels = ref<Record<string, unknown> | null>(null)
 let scene: StudioSceneHandle | null = null
 let hostStream: MediaStream | null = null
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let directorTimer: ReturnType<typeof setInterval> | null = null
-let healthTimer: ReturnType<typeof setInterval> | null = null
 let idleTimer: ReturnType<typeof setTimeout> | null = null
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 let avatarTimer: ReturnType<typeof setTimeout> | null = null
@@ -154,7 +149,6 @@ let performanceFrame = 0
 let performanceLast = 0
 let performanceDriving = false
 const performanceStatus = ref<PerformanceEvent | null>(null)
-let healthPending = false
 let aiBuffer = ''
 let demoPreviousShot: StudioShot = 'wide'
 let demoPreviousAuto = true
@@ -392,7 +386,7 @@ function startGaitDemo() {
   performance?.reset()
   setShot('wide')
   performance?.execute([
-    { action: 'walk_to', target: 'tech' },
+    { action: 'walk_to', target: 'human' },
     { action: 'face', target: 'audience' },
     { action: 'gesture', name: 'point', duration: 2 },
   ])
@@ -533,14 +527,9 @@ function syncMedia() {
   scene?.setMedia(media ? { kind: media.kind, url: media.url, title: media.title } : { kind: 'none', url: '', title: '' })
 }
 
-function syncTelemetry() {
-  scene?.setTelemetry(telemetryHealth.value, telemetryLevels.value)
-}
-
 function syncAll() {
   syncProgram()
   syncMedia()
-  syncTelemetry()
   director.phase(phase.value)
 }
 
@@ -552,21 +541,6 @@ async function refreshSessionMeta() {
     motionGate.setSession(meta.id || '')
   } catch {
     /* 下轮开播再取 */
-  }
-}
-
-async function refreshHealth() {
-  if (healthPending || !signalConnected.value || document.hidden || !['wide', 'telemetry'].includes(activeShot.value)) return
-  healthPending = true
-  try {
-    const response = await fetch('/__health', { cache: 'no-store' })
-    if (!response.ok) return
-    telemetryHealth.value = await response.json() as Record<string, unknown>
-    syncTelemetry()
-  } catch {
-    /* 保留最后一次健康状态 */
-  } finally {
-    healthPending = false
   }
 }
 
@@ -605,7 +579,6 @@ watch(activeShot, (shot) => {
   if (!performanceDriving) {
     scene?.setAvatarGaze(shot === 'human' ? 'human' : shot === 'content' ? 'content' : 'camera')
   }
-  void refreshHealth()
 })
 watch(() => store.state?.media, (next, previous) => {
   syncMedia()
@@ -626,14 +599,12 @@ watch(phase, (next, previous) => {
   motionGate.reset()
   void refreshSessionMeta()
 })
-watch(signalConnected, (connected) => {
-  if (!connected) {
+watch(signalConnected, () => {
+  if (!signalConnected.value) {
     liveCaption.value = ''
     liveLines.value = []
-    telemetryHealth.value = null
   }
   syncAll()
-  void refreshHealth()
 })
 
 onMounted(async () => {
@@ -673,7 +644,6 @@ onMounted(async () => {
     onopen: () => {
       signalConnected.value = true
       syncAll()
-      void refreshHealth()
     },
     onerror: () => { signalConnected.value = false },
     asr: (event) => {
@@ -727,9 +697,7 @@ onMounted(async () => {
       scheduleIdle()
     },
     levels: (event) => {
-      telemetryLevels.value = event as unknown as Record<string, unknown>
       if (!demoActive.value && !performanceDemoActive.value) scene?.setAvatarLevel(outputGain(event.spk))
-      syncTelemetry()
     },
     motion: (event) => {
       if (demoActive.value || performanceDemoActive.value || phase.value !== 'live' || !motionGate.accept(event)) return
@@ -752,7 +720,6 @@ onMounted(async () => {
   if (state) {
     signalConnected.value = true
     syncAll()
-    void refreshHealth()
   }
 
   voice.client.setDevice(String(store.state?.micDevice || ''))
@@ -764,7 +731,6 @@ onMounted(async () => {
     clockTick.value += 1
   }, 1000)
   directorTimer = setInterval(() => director.update(window.performance.now()), 250)
-  healthTimer = setInterval(() => void refreshHealth(), 1500)
   window.addEventListener('keydown', onKeydown)
 })
 
@@ -775,7 +741,7 @@ onUnmounted(() => {
   voice.client.stop()
   cancelAnimationFrame(performanceFrame)
   scene?.destroy()
-  for (const timer of [clockTimer, directorTimer, healthTimer]) {
+  for (const timer of [clockTimer, directorTimer]) {
     if (timer) clearInterval(timer)
   }
   for (const timer of [idleTimer, toastTimer, avatarTimer]) {
@@ -932,7 +898,7 @@ onUnmounted(() => {
             <span>完整节目排练</span><em>行走 · 交流 · 指示 · 返回</em>
           </button>
           <button class="demo-launch performance-launch" type="button" @click="startGaitDemo">
-            <span>步态专项</span><em>主持位 → 技术位</em>
+            <span>步态专项</span><em>主持位 → 交流位</em>
           </button>
         </section>
         <section>

@@ -71,9 +71,9 @@ def _seconds(value, default=1.0) -> float:
 def _parse_sequence(value) -> list[dict]:
     if not isinstance(value, list):
         return []
-    positions = {"host", "human", "tech"}
-    gazes = {"audience", "human", "content", "tech", "camera"}
-    cameras = {"wide", "human", "ai", "content", "dialogue", "telemetry"}
+    positions = {"host", "human"}
+    gazes = {"audience", "human", "content", "camera"}
+    cameras = {"wide", "human", "ai", "content", "dialogue"}
     gestures = {"point", "wave", "open", "neutral"}
     actions = {"walk_to", "return_home", "face", "gaze", "gesture",
                "emotion", "wait", "camera", "idle"}

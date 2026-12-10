@@ -1,7 +1,7 @@
 import type { AvatarHead, AvatarMood, AvatarGesture, StudioShot } from '@/lib/studio-types'
 
-export type PositionId = 'host' | 'human' | 'tech'
-export type GazeTarget = 'audience' | 'human' | 'content' | 'tech' | 'camera'
+export type PositionId = 'host' | 'human'
+export type GazeTarget = 'audience' | 'human' | 'content' | 'camera'
 export type GestureName = AvatarGesture
 export type PerformanceActionName = 'walk_to' | 'return_home' | 'face' | 'gaze' | 'gesture' | 'emotion' | 'wait' | 'camera' | 'idle'
 
@@ -32,15 +32,13 @@ function wallTarget(x: number, inset = 0.35) {
 }
 
 // 站位：每个站位都落在「配对机位」的画内，并且不挡主体。
-//   正面墙已一体化成一块大弧屏（内分主画面 / 人物 / 技术三个显示分区），
-//   各分区仍落在原位置（主画面 x=0，人物 x=-4.8，技术 x=+4.8），故下述站位坐标不变。
+//   正面墙已一体化成一块大弧屏（内分主画面 / 人物两个显示分区），
+//   各分区仍落在原位置（主画面 x=0，人物 x=-4.8），故下述站位坐标不变。
 //   host    主持位，wide / ai 机位
 //   human   真人交流位，站在大屏人物分区旁（从 dialogue 机位看是画面右侧）
-//   tech    技术屏位，站在大屏技术分区旁（从 telemetry 机位看是画面左侧）
 export const POSITIONS: Record<PositionId, BodyPosition> = {
   host: { x: 0.03, y: -0.23, z: -3.33 },
   human: { x: -3.15, y: -0.23, z: -9.87 },
-  tech: { x: 3.15, y: -0.23, z: -9.87 },
 }
 
 // 站位 → 到位后该用的机位。动作导演按这张表配对，
@@ -48,7 +46,6 @@ export const POSITIONS: Record<PositionId, BodyPosition> = {
 export const STATION_SHOTS: Record<PositionId, StudioShot[]> = {
   host: ['wide', 'ai'],
   human: ['dialogue'],
-  tech: ['telemetry'],
 }
 
 export const PERFORMANCE_LIMITS = {
@@ -64,7 +61,6 @@ export const TARGETS: Record<string, BodyPosition> = {
   audience: { x: 0, y: 1.65, z: 5.33 },
   camera: { x: 0, y: 1.65, z: 5.33 },
   human: wallTarget(-4.8),
-  tech: wallTarget(4.8),
   content: { x: 0, y: 3.35, z: -11.65 },
 }
 
@@ -76,10 +72,6 @@ export const DEMO_SEQUENCE: PerformanceAction[] = [
   { action: 'gaze', target: 'human', duration: 1.4 },
   { action: 'emotion', mood: 'warm', head: 'nod', arms: 0.35, smile: 0.45, brows: 0.1 },
   { action: 'wait', duration: 1.2 },
-  { action: 'walk_to', target: 'tech' },
-  { action: 'camera', target: 'telemetry' },
-  { action: 'gaze', target: 'tech', duration: 1.2 },
-  { action: 'gesture', name: 'point', target: 'tech', duration: 2.4 },
   { action: 'walk_to', target: 'human' },
   { action: 'camera', target: 'dialogue' },
   { action: 'face', target: 'human' },

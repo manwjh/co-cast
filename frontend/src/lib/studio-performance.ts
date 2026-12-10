@@ -20,10 +20,10 @@ export interface PerformanceEvent {
   message?: string
 }
 
-const CAMERA_SHOTS: StudioShot[] = ['wide', 'human', 'ai', 'content', 'dialogue', 'telemetry']
+const CAMERA_SHOTS: StudioShot[] = ['wide', 'human', 'ai', 'content', 'dialogue']
 const ACTIONS = ['walk_to', 'return_home', 'face', 'gaze', 'gesture', 'emotion', 'wait', 'camera', 'idle']
 const GESTURES = ['point', 'wave', 'open', 'neutral']
-const GAZE_TARGETS = ['audience', 'human', 'content', 'tech', 'camera']
+const GAZE_TARGETS = ['audience', 'human', 'content', 'camera']
 const MOODS = ['warm', 'neutral', 'serious', 'excited', 'curious', 'empathetic']
 const HEADS = ['nod', 'shake', 'tilt', 'neutral']
 const DETOUR_MARGIN = 0.35
@@ -133,7 +133,7 @@ export function createStudioPerformance(
 
   function gazeFor(target?: string) {
     if (target === 'human') return 'human' as const
-    if (target === 'content' || target === 'tech') return 'content' as const
+    if (target === 'content') return 'content' as const
     return 'camera' as const
   }
 
