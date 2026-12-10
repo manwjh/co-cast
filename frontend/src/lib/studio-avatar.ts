@@ -19,6 +19,7 @@ import {
   type RigAxisMeasurement,
 } from '@/lib/studio-rig'
 import { createHeadFollow } from '@/lib/studio-head'
+import { UAL_CLIP_PREFIX, parseUalClips, ualClipTimes, type UalClipData } from '@/lib/studio-ual'
 
 /** 模型自身单位 → 场景单位的缩放（模型骨骼位移是米，场景里放大到真人比例）。 */
 const AVATAR_SCALE = 1.67
@@ -886,12 +887,14 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
    * 注册一个基础层片段。注册前把骨骼还原到 bind：mixer 在动作第一次 play 时快照「原始状态」，
    * 不还原的话程序化层已经写进去的偏移会被当成原始值。
    */
-  function registerBaseClip(name: string, clip: THREE.AnimationClip, weight = 0): THREE.AnimationAction | null {
+  function registerBaseClip(name: string, clip: THREE.AnimationClip, weight = 0, loop = true): THREE.AnimationAction | null {
     if (!model) return null
     restoreBind()
     mixer = mixer || new THREE.AnimationMixer(model)
     const action = mixer.clipAction(clip)
-    action.setLoop(THREE.LoopRepeat, Infinity)
+    // 一次性片段播完停在末帧（clampWhenFinished），等 setBase 淡走；循环片段一直转。
+    action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1)
+    action.clampWhenFinished = !loop
     action.setEffectiveWeight(weight)
     action.setEffectiveTimeScale(1)
     action.play()
@@ -911,6 +914,48 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     baseFade = { to: name, from, t: 0, duration: Math.max(duration, 0.01) }
     baseAuto = name === 'auto'
     return true
+  }
+
+  // -------------------------------------------------------------------------
+  // UAL 片段（Quaternius Universal Animation Library，CC0）：离线重定向后烘焙成 ual-clips.bin，
+  // 这里按需造成 AnimationClip 注册进基础层。每条轨道都是骨骼的绝对局部旋转、髋骨位置是
+  // 髋骨父节点的局部单位，与 idle / walk 片段同一套约定；手指不烘焙，仍由程序化层负责。
+  // -------------------------------------------------------------------------
+  let ualState: { loaded: boolean; clips: string[]; error: string | null } = { loaded: false, clips: [], error: null }
+
+  function buildUalClip(data: UalClipData, bones: string[], fps: number): THREE.AnimationClip {
+    const times = ualClipTimes(data, fps)
+    const tracks: THREE.KeyframeTrack[] = []
+    const boneCount = bones.length
+    for (let b = 0; b < boneCount; b += 1) {
+      const values = new Float32Array(data.frames * 4)
+      for (let frame = 0; frame < data.frames; frame += 1) {
+        const src = (frame * boneCount + b) * 4
+        values[frame * 4] = data.quaternions[src]
+        values[frame * 4 + 1] = data.quaternions[src + 1]
+        values[frame * 4 + 2] = data.quaternions[src + 2]
+        values[frame * 4 + 3] = data.quaternions[src + 3]
+      }
+      tracks.push(new THREE.QuaternionKeyframeTrack(`${bones[b]}.quaternion`, times, values))
+    }
+    tracks.push(new THREE.VectorKeyframeTrack('Hips.position', times, data.hipsPositions))
+    return new THREE.AnimationClip(UAL_CLIP_PREFIX + data.name, data.duration, tracks)
+  }
+
+  /** 加载并注册全部 UAL 片段；失败只记录并报警，不能让模型本身加载失败。 */
+  async function loadUalClips(): Promise<void> {
+    try {
+      const response = await fetch('/avatars/ual-clips.bin')
+      if (!response.ok) throw new Error('HTTP ' + response.status)
+      const set = parseUalClips(await response.arrayBuffer())
+      for (const data of set.clips) {
+        registerBaseClip(UAL_CLIP_PREFIX + data.name, buildUalClip(data, set.bones, set.fps), 0, data.loop)
+      }
+      ualState = { loaded: true, clips: set.clips.map((clip) => clip.name), error: null }
+    } catch (cause) {
+      ualState = { loaded: false, clips: [], error: String(cause) }
+      console.error('[avatar] UAL 片段加载失败：', cause)
+    }
   }
 
   function startIdle() {
@@ -966,7 +1011,7 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   // -------------------------------------------------------------------------
   // 加载模型。
   // -------------------------------------------------------------------------
-  const ready = new GLTFLoader().loadAsync('/avatars/brunette.glb').then((gltf) => {
+  const ready = new GLTFLoader().loadAsync('/avatars/brunette.glb').then(async (gltf) => {
     model = gltf.scene
     model.scale.setScalar(AVATAR_SCALE)
     model.rotation.y = -0.08
@@ -1031,6 +1076,7 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     measureRig()
     startIdle()
     setupWalkClip()
+    await loadUalClips()
     if (pendingBodyShape !== 'standard') applyBodyShape(pendingBodyShape)
     if (pendingSkinTone !== 'natural') applySkinTone(pendingSkinTone)
     if (pendingOutfit !== 'classic') applyOutfit(pendingOutfit)
@@ -1728,6 +1774,33 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       rig: () => ({ issues: rigIssues, measurements: rigMeasurements }),
       setClips: (on: boolean) => { clipsEnabled = on },
       setBase: (name: string, duration = 0.4) => setBase(name, duration),
+      ual: () => ({ ...ualState }),
+      /** 把某个基础片段钉到指定时间（定点采样用）。 */
+      setClipTime: (name: string, time: number) => {
+        const entry = baseClips.get(name)
+        if (!entry) return false
+        entry.action.time = time
+        return true
+      },
+      /** 某个基础片段的动作状态（一次性片段是否停在末帧）。 */
+      clipState: (name: string) => {
+        const entry = baseClips.get(name)
+        if (!entry) return null
+        const action = entry.action
+        return {
+          time: action.time,
+          duration: action.getClip().duration,
+          paused: action.paused,
+          enabled: action.enabled,
+          weight: action.getEffectiveWeight(),
+          loop: action.loop,
+        }
+      },
+      /** 冻结 / 恢复基础层时间推进（定点采样用）。 */
+      setMixerScale: (value: number) => {
+        if (mixer) mixer.timeScale = value
+        return !!mixer
+      },
       setGesture: (value: AvatarGesture) => setGesture(value),
       gestureWeights: () => ({ ...gestureWeights }),
       baseClips: () => ({ auto: baseAuto, fading: !!baseFade, clips: [...baseClips].map(([name, entry]) => ({ name, weight: entry.weight })) }),
