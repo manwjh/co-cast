@@ -172,7 +172,10 @@ class Skel:
     def __init__(self, path):
         self.path = path
         self.g, self.bin = load_glb(path)
-        self.nodes = self.g['nodes']
+        self._init_nodes(self.g['nodes'])
+
+    def _init_nodes(self, nodes):
+        self.nodes = nodes
         self.parent = {}
         for i, n in enumerate(self.nodes):
             for c in n.get('children', []):
@@ -267,6 +270,70 @@ class Skel:
         return local
 
 
+class JsonSkel(Skel):
+    """fbx_dump.mjs 产出的 JSON 源：节点局部 TRS + 逐帧采样（FBX 经 three FBXLoader 解析）。
+
+    和 GLB 源不同的地方有两处：
+      1. FBX 里每根骨骼在节点表里出现两次（真骨骼 + 一个同名的叶子标记），这里只保留真骨骼；
+      2. 动画的 root 轨道带一个恒定的「Z 朝上 → Y 朝上」换算，静止姿态里没有，所以把根节点的
+         静止局部变换换成片段第 0 帧的值，参考姿态和动画帧才落在同一套轴向里。
+    局限：一个文件里有多个片段且 root 换算不一致时，只按第一个片段处理。
+    """
+
+    def __init__(self, path):
+        self.path = path
+        with open(path, 'r') as f:
+            doc = json.load(f)
+        self.fps = float(doc.get('fps', 30))
+        raw = doc['nodes']
+        total = len(raw)
+        has_child = set(nd['parent'] for nd in raw if nd['parent'] >= 0)
+        keep = [i for i, nd in enumerate(raw)
+                if not (nd['parent'] >= 0 and raw[nd['parent']]['name'] == nd['name']
+                        and i not in has_child)]
+        remap = {oi: k for k, oi in enumerate(keep)}
+        nodes = []
+        for oi in keep:
+            nd = raw[oi]
+            nodes.append({
+                'name': nd['name'],
+                'children': [remap[c] for c in range(total) if raw[c]['parent'] == oi and c in remap],
+                'translation': [float(c) for c in nd['t']],
+                'rotation': [float(c) for c in nd['r']],
+                'scale': [float(c) for c in nd['s']],
+            })
+        self._init_nodes(nodes)
+        if not doc.get('clips'):
+            raise SystemExit('JSON 源里没有片段：%s' % path)
+        self.clips = {}
+        for clip in doc['clips']:
+            frames = int(clip['frames'])
+            times = [f / self.fps for f in range(frames)]
+            rot = clip['rot']
+            pos = clip['pos']
+            tracks = {}
+            for k, oi in enumerate(keep):
+                tracks[(k, 'rotation')] = (times, [
+                    qnorm(tuple(rot[(f * total + oi) * 4:(f * total + oi) * 4 + 4]))
+                    for f in range(frames)])
+                tracks[(k, 'translation')] = (times, [
+                    tuple(pos[(f * total + oi) * 3:(f * total + oi) * 3 + 3])
+                    for f in range(frames)])
+            self.clips[clip['name']] = tracks
+        first = doc['clips'][0]
+        for r in self.roots:
+            oi = keep[r]
+            q0 = qnorm(tuple(first['rot'][oi * 4:oi * 4 + 4]))
+            p0 = tuple(first['pos'][oi * 3:oi * 3 + 3])
+            self.rest_local[r] = (p0, q0, self.rest_local[r][2])
+
+    def clip_names(self):
+        return list(self.clips.keys())
+
+    def clip_tracks(self, anim_name):
+        return self.clips[anim_name]
+
+
 # ---------------------------------------------------------------------------
 # 骨骼映射：源骨骼 → 目标骨骼，以及各自的「参考方向」子骨骼
 # ---------------------------------------------------------------------------
@@ -294,13 +361,63 @@ def build_map():
     return rows
 
 
+def build_map_mocap():
+    """动捕包 03 的 UE5 Manny 骨架 → 目标骨架。
+
+    源有 5 节脊柱 / 2 节颈，目标只有 3 / 1：跳过的中间骨骼不用单独映射——重定向搬的是
+    「世界旋转增量」，子骨骼的世界旋转已经包含祖先的旋转，跳过只少一段参考方向。
+    头骨没有参考子骨骼，用「父骨骼→本骨骼」方向（不依赖骨骼自身局部轴约定）。
+    脚趾不映射：目标脚趾保持 bind，随脚掌一起动。
+    """
+    rows = [
+        ('pelvis', 'Hips', 'spine_01', 'Spine'),
+        ('spine_01', 'Spine', 'spine_03', 'Spine1'),
+        ('spine_03', 'Spine1', 'spine_05', 'Spine2'),
+        ('spine_05', 'Spine2', 'neck_01', 'Neck'),
+        ('neck_01', 'Neck', 'head', 'Head'),
+        ('head', 'Head', PARENT_DIR, PARENT_DIR),
+    ]
+    for s, t in (('l', 'Left'), ('r', 'Right')):
+        rows += [
+            ('clavicle_' + s, t + 'Shoulder', 'upperarm_' + s, t + 'Arm'),
+            ('upperarm_' + s, t + 'Arm', 'lowerarm_' + s, t + 'ForeArm'),
+            ('lowerarm_' + s, t + 'ForeArm', 'hand_' + s, t + 'Hand'),
+            ('hand_' + s, t + 'Hand', 'middle_01_' + s, t + 'HandMiddle1'),
+            ('thigh_' + s, t + 'UpLeg', 'calf_' + s, t + 'Leg'),
+            ('calf_' + s, t + 'Leg', 'foot_' + s, t + 'Foot'),
+            ('foot_' + s, t + 'Foot', 'ball_' + s, t + 'ToeBase'),
+        ]
+    return rows
+
+
+MAPS = {'ual': build_map, 'ue5mocap': build_map_mocap}
+DEFAULT_LABELS = {
+    'ual': 'Quaternius Universal Animation Library [Standard] (CC0 1.0)',
+    'ue5mocap': 'Anderson Rohr / Third Move Studios Mocap Pack 03, UE5 Manny 变体',
+}
+
+# 参考方向写 '@parent' 时表示「父骨骼 → 本骨骼」：头骨这类没有可用子骨骼、
+# 又不能依赖骨骼自身局部轴约定的骨骼用它。
+PARENT_DIR = '@parent'
+
+
+def resolve_ref(skel, by_name, child):
+    if child == PARENT_DIR:
+        return PARENT_DIR
+    return by_name[child] if child else None
+
+
 def ref_dir(skel, world, bone, child):
-    """骨骼参考方向：有参考子骨骼用「骨骼→子骨骼」，没有就用骨骼自身 +Y 轴。"""
+    """骨骼参考方向：默认「骨骼→子骨骼」；'@parent' 是「父骨骼→骨骼」；都没有就用骨骼自身 +Y 轴。"""
     pos, rot = world[bone]
     if child is None:
         return vnorm(qrot(rot, (0.0, 1.0, 0.0)))
+    if child == PARENT_DIR:
+        p = skel.parent.get(bone)
+        if p is None:
+            return vnorm(qrot(rot, (0.0, 1.0, 0.0)))
+        return vnorm(vsub(pos, world[p][0]))
     return vnorm(vsub(world[child][0], pos))
-
 
 def compute_target_neutral(tgt, rows, src_rest_world):
     """把目标骨架摆到与源参考姿态同向：按层级顺序做最短弧摆动，只改摆动、不动扭转。"""
@@ -325,9 +442,8 @@ def neutral(tgt, rows, src):
     ref_child = {}
     for s_bone, t_bone, s_child, t_child in rows:
         sb = src_by_name[s_bone]
-        sc = src_by_name[s_child] if s_child else None
-        want_dir[tgt_by_name[t_bone]] = ref_dir(src, src_rest, sb, sc)
-        ref_child[tgt_by_name[t_bone]] = tgt_by_name[t_child] if t_child else None
+        want_dir[tgt_by_name[t_bone]] = ref_dir(src, src_rest, sb, resolve_ref(src, src_by_name, s_child))
+        ref_child[tgt_by_name[t_bone]] = resolve_ref(tgt, tgt_by_name, t_child)
 
     # 手骨：摆动对齐之后，再绕自身轴补一个扭转，让掌心法线与源参考姿态一致。
     # 手指不参与烘焙，掌心法线是唯一能独立量出「手绕自身轴转了多少」的证据。
@@ -360,6 +476,8 @@ def neutral(tgt, rows, src):
             child = ref_child[i]
             if child is None:
                 cur = vnorm(qrot(rot, (0.0, 1.0, 0.0)))
+            elif child == PARENT_DIR:
+                cur = vnorm(vsub(pos, nt_pos[p]))
             else:
                 ct = tgt.rest_local[child][0]
                 cur = vnorm(qrot(rot, ct))
@@ -422,7 +540,7 @@ def bake(src, tgt, rows, clip_name, fps=30):
 
     out_q = []          # [帧][骨骼] 局部四元数
     out_p = []          # [帧] 髋骨局部位置（未加落地常量）
-    metrics = {'dir': [], 'palm': [], 'contact': [], 'elbow': [], 'knee': []}
+    metrics = {'dir': [], 'palm': [], 'contact': [], 'elbow': [], 'knee': [], 'dir_by': {}}
     src_worlds = []
     tgt_worlds = []
 
@@ -466,9 +584,11 @@ def bake(src, tgt, rows, clip_name, fps=30):
         for s_i, t_i, s_name, t_name in mapped:
             s_child = next((r[2] for r in rows if r[0] == s_name), None)
             t_child = next((r[3] for r in rows if r[1] == t_name), None)
-            sd = ref_dir(src, sw, s_i, src_by_name[s_child] if s_child else None)
-            td = ref_dir(tgt, tw, t_i, tgt_by_name[t_child] if t_child else None)
-            metrics['dir'].append(angle_between(sd, td))
+            sd = ref_dir(src, sw, s_i, resolve_ref(src, src_by_name, s_child))
+            td = ref_dir(tgt, tw, t_i, resolve_ref(tgt, tgt_by_name, t_child))
+            ang = angle_between(sd, td)
+            metrics['dir'].append(ang)
+            metrics['dir_by'].setdefault(t_name, []).append(ang)
         for side in ('l', 'r'):
             s_hand = src_by_name['hand_' + side]
             s_idx = src_by_name['index_01_' + side]
@@ -514,6 +634,7 @@ def bake(src, tgt, rows, clip_name, fps=30):
         'ratio': ratio,
         'dirMax': max(metrics['dir']),
         'dirMean': sum(metrics['dir']) / len(metrics['dir']),
+        'dirBy': {k: max(v) for k, v in metrics['dir_by'].items()},
         'palmMax': max(metrics['palm']),
         'palmMean': sum(metrics['palm']) / len(metrics['palm']),
         'elbowMax': max(metrics['elbow']) if metrics['elbow'] else 0.0,
@@ -531,16 +652,22 @@ def main():
     ap.add_argument('--out')
     ap.add_argument('--only', default='')
     ap.add_argument('--probe', action='store_true')
-    ap.add_argument('--fps', type=float, default=30.0)
+    ap.add_argument('--fps', type=float, default=None,
+                    help='写进产物头的帧率；缺省用源自己的采样帧率（JSON 源）或 30')
+    ap.add_argument('--prefix', default='ual:', help='注册进基础层时的名字前缀（区分不同来源里重名的片段）')
+    ap.add_argument('--map', default='ual', choices=sorted(MAPS.keys()), help='源骨架 → 目标骨架的骨骼映射')
+    ap.add_argument('--rename', default='', help='单片段源时给输出片段改名（FBX 片段名常是 clip）')
+    ap.add_argument('--source-label', default='', help='写进产物头的素材来源说明')
     args = ap.parse_args()
 
-    src = Skel(args.source)
+    src = JsonSkel(args.source) if args.source.lower().endswith('.json') else Skel(args.source)
     tgt = Skel(args.target)
-    rows = build_map()
+    rows = MAPS[args.map]()
+    fps = args.fps if args.fps else float(getattr(src, 'fps', 30.0))
 
     for s_bone, t_bone, s_child, t_child in rows:
         for name, skel in ((s_bone, src), (s_child, src), (t_bone, tgt), (t_child, tgt)):
-            if name and name not in skel.name2i:
+            if name and name != PARENT_DIR and name not in skel.name2i:
                 raise SystemExit('骨架里找不到骨骼：%s（%s）' % (name, skel.path))
 
     if args.probe:
@@ -548,8 +675,8 @@ def main():
         tgt_rest = tgt.world()
         print('== 参考姿态（目标摆到与源同向）==')
         for s_bone, t_bone, s_child, t_child in rows:
-            sd = ref_dir(src, src_rest, src.name2i[s_bone], src.name2i[s_child] if s_child else None)
-            td = ref_dir(tgt, {'x': None} and tgt.world(), tgt.name2i[t_bone], tgt.name2i[t_child] if t_child else None)
+            sd = ref_dir(src, src_rest, src.name2i[s_bone], resolve_ref(src, src.name2i, s_child))
+            td = ref_dir(tgt, tgt.world(), tgt.name2i[t_bone], resolve_ref(tgt, tgt.name2i, t_child))
             print('  %-14s bind 方向 (%6.3f,%6.3f,%6.3f)  源参考 (%6.3f,%6.3f,%6.3f)' % (
                 t_bone, td[0], td[1], td[2], sd[0], sd[1], sd[2]))
         # 掌心法线在参考姿态下的夹角（扭转是否对齐）
@@ -571,22 +698,37 @@ def main():
             tn = vcross(vsub(pos[t_idx], pos[t_hand]), vsub(pos[t_pky], pos[t_hand]))
             print('  掌心法线 %s：bind 与源夹角 %6.1f°，参考姿态与源夹角 %6.1f°' % (
                 side, angle_between(tn_bind, sn), angle_between(tn, sn)))
-        print('== 根节点是否带位移（no root motion 变体应当恒定）==')
-        root_i = src.name2i['root']
-        for cname in ('Idle_Loop', 'Walk_Loop', 'Jog_Fwd_Loop', 'Sprint_Loop'):
+        ual_loops = ('Idle_Loop', 'Walk_Loop', 'Jog_Fwd_Loop', 'Sprint_Loop')
+        if 'root' in src.name2i and all(c in src.clip_names() for c in ual_loops):
+            print('== 根节点是否带位移（no root motion 变体应当恒定）==')
+            root_i = src.name2i['root']
+            for cname in ual_loops:
+                tr = src.clip_tracks(cname)
+                if (root_i, 'translation') not in tr:
+                    print('  %-16s 根节点没有平移轨道' % cname)
+                    continue
+                ts, vs = tr[(root_i, 'translation')]
+                rng = [max(v[k] for v in vs) - min(v[k] for v in vs) for k in range(3)]
+                print('  %-16s 根平移变化量 (%.4f, %.4f, %.4f)' % (cname, rng[0], rng[1], rng[2]))
+        print('== 骨盆局部平移变化量（源单位）==')
+        pelvis_i = src.name2i[rows[0][0]]
+        for cname in src.clip_names()[:4]:
             tr = src.clip_tracks(cname)
-            if (root_i, 'translation') not in tr:
-                print('  %-16s 根节点没有平移轨道' % cname)
+            if (pelvis_i, 'translation') not in tr:
                 continue
-            ts, vs = tr[(root_i, 'translation')]
+            ts, vs = tr[(pelvis_i, 'translation')]
             rng = [max(v[k] for v in vs) - min(v[k] for v in vs) for k in range(3)]
-            print('  %-16s 根平移变化量 (%.4f, %.4f, %.4f)' % (cname, rng[0], rng[1], rng[2]))
+            print('  %-24s (%.3f, %.3f, %.3f)' % (cname, rng[0], rng[1], rng[2]))
         print('== 片段指标 ==')
-
     names = [n for n in src.clip_names() if n]
     if args.only:
         wanted = [n.strip() for n in args.only.split(',') if n.strip()]
         names = [n for n in names if n in wanted]
+    out_names = {n: n for n in names}
+    if args.rename:
+        if len(names) != 1:
+            raise SystemExit('--rename 只用于单片段源，当前源里有 %d 个片段' % len(names))
+        out_names[names[0]] = args.rename
 
     baked = []
     total_frames = 0
@@ -595,21 +737,25 @@ def main():
         baked.append((name, out_q, out_p, stats))
         total_frames += stats['frames']
         print('  %-24s %5.2fs %4d 帧  方向 %4.2f°  掌心 %5.1f°  肘轴 max %5.1f° / mean %5.1f°  膝轴 max %5.1f° / mean %5.1f°  落地 %+6.3f' % (
-            name, stats['duration'], stats['frames'], stats['dirMax'],
+            out_names[name], stats['duration'], stats['frames'], stats['dirMax'],
             stats['palmMean'], stats['elbowMax'], stats['elbowMean'], stats['kneeMax'], stats['kneeMean'], stats['offsetY']))
         if stats['seam'] > 1.0:
             print('      ! 循环首尾不接：最大差 %.1f°' % stats['seam'])
+        worst = sorted(((v, k) for k, v in stats['dirBy'].items() if v > 1.0), reverse=True)[:4]
+        if worst:
+            print('      方向偏差最大的骨骼：' + '  '.join('%s %.1f°' % (k, v) for v, k in worst))
 
     if not args.out:
         return
     bones = [r[1] for r in rows]
     header = {
         'version': 1,
-        'fps': args.fps,
+        'fps': fps,
+        'prefix': args.prefix,
         'bones': bones,
         'hips': 'Hips',
         'quaternionScale': 1.0 / 32767.0,
-        'source': 'Quaternius Universal Animation Library [Standard] UAL1_Standard.glb (CC0 1.0)',
+        'source': args.source_label or DEFAULT_LABELS[args.map],
         'clips': [],
     }
     payload = bytearray()
@@ -623,10 +769,10 @@ def main():
         for p in out_p:
             payload += struct.pack('<fff', p[0], p[1], p[2])
         header['clips'].append({
-            'name': name,
+            'name': out_names[name],
             'duration': round(stats['duration'], 6),
             'frames': stats['frames'],
-            'loop': name.endswith('_Loop'),
+            'loop': out_names[name].endswith('_Loop'),
             'quaternionOffset': q_off,
             'positionOffset': p_off,
         })
