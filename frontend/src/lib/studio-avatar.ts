@@ -426,21 +426,40 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   }
 
   function polishMaterials() {
+    // —— 皮肤（Wolf3D_Skin）：写实关键 ——
+    // 真人的皮肤不是不透明塑料，而是「半透明 + 次表面散射（SSS）」：
+    // 光打进表皮，在真皮层被血液吸收、再偏红地透出来，耳垂/鼻翼/指尖尤其明显。
+    // three 没有内置 BSSRDF，用 transmission(透射) + attenuationColor(衰减色) 做近似，
+    // 配合 sheen(表面绒毛散射) 柔化高光，去掉 CG 塑料感。
     upgradeByMaterial('Wolf3D_Skin', (old) => {
       const mat = new THREE.MeshPhysicalMaterial()
       copyTextures(mat, old)
-      mat.sheen = 0.9
+      // 次表面散射近似：透射进来的光被血液「吃掉」后偏红地渗出。
+      mat.transmission = 0.18           // 透射强度：低值即可，太高会透出内部几何
+      mat.thickness = 1.0               // 表观厚度（皮肤薄，数值小）
+      mat.attenuationColor = new THREE.Color('#7d1118') // 深红：血液/真皮层吸收色
+      mat.attenuationDistance = 0.6     // 光在介质里的平均穿透距离，越小红得越重
+      // 表面绒毛散射：柔化高光、给皮肤一层暖调，是「真皮感」的主要来源。
+      mat.sheen = 0.75
       mat.sheenColor = new THREE.Color('#ffe0d0')
-      mat.sheenRoughness = 0.55
-      mat.roughness = Math.max(old.roughness, 0.55)
+      mat.sheenRoughness = 0.5
+      // 皮肤 Fresnel：F0≈0.028，高光偏白、强度温和，不油腻。
+      mat.specularIntensity = 0.4
+      mat.specularColor = new THREE.Color('#ffffff')
+      mat.ior = 1.4
+      mat.roughness = Math.max(old.roughness, 0.62)
       return mat
     })
+    // —— 眼球（Wolf3D_Eye）：角膜是湿润的曲面，高光要锐、要有折射感。 ——
     upgradeByMaterial('Wolf3D_Eye', (old) => {
       const mat = new THREE.MeshPhysicalMaterial()
       copyTextures(mat, old)
-      mat.clearcoat = 1.0
-      mat.clearcoatRoughness = 0.12
-      mat.roughness = 0.15
+      mat.ior = 1.4                  // 角膜折射率
+      mat.clearcoat = 1.0            // 覆盖一层「泪膜」清漆
+      mat.clearcoatRoughness = 0.06  // 更锐的高光（原 0.12 偏糊）
+      mat.roughness = 0.1
+      mat.specularIntensity = 0.95   // 眼球高光接近全反射
+      mat.specularColor = new THREE.Color('#ffffff')
       return mat
     })
     upgradeByMaterial('Wolf3D_Glasses', (old) => {
@@ -452,13 +471,17 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       mat.metalness = 0.4
       return mat
     })
+    // —— 头发（Wolf3D_Hair）：发丝有各向异性的条状高光，标准材质没有 anisotropy，
+    // 用 sheen 模拟发丝的柔光 + 适度 specular 提升层次。 ——
     upgradeByMaterial('Wolf3D_Hair', (old) => {
       const mat = new THREE.MeshPhysicalMaterial()
       copyTextures(mat, old)
-      mat.sheen = 0.6
+      mat.sheen = 0.7
       mat.sheenColor = new THREE.Color('#ffffff')
-      mat.sheenRoughness = 0.4
-      mat.roughness = 0.5
+      mat.sheenRoughness = 0.35
+      mat.roughness = 0.45
+      mat.specularIntensity = 0.5
+      mat.specularColor = new THREE.Color('#ffffff')
       return mat
     })
   }
