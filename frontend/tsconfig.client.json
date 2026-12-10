@@ -33,6 +33,7 @@
     "src/lib/studio-focus.ts",
     "src/lib/studio-window-source.ts",
     "src/lib/studio-math.ts",
-    "src/lib/studio-turn.ts"
+    "src/lib/studio-turn.ts",
+    "src/lib/studio-head.ts"
   ]
 }

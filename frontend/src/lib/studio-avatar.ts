@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js'
 import { AVATAR_GAZE_LIMITS, type AvatarMood, type AvatarGesture, type AvatarGaze, type AvatarPoint, type AvatarMotion, type AvatarDance } from '@/lib/studio-types'
 import { DANCE_POSE_KEYS, dancePose, zeroDancePose, type DancePose } from '@/lib/studio-dance'
+import { createHeadFollow } from '@/lib/studio-head'
 
 /** 模型自身单位 → 场景单位的缩放（模型骨骼位移是米，场景里放大到真人比例）。 */
 const AVATAR_SCALE = 1.67
@@ -263,9 +264,19 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   let motionAt = -1
   const MOTION_LIFE = 6.0
 
+  // 头部惯性：目标角可以阶跃（动作/情绪切换），实际头角由跟随器带过去，绝不单帧甩到位。
+  const headFollow = createHeadFollow()
+  // 点头/呼吸的相位累加器：频率（moodValue.nodRate、说话/待机切换）会变，
+  // 直接写 sin(elapsed × 频率) 会在改频率时把相位也改掉，头会高频抖。
+  let autoNodPhase = 0
+  let breathNodPhase = 0
+
   // 自主情绪状态机（无 DSH 驱动时）。
   let autoMood: AutoMood = 'calm'
   let autoHoldUntil = 0
+  // 调试出口（仅 ?debug）：头部各分量每帧的最终值，用来定位「跳一下」来自哪一项。
+  const DEBUG = typeof location !== 'undefined' && new URLSearchParams(location.search).has('debug')
+  const headDebug: Record<string, number | string | boolean> = {}
   const moodValue: MoodBlend = {
     smile: MOODS.calm.smile,
     browInnerUp: MOODS.calm.browInnerUp,
@@ -1236,8 +1247,13 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     // —— 头部姿态。 ——
     if (head && baseHead) {
       const listenNod = phase === 'listening' ? Math.pow((1 + Math.sin(elapsed * 0.6)) / 2, 4) * 0.018 : 0
-      const autoNod = (!motion && !speaking) ? Math.sin(elapsed * moodValue.nodRate) * 0.008 : 0
-      const nod = (speaking ? Math.sin(elapsed * 0.82) * 0.013 : Math.sin(elapsed * 0.4) * 0.006)
+      // 待机点头的频率由情绪给（0~1.6 rad/s）；用相位累加而不是 sin(elapsed × 频率)：
+      // 后者在情绪切换、频率渐变的那一秒会把相位整段改写，头会在原地高频抖动。
+      if (!motion && !speaking) autoNodPhase += delta * Math.max(0, moodValue.nodRate)
+      const autoNod = (!motion && !speaking) ? Math.sin(autoNodPhase) * 0.008 : 0
+      // 说话时点头更快、幅度更大；频率切换同样走相位累加。
+      breathNodPhase += delta * (speaking ? 0.82 : 0.4)
+      const nod = Math.sin(breathNodPhase) * (speaking ? 0.013 : 0.006)
         + listenNod + autoNod
         + (mNod > 0 ? Math.sin(elapsed * 3.2) * 0.05 * mNod : 0)
       const tilt = pose.headTilt
@@ -1249,13 +1265,42 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
         + (!motion && !speaking ? moodValue.headTurnBias : 0)
         + (mShake > 0 ? Math.sin(elapsed * 4.5) * 0.07 * mShake : 0)
       const pitch = -gazePitch * AVATAR_GAZE_LIMITS.headPitchShare
+      // 先夹取目标，再让实际头角跟过去：动作/情绪切换只会在 0.2~0.4s 内转到位，
+      // 不会像以前那样一帧甩 5~9°（观感上就是「头猛抖一下」）。
+      const shown = headFollow.update(delta, {
+        nod: THREE.MathUtils.clamp(nod, -0.4, 0.4),
+        turn: THREE.MathUtils.clamp(turn, -AVATAR_GAZE_LIMITS.headYaw, AVATAR_GAZE_LIMITS.headYaw),
+        tilt: THREE.MathUtils.clamp(tilt, -0.22, 0.22),
+      })
       euler.set(
-        THREE.MathUtils.clamp(nod + pitch, -0.4, 0.4),
-        THREE.MathUtils.clamp(turn, -AVATAR_GAZE_LIMITS.headYaw, AVATAR_GAZE_LIMITS.headYaw),
-        THREE.MathUtils.clamp(tilt, -0.22, 0.22),
+        THREE.MathUtils.clamp(shown.nod + pitch, -0.4, 0.4),
+        shown.turn,
+        shown.tilt,
       )
       target.setFromEuler(euler)
       head.quaternion.copy(baseHead).multiply(target)
+      if (DEBUG) {
+        headDebug.phase = phase
+        headDebug.speaking = speaking
+        headDebug.motion = !!motion
+        headDebug.mood = autoMood
+        headDebug.nod = nod
+        headDebug.tilt = tilt
+        headDebug.turn = turn
+        headDebug.gazeYaw = gazeYaw
+        headDebug.poseTilt = pose.headTilt
+        headDebug.poseTurn = pose.headYaw
+        headDebug.moodTilt = (!motion && !speaking ? moodValue.headTilt : 0)
+        headDebug.moodTurn = (!motion && !speaking ? moodValue.headTurnBias : 0)
+        headDebug.nodRate = moodValue.nodRate
+        headDebug.turnLean = turnLean
+        headDebug.mNod = mNod
+        headDebug.mShake = mShake
+        headDebug.mTilt = mTilt
+        headDebug.shownNod = shown.nod
+        headDebug.shownTurn = shown.turn
+        headDebug.shownTilt = shown.tilt
+      }
     }
     if (neck && baseNeck) {
       euler.set(0, Math.sin(elapsed * 0.4) * 0.01, 0)
@@ -1458,6 +1503,7 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('debug')) {
     ;(window as unknown as Record<string, unknown>).__avatar = {
       root,
+      head: () => ({ ...headDebug }),
       state: () => ({
         model: !!model,
         mixer: !!mixer,
