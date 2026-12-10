@@ -2,12 +2,25 @@ import * as THREE from 'three'
 import CameraControls from 'camera-controls'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { mountStudioAvatar, type AvatarPhase, type AvatarGaze, type AvatarGesture, type AvatarMotion, type OutfitVariant, type BodyShape, type SkinTone } from '@/lib/studio-avatar'
-import { POSITIONS } from '@/lib/studio-capabilities'
-import type { StudioLight, StudioShot, ScreenLayout, AvatarPoint } from '@/lib/studio-types'
+import {
+  POSITIONS,
+  SCREEN_CENTER_Y,
+  SCREEN_WALL_RADIUS,
+  SCREEN_WALL_SPAN,
+  SCREEN_ZONE_ARC,
+  SCREEN_ZONE_ASPECT,
+  SCREEN_ZONE_CENTER,
+  SCREEN_ZONE_HEIGHT,
+  SCREEN_ZONE_WIDTH,
+  type BodyPosition,
+  type ScreenZoneId,
+} from '@/lib/studio-capabilities'
+import type { StudioLight, StudioShot, AvatarPoint, AvatarDance } from '@/lib/studio-types'
+import type { FocusTarget } from '@/lib/studio-focus'
 
 CameraControls.install({ THREE })
 
-export type { StudioShot, StudioLight, ScreenLayout } from '@/lib/studio-types'
+export type { StudioShot, StudioLight } from '@/lib/studio-types'
 export type { OutfitVariant, BodyShape, SkinTone } from '@/lib/studio-avatar'
 
 type Point = [number, number, number]
@@ -25,11 +38,13 @@ export interface StudioSceneHandle {
   /** 应用一个任意视角（自定义机位），等价于 setShot 但不走内置机位表。 */
   applyView: (view: ShotView, animate?: boolean) => void
   setLight: (mode: StudioLight) => void
-  /** 切换一体化大屏的分区布局（triple/main/dual/human）。 */
-  setScreenLayout: (layout: ScreenLayout) => void
   setProgram: (title: string, subtitle: string) => void
   setMedia: (media: { kind: string; url: string; title: string }) => void
   setHostVideo: (video: HTMLVideoElement | null) => void
+  /** 右区：任意应用窗口（页面已合成成 4:3 画布）；null 回到 Logo。 */
+  setAppScreen: (canvas: HTMLCanvasElement | null) => void
+  /** 页面重绘画布后调用，标记纹理需要上传。 */
+  refreshAppScreen: () => void
   setAvatarLevel: (level: number) => void
   setAvatarPhase: (phase: AvatarPhase) => void
   setAvatarGaze: (target: AvatarGaze) => void
@@ -38,9 +53,25 @@ export interface StudioSceneHandle {
   setAvatarGesture: (gesture: AvatarGesture) => void
   setAvatarTransform: (position: { x: number; y: number; z: number }, yaw: number) => void
   setAvatarMotion: (motion: AvatarMotion | null) => void
+  /** 暖场舞蹈：动作 + 当前拍数（由 BGM 时钟给出）；null 收回。 */
+  setAvatarDance: (dance: AvatarDance | null) => void
+  /** 跳舞时把 AI 主播机位换成全身取景（特写会裁掉腿）；关掉后恢复。 */
+  setDanceFraming: (on: boolean) => void
   setAvatarOutfit: (variant: OutfitVariant) => void
   setAvatarBodyShape: (shape: BodyShape) => void
   setAvatarSkinTone: (tone: SkinTone) => void
+  /** 指针下的可聚焦物件；被主播/家具挡住时返回 null。 */
+  pickFocus: (clientX: number, clientY: number) => FocusTarget | null
+  /** 场景登记的全部焦点物件（只读数据，供调试和外部编排）。 */
+  getFocusTargets: () => FocusTarget[]
+  /** 主播当前的世界位置与朝向。 */
+  getAvatarPose: () => { position: AvatarPoint; yaw: number }
+  /** 聚焦红点：位置取物件锚点，alpha<=0 或 null 时隐藏。 */
+  showFocusRing: (anchor: AvatarPoint | null, alpha: number) => void
+  /** 调试：读红点的实际渲染状态。 */
+  getFocusRingState: () => { visible: boolean; opacity: number; x: number; y: number; z: number; scale: number }
+  /** 相机拖拽开始：返回取消订阅。用于把拖拽和点击区分开。 */
+  onControlStart: (listener: () => void) => () => void
   destroy: () => void
 }
 
@@ -54,25 +85,46 @@ function wallPlacement(x: number, inset = 0.35) {
 }
 
 const MAIN_SCREEN_WALL = wallPlacement(0)
-const HUMAN_SCREEN_WALL = wallPlacement(-4.8)
+
+// 机位里的分区坐标：左区（人物视频，4:3）与中区（主画面，16:9）的中心。
+const LEFT_ZONE = SCREEN_ZONE_CENTER.left
+const CENTER_ZONE = SCREEN_ZONE_CENTER.center
+
+// 纯屏机位：相机落在分区法线上（指向房间中心），距离按「整块分区完整入画」定。
+function zoneShot(zone: BodyPosition, distance: number, fov: number): ShotView {
+  const length = Math.hypot(zone.x, zone.z) || 1
+  return {
+    position: [zone.x - (zone.x / length) * distance, zone.y, zone.z - (zone.z / length) * distance],
+    target: [zone.x, zone.y, zone.z],
+    fov,
+  }
+}
 
 const SHOTS: Record<StudioShot, ShotView> = {
   wide: { position: [6, 5.6, 9], target: [0, 2, -3.33], fov: 48 },
-  human: { position: [-2.87, 3.3, -7.2], target: [HUMAN_SCREEN_WALL.x, 3.3, HUMAN_SCREEN_WALL.z], fov: 38 },
+  // 左区特写（4:3，3.75 × 2.81 m）：4.3 m 外、fov 40，整块分区入画。
+  human: zoneShot(LEFT_ZONE, 4.3, 40),
   ai: { position: [1.33, 3.05, POSITIONS.host.z + 3.97], target: [0.03, 1.65, POSITIONS.host.z], fov: 34 },
-  content: { position: [0.8, 3.5, -5.2], target: [0, 3.35, MAIN_SCREEN_WALL.z], fov: 38 },
-  // 「人 + 屏」中景：相机降到胸口高度、fov 放大，让站位上的人与屏幕同框；
-  // 人站在屏的侧面，不挡屏。human / content 仍是纯屏机位（人不在画内）。
-  dialogue: { position: [-3, 2.1, -6.93], target: [-4.13, 2.3, -10.53], fov: 50 },
+  // 中区特写（16:9，5.0 × 2.81 m）。
+  content: { position: [0.8, 3.5, -5.2], target: [CENTER_ZONE.x, CENTER_ZONE.y, CENTER_ZONE.z], fov: 38 },
+  // 「人 + 屏」中景：相机降到胸口高度、fov 放大，让交流位上的人与左区同框；
+  // 人站在左区左侧外沿，不挡屏。human / content 仍是纯屏机位（人不在画内）。
+  dialogue: { position: [-4.2, 2.0, -5.2], target: [-5.0, 2.6, -9.8], fov: 50 },
 }
 
+// 跳舞时的全身取景：AI 主播特写会裁掉腿，舞蹈要看全身。位置相对数字人，y 取绝对高度。
+const DANCE_AI_SHOT: ShotView = { position: [0.95, 1.4, 5.3], target: [0, 0.98, 0], fov: 36 }
+const DANCE_AI_SHOT_PORTRAIT: ShotView = { position: [0.95, 1.6, 6.3], target: [0, 1.0, 0], fov: 44 }
+
 const PORTRAIT_SHOTS: Record<StudioShot, ShotView> = {
-  wide: { position: [6.53, 6, 9.67], target: [0, 2, -3.33], fov: 55 },
-  human: { position: [-2.53, 3.45, -6.4], target: [HUMAN_SCREEN_WALL.x, 3.3, HUMAN_SCREEN_WALL.z], fov: 42 },
+  // 竖屏宽度窄：机位收进房间内并略偏右，fov 放大，保证整面三区大屏完整入画。
+  wide: { position: [3.0, 6.2, 10.6], target: [1.0, 2.4, -6.0], fov: 64 },
+  // 竖屏宽度窄：退到 6.5 m、fov 64，左区 3.75 m 宽仍完整入画。
+  human: zoneShot(LEFT_ZONE, 6.5, 64),
   ai: { position: [1.53, 3.2, POSITIONS.host.z + 4.83], target: [0.03, 1.65, POSITIONS.host.z], fov: 39 },
-  // 竖屏下主屏 5.0 m 宽必须完整入画（屏幕加大后 fov 相应放大）。
-  content: { position: [1.4, 3.7, -5.2], target: [0, 3.35, MAIN_SCREEN_WALL.z], fov: 70 },
-  dialogue: { position: [-2.8, 2.6, -5.73], target: [-4, 2.9, -10.6], fov: 62 },
+  // 竖屏下中区 5.0 m 宽必须完整入画（fov 相应放大）。
+  content: { position: [1.4, 3.7, -5.2], target: [CENTER_ZONE.x, CENTER_ZONE.y, CENTER_ZONE.z], fov: 70 },
+  dialogue: { position: [-3.6, 2.4, -3.0], target: [-4.9, 2.8, -9.6], fov: 62 },
 }
 
 // 灯光颜色预设：主光(key)/轮廓光(rim)/氛围光(ambient)/曝光，覆盖 StudioLight 全部取值。
@@ -134,6 +186,18 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   const world = new THREE.Group()
   scene.add(world)
 
+  // 指针焦点物件表：搭场景时登记，锚点全部来自场景几何。
+  // 这里只存数据（id / 名字 / 锚点 / 类型），角度在 studio-focus.ts 里按主播位置现算，
+  // 所以换站位、加物件不需要改焦点逻辑。
+  const focusTargets: FocusTarget[] = []
+  const focusById = new Map<string, FocusTarget>()
+
+  function registerFocus(target: FocusTarget, objects: THREE.Object3D[]) {
+    focusTargets.push(target)
+    focusById.set(target.id, target)
+    for (const object of objects) object.userData.focusId = target.id
+  }
+
   const standard = (color: string, roughness = 0.65, metalness = 0.08) =>
     new THREE.MeshStandardMaterial({ color, roughness, metalness })
   const luminous = (color: string, intensity = 2) =>
@@ -177,13 +241,61 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     return new THREE.MeshBasicMaterial({ map: texture, toneMapped: false })
   }
 
-  // 弧形屏幕几何：把平面沿水平方向弯曲成圆弧（弧长不变、UV 不变，画面随曲面自然弯曲）。
-  function arcPanelGeometry(width: number, height: number, radius: number, segments = 64) {
+  // 聚焦红点：激光笔的光晕。用 Sprite 始终面向相机，按距离缩放保持屏幕上大小恒定；
+  // 加法混合让它在亮屏上也读得出来。射线检测时跳过它，否则红点会挡住自己。
+  const FOCUS_RING = {
+    scalePerMeter: 0.03,
+    minScale: 0.08,
+    maxScale: 0.62,
+    // 大屏面板在锚点前 0.04m，偏移必须大于它，否则红点会被屏幕自己挡住。
+    surfaceOffset: 0.12,
+    pulseHz: 6.2,
+  }
+  const focusRing = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: makeTexture(128, 128, (ctx) => {
+      ctx.clearRect(0, 0, 128, 128)
+      // 外光晕（普通混合：白底屏幕上不会像加法那样洗成纯白）。
+      const glow = ctx.createRadialGradient(64, 64, 10, 64, 64, 62)
+      glow.addColorStop(0, 'rgba(255,60,48,0.55)')
+      glow.addColorStop(0.45, 'rgba(255,45,34,0.22)')
+      glow.addColorStop(1, 'rgba(255,30,22,0)')
+      ctx.fillStyle = glow
+      ctx.beginPath()
+      ctx.arc(64, 64, 62, 0, Math.PI * 2)
+      ctx.fill()
+      // 实体红点：白热心 + 红边。
+      const core = ctx.createRadialGradient(64, 64, 1, 64, 64, 26)
+      core.addColorStop(0, 'rgba(255,255,255,1)')
+      core.addColorStop(0.3, 'rgba(255,120,100,1)')
+      core.addColorStop(0.75, 'rgba(240,40,26,1)')
+      core.addColorStop(1, 'rgba(210,20,12,0.92)')
+      ctx.fillStyle = core
+      ctx.beginPath()
+      ctx.arc(64, 64, 26, 0, Math.PI * 2)
+      ctx.fill()
+    }),
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    toneMapped: false,
+  }))
+  focusRing.visible = false
+  focusRing.renderOrder = 20
+  focusRing.raycast = () => {}
+  scene.add(focusRing)
+
+  const focusRaycaster = new THREE.Raycaster()
+  const focusNdc = new THREE.Vector2()
+  const ringOffset = new THREE.Vector3()
+
+  // 弧形屏幕几何：把平面沿水平方向弯曲成圆弧，贴合大屏所在的圆柱面。
+  // arcStart / arcEnd 是相对大屏中心的沿墙弧长；UV 仍按面板自身 0..1 铺满。
+  function arcPanelGeometry(arcStart: number, arcEnd: number, height: number, radius: number, segments = 64) {
+    const width = arcEnd - arcStart
     const geometry = new THREE.PlaneGeometry(width, height, segments, 1)
     const posAttr = geometry.attributes.position as THREE.BufferAttribute
     for (let i = 0; i < posAttr.count; i += 1) {
-      const x = posAttr.getX(i)
-      const angle = x / radius
+      const angle = (arcStart + posAttr.getX(i) + width / 2) / radius
       posAttr.setX(i, Math.sin(angle) * radius)
       posAttr.setZ(i, (1 - Math.cos(angle)) * radius)
     }
@@ -231,140 +343,84 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   ceilingGlow.position.set(0, 7.9, 0)
   scene.add(ceilingGlow)
 
-  const mainScreenTexture = makeTexture(1600, 900, (ctx) => {
-    const gradient = ctx.createLinearGradient(0, 0, 1600, 900)
-    gradient.addColorStop(0, '#ffffff')
-    gradient.addColorStop(0.58, '#f6f6f8')
-    gradient.addColorStop(1, '#ececf1')
-    ctx.fillStyle = gradient
-    ctx.fillRect(0, 0, 1600, 900)
-    ctx.strokeStyle = 'rgba(10,132,255,.06)'
-    ctx.lineWidth = 1
-    for (let x = 0; x < 1600; x += 80) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 900); ctx.stroke()
-    }
-    for (let y = 0; y < 900; y += 80) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(1600, y); ctx.stroke()
-    }
-    ctx.fillStyle = '#0a84ff'
-    ctx.fillRect(88, 82, 54, 7)
-    ctx.font = '500 25px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif'
-    ctx.fillText('TONGTAI  /  SPATIAL BROADCAST', 88, 143)
-    ctx.fillStyle = '#1d1d1f'
-    ctx.font = '600 100px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif'
-    ctx.fillText('思想，在此', 88, 350)
-    ctx.fillText('同场发生。', 88, 475)
-    ctx.fillStyle = '#6e6e73'
-    ctx.font = '400 28px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif'
-    ctx.fillText('一个空间，多种视角，让内容拥有新的现场感。', 94, 565)
-    ctx.strokeStyle = '#0a84ff'
-    ctx.lineWidth = 3
-    ctx.beginPath(); ctx.arc(1270, 400, 180, 0, Math.PI * 2); ctx.stroke()
-    ctx.strokeStyle = 'rgba(10,132,255,.3)'
-    ctx.beginPath(); ctx.arc(1270, 400, 232, 0, Math.PI * 2); ctx.stroke()
-    ctx.fillStyle = '#0a84ff'
-    ctx.beginPath(); ctx.arc(1270, 400, 56, 0, Math.PI * 2); ctx.fill()
-    ctx.fillStyle = '#ffffff'
-    ctx.font = '700 34px -apple-system, sans-serif'
-    ctx.textAlign = 'center'
-    ctx.fillText('LIVE', 1270, 412)
-    ctx.textAlign = 'left'
-    ctx.fillStyle = '#86868b'
-    ctx.font = '500 22px ui-monospace, monospace'
-    ctx.fillText('EP. 001     /     THE FUTURE OF LIVE', 92, 785)
-  })
-  const humanPlaceholderTexture = makeTexture(600, 900, (ctx) => {
-    const gradient = ctx.createLinearGradient(0, 0, 600, 900)
-    gradient.addColorStop(0, '#ffffff')
-    gradient.addColorStop(1, '#ececf1')
-    ctx.fillStyle = gradient
-    ctx.fillRect(0, 0, 600, 900)
-    ctx.strokeStyle = '#d5d5da'
-    ctx.lineWidth = 2
-    for (let y = 0; y < 900; y += 60) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(600, y); ctx.stroke()
-    }
-    ctx.fillStyle = '#0a84ff'
-    ctx.font = '600 25px ui-monospace, monospace'
-    ctx.fillText('HUMAN / LIVE FEED', 52, 82)
-    ctx.strokeStyle = '#c7c7cc'
-    ctx.lineWidth = 3
-    ctx.beginPath(); ctx.arc(300, 335, 82, 0, Math.PI * 2); ctx.stroke()
-    ctx.beginPath(); ctx.arc(300, 475, 145, Math.PI * 1.12, Math.PI * 1.88); ctx.stroke()
-    ctx.fillStyle = '#1d1d1f'
-    ctx.font = '500 48px -apple-system, "PingFang SC", sans-serif'
-    ctx.textAlign = 'center'
-    ctx.fillText('人物信号未接入', 300, 650)
-    ctx.fillStyle = '#86868b'
-    ctx.font = '400 23px -apple-system, "PingFang SC", sans-serif'
-    ctx.fillText('点击「人物接入」开启视频', 300, 704)
-    ctx.textAlign = 'left'
-    ctx.fillStyle = '#9a9aa0'
-    ctx.font = '500 18px ui-monospace, monospace'
-    ctx.fillText('CAM 01  /  LOCAL VIDEO', 52, 824)
-  })
-  // 技术区留空：只保留一块与底衬一致的空白占位纹理，不画任何诊断内容。
-  const techCanvas = document.createElement('canvas')
-  techCanvas.width = 700
-  techCanvas.height = 1000
-  const techContext = techCanvas.getContext('2d')
-  if (!techContext) throw new Error('Canvas 2D is unavailable')
-  techContext.fillStyle = '#ffffff'
-  techContext.fillRect(0, 0, 700, 1000)
-  const techTexture = new THREE.CanvasTexture(techCanvas)
-  techTexture.colorSpace = THREE.SRGBColorSpace
-
-  // ===== 一体化大屏：正面一整块连续弧面，内分三个显示分区（主画面 / 人物 / 技术）。
-  // 一整块金框背板 + 深色底衬（分区间隙露出深色，模拟 LED 拼接缝）。
-  const LED_WALL_WIDTH = 11.2
-  const LED_WALL_HEIGHT = 2.81
-  const ledWallRadius = ROOM_RADIUS - 0.35
-
-  type ScreenZoneId = 'main' | 'human' | 'tech'
-  interface ScreenZoneSpec { center: number; width: number }
-
-  // 各布局下三个分区的 {center(相对大屏中心, 米), width(米)}，width<=0 表示隐藏。
-  // 技术分区仅作占位留空，位置与尺寸保持不变。
-  const SCREEN_LAYOUTS: Record<ScreenLayout, Record<ScreenZoneId, ScreenZoneSpec>> = {
-    triple: { main: { center: 0, width: 5.0 }, human: { center: -4.8, width: 1.37 }, tech: { center: 4.8, width: 1.37 } },
-    main: { main: { center: 0, width: 10.9 }, human: { center: -5.7, width: 0 }, tech: { center: 5.7, width: 0 } },
-    dual: { main: { center: 2.55, width: 5.7 }, human: { center: -3.15, width: 4.3 }, tech: { center: 5.7, width: 0 } },
-    human: { main: { center: 4.35, width: 2.6 }, human: { center: -2.7, width: 5.4 }, tech: { center: 5.7, width: 0 } },
+  // PerfXLab 待机标：分区没有内容时显示。纯代码绘制，换成品牌图只需替换这里。
+  function makeLogoTexture(width: number, height: number) {
+    return makeTexture(width, height, (ctx) => {
+      const gradient = ctx.createLinearGradient(0, 0, 0, height)
+      gradient.addColorStop(0, '#11141c')
+      gradient.addColorStop(1, '#0a0c11')
+      ctx.fillStyle = gradient
+      ctx.fillRect(0, 0, width, height)
+      const unit = Math.min(width, height)
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillStyle = '#ffffff'
+      ctx.font = `600 ${Math.round(unit * 0.17)}px -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", sans-serif`
+      ctx.fillText('PerfXLab', width / 2, height / 2 - unit * 0.015)
+      ctx.fillStyle = '#0a84ff'
+      const barWidth = unit * 0.22
+      ctx.fillRect(width / 2 - barWidth / 2, height / 2 + unit * 0.115, barWidth, Math.max(3, Math.round(unit * 0.009)))
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'alphabetic'
+    })
   }
 
+  // ===== 一体化大屏：正面一整块连续弧面，固定三个独立显示分区。
+  // 左 4:3（人物视频）· 中 16:9（主画面）· 右 4:3（预留）。
+  // 分区尺寸与位置固定；每个分区有内容就显示内容，否则显示 PerfXLab Logo。
+  // 一整块金框背板 + 深色底衬（分区之间露出深色拼接缝）。
   interface ScreenZone {
     id: ScreenZoneId
     mesh: THREE.Mesh
     material: THREE.MeshBasicMaterial
     fallback: THREE.Texture
-    center: number
     width: number
-    targetCenter: number
-    targetWidth: number
   }
 
   const ledGroup = new THREE.Group()
   {
     const p = MAIN_SCREEN_WALL
-    ledGroup.position.set(p.x, 3.35, p.z)
+    ledGroup.position.set(p.x, SCREEN_CENTER_Y, p.z)
     ledGroup.rotation.y = p.rotY
     world.add(ledGroup)
-    // 一整块金框 + 深色底衬 + 三个分区 mesh（分区贴底衬前方，只露出底衬的拼接缝）。
-    addMesh(ledGroup, arcPanelGeometry(11.3, 2.97, ledWallRadius), brass, [0, 0, -0.03], false)
-    addMesh(ledGroup, arcPanelGeometry(LED_WALL_WIDTH, LED_WALL_HEIGHT, ledWallRadius), new THREE.MeshBasicMaterial({ color: '#0b0b0e', toneMapped: false }), [0, 0, 0.0], false)
+    const half = SCREEN_WALL_SPAN / 2
+    addMesh(ledGroup, arcPanelGeometry(-half - 0.07, half + 0.07, SCREEN_ZONE_HEIGHT + 0.16, SCREEN_WALL_RADIUS), brass, [0, 0, -0.03], false)
+    addMesh(ledGroup, arcPanelGeometry(-half - 0.02, half + 0.02, SCREEN_ZONE_HEIGHT + 0.04, SCREEN_WALL_RADIUS), new THREE.MeshBasicMaterial({ color: '#0b0b0e', toneMapped: false }), [0, 0, 0], false)
   }
 
-  function makeZone(id: ScreenZoneId, fallback: THREE.Texture): ScreenZone {
+  function makeZone(id: ScreenZoneId): ScreenZone {
+    const arc = SCREEN_ZONE_ARC[id]
+    const fallback = makeLogoTexture(Math.round(900 * SCREEN_ZONE_ASPECT[id]), 900)
     const material = textMaterial(fallback)
-    const mesh = addMesh(ledGroup, arcPanelGeometry(1, LED_WALL_HEIGHT, ledWallRadius), material, [0, 0, 0.04], false)
-    mesh.visible = false
-    return { id, mesh, material, fallback, center: 0, width: 0, targetCenter: 0, targetWidth: 0 }
+    const mesh = addMesh(ledGroup, arcPanelGeometry(arc.start, arc.end, SCREEN_ZONE_HEIGHT, SCREEN_WALL_RADIUS), material, [0, 0, 0.04], false)
+    return { id, mesh, material, fallback, width: SCREEN_ZONE_WIDTH[id] }
   }
 
   const zones: Record<ScreenZoneId, ScreenZone> = {
-    main: makeZone('main', mainScreenTexture),
-    human: makeZone('human', humanPlaceholderTexture),
-    tech: makeZone('tech', techTexture),
+    left: makeZone('left'),
+    center: makeZone('center'),
+    right: makeZone('right'),
+  }
+
+  // 大屏三个分区各自可聚焦：锚点取分区中心（由弧长算出来的世界坐标，不另写一份）。
+  const SCREEN_ZONE_LABEL: Record<ScreenZoneId, string> = {
+    left: '人物视频',
+    center: '主画面',
+    right: '应用画面',
+  }
+  // 中区在主播正后方：要看它必须转约 180°，留出颈眼 52° 后身体需要 128°。
+  // 只给中区放宽到 130°；左右区和挂画仍在默认 100° 内，构图不至于全背对观众。
+  const SCREEN_ZONE_BODY_CAP: Partial<Record<ScreenZoneId, number>> = {
+    center: (130 * Math.PI) / 180,
+  }
+  for (const id of Object.keys(zones) as ScreenZoneId[]) {
+    registerFocus({
+      id: `screen.${id}`,
+      label: `大屏·${SCREEN_ZONE_LABEL[id]}`,
+      kind: 'screen',
+      anchor: { ...SCREEN_ZONE_CENTER[id] },
+      bodyCapRad: SCREEN_ZONE_BODY_CAP[id],
+    }, [zones[id].mesh])
   }
 
   function textureSize(texture: THREE.Texture): { w: number; h: number } {
@@ -377,13 +433,13 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     const texture = zone.material.map
     if (!texture) return
     const { w, h } = textureSize(texture)
-    if (!w || !h || zone.width <= 0) {
+    if (!w || !h) {
       texture.repeat.set(1, 1)
       texture.offset.set(0, 0)
       return
     }
     const texAspect = w / h
-    const zoneAspect = zone.width / LED_WALL_HEIGHT
+    const zoneAspect = zone.width / SCREEN_ZONE_HEIGHT
     if (texAspect > zoneAspect) {
       texture.repeat.set(zoneAspect / texAspect, 1)
       texture.offset.set((1 - zoneAspect / texAspect) / 2, 0)
@@ -393,78 +449,26 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     }
   }
 
+  // 分区内容：给纹理就显示内容，null 回到 PerfXLab Logo。
   function setZoneContent(zone: ScreenZone, texture: THREE.Texture | null) {
     zone.material.map = texture || zone.fallback
     zone.material.needsUpdate = true
     applyZoneCover(zone)
   }
 
-  // 分区过渡：center / width 用同一套阻尼逼近 target，与相机平滑移动同节奏（见 animate 循环）。
-  let layoutReady = false
-  let zonesAnimating = false
-
-  function applyZoneTransform(zone: ScreenZone) {
-    const width = Math.max(0.02, zone.width)
-    zone.mesh.geometry.dispose()
-    zone.mesh.geometry = arcPanelGeometry(width, LED_WALL_HEIGHT, ledWallRadius)
-    zone.mesh.position.x = zone.center
-    applyZoneCover(zone)
-  }
-
-  function setScreenLayout(layout: ScreenLayout, animate = true) {
-    const spec = SCREEN_LAYOUTS[layout]
-    ;(Object.keys(spec) as ScreenZoneId[]).forEach((id) => {
-      const zone = zones[id]
-      zone.targetCenter = spec[id].center
-      zone.targetWidth = spec[id].width
-      if (spec[id].width > 0.01) zone.mesh.visible = true
-    })
-    if (!layoutReady || !animate) {
-      // 首次或硬切：直接到位，不做动画。
-      ;(Object.keys(spec) as ScreenZoneId[]).forEach((id) => {
-        const zone = zones[id]
-        zone.center = zone.targetCenter
-        zone.width = zone.targetWidth
-        if (zone.targetWidth <= 0.01) {
-          zone.mesh.visible = false
-        } else {
-          applyZoneTransform(zone)
-        }
-      })
-      layoutReady = true
-      zonesAnimating = false
-      return
-    }
-    zonesAnimating = true
-  }
-
-  function updateZones(delta: number) {
-    let settling = true
-    ;(Object.keys(zones) as ScreenZoneId[]).forEach((id) => {
-      const zone = zones[id]
-      zone.center = THREE.MathUtils.damp(zone.center, zone.targetCenter, 6, delta)
-      zone.width = THREE.MathUtils.damp(zone.width, zone.targetWidth, 6, delta)
-      const done = Math.abs(zone.center - zone.targetCenter) < 0.002 && Math.abs(zone.width - zone.targetWidth) < 0.002
-      if (done) {
-        zone.center = zone.targetCenter
-        zone.width = zone.targetWidth
-        if (zone.targetWidth <= 0.01) zone.mesh.visible = false
-        else applyZoneTransform(zone)
-      } else {
-        settling = false
-        applyZoneTransform(zone)
-      }
-    })
-    if (settling) zonesAnimating = false
-  }
-
   const stripMaterials: THREE.MeshStandardMaterial[] = []
-  for (const x of [-9.2, 9.2]) {
+  for (const side of ['left', 'right'] as const) {
     const material = luminous('#ffffff', 1.5)
     stripMaterials.push(material)
-    const p = wallPlacement(x, 0.25)
+    const p = wallPlacement(side === 'left' ? -9.2 : 9.2, 0.25)
     const strip = addBox(world, [0.055, 4.8, 0.08], [p.x, 3.15, p.z + 0.05], material, false)
     strip.rotation.y = p.rotY
+    registerFocus({
+      id: `light.${side}`,
+      label: side === 'left' ? '左灯带' : '右灯带',
+      kind: 'light',
+      anchor: { x: p.x, y: 3.15, z: p.z },
+    }, [strip])
   }
 
   // 文字画：两幅一组，挂在左侧灯带（x=-9.2）之外的外圈墙上。
@@ -472,7 +476,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   const wallArtFrame = standard('#221a14', 0.55, 0.1)
   const wallArtMat = standard('#ece4d3', 0.92, 0.02)
   const WALL_ART_HEIGHT = 2.1
-  function addWallArt(url: string, x: number, aspect: number) {
+  function addWallArt(url: string, x: number, aspect: number, focus: { id: string; label: string }) {
     const texture = new THREE.TextureLoader().load(url)
     texture.colorSpace = THREE.SRGBColorSpace
     texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8)
@@ -491,10 +495,16 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     artLight.position.set(p.x, 6.2, p.z + 1.4)
     artLight.target.position.set(p.x, 3.65, p.z)
     scene.add(artLight, artLight.target)
+    registerFocus({
+      id: focus.id,
+      label: focus.label,
+      kind: 'art',
+      anchor: { x: p.x, y: 3.65, z: p.z },
+    }, [group])
   }
-  addWallArt('/wall-art/zuo-ge-su-ren.jpg', -10.33, 690 / 1497)
+  addWallArt('/wall-art/zuo-ge-su-ren.jpg', -10.33, 690 / 1497, { id: 'art.portrait', label: '左墙挂画·人物' })
   // 第二幅：同高，外框间距缩到 1.2m，沿弧长 2.27m 一跨。
-  addWallArt('/wall-art/wall-art-02.webp', -11.29, 1371 / 3057)
+  addWallArt('/wall-art/wall-art-02.webp', -11.29, 1371 / 3057, { id: 'art.ink', label: '外圈挂画·水墨' })
 
   const avatar = mountStudioAvatar(new THREE.Vector3(POSITIONS.host.x, POSITIONS.host.y, POSITIONS.host.z))
   world.add(avatar.root)
@@ -510,6 +520,8 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   }
   particlesGeometry.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3))
   const particles = new THREE.Points(particlesGeometry, new THREE.PointsMaterial({ color: '#b8c4d8', size: 0.016, transparent: true, opacity: 0.2, depthWrite: false }))
+  // 漂浮粒子不参与拾取：否则一根射线被随机尘埃挡住，会让指针焦点莫名其妙丢目标。
+  particles.raycast = () => {}
   world.add(particles)
 
   const hemisphere = new THREE.HemisphereLight('#ffffff', '#c8c8d0', 1.15)
@@ -534,6 +546,9 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   let activeShot: StudioShot = 'wide'
   let targetFov = camera.fov
   let portrait = false
+  let danceFraming = false
+  // AI 机位盯的高度：平时是胸口，跳舞时降到腰腿之间好让全身入画。
+  let aiTargetHeight = 1.65
   let alive = true
   let frame = 0
   let lastRenderAt = 0
@@ -558,16 +573,24 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     activeShot = shot
     let definition: ShotView = (portrait ? PORTRAIT_SHOTS : SHOTS)[shot]
     if (shot === 'ai') {
+      if (danceFraming) definition = portrait ? DANCE_AI_SHOT_PORTRAIT : DANCE_AI_SHOT
+      aiTargetHeight = danceFraming ? definition.target[1] : 1.65
       const dx = avatar.root.position.x - POSITIONS.host.x
       const dz = avatar.root.position.z - POSITIONS.host.z
       definition = {
         ...definition,
         position: [definition.position[0] + dx, definition.position[1], definition.position[2] + dz],
-        target: [avatar.root.position.x, avatar.root.position.y + 1.65, avatar.root.position.z],
+        target: [avatar.root.position.x, avatar.root.position.y + aiTargetHeight, avatar.root.position.z],
       }
     }
     avatarFollowPosition.copy(avatar.root.position)
     applyView(definition, animate)
+  }
+
+  function setDanceFraming(on: boolean) {
+    if (danceFraming === on) return
+    danceFraming = on
+    if (activeShot === 'ai') setShot('ai', true)
   }
 
   function setLight(mode: StudioLight) {
@@ -586,10 +609,12 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   let hostVideoTexture: THREE.VideoTexture | null = null
   let hostVideoElement: HTMLVideoElement | null = null
   let hostVideoCrop: (() => void) | null = null
+  let appScreenTexture: THREE.CanvasTexture | null = null
 
-  // 主分区优先级：媒体（图片/视频）> 幻灯标题 > 占位。setProgram / setMedia 都走这里，避免互相覆盖。
-  function applyMainZone() {
-    setZoneContent(zones.main, mediaTexture || programTexture || null)
+  // 中区（主画面）优先级：媒体（图片/视频）> 幻灯标题 > PerfXLab Logo。
+  // setProgram / setMedia 都走这里，避免互相覆盖。
+  function applyCenterZone() {
+    setZoneContent(zones.center, mediaTexture || programTexture || null)
   }
 
   function setProgram(title: string, subtitle: string) {
@@ -629,7 +654,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
         ctx.fillText('REAL-TIME PROGRAM  /  3D STUDIO', 92, 805)
       })
     }
-    applyMainZone()
+    applyCenterZone()
     previous?.dispose()
   }
 
@@ -643,12 +668,12 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
       mediaVideo.load()
       mediaVideo = null
     }
-    applyMainZone()
+    applyCenterZone()
   }
 
   function showMedia(texture: THREE.Texture) {
     mediaTexture = texture
-    applyMainZone()
+    applyCenterZone()
   }
 
   function setMedia(media: { kind: string; url: string; title: string }) {
@@ -693,20 +718,39 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     hostVideoTexture?.dispose()
     hostVideoTexture = null
     if (!video) {
-      setZoneContent(zones.human, null)
+      setZoneContent(zones.left, null)
       return
     }
     hostVideoTexture = new THREE.VideoTexture(video)
     hostVideoTexture.colorSpace = THREE.SRGBColorSpace
-    setZoneContent(zones.human, hostVideoTexture)
+    setZoneContent(zones.left, hostVideoTexture)
     const crop = () => {
       if (!hostVideoTexture || hostVideoElement !== video) return
-      applyZoneCover(zones.human)
+      applyZoneCover(zones.left)
     }
     hostVideoCrop = crop
     video.addEventListener('loadedmetadata', crop)
     video.addEventListener('resize', crop)
     crop()
+  }
+
+  // 右区：应用窗口。画面由页面在 canvas 上做 4:3 contain 合成，场景只负责贴图；
+  // 画布尺寸固定，所以不需要像人物视频那样监听 resize。
+  function setAppScreen(canvas: HTMLCanvasElement | null) {
+    appScreenTexture?.dispose()
+    appScreenTexture = null
+    if (!canvas) {
+      setZoneContent(zones.right, null)
+      return
+    }
+    appScreenTexture = new THREE.CanvasTexture(canvas)
+    appScreenTexture.colorSpace = THREE.SRGBColorSpace
+    appScreenTexture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8)
+    setZoneContent(zones.right, appScreenTexture)
+  }
+
+  function refreshAppScreen() {
+    if (appScreenTexture) appScreenTexture.needsUpdate = true
   }
 
   function setAvatarLevel(value: number) {
@@ -723,6 +767,74 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
 
   function setAvatarLookAt(point: AvatarPoint) {
     avatar.setGazePoint(point)
+  }
+
+  function getAvatarPose() {
+    return {
+      position: { x: avatar.root.position.x, y: avatar.root.position.y, z: avatar.root.position.z },
+      yaw: avatar.root.rotation.y,
+    }
+  }
+
+  function getFocusTargets() {
+    return focusTargets.slice()
+  }
+
+  // 射线只认「第一个命中的东西」：主播、家具、墙都会挡住后面的物件，
+  // 所以指针在主播身上时不会隔着她去聚焦大屏。
+  function pickFocus(clientX: number, clientY: number): FocusTarget | null {
+    const rect = renderer.domElement.getBoundingClientRect()
+    if (!rect.width || !rect.height) return null
+    focusNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    )
+    focusRaycaster.setFromCamera(focusNdc, camera)
+    const hits = focusRaycaster.intersectObject(world, true)
+    if (!hits.length) return null
+    let node: THREE.Object3D | null = hits[0].object
+    while (node) {
+      const id = node.userData?.focusId as string | undefined
+      if (id) return focusById.get(id) ?? null
+      node = node.parent
+    }
+    return null
+  }
+
+  // 红点永远贴在物件锚点上，不跟鼠标走：鼠标移开物件，红点就跟着消失。
+  function showFocusRing(anchor: AvatarPoint | null, alpha: number) {
+    const opacity = THREE.MathUtils.clamp(alpha, 0, 1)
+    if (!anchor || opacity <= 0.01) {
+      focusRing.visible = false
+      focusRing.material.opacity = 0
+      return
+    }
+    focusRing.position.set(anchor.x, anchor.y, anchor.z)
+    const distance = camera.position.distanceTo(focusRing.position)
+    const scale = THREE.MathUtils.clamp(distance * FOCUS_RING.scalePerMeter, FOCUS_RING.minScale, FOCUS_RING.maxScale)
+    focusRing.scale.setScalar(scale)
+    // 贴面偏移：避免和大屏/墙共面时 z-fighting，也让光晕浮在表面一点。
+    ringOffset.copy(camera.position).sub(focusRing.position).normalize().multiplyScalar(FOCUS_RING.surfaceOffset)
+    focusRing.position.add(ringOffset)
+    focusRing.material.opacity = opacity * (0.86 + Math.sin(clock.elapsedTime * FOCUS_RING.pulseHz) * 0.14)
+    focusRing.visible = true
+  }
+
+  function getFocusRingState() {
+    return {
+      visible: focusRing.visible,
+      opacity: focusRing.material.opacity,
+      x: focusRing.position.x,
+      y: focusRing.position.y,
+      z: focusRing.position.z,
+      scale: focusRing.scale.x,
+    }
+  }
+
+  function onControlStart(listener: () => void) {
+    const handler = () => listener()
+    controls.addEventListener('controlstart', handler)
+    return () => controls.removeEventListener('controlstart', handler)
   }
 
   function setAvatarWalk(value: number) {
@@ -742,6 +854,10 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     avatar.setMotion(value)
   }
 
+  function setAvatarDance(value: AvatarDance | null) {
+    avatar.setDance(value)
+  }
+
   function setAvatarOutfit(value: OutfitVariant) {
     avatar.setOutfit(value)
   }
@@ -753,8 +869,6 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   function setAvatarSkinTone(value: SkinTone) {
     avatar.setSkinTone(value)
   }
-
-  setScreenLayout('triple')
 
   function resize() {
     const width = container.clientWidth
@@ -782,12 +896,11 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     const delta = Math.min(clock.getDelta(), 0.05)
     const elapsed = clock.elapsedTime
     controls.update(delta)
-    if (zonesAnimating) updateZones(delta)
     if (activeShot === 'ai') {
       followDelta.subVectors(avatar.root.position, avatarFollowPosition)
       if (followDelta.lengthSq() > 1e-8) {
         camera.position.add(followDelta)
-        controls.setTarget(avatar.root.position.x, avatar.root.position.y + 1.65, avatar.root.position.z, false)
+        controls.setTarget(avatar.root.position.x, avatar.root.position.y + aiTargetHeight, avatar.root.position.z, false)
         avatarFollowPosition.copy(avatar.root.position)
       }
     }
@@ -811,6 +924,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     controls.dispose()
     clearMedia()
     setHostVideo(null)
+    setAppScreen(null)
     programTexture?.dispose()
     scene.traverse((item) => {
       if (!(item instanceof THREE.Mesh) && !(item instanceof THREE.Points)) return
@@ -823,10 +937,12 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
         material.dispose()
       })
     })
+    focusRing.material.map?.dispose()
+    focusRing.material.dispose()
     renderer.dispose()
     environmentTarget.dispose()
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setLight, setScreenLayout, setProgram, setMedia, setHostVideo, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, destroy }
+  return { setShot, getView, applyView, setLight, setProgram, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, destroy }
 }

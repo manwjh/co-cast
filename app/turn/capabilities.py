@@ -16,7 +16,7 @@ ROOM_RADIUS = 12
 
 def _wall_target(x: float, inset: float = 0.35) -> dict:
     radius = ROOM_RADIUS - inset
-    return {"x": x, "y": 3.3, "z": -math.sqrt(radius * radius - x * x)}
+    return {"x": x, "y": 3.35, "z": -math.sqrt(radius * radius - x * x)}
 
 
 def _obstacles() -> list[dict]:
@@ -26,16 +26,16 @@ def _obstacles() -> list[dict]:
 
 CAPABILITIES = {
     # shot = 站位到位后允许用的机位。人只有站在配对机位的画内，指向手势才成立。
-    # 正面墙已一体化成一块大弧屏（主画面/人物两个显示分区），
-    # 各分区仍落在原位置，故以下站位/目标坐标保持不变。
+    # 正面墙是一整块弧面大屏，固定三个显示分区（左 4:3 人物视频 / 中 16:9 主画面 / 右 4:3 预留）。
+    # human 站位在左区左侧外沿，不遮挡分区画面；分区尺寸与位置固定，不再有布局切换。
     "positions": {
         "host": {"x": 0.03, "y": -0.23, "z": -3.33, "role": "主持位", "shot": ["wide", "ai"]},
-        "human": {"x": -3.15, "y": -0.23, "z": -9.87, "role": "真人交流位", "shot": ["dialogue"]},
+        "human": {"x": -6.03, "y": -0.23, "z": -8.4, "role": "真人交流位", "shot": ["dialogue"]},
     },
     "targets": {
         "audience": {"x": 0, "y": 1.65, "z": 5.33},
         "camera": {"x": 0, "y": 1.65, "z": 5.33},
-        "human": _wall_target(-4.8),
+        "human": _wall_target(-4.36),
         "content": {"x": 0, "y": 3.35, "z": -11.65},
     },
     "actions": {
@@ -57,7 +57,7 @@ CAPABILITIES = {
         "obstacles": _obstacles(),
         "rules": [
             "站位与机位必须配对：walk_to 之后紧跟一个 camera，target 取该站位的 shot",
-            "指向手势的 target 必须是当前机位画内的主体（配对机位对应的大屏分区）",
+            "指向手势的 target 必须是当前机位画内的主体（dialogue → 左区，content → 中区）",
             "先 gaze 看向目标，再 walk_to 走过去",
             "到达后先 face audience，再做讲解手势",
             "不要连续重复同一动作",

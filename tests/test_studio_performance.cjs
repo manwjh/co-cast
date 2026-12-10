@@ -52,7 +52,12 @@ check('排练序列不被动作上限截断', DEMO_SEQUENCE.length <= PERFORMANC
 
 // 避障：把障碍放在 host → human 的连线上，路径必须绕开且仍精确到站
 {
-  const obstacle = { x: -1.56, z: -6.6, r: 0.8 }
+  // 障碍放在 host → human 连线中点（站位会调整，别写死坐标）
+  const obstacle = {
+    x: (POSITIONS.host.x + POSITIONS.human.x) / 2,
+    z: (POSITIONS.host.z + POSITIONS.human.z) / 2,
+    r: 0.8,
+  }
   const seen = []
   const detourScene = { ...scene, setAvatarTransform: (position, yaw) => seen.push(position) }
   const detour = createStudioPerformance(detourScene, () => {}, [obstacle])

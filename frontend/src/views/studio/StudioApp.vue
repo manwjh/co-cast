@@ -4,7 +4,6 @@ import {
   LIGHT_PRESETS,
   mountStudioScene,
   type ShotView,
-  type ScreenLayout,
   type StudioLight,
   type StudioSceneHandle,
   type StudioShot,
@@ -14,12 +13,23 @@ import { createMotionGate } from '@/lib/studio-motion'
 import AvatarDemoPanel from '@/views/studio/AvatarDemoPanel.vue'
 import { createStudioPerformance, type PerformanceEvent } from '@/lib/studio-performance'
 import { DEMO_SEQUENCE } from '@/lib/studio-capabilities'
+import { DANCE_MOVE_LABELS, DANCE_ROUTINES, createDancePlayer, type DancePlayer } from '@/lib/studio-dance'
+import { createStudioMusic } from '@/lib/studio-music'
+import { createWindowCapture, type WindowCaptureHandle } from '@/lib/studio-window-source'
 import type { MotionEvent } from '@/api/types'
-import type { AvatarPhase, OutfitVariant, BodyShape, SkinTone } from '@/lib/studio-avatar'
+import type { AvatarPhase, AvatarGaze, OutfitVariant, BodyShape, SkinTone } from '@/lib/studio-avatar'
 import { useStageStore } from '@/stores/stage'
 import { useVoice } from '@/composables/useVoice'
 import { connectSse } from '@/api/sse'
 import { embedUrl } from '@/lib/media'
+import {
+  DEFAULT_FOCUS_SETTINGS,
+  createStudioFocus,
+  focusPoseFor,
+  type FocusTarget,
+  type StudioFocusController,
+} from '@/lib/studio-focus'
+import { DEFAULT_TURN_SETTINGS, createStudioTurn, type StudioTurnController } from '@/lib/studio-turn'
 
 const shots: { id: StudioShot; number: string; name: string; english: string }[] = [
   { id: 'wide', number: '01', name: '空间全局', english: 'THE SPACE' },
@@ -34,20 +44,6 @@ const lightModes: { id: StudioLight; name: string; color: string }[] =
     name: LIGHT_PRESETS[id].label,
     color: LIGHT_PRESETS[id].key,
   }))
-const screenLayouts: { id: ScreenLayout; name: string; hint: string }[] = [
-  { id: 'triple', name: '三区并列', hint: '主画面居中 · 人物左 · 技术右' },
-  { id: 'main', name: '主画面全屏', hint: '媒体/幻灯铺满整面大屏' },
-  { id: 'dual', name: '主画面 + 人物', hint: '内容为主，人物侧边同框' },
-  { id: 'human', name: '人物为主', hint: '真人信号占主导' },
-]
-// 机位 → 大屏布局联动：切到聚焦大屏某分区的机位时，自动切到对应布局。
-// ai（主播特写）不聚焦大屏，故不在此表，保持当前布局不变。
-const SHOT_LAYOUT: Partial<Record<StudioShot, ScreenLayout>> = {
-  wide: 'triple',
-  human: 'human',
-  content: 'main',
-  dialogue: 'dual',
-}
 const outfits: { id: OutfitVariant; name: string; hint: string }[] = [
   { id: 'studio', name: '演播室蓝灰', hint: '低饱和主播套装' },
   { id: 'classic', name: '经典', hint: '原版造型' },
@@ -99,6 +95,32 @@ const store = useStageStore()
 const voice = useVoice(false)
 if (new URLSearchParams(location.search).has('debug')) {
   ;(window as unknown as Record<string, unknown>).__voice = voice.client
+  // 验证舞蹈时读当前拍数与动作，免得靠截图时间猜。
+  ;(window as unknown as Record<string, unknown>).__dance = () => ({
+    beat: music.beat(),
+    active: danceActive.value,
+    // 播放器建好之前（音乐还在载入）拍数是旧时钟，不能当数。
+    started: !!dancePlayer,
+    move: danceStatus.value?.move ?? '',
+  })
+  // 指针焦点的自检钩子：扫描屏幕找物件、读状态，不靠肉眼看截图。
+  ;(window as unknown as Record<string, unknown>).__focus = () => ({
+    phase: focus?.state().phase ?? 'idle',
+    targetId: focus?.state().targetId ?? null,
+    owned: focusOwned,
+    bodyYaw: focusBodyYaw,
+    homeYaw: focusHomeYaw,
+    targets: scene?.getFocusTargets().map((target) => target.id) ?? [],
+    ring: scene?.getFocusRingState() ?? null,
+  })
+  ;(window as unknown as Record<string, unknown>).__focusPick = (x: number, y: number) =>
+    scene?.pickFocus(x, y)?.id ?? null
+  // 窗口接入的自检：不靠截图判断「按钮亮了但右区没画面」。
+  ;(window as unknown as Record<string, unknown>).__appWindow = () => ({
+    on: appWindowOn.value,
+    busy: appWindowBusy.value,
+    label: appWindowLabel.value,
+  })
 }
 const sceneEl = ref<HTMLElement | null>(null)
 const hostVideoEl = ref<HTMLVideoElement | null>(null)
@@ -110,8 +132,6 @@ const shotNameDialog = ref<ShotNameDialog | null>(null)
 const shotNameInput = ref('')
 const shotNameInputEl = ref<HTMLInputElement | null>(null)
 const lightMode = ref<StudioLight>('neutral')
-const screenLayout = ref<ScreenLayout>('triple')
-const layoutAuto = ref(true)
 const outfitMode = ref<OutfitVariant>('studio')
 const bodyShape = ref<BodyShape>('standard')
 const skinTone = ref<SkinTone>('natural')
@@ -134,8 +154,13 @@ const liveSpeaker = ref('半拍')
 const liveLines = ref<LiveLine[]>([])
 const hostVideoOn = ref(false)
 const hostVideoBusy = ref(false)
+const appWindowVideoEl = ref<HTMLVideoElement | null>(null)
+const appWindowOn = ref(false)
+const appWindowBusy = ref(false)
+const appWindowLabel = ref('')
 let scene: StudioSceneHandle | null = null
 let hostStream: MediaStream | null = null
+let windowCapture: WindowCaptureHandle | null = null
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let directorTimer: ReturnType<typeof setInterval> | null = null
 let idleTimer: ReturnType<typeof setTimeout> | null = null
@@ -148,7 +173,27 @@ let performanceContext: { session_id: string; turn_id: number } | null = null
 let performanceFrame = 0
 let performanceLast = 0
 let performanceDriving = false
+// 指针焦点：物件表来自场景登记，状态机在 studio-focus，这里只做「指针 → 场景 → 主播」的接线。
+let focus: StudioFocusController | null = null
+let focusTargets = new Map<string, FocusTarget>()
+let focusSurface: HTMLElement | null = null
+let focusDown: { x: number; y: number; at: number } | null = null
+let focusOwned = false
+let focusReturning = false
+let focusHomeYaw = 0
+let focusBodyYaw = 0
+let focusAimId: string | null = null
+let focusTurn: StudioTurnController | null = null
+let stopControlStart: (() => void) | null = null
 const performanceStatus = ref<PerformanceEvent | null>(null)
+const danceRoutines = DANCE_ROUTINES
+const danceActive = ref(false)
+const danceStatus = ref<{ name: string; move: string; index: number; total: number; bpm: number } | null>(null)
+const musicVolume = ref(70)
+const music = createStudioMusic()
+let dancePlayer: DancePlayer | null = null
+let dancePreviousShot: StudioShot = 'wide'
+let dancePreviousAuto = true
 let aiBuffer = ''
 let demoPreviousShot: StudioShot = 'wide'
 let demoPreviousAuto = true
@@ -158,7 +203,6 @@ const director = createStudioDirector((shot) => {
   activeShot.value = shot
   activeCustomShotId.value = null
   scene?.setShot(shot, transition.value === 'smooth')
-  if (layoutAuto.value) syncLayoutToShot(shot)
 })
 const motionGate = createMotionGate()
 const activeMotion = ref<MotionEvent | null>(null)
@@ -314,6 +358,8 @@ function deleteCustomShot(id: string) {
 }
 
 function startDemo() {
+  stopDance()
+  endFocus()
   demoPreviousShot = activeShot.value
   demoPreviousAuto = autoDirector.value
   settingsOpen.value = false
@@ -331,7 +377,7 @@ function stopDemo() {
   scene?.setShot(demoPreviousShot, transition.value === 'smooth')
   autoDirector.value = demoPreviousAuto
   director.setAuto(demoPreviousAuto)
-  scene?.setAvatarGaze(demoPreviousShot === 'human' ? 'human' : demoPreviousShot === 'content' ? 'content' : 'camera')
+  scene?.setAvatarGaze(shotGaze())
 }
 
 function onPerformanceEvent(event: PerformanceEvent) {
@@ -363,10 +409,12 @@ function restoreDemoState() {
   scene?.setShot(demoPreviousShot, transition.value === 'smooth')
   autoDirector.value = demoPreviousAuto
   director.setAuto(demoPreviousAuto)
-  scene?.setAvatarGaze(demoPreviousShot === 'human' ? 'human' : demoPreviousShot === 'content' ? 'content' : 'camera')
+  scene?.setAvatarGaze(shotGaze())
 }
 
 function startPerformanceDemo() {
+  stopDance()
+  endFocus()
   demoPreviousShot = activeShot.value
   demoPreviousAuto = autoDirector.value
   settingsOpen.value = false
@@ -378,6 +426,7 @@ function startPerformanceDemo() {
 }
 
 function startGaitDemo() {
+  stopDance()
   demoPreviousShot = activeShot.value
   demoPreviousAuto = autoDirector.value
   settingsOpen.value = false
@@ -400,10 +449,203 @@ function stopPerformanceDemo() {
   restoreDemoState()
 }
 
+// ---------------------------------------------------------------- 暖场舞蹈
+// 音乐时钟是主时钟：每帧把当前拍数喂给播放器，播放器返回这一步该摆的动作。
+async function startDance(id: string) {
+  const routine = DANCE_ROUTINES.find((item) => item.id === id)
+  if (!routine || !scene) return
+  endFocus()
+  if (demoActive.value) stopDemo()
+  if (performanceDemoActive.value) stopPerformanceDemo()
+  stopDance()
+  settingsOpen.value = false
+  dancePreviousShot = activeShot.value
+  dancePreviousAuto = autoDirector.value
+  autoDirector.value = false
+  director.setAuto(false)
+  scene.setAvatarPhase('idle')
+  scene.setAvatarMotion(null)
+  scene.setDanceFraming(true)
+  danceStatus.value = { name: routine.name, move: '', index: 0, total: routine.steps.length, bpm: routine.bpm }
+  danceActive.value = true
+  await music.load({ url: routine.track, bpm: routine.bpm, offset: routine.offset })
+  if (!danceActive.value) return
+  dancePlayer = createDancePlayer(routine, {
+    setShot: (shot, animate) => {
+      activeShot.value = shot
+      activeCustomShotId.value = null
+      director.hold(shot)
+      scene?.setShot(shot, animate && transition.value === 'smooth')
+    },
+    onEvent: (event) => {
+      if (event.status === 'done' || event.status === 'stopped') {
+        finishDance()
+        return
+      }
+      if (event.status === 'step' && event.step) {
+        danceStatus.value = {
+          name: routine.name,
+          move: DANCE_MOVE_LABELS[event.step.move],
+          index: event.index + 1,
+          total: event.total,
+          bpm: routine.bpm,
+        }
+      }
+    },
+  })
+  dancePlayer.start()
+  await music.play()
+}
+
+// 收场：停音乐、收回舞蹈层、把机位和导播模式还给开跳之前的状态。
+function finishDance() {
+  if (!danceActive.value) return
+  danceActive.value = false
+  dancePlayer = null
+  danceStatus.value = null
+  music.stop()
+  scene?.setAvatarDance(null)
+  scene?.setDanceFraming(false)
+  director.release()
+  activeShot.value = dancePreviousShot
+  scene?.setShot(dancePreviousShot, transition.value === 'smooth')
+  autoDirector.value = dancePreviousAuto
+  director.setAuto(dancePreviousAuto)
+  scene?.setAvatarPhase('listening')
+}
+
+function stopDance() {
+  if (!danceActive.value) return
+  dancePlayer?.stop()
+  finishDance()
+}
+
+function applyMusicVolume() {
+  music.setVolume(musicVolume.value / 100)
+}
+
+// ---------------------------------------------------------------- 指针焦点
+// 鼠标下的物件 → 身体朝向 + 视线。物件表和锚点在场景里登记，这里只负责接线与仲裁：
+// 表演 / 排练 / 舞蹈期间让位；机位切换不能盖掉正在进行的聚焦。
+
+function shotGaze(): AvatarGaze {
+  return activeShot.value === 'human' ? 'human' : activeShot.value === 'content' ? 'content' : 'camera'
+}
+
+function focusBlocked(): boolean {
+  return !scene || !focus || demoActive.value || performanceDemoActive.value || danceActive.value ||
+    performanceDriving || performance?.getState().status === 'running'
+}
+
+function endFocus(snap = true, restoreGaze = true) {
+  focus?.abort()
+  // 表演/舞蹈接管时不要回写站姿或视线：下一帧就有别的动作在写，回写会盖掉它。
+  if (snap && focusOwned && scene) {
+    const avatar = scene.getAvatarPose()
+    scene.setAvatarTransform(avatar.position, focusHomeYaw)
+    focusTurn?.cancel(focusHomeYaw)
+  } else {
+    focusTurn?.cancel(focusBodyYaw)
+  }
+  focusOwned = false
+  focusReturning = false
+  focusAimId = null
+  if (restoreGaze) scene?.setAvatarGaze(shotGaze())
+  scene?.showFocusRing(null, 0)
+}
+
+function onScenePointerDown(event: PointerEvent) {
+  focusDown = { x: event.clientX, y: event.clientY, at: window.performance.now() }
+}
+
+function onScenePointerUp(event: PointerEvent) {
+  const down = focusDown
+  focusDown = null
+  if (!down || !scene || !focus || focusBlocked()) return
+  const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y)
+  if (moved > DEFAULT_FOCUS_SETTINGS.clickSlopPx) return
+  if (window.performance.now() - down.at > DEFAULT_FOCUS_SETTINGS.clickMaxMs) return
+  const hit = scene.pickFocus(event.clientX, event.clientY)
+  // 只认点击：点物件开始聚焦，点空白立即收口。
+  focus.focus(hit ? hit.id : null, window.performance.now())
+}
+
+function updateFocus(now: number, delta: number) {
+  if (!scene || !focus) return
+  if (focusBlocked()) {
+    if (focusOwned) endFocus(false, false)
+    else focus.abort()
+    return
+  }
+  const snapshot = focus.update(now)
+  const target = snapshot.targetId ? focusTargets.get(snapshot.targetId) ?? null : null
+  const avatar = scene.getAvatarPose()
+
+  if (snapshot.phase === 'active' && target) {
+    const fresh = !focusOwned
+    if (fresh) {
+      focusOwned = true
+      focusHomeYaw = avatar.yaw
+      focusBodyYaw = avatar.yaw
+      focusAimId = null
+      focusTurn?.cancel(avatar.yaw)
+    }
+    focusReturning = false
+    if (focusAimId !== target.id) {
+      const pose = focusPoseFor(target, avatar.position, DEFAULT_FOCUS_SETTINGS, focusHomeYaw)
+      focusAimId = target.id
+      // 一次新的聚焦先留预备给视线；中途换目标不留，免得顿一下。
+      focusTurn?.aim(focusBodyYaw, pose.bodyYaw, { anticipate: fresh })
+    }
+    const frame = focusTurn?.update(delta)
+    if (frame) focusBodyYaw = frame.yaw
+    scene.setAvatarTransform(avatar.position, focusBodyYaw)
+    scene.setAvatarLookAt(target.anchor)
+    scene.showFocusRing(target.anchor, snapshot.alpha)
+    return
+  }
+
+  if (snapshot.phase === 'releasing' && target) {
+    if (!focusReturning) {
+      focusReturning = true
+      focusAimId = null
+      scene.setAvatarGaze(shotGaze())
+      focusTurn?.aim(focusBodyYaw, focusHomeYaw, {
+        anticipate: false,
+        durationMs: DEFAULT_TURN_SETTINGS.returnDurationMs,
+      })
+    }
+    const frame = focusTurn?.update(delta)
+    if (frame) focusBodyYaw = frame.yaw
+    scene.setAvatarTransform(avatar.position, focusBodyYaw)
+    scene.showFocusRing(target.anchor, snapshot.alpha)
+    return
+  }
+
+  // 淡出结束后身体可能还在回正：继续走 turn，直到真正到位。
+  if (focusOwned) {
+    const frame = focusTurn?.update(delta)
+    if (frame) focusBodyYaw = frame.yaw
+    scene.setAvatarTransform(avatar.position, focusBodyYaw)
+    if (!focusTurn?.isActive()) {
+      focusOwned = false
+      focusReturning = false
+      focusAimId = null
+    }
+  }
+  scene.showFocusRing(null, 0)
+}
+
 function performanceLoop(now: number) {
   const delta = performanceLast ? Math.min(0.05, (now - performanceLast) / 1000) : 0
   performanceLast = now
   performance?.update(delta)
+  updateFocus(now, delta)
+  if (danceActive.value && dancePlayer) {
+    const dance = dancePlayer.update(music.beat())
+    scene?.setAvatarDance(dance)
+    if (!dance) finishDance()
+  }
   performanceFrame = requestAnimationFrame(performanceLoop)
 }
 
@@ -419,34 +661,20 @@ function selectLight(id: StudioLight) {
   scene?.setLight(id)
 }
 
-// 纯应用布局到场景（不改联动状态），是联动与手动入口的公共底座。
-function applyScreenLayout(id: ScreenLayout) {
-  screenLayout.value = id
-  scene?.setScreenLayout(id)
-}
+// 中区（主画面）现在显示什么：媒体 > 标题卡 > PerfXLab Logo。
+const centerZoneLabel = computed(() => {
+  const media = store.state?.media
+  if (signalConnected.value && media?.url && (media.kind === 'image' || media.kind === 'video')) return '主画面 · 媒体'
+  if (signalConnected.value && store.state?.title) return '主画面 · 标题卡'
+  return 'PerfXLab Logo'
+})
 
-// 手动入口：用户在设置面板点布局 → 退出自动联动（手动优先，机位不再接管）。
-function selectScreenLayout(id: ScreenLayout) {
-  layoutAuto.value = false
-  applyScreenLayout(id)
-}
-
-// 机位 → 布局联动：切机位时若处于自动模式，则同步布局。
-function syncLayoutToShot(shot: StudioShot) {
-  const layout = SHOT_LAYOUT[shot]
-  if (layout) applyScreenLayout(layout)
-}
-
-// 联动开关：开启后立即按当前机位重算布局；关闭后保持手动布局不动。
-function toggleLayoutAuto() {
-  layoutAuto.value = !layoutAuto.value
-  if (layoutAuto.value) {
-    syncLayoutToShot(activeShot.value)
-    notify('布局联动已开启，跟随机位')
-  } else {
-    notify('布局联动已关闭，手动布局生效')
-  }
-}
+// 右区（应用窗口）现在显示什么：窗口标题只作辅助信息，太长就靠 CSS 省略。
+const rightZoneLabel = computed(() => {
+  if (!appWindowOn.value) return 'PerfXLab Logo'
+  const label = appWindowLabel.value
+  return label && label !== '应用窗口' ? `应用窗口 · ${label}` : '应用窗口'
+})
 
 function setOutfit(variant: OutfitVariant) {
   outfitMode.value = variant
@@ -463,18 +691,12 @@ function setSkinTone(tone: SkinTone) {
   scene?.setAvatarSkinTone(tone)
 }
 
-// 人物视频接入前的布局联动状态：断开后据此恢复，避免覆盖王哥之前的设置。
-let layoutAutoBeforeVideo = true
-
 function stopHostVideo() {
   hostStream?.getTracks().forEach((track) => track.stop())
   hostStream = null
   if (hostVideoEl.value) hostVideoEl.value.srcObject = null
   hostVideoOn.value = false
   scene?.setHostVideo(null)
-  // 断开后恢复接入前的布局联动状态，让机位重新接管布局。
-  layoutAuto.value = layoutAutoBeforeVideo
-  if (layoutAuto.value) syncLayoutToShot(activeShot.value)
 }
 
 async function startHostVideo(silent = false): Promise<boolean> {
@@ -490,12 +712,7 @@ async function startHostVideo(silent = false): Promise<boolean> {
     await hostVideoEl.value.play()
     scene?.setHostVideo(hostVideoEl.value)
     hostVideoOn.value = true
-    // 摄像头是 16:9 横屏，默认 triple 布局的人物分区只有 1.37m 窄条，会把画面
-    // 裁成一条竖线。接入后切到「人物为主」布局（5.4m 宽）并锁定联动，保证画面清晰可见。
-    layoutAutoBeforeVideo = layoutAuto.value
-    layoutAuto.value = false
-    applyScreenLayout('human')
-    if (!silent) notify('人物视频已接入 · 已切到人物布局')
+    if (!silent) notify('人物视频已接入 · 左区显示人物画面')
     return true
   } catch (cause) {
     stopHostVideo()
@@ -516,6 +733,63 @@ async function toggleHostVideo() {
   await startHostVideo()
 }
 
+// 右区：任意应用窗口。浏览器只允许通过系统选择器选一个窗口，不能预置/记住；
+// 也不尝试自动恢复——getDisplayMedia 没有持久授权，刷新后必须人工重新接入。
+function stopAppWindow(announce = true) {
+  windowCapture?.stop()
+  scene?.setAppScreen(null)
+  appWindowOn.value = false
+  appWindowLabel.value = ''
+  if (announce) notify('应用窗口已断开')
+}
+
+async function startAppWindow() {
+  if (appWindowBusy.value) return
+  if (!scene) {
+    notify('演播室尚未就绪')
+    return
+  }
+  if (!appWindowVideoEl.value) {
+    notify('视频组件尚未就绪')
+    return
+  }
+  appWindowBusy.value = true
+  try {
+    if (!windowCapture) {
+      windowCapture = createWindowCapture({
+        onFrame: () => scene?.refreshAppScreen(),
+        onEnd: () => {
+          if (!appWindowOn.value) return
+          appWindowOn.value = false
+          appWindowLabel.value = ''
+          scene?.setAppScreen(null)
+          notify('应用窗口已断开')
+        },
+      })
+    }
+    const { label } = await windowCapture.start(appWindowVideoEl.value)
+    scene.setAppScreen(windowCapture.canvas)
+    appWindowLabel.value = label
+    appWindowOn.value = true
+    notify(label === '应用窗口' ? '应用窗口已接入 · 右区显示窗口画面' : `应用窗口已接入 · 右区显示「${label}」`)
+  } catch (cause) {
+    stopAppWindow(false)
+    const canceled = cause instanceof DOMException && cause.name === 'NotAllowedError'
+    notify(canceled ? '未选择窗口 · 若未弹窗请检查屏幕录制权限' : cause instanceof Error ? `窗口接入失败：${cause.message}` : '窗口接入失败')
+  } finally {
+    appWindowBusy.value = false
+  }
+}
+
+async function toggleAppWindow() {
+  if (appWindowBusy.value) return
+  if (appWindowOn.value) {
+    stopAppWindow()
+    return
+  }
+  await startAppWindow()
+}
+
 // 刷新/重新进入后，若浏览器已持久授权摄像头，静默恢复人物视频接入。
 async function tryAutoReconnectHostVideo() {
   if (hostVideoOn.value || hostVideoBusy.value) return
@@ -528,8 +802,9 @@ async function tryAutoReconnectHostVideo() {
   await startHostVideo(true)
 }
 
+// 中区标题卡只用后端真实标题：没有标题就不算内容，中区回落到 PerfXLab Logo。
 function syncProgram() {
-  if (signalConnected.value) scene?.setProgram(programTitle.value, programSubtitle.value)
+  if (signalConnected.value) scene?.setProgram(store.state?.title || '', store.state?.subtitle || '')
   else scene?.setProgram('', '')
 }
 
@@ -582,14 +857,12 @@ function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') settingsOpen.value = false
 }
 
-watch([programTitle, programSubtitle], syncProgram)
+watch(() => [store.state?.title, store.state?.subtitle], syncProgram)
 watch(() => store.state?.rate, (rate) => voice.client.setRate(Number(rate) || 1), { immediate: true })
 watch(() => store.state?.title, () => void refreshSessionMeta())
-watch(activeShot, (shot) => {
-  // 表演进行中视线由 face / gaze 动作决定，机位切换不能盖掉它。
-  if (!performanceDriving) {
-    scene?.setAvatarGaze(shot === 'human' ? 'human' : shot === 'content' ? 'content' : 'camera')
-  }
+watch(activeShot, () => {
+  // 表演进行中视线由 face / gaze 动作决定、指针聚焦期间由焦点接管；机位切换不能盖掉它们。
+  if (!performanceDriving && !focusOwned) scene?.setAvatarGaze(shotGaze())
 })
 watch(() => store.state?.media, (next, previous) => {
   syncMedia()
@@ -623,6 +896,17 @@ onMounted(async () => {
   try {
     if (!sceneEl.value) return
     scene = mountStudioScene(sceneEl.value)
+    // 焦点物件表由场景登记（锚点来自几何），这里只建索引，不写任何坐标。
+    focusTargets = new Map(scene.getFocusTargets().map((target) => [target.id, target]))
+    focus = createStudioFocus(DEFAULT_FOCUS_SETTINGS)
+    focusTurn = createStudioTurn(DEFAULT_TURN_SETTINGS)
+    stopControlStart = scene.onControlStart(() => {
+      // 拖拽转视角不产生焦点：清掉按下记录，松手时就不会被当成点击。
+      focusDown = null
+    })
+    focusSurface = sceneEl.value
+    focusSurface.addEventListener('pointerdown', onScenePointerDown)
+    focusSurface.addEventListener('pointerup', onScenePointerUp)
     scene.setAvatarOutfit(outfitMode.value)
     scene.setAvatarBodyShape(bodyShape.value)
     scene.setAvatarSkinTone(skinTone.value)
@@ -749,6 +1033,12 @@ onUnmounted(() => {
   stopStateSync?.()
   stopVoiceSync?.()
   stopHostVideo()
+  stopAppWindow(false)
+  stopControlStart?.()
+  focusSurface?.removeEventListener('pointerdown', onScenePointerDown)
+  focusSurface?.removeEventListener('pointerup', onScenePointerUp)
+  focus?.abort()
+  music.stop()
   voice.client.stop()
   cancelAnimationFrame(performanceFrame)
   scene?.destroy()
@@ -782,6 +1072,9 @@ onUnmounted(() => {
       <div class="top-actions">
         <button class="human-connect" :class="{ active: hostVideoOn }" type="button" :disabled="hostVideoBusy" @click="toggleHostVideo">
           <i></i>{{ hostVideoBusy ? '接入中' : hostVideoOn ? '人物已接入' : '人物接入' }}
+        </button>
+        <button class="human-connect window-connect" :class="{ active: appWindowOn }" type="button" :disabled="appWindowBusy" title="把任意应用窗口接到大屏右区（在系统选择器里选窗口）" @click="toggleAppWindow">
+          <i></i>{{ appWindowBusy ? '选择中' : appWindowOn ? '窗口已接入' : '窗口接入' }}
         </button>
         <div class="live-status" :data-phase="phase"><i></i><span>{{ phaseLabel }}</span><b>{{ timecode }}</b></div>
         <button class="icon-button" type="button" title="纯净画面 H" aria-label="切换纯净画面" @click="cleanMode = true">
@@ -878,14 +1171,17 @@ onUnmounted(() => {
           </div>
         </section>
         <section>
-          <h3>一体化大屏 · 显示分区</h3>
-          <button class="layout-auto-toggle" type="button" :class="{ on: layoutAuto }" @click="toggleLayoutAuto">
-            <span>布局联动</span><b>{{ layoutAuto ? '自动 · 跟随机位' : '手动 · 已固定' }}</b>
-          </button>
-          <div class="secondary-shots layout-grid">
-            <button v-for="item in screenLayouts" :key="item.id" type="button" :class="{ active: screenLayout === item.id }" @click="selectScreenLayout(item.id)">
-              <span>{{ item.name }}</span><em>{{ item.hint }}</em>
-            </button>
+          <h3>一体化大屏 · 固定三区</h3>
+          <div class="zone-status">
+            <div class="zone-row" :class="{ live: hostVideoOn }">
+              <span>左区 · 4:3</span><b>{{ hostVideoOn ? '人物视频' : 'PerfXLab Logo' }}</b>
+            </div>
+            <div class="zone-row" :class="{ live: centerZoneLabel !== 'PerfXLab Logo' }">
+              <span>中区 · 16:9</span><b>{{ centerZoneLabel }}</b>
+            </div>
+            <div class="zone-row" :class="{ live: appWindowOn }">
+              <span>右区 · 4:3</span><b>{{ rightZoneLabel }}</b>
+            </div>
           </div>
         </section>
         <section class="settings-grid">
@@ -911,6 +1207,17 @@ onUnmounted(() => {
           <button class="demo-launch performance-launch" type="button" @click="startGaitDemo">
             <span>步态专项</span><em>主持位 → 交流位</em>
           </button>
+        </section>
+        <section>
+          <h3>暖场舞蹈</h3>
+          <button v-for="item in danceRoutines" :key="item.id" class="demo-launch dance-launch" type="button" @click="startDance(item.id)">
+            <span>{{ item.name }}</span><em>{{ item.hint }}</em>
+          </button>
+          <label class="music-volume">
+            <span>背景音乐音量</span>
+            <input v-model.number="musicVolume" type="range" min="0" max="100" step="5" @input="applyMusicVolume" />
+            <b>{{ musicVolume }}%</b>
+          </label>
         </section>
         <section>
           <h3>主播形象</h3>
@@ -957,7 +1264,14 @@ onUnmounted(() => {
       <small>STEP {{ (performanceStatus?.index || 0) + 1 }} / {{ DEMO_SEQUENCE.length }}</small>
       <button type="button" @click="stopPerformanceDemo">停止排练</button>
     </aside>
+    <aside v-if="danceActive && danceStatus" class="performance-rehearsal dance-rehearsal interface-layer">
+      <div><span>{{ danceStatus.name }}</span><em>{{ danceStatus.bpm }} BPM</em></div>
+      <b>{{ danceStatus.move || '准备' }}</b>
+      <small>STEP {{ danceStatus.index }} / {{ danceStatus.total }}</small>
+      <button type="button" @click="stopDance">停止舞蹈</button>
+    </aside>
     <video ref="hostVideoEl" class="host-video-source" autoplay muted playsinline></video>
+    <video ref="appWindowVideoEl" class="host-video-source" autoplay muted playsinline></video>
     <div v-if="toast" class="studio-toast" role="status">{{ toast }}</div>
     <button v-if="cleanMode" class="restore-ui" type="button" @click="cleanMode = false">显示导播界面 <kbd>H</kbd></button>
     <div v-if="!ready && !error" class="scene-loading"><span class="loading-mark"></span><p>正在布置未来演播空间</p><em>LOCAL AVATAR + REAL-TIME 3D</em></div>

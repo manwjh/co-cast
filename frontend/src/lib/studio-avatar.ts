@@ -1,10 +1,14 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js'
-import type { AvatarMood, AvatarGesture, AvatarGaze, AvatarPoint, AvatarMotion } from '@/lib/studio-types'
+import { AVATAR_GAZE_LIMITS, type AvatarMood, type AvatarGesture, type AvatarGaze, type AvatarPoint, type AvatarMotion, type AvatarDance } from '@/lib/studio-types'
+import { DANCE_POSE_KEYS, dancePose, zeroDancePose, type DancePose } from '@/lib/studio-dance'
 
 /** 模型自身单位 → 场景单位的缩放（模型骨骼位移是米，场景里放大到真人比例）。 */
 const AVATAR_SCALE = 1.67
+
+/** 模型未加载时的眼睛高度（相对 root），只用于第一帧的俯仰估算。 */
+const EYE_HEIGHT_FALLBACK = 1.55
 
 export type { AvatarHead, AvatarMood, AvatarGesture, AvatarGaze, AvatarMotion } from '@/lib/studio-types'
 
@@ -28,6 +32,8 @@ export interface StudioAvatarHandle {
   setWalk: (amount: number) => void
   setGesture: (gesture: AvatarGesture) => void
   setMotion: (motion: AvatarMotion | null) => void
+  /** 暖场舞蹈：给动作 + 当前拍数；null 收回（平滑回正）。 */
+  setDance: (dance: AvatarDance | null) => void
   setOutfit: (variant: OutfitVariant) => void
   setBodyShape: (shape: BodyShape) => void
   setSkinTone: (tone: SkinTone) => void
@@ -227,6 +233,10 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   let gaze: AvatarGaze = 'camera'
   let gazePoint: AvatarPoint | null = null
   let gazeYaw = 0
+  let gazePitch = 0
+  // 转身过渡：根节点转速带动上身的滞后与侧倾（真正「转」的曲线在 studio-turn）。
+  let lastRootYaw: number | null = null
+  let turnRateShown = 0
   let pose: PoseState = { ...POSES.listening }
   let poseFrom: PoseState = { ...POSES.listening }
   let poseTarget: PoseState = { ...POSES.listening }
@@ -240,6 +250,13 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   let walkShown = 0
   let walkCycle = 0
   let avatarGesture: AvatarGesture = 'neutral'
+
+  // 暖场舞蹈：目标姿态按拍算，逐帧阻尼逼近，切换动作不会跳帧；null 时回正。
+  let dance: AvatarDance | null = null
+  let danceLevel = 0
+  let danceShown = false
+  const danceNow: DancePose = zeroDancePose()
+  const danceTarget: DancePose = zeroDancePose()
 
   // 语义动作（动作导演下发）：持续 MOTION_LIFE 秒后自然衰减回程序化基线。
   let motion: AvatarMotion | null = null
@@ -357,6 +374,7 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   const outfitMeshes = new Map<string, THREE.Mesh>()
   const target = new THREE.Quaternion()
   const euler = new THREE.Euler()
+  const eyeWorld = new THREE.Vector3()
 
   // 手指关节（每指 4 节），用于手势。
   const fingers: Record<string, THREE.Object3D[]> = {}
@@ -959,6 +977,57 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     motionAt = -1
   }
 
+  function setDance(value: AvatarDance | null) {
+    dance = value
+  }
+
+  /** 舞蹈层：叠在常规层之上（常规层本帧已写完骨骼），所以这里是「当前姿态 × 偏移」。 */
+  function applyDancePose(pose: DancePose) {
+    if (hips) {
+      hips.position.x += pose.hipsX
+      hips.position.y += pose.hipsY
+    }
+    const turn = (bone: THREE.Object3D | null, x: number, y: number, z: number) => {
+      if (!bone) return
+      target.setFromEuler(euler.set(x, y, z))
+      bone.quaternion.multiply(target)
+    }
+    turn(hips, 0, pose.hipsRotY, pose.hipsRotZ)
+    turn(spine, pose.spineX, pose.spineY, pose.spineZ)
+    turn(spine1, 0, pose.spine1Y, 0)
+    turn(head, pose.headX, pose.headY, pose.headZ)
+    turn(leftArm, pose.leftArmX, 0, pose.leftArmZ)
+    turn(rightArm, pose.rightArmX, 0, pose.rightArmZ)
+    turn(leftForeArm, pose.leftForeX, 0, pose.leftForeZ)
+    turn(rightForeArm, pose.rightForeX, 0, pose.rightForeZ)
+    // 腿只在没在走路时叠加：走路时腿由片段驱动、常规层不写，叠加会逐帧累积。
+    if (!walkAction || walkShown < 0.02) {
+      turn(leftUpLeg, pose.leftUpLegX, 0, 0)
+      turn(leftLeg, pose.leftLegX, 0, 0)
+      turn(leftFoot, pose.leftFootX, 0, 0)
+      turn(rightUpLeg, pose.rightUpLegX, 0, 0)
+      turn(rightLeg, pose.rightLegX, 0, 0)
+      turn(rightFoot, pose.rightFootX, 0, 0)
+      // 落脚校正：蹲得再深、抬腿再高，支撑脚也贴在原来的高度（不穿地、不悬空）。
+      if (hips && footRestY !== null) {
+        const low = lowestFootY()
+        if (low !== null) hips.position.y += footRestY - low
+      }
+    }
+  }
+
+  const footProbe = new THREE.Vector3()
+  let footRestY: number | null = null
+
+  /** 两只脚踝里较低那只的世界高度（读的是本帧已经写完的骨骼）。 */
+  function lowestFootY(): number | null {
+    if (!leftFoot || !rightFoot) return null
+    leftFoot.getWorldPosition(footProbe)
+    const left = footProbe.y
+    rightFoot.getWorldPosition(footProbe)
+    return Math.min(left, footProbe.y)
+  }
+
   function setOutfit(variant: OutfitVariant) {
     pendingOutfit = variant
     if (model) applyOutfit(variant)
@@ -984,12 +1053,33 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     for (const key of POSE_KEYS) {
       pose[key] = THREE.MathUtils.lerp(poseFrom[key], poseTarget[key], poseEase)
     }
+    // 根节点转速：转身时上身比胯慢半拍，并朝转身方向侧倾；没有这根曲线，转身就是转盘。
+    const rootYaw = root.rotation.y
+    if (lastRootYaw === null) lastRootYaw = rootYaw
+    const rawTurnRate = delta > 1e-4 ? angleDelta(rootYaw, lastRootYaw) / delta : 0
+    lastRootYaw = rootYaw
+    turnRateShown = THREE.MathUtils.damp(turnRateShown, THREE.MathUtils.clamp(rawTurnRate, -8, 8), 14, delta)
+    const turnLag = THREE.MathUtils.clamp(-turnRateShown * 0.05, -0.18, 0.18)
+    const turnLean = THREE.MathUtils.clamp(-turnRateShown * 0.035, -0.14, 0.14)
+
     let gazeTarget = gaze === 'human' ? -0.16 : gaze === 'content' ? 0.14 : 0
+    let gazePitchTarget = 0
     if (gazePoint) {
-      const worldYaw = Math.atan2(gazePoint.x - root.position.x, gazePoint.z - root.position.z)
-      gazeTarget = THREE.MathUtils.clamp(angleDelta(worldYaw, root.rotation.y), -0.65, 0.65)
+      const dx = gazePoint.x - root.position.x
+      const dz = gazePoint.z - root.position.z
+      const worldYaw = Math.atan2(dx, dz)
+      gazeTarget = THREE.MathUtils.clamp(angleDelta(worldYaw, root.rotation.y), -AVATAR_GAZE_LIMITS.yaw, AVATAR_GAZE_LIMITS.yaw)
+      // 眼睛的高度取头骨世界坐标（模型没加载时用固定估值），再按水平距离算俯仰。
+      const eyeY = head ? head.getWorldPosition(eyeWorld).y : root.position.y + EYE_HEIGHT_FALLBACK
+      const flat = Math.hypot(dx, dz)
+      gazePitchTarget = THREE.MathUtils.clamp(
+        Math.atan2(gazePoint.y - eyeY, Math.max(flat, 0.25)),
+        -AVATAR_GAZE_LIMITS.pitch,
+        AVATAR_GAZE_LIMITS.pitch,
+      )
     }
     gazeYaw = THREE.MathUtils.damp(gazeYaw, gazeTarget, 3.5, delta)
+    gazePitch = THREE.MathUtils.damp(gazePitch, gazePitchTarget, 3.5, delta)
     walkShown = THREE.MathUtils.damp(walkShown, walkAmount, 8, delta)
     walkCycle += delta * (3 + walkShown * 3)
     if (!model) return
@@ -1098,6 +1188,10 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       eyeWide = moodValue.eyeWide
       eyeSquint = moodValue.eyeSquint
     }
+    if (danceLevel > 0.01) {
+      smile = Math.max(smile, 0.5 * danceLevel)
+      eyeWide = Math.max(eyeWide, 0.06 * danceLevel)
+    }
     morph('mouthSmileLeft', smile)
     morph('mouthSmileRight', smile)
     morph('mouthSmile', smile * 0.5)
@@ -1127,11 +1221,17 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     const wink = winkProgress < 1 ? Math.sin(winkProgress * Math.PI) : 0
     morph('eyeBlinkLeft', Math.max(blink, winkSide === 'left' ? wink : 0))
     morph('eyeBlinkRight', Math.max(blink, winkSide === 'right' ? wink : 0))
-    const eyeTurn = gazeYaw * 0.7
+    const eyeTurn = gazeYaw * AVATAR_GAZE_LIMITS.eyeYawShare
     morph('eyeLookOutLeft', eyeTurn < 0 ? -eyeTurn : 0)
     morph('eyeLookInRight', eyeTurn < 0 ? -eyeTurn : 0)
     morph('eyeLookInLeft', eyeTurn > 0 ? eyeTurn : 0)
     morph('eyeLookOutRight', eyeTurn > 0 ? eyeTurn : 0)
+    // 俯仰：头骨先抬/低一部分，剩下的交给眼球（GLB 有 eyeLookUp/Down 四组 morph）。
+    const eyePitch = THREE.MathUtils.clamp(gazePitch * 0.6, -0.5, 0.5)
+    morph('eyeLookUpLeft', Math.max(0, eyePitch))
+    morph('eyeLookUpRight', Math.max(0, eyePitch))
+    morph('eyeLookDownLeft', Math.max(0, -eyePitch))
+    morph('eyeLookDownRight', Math.max(0, -eyePitch))
 
     // —— 头部姿态。 ——
     if (head && baseHead) {
@@ -1144,10 +1244,16 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
         + (!motion && !speaking ? moodValue.headTilt : 0)
         + (mTilt > 0 ? 0.1 * mTilt : 0)
         + (motion ? MOTION_MOOD_PROFILES[motion.mood].headTilt : 0)
+        + turnLean * 0.35
       const turn = gazeYaw + pose.headYaw
         + (!motion && !speaking ? moodValue.headTurnBias : 0)
         + (mShake > 0 ? Math.sin(elapsed * 4.5) * 0.07 * mShake : 0)
-      euler.set(nod, THREE.MathUtils.clamp(turn, -0.45, 0.45), THREE.MathUtils.clamp(tilt, -0.22, 0.22))
+      const pitch = -gazePitch * AVATAR_GAZE_LIMITS.headPitchShare
+      euler.set(
+        THREE.MathUtils.clamp(nod + pitch, -0.4, 0.4),
+        THREE.MathUtils.clamp(turn, -AVATAR_GAZE_LIMITS.headYaw, AVATAR_GAZE_LIMITS.headYaw),
+        THREE.MathUtils.clamp(tilt, -0.22, 0.22),
+      )
       target.setFromEuler(euler)
       head.quaternion.copy(baseHead).multiply(target)
     }
@@ -1161,12 +1267,16 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     if (spine && baseSpine) {
       const breathe = Math.sin(elapsed * 1.1) * 0.006
       const sway = Math.sin(elapsed * 0.3) * 0.006
-      euler.set(Math.sin(elapsed * 0.85) * 0.008 + breathe, sway, Math.sin(elapsed * 0.4) * 0.006)
+      euler.set(
+        Math.sin(elapsed * 0.85) * 0.008 + breathe,
+        sway + turnLag,
+        Math.sin(elapsed * 0.4) * 0.006 + turnLean,
+      )
       target.setFromEuler(euler)
       spine.quaternion.copy(baseSpine).multiply(target)
     }
     if (spine1 && baseSpine1) {
-      euler.set(Math.sin(elapsed * 0.85) * 0.005, 0, 0)
+      euler.set(Math.sin(elapsed * 0.85) * 0.005, turnLag * 0.35, turnLean * 0.4)
       target.setFromEuler(euler)
       spine1.quaternion.copy(baseSpine1).multiply(target)
     }
@@ -1185,34 +1295,39 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     }
 
     const legSwing = walkAction ? 0 : Math.sin(walkCycle) * 0.34 * walkShown
+    // 转身垫步：转身方向外侧的脚抬起、内侧脚支撑；转速降下来脚就落回，
+    // 所以不需要知道「这次转到哪」——曲线本身由 studio-turn 给。
+    const stepAmount = Math.min(1, Math.abs(turnRateShown) / 2.2)
+    const stepLeft = turnRateShown < 0 ? stepAmount : 0
+    const stepRight = turnRateShown > 0 ? stepAmount : 0
     if (!walkAction || walkShown < 0.02) {
       if (leftUpLeg && baseLeftUpLeg) {
-      euler.set(legSwing, 0, 0)
+      euler.set(legSwing + stepLeft * 0.22, 0, 0)
       target.setFromEuler(euler)
       leftUpLeg.quaternion.copy(baseLeftUpLeg).multiply(target)
     }
     if (rightUpLeg && baseRightUpLeg) {
-      euler.set(-legSwing, 0, 0)
+      euler.set(-legSwing + stepRight * 0.22, 0, 0)
       target.setFromEuler(euler)
       rightUpLeg.quaternion.copy(baseRightUpLeg).multiply(target)
     }
     if (leftLeg && baseLeftLeg) {
-      euler.set(Math.max(0, -legSwing) * 0.72, 0, 0)
+      euler.set(Math.max(0, -legSwing) * 0.72 + stepLeft * 0.34 + stepRight * 0.06, 0, 0)
       target.setFromEuler(euler)
       leftLeg.quaternion.copy(baseLeftLeg).multiply(target)
     }
     if (rightLeg && baseRightLeg) {
-      euler.set(Math.max(0, legSwing) * 0.72, 0, 0)
+      euler.set(Math.max(0, legSwing) * 0.72 + stepRight * 0.34 + stepLeft * 0.06, 0, 0)
       target.setFromEuler(euler)
       rightLeg.quaternion.copy(baseRightLeg).multiply(target)
     }
     if (leftFoot && baseLeftFoot) {
-      euler.set(-legSwing * 0.42, 0, 0)
+      euler.set(-legSwing * 0.42 - stepLeft * 0.18, 0, 0)
       target.setFromEuler(euler)
       leftFoot.quaternion.copy(baseLeftFoot).multiply(target)
     }
     if (rightFoot && baseRightFoot) {
-      euler.set(legSwing * 0.42, 0, 0)
+      euler.set(legSwing * 0.42 - stepRight * 0.18, 0, 0)
       target.setFromEuler(euler)
       rightFoot.quaternion.copy(baseRightFoot).multiply(target)
     }
@@ -1222,9 +1337,9 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     // 轴向（模型面朝 +Z）：上臂 / 前臂 +X = 往身侧收（左右同号），−X = 外展上抬；
     // 左臂 +Z / 右臂 −Z = 往前抬，屈肘同理（左右 Z 反号）。
     // 站立基线由 idle 动画负责：相位修正按 idleWeight 叠加，手势始终叠加。
-    const gestureAmp = motion
+    const gestureAmp = (motion
       ? mArms * (0.08 + MOTION_MOOD_PROFILES[motion.mood].gesture * 0.2)
-      : speaking ? 0.14 + shownLevel * 0.14 : 0.05
+      : speaking ? 0.14 + shownLevel * 0.14 : 0.05) * (1 - danceLevel)
     if (elapsed >= nextGesture) {
       gestureStarted = elapsed
       gestureIndex += 1
@@ -1309,8 +1424,34 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
         ? (energy > 0.4 ? 'open' : 'relax')
         : (phase === 'thinking' ? 'grasp' : (MOODS[autoMood]?.handPose || 'relax'))
     const handStrength = speaking ? 0.4 + energy * 0.6 : 1.0
-    applyHandPose('Left', handPose, handStrength)
-    applyHandPose('Right', handPose, handStrength)
+    const fingerPose: HandPose = danceLevel > 0.3 ? 'open' : handPose
+    applyHandPose('Left', fingerPose, handStrength)
+    applyHandPose('Right', fingerPose, handStrength)
+
+    // —— 舞蹈层：按拍摆位，叠在常规层之上。 ——
+    danceLevel = THREE.MathUtils.damp(danceLevel, dance ? 1 : 0, 8, delta)
+    if (dance) {
+      const next = dancePose(dance.move, dance.beat, dance.intensity)
+      for (const key of DANCE_POSE_KEYS) {
+        danceTarget[key] = next[key]
+        danceNow[key] = THREE.MathUtils.damp(danceNow[key], next[key], 16, delta)
+      }
+      danceShown = true
+    } else if (danceShown) {
+      let rest = 0
+      for (const key of DANCE_POSE_KEYS) {
+        danceTarget[key] = 0
+        danceNow[key] = THREE.MathUtils.damp(danceNow[key], 0, 9, delta)
+        rest = Math.max(rest, Math.abs(danceNow[key]))
+      }
+      if (rest < 0.002) {
+        danceShown = false
+        for (const key of DANCE_POSE_KEYS) danceNow[key] = 0
+      }
+    }
+    // 站姿时记下脚踝高度，舞蹈层的落脚校正以它为基准。
+    if (!dance && !danceShown) footRestY = lowestFootY()
+    if (danceShown) applyDancePose(danceNow)
   }
 
   // 调试出口（仅 ?debug）：读动画权重与骨骼世界坐标，验证姿态时不必靠截图猜。
@@ -1326,7 +1467,7 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
         walkAmount,
         walkShown,
         clipBones: [...clipBones],
-        bones: Object.fromEntries(['LeftArm', 'LeftForeArm', 'LeftHand', 'RightHand', 'LeftFoot', 'RightFoot', 'Hips']
+        bones: Object.fromEntries(['LeftArm', 'LeftForeArm', 'LeftHand', 'RightArm', 'RightForeArm', 'RightHand', 'LeftFoot', 'RightFoot', 'Hips', 'Head']
           .map((name) => {
             const bone = root.getObjectByName(name)
             const e = bone?.matrixWorld.elements
@@ -1336,5 +1477,5 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     }
   }
 
-  return { root, ready, setLevel, setPhase, setGaze, setGazePoint, setWalk, setGesture, setMotion, setOutfit, setBodyShape, setSkinTone, update }
+  return { root, ready, setLevel, setPhase, setGaze, setGazePoint, setWalk, setGesture, setMotion, setDance, setOutfit, setBodyShape, setSkinTone, update }
 }

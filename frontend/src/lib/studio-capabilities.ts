@@ -26,19 +26,59 @@ export interface Obstacle { x: number; z: number; r: number }
 // 直径已缩小到原 2/3（ROOM_RADIUS 18 → 12）：水平坐标与水平尺寸均 ×2/3，垂直（y）保持不变。
 const ROOM_RADIUS = 12
 
-function wallTarget(x: number, inset = 0.35) {
-  const radius = ROOM_RADIUS - inset
-  return { x, y: 3.3, z: -Math.sqrt(radius * radius - x * x) }
+// ===== 一体化大屏：正面一整块弧面，固定三个独立显示分区。
+// 左 4:3（人物视频）· 中 16:9（主画面）· 右 4:3（预留）。
+// 分区尺寸与位置固定，不再有布局切换；每个分区有内容就显示内容，否则显示 PerfXLab Logo。
+// 分区按「沿墙弧长」定位（相对大屏中心，米），弯曲后三个分区落在同一块圆柱面上。
+export type ScreenZoneId = 'left' | 'center' | 'right'
+
+export const SCREEN_CENTER_Y = 3.35
+export const SCREEN_ZONE_HEIGHT = 2.81
+export const SCREEN_ZONE_GAP = 0.1
+export const SCREEN_WALL_RADIUS = ROOM_RADIUS - 0.35
+export const SCREEN_ZONE_ASPECT: Record<ScreenZoneId, number> = { left: 4 / 3, center: 16 / 9, right: 4 / 3 }
+export const SCREEN_ZONE_WIDTH: Record<ScreenZoneId, number> = {
+  left: SCREEN_ZONE_HEIGHT * SCREEN_ZONE_ASPECT.left,
+  center: SCREEN_ZONE_HEIGHT * SCREEN_ZONE_ASPECT.center,
+  right: SCREEN_ZONE_HEIGHT * SCREEN_ZONE_ASPECT.right,
+}
+export const SCREEN_WALL_SPAN =
+  SCREEN_ZONE_WIDTH.left + SCREEN_ZONE_WIDTH.center + SCREEN_ZONE_WIDTH.right + SCREEN_ZONE_GAP * 2
+
+export interface ScreenZoneArc { start: number; end: number; center: number }
+
+export const SCREEN_ZONE_ARC: Record<ScreenZoneId, ScreenZoneArc> = (() => {
+  const leftStart = -SCREEN_WALL_SPAN / 2
+  const centerStart = leftStart + SCREEN_ZONE_WIDTH.left + SCREEN_ZONE_GAP
+  const rightStart = centerStart + SCREEN_ZONE_WIDTH.center + SCREEN_ZONE_GAP
+  const span = (start: number, width: number): ScreenZoneArc => ({ start, end: start + width, center: start + width / 2 })
+  return {
+    left: span(leftStart, SCREEN_ZONE_WIDTH.left),
+    center: span(centerStart, SCREEN_ZONE_WIDTH.center),
+    right: span(rightStart, SCREEN_ZONE_WIDTH.right),
+  }
+})()
+
+/** 沿墙弧长（相对大屏中心）→ 大屏圆柱面上的世界坐标。 */
+export function screenPoint(arc: number, y = SCREEN_CENTER_Y): BodyPosition {
+  const angle = arc / SCREEN_WALL_RADIUS
+  return { x: Math.sin(angle) * SCREEN_WALL_RADIUS, y, z: -Math.cos(angle) * SCREEN_WALL_RADIUS }
+}
+
+/** 三个分区中心的世界坐标（机位与视线目标都取这里）。 */
+export const SCREEN_ZONE_CENTER: Record<ScreenZoneId, BodyPosition> = {
+  left: screenPoint(SCREEN_ZONE_ARC.left.center),
+  center: screenPoint(SCREEN_ZONE_ARC.center.center),
+  right: screenPoint(SCREEN_ZONE_ARC.right.center),
 }
 
 // 站位：每个站位都落在「配对机位」的画内，并且不挡主体。
-//   正面墙已一体化成一块大弧屏（内分主画面 / 人物两个显示分区），
-//   各分区仍落在原位置（主画面 x=0，人物 x=-4.8），故下述站位坐标不变。
 //   host    主持位，wide / ai 机位
-//   human   真人交流位，站在大屏人物分区旁（从 dialogue 机位看是画面右侧）
+//   human   真人交流位，站在左区（人物视频）左侧外沿，不遮挡分区画面
 export const POSITIONS: Record<PositionId, BodyPosition> = {
   host: { x: 0.03, y: -0.23, z: -3.33 },
-  human: { x: -3.15, y: -0.23, z: -9.87 },
+  // 左区左沿再往左 0.9 m、离墙 1.3 m（弧长 -7.24 → 弦坐标约 -6.03 / -8.40）。
+  human: { x: -6.03, y: -0.23, z: -8.4 },
 }
 
 // 站位 → 到位后该用的机位。动作导演按这张表配对，
@@ -60,8 +100,8 @@ export const OBSTACLES: Obstacle[] = []
 export const TARGETS: Record<string, BodyPosition> = {
   audience: { x: 0, y: 1.65, z: 5.33 },
   camera: { x: 0, y: 1.65, z: 5.33 },
-  human: wallTarget(-4.8),
-  content: { x: 0, y: 3.35, z: -11.65 },
+  human: SCREEN_ZONE_CENTER.left,
+  content: SCREEN_ZONE_CENTER.center,
 }
 
 export const DEMO_SEQUENCE: PerformanceAction[] = [

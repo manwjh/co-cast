@@ -28,6 +28,11 @@
     "src/lib/voice-client.ts",
     "src/lib/studio-director.ts",
     "src/lib/studio-motion.ts",
-    "src/lib/studio-performance.ts"
+    "src/lib/studio-performance.ts",
+    "src/lib/studio-dance.ts",
+    "src/lib/studio-focus.ts",
+    "src/lib/studio-window-source.ts",
+    "src/lib/studio-math.ts",
+    "src/lib/studio-turn.ts"
   ]
 }

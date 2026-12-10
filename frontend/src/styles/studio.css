@@ -1515,56 +1515,45 @@ a:focus-visible {
   box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.55);
 }
 
-/* 一体化大屏显示分区：两列排布，名字 + 说明。 */
-.layout-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+/* 一体化大屏 · 固定三区状态（只读）：一行一个分区，左边规格，右边当前内容。 */
+.zone-status {
+  display: grid;
+  gap: 6px;
 }
 
-/* 布局联动开关：横贯区块顶部的整行 toggle。 */
-.layout-auto-toggle {
+.zone-row {
   display: flex;
-  width: 100%;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 8px;
   padding: 9px 10px;
   border: 1px solid var(--studio-line);
   border-radius: 3px;
-  background: transparent;
   color: var(--studio-ink-soft);
   font-size: 10px;
-  cursor: pointer;
 }
 
-.layout-auto-toggle b {
+.zone-row > span {
+  flex: none;
+}
+
+.zone-row b {
+  min-width: 0;
+  overflow: hidden;
   font-family: ui-monospace, monospace;
   font-size: 9px;
   font-weight: 500;
   color: #b0b0b5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.layout-auto-toggle.on {
+.zone-row.live {
   border-color: rgba(10, 132, 255, 0.45);
   background: rgba(10, 132, 255, 0.06);
 }
 
-.layout-auto-toggle.on span {
-  color: var(--studio-accent);
-}
-
-.layout-auto-toggle.on b {
-  color: rgba(10, 132, 255, 0.75);
-}
-
-.layout-grid button em {
-  color: #b0b0b5;
-  font-style: normal;
-  font-size: 9px;
-  line-height: 1.3;
-}
-
-.layout-grid button.active em {
+.zone-row.live b {
   color: rgba(10, 132, 255, 0.75);
 }
 
@@ -1995,4 +1984,31 @@ a:focus-visible {
     bottom: 168px;
     width: 210px;
   }
+}
+
+/* 暖场舞蹈：入口按钮沿用 .demo-launch；这里只补音量滑杆一行。 */
+.music-volume {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--studio-line);
+  border-radius: 3px;
+  color: var(--studio-ink-soft);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.music-volume input {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--studio-accent);
+}
+
+.music-volume b {
+  font-family: ui-monospace, monospace;
+  font-size: 9px;
+  font-weight: 500;
+  color: #b0b0b5;
 }

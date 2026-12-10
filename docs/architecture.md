@@ -105,6 +105,28 @@ prompt 带过去（`view.slice_for()`，≤600 字，追加在准备记录之后
 见 `.env.example` 的 `LIVE_AUTOCUE*`；离线调 cue 用 `tools/cue_replay.py`；
 现场手动翻图用 `python3 live.py slide <n|next|prev|off>`。
 
+### 1.6 点击焦点：鼠标下的物件 → 转身
+
+点一下演播室里的物件，数字人转过去；红点保持 3.5s 后淡出、身体回正。**只认点击**，
+不做悬停/轨迹追踪。分四层，相邻层之间只传数据：
+
+| 层 | 位置 | 职责 |
+| --- | --- | --- |
+| 物件表 | `studio-scene.ts` 搭场景时 `registerFocus()` | 登记 id / 名字 / 类型 / 锚点；锚点取 `SCREEN_ZONE_CENTER`、`wallPlacement` 等几何，不另写坐标 |
+| 焦点策略 | `studio-focus.ts`（纯逻辑，单测在 `tests/test_studio_focus.cjs`） | 方位角 → 身体/颈眼分摊、点击保持/淡出；无 three、无物件名 |
+| 转身曲线 | `studio-turn.ts`（纯逻辑，单测在 `tests/test_studio_turn.cjs`） | 预备 120ms（视线先走）→ 按转角 420–880ms 的 `easeOutBack` 正转（末端约 3% 过冲）→ 回正 520ms；按帧 delta 累计，卡帧后不会瞬移 |
+| 接线与仲裁 | `StudioApp.vue::updateFocus()` | 射线拾取 → 驱动 `setAvatarTransform / setAvatarLookAt / showFocusRing`；表演、排练、舞蹈期间让位 |
+
+四条规则：
+
+- **身体只转头眼补不到的那段**：`reachRad = 头 yaw + 眼 yaw`（由 `AVATAR_GAZE_LIMITS` 推出），
+  剩下的交给身体，再按 `bodyCapRad`（默认 100°）夹取；单物件可用 `FocusTarget.bodyCapRad` 覆盖。
+- **中区单独放宽到 130°**：中区在主播正后方，128° 身体 + 52° 颈眼才够 180°；代价是看中区时背对观众。
+- **红点贴物件、不贴鼠标**：WebGL Sprite 画在物件锚点上，按距离缩放、朝相机偏移避免 z-fighting；
+  3.5s 后 220ms 淡出。系统光标不进画面，直播工具采得到的是这层 WebGL。
+- **不是转盘**：根节点转速带动脊柱滞后/侧倾、外侧脚垫步（`studio-avatar.ts`）；真正的「整段转身动画」
+  仍没有素材，这一层是程序化过渡，不是关键帧。
+
 ### 1.3 全场时钟与语音段落
 
 音频、转写、日志、记录要能对轴，靠两条：
