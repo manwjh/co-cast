@@ -95,6 +95,10 @@ const hostVideoEl = ref<HTMLVideoElement | null>(null)
 const activeShot = ref<StudioShot>('wide')
 const customShots = ref<CustomShot[]>(loadCustomShots())
 const activeCustomShotId = ref<string | null>(null)
+interface ShotNameDialog { mode: 'create' | 'rename'; id?: string; name: string }
+const shotNameDialog = ref<ShotNameDialog | null>(null)
+const shotNameInput = ref('')
+const shotNameInputEl = ref<HTMLInputElement | null>(null)
 const lightMode = ref<StudioLight>('neutral')
 const outfitMode = ref<OutfitVariant>('studio')
 const bodyShape = ref<BodyShape>('standard')
@@ -224,17 +228,63 @@ function persistCustomShots() {
   } catch {}
 }
 
-function saveCurrentView() {
+// 新增机位：先弹命名框，确定后再抓取当前视角存档。
+function openCreateShot() {
   if (!scene) return
+  shotNameDialog.value = { mode: 'create', name: `自定义视角 ${customShots.value.length + 1}` }
+  shotNameInput.value = shotNameDialog.value.name
+  void nextTick(() => {
+    shotNameInputEl.value?.focus()
+    shotNameInputEl.value?.select()
+  })
+}
+
+// 修改机位：改名。
+function openRenameShot(id: string) {
+  const shot = customShots.value.find((s) => s.id === id)
+  if (!shot) return
+  shotNameDialog.value = { mode: 'rename', id, name: shot.name }
+  shotNameInput.value = shot.name
+  void nextTick(() => {
+    shotNameInputEl.value?.focus()
+    shotNameInputEl.value?.select()
+  })
+}
+
+// 修改机位：用当前视角覆盖该机位的视角。
+function updateShotView(id: string) {
+  const shot = customShots.value.find((s) => s.id === id)
+  if (!shot || !scene) return
   const view = scene.getView()
-  const id = 'custom-' + Date.now().toString(36)
-  const name = `自定义视角 ${customShots.value.length + 1}`
-  customShots.value = [...customShots.value, { id, name, view }]
+  customShots.value = customShots.value.map((s) => (s.id === id ? { ...s, view } : s))
   persistCustomShots()
-  activeCustomShotId.value = id
-  autoDirector.value = false
-  director.setAuto(false)
-  notify(`已保存机位「${name}」`)
+  notify(`已用当前视角更新机位「${shot.name}」`)
+}
+
+function confirmShotName() {
+  const dialog = shotNameDialog.value
+  if (!dialog) return
+  const name = shotNameInput.value.trim() || dialog.name
+  if (dialog.mode === 'create') {
+    if (!scene) return
+    const view = scene.getView()
+    const id = 'custom-' + Date.now().toString(36)
+    customShots.value = [...customShots.value, { id, name, view }]
+    persistCustomShots()
+    activeCustomShotId.value = id
+    autoDirector.value = false
+    director.setAuto(false)
+    notify(`已保存机位「${name}」`)
+  } else if (dialog.id) {
+    customShots.value = customShots.value.map((s) => (s.id === dialog.id ? { ...s, name } : s))
+    persistCustomShots()
+    notify(`机位已改名「${name}」`)
+  }
+  shotNameDialog.value = null
+}
+
+function cancelShotName() {
+  shotNameDialog.value = null
 }
 
 function applyCustomShot(id: string) {
@@ -495,6 +545,10 @@ function outputGain(db: number | null | undefined) {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && shotNameDialog.value) {
+    cancelShotName()
+    return
+  }
   if ((event.target as HTMLElement).closest('input, textarea, select')) return
   const shot = primaryShots[Number(event.key) - 1]
   if (shot) setShot(shot.id)
@@ -759,7 +813,7 @@ onUnmounted(() => {
           <i></i>{{ autoDirector ? '自动导播' : '手动机位' }}
         </button>
         <div class="dock-meta-actions">
-          <button class="save-view-button" type="button" title="将当前视角保存为自定义机位" @click="saveCurrentView">
+          <button class="save-view-button" type="button" title="将当前视角保存为自定义机位" @click="openCreateShot">
             ＋ 保存机位
           </button>
           <button class="settings-toggle" type="button" @click="settingsOpen = true">
@@ -775,6 +829,12 @@ onUnmounted(() => {
           </span>
           <span class="shot-copy"><b>{{ shot.name }}</b><small>CAM {{ shot.number }}</small></span>
           <kbd>{{ Number(shot.number) }}</kbd>
+        </button>
+        <button v-for="(shot, i) in customShots" :key="shot.id" class="shot-button custom" :class="{ active: activeCustomShotId === shot.id }" type="button" :aria-pressed="activeCustomShotId === shot.id" @click="applyCustomShot(shot.id)">
+          <span class="shot-preview preview-custom" aria-hidden="true">
+            <i class="preview-wall"></i><em>{{ 'C' + String(i + 1).padStart(2, '0') }}</em>
+          </span>
+          <span class="shot-copy"><b>{{ shot.name }}</b><small>CUSTOM</small></span>
         </button>
       </div>
       <div class="dock-foot">
@@ -797,16 +857,19 @@ onUnmounted(() => {
         </section>
         <section class="custom-shots">
           <h3>自定义机位</h3>
-          <p class="custom-shot-hint">自由拖动摆好视角后，点「保存当前视角」存为可复用机位。</p>
-          <button class="save-shot-button" type="button" @click="saveCurrentView">
-            <span>＋ 保存当前视角</span><em>{{ customShots.length }} 个已存</em>
-          </button>
+          <p v-if="customShots.length" class="custom-shot-hint">点击机位切换；「更新视角」用当前相机覆盖该机位。</p>
+          <p v-else class="custom-shot-hint">拖动摆好视角后，点底部导播台的「＋ 保存机位」新建机位。</p>
           <div v-if="customShots.length" class="custom-shot-list">
             <div v-for="(shot, i) in customShots" :key="shot.id" class="custom-shot-item" :class="{ active: activeCustomShotId === shot.id }">
               <button type="button" class="custom-shot-apply" @click="applyCustomShot(shot.id)">
-                <span>C{{ String(i + 1).padStart(2, '0') }}</span>{{ shot.name }}
+                <span>C{{ String(i + 1).padStart(2, '0') }}</span>
+                <b>{{ shot.name }}</b>
               </button>
-              <button type="button" class="custom-shot-delete" :aria-label="`删除机位 ${shot.name}`" @click="deleteCustomShot(shot.id)">×</button>
+              <div class="custom-shot-ops">
+                <button type="button" @click="openRenameShot(shot.id)">改名</button>
+                <button type="button" @click="updateShotView(shot.id)">更新视角</button>
+                <button type="button" class="danger" @click="deleteCustomShot(shot.id)">删除</button>
+              </div>
             </div>
           </div>
         </section>
@@ -865,6 +928,20 @@ onUnmounted(() => {
           </div>
         </section>
       </aside>
+    </div>
+
+    <div v-if="shotNameDialog" class="shot-name-veil interface-layer" @click.self="cancelShotName">
+      <form class="shot-name-dialog" @submit.prevent="confirmShotName">
+        <header>
+          <span>{{ shotNameDialog.mode === 'create' ? '新增机位' : '重命名机位' }}</span>
+          <em>CUSTOM SHOT</em>
+        </header>
+        <input ref="shotNameInputEl" v-model="shotNameInput" type="text" maxlength="24" placeholder="输入机位名称" aria-label="机位名称" />
+        <footer>
+          <button type="button" class="dialog-cancel" @click="cancelShotName">取消</button>
+          <button type="submit" class="dialog-confirm">{{ shotNameDialog.mode === 'create' ? '保存机位' : '确定' }}</button>
+        </footer>
+      </form>
     </div>
 
     <AvatarDemoPanel v-if="demoActive" :scene="scene" @close="stopDemo" />
