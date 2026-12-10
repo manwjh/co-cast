@@ -39,10 +39,16 @@ async def phase_endpoint(request):
 
     labels = {"prep": "准备", "live": "直播中", "pause": "暂停", "end": "结束"}
 
+    # 恢复（pause→live）与首次开播（prep→live）走不同的过渡页：
+    # 本场包在首次开播时已经提炼过，恢复别重新调研 —— DSH 一次要几十秒，
+    # 会把「继续直播」拖成一分钟。
+    is_resume = ph == "live" and current_phase() == "pause"
+
     # 开播的过渡页：三步。点下去就有东西看，别让人盯着空屏等提炼。
     # 第三步「连接引擎」在 set_phase 之后才亮，最后再压 2.4s 收尾 ——
     # 正好盖住「开播头两秒丢帧」那段说不了话的窗口。
-    open_steps = ["确认本场身份", "整理本场包与热词", "连接引擎"]
+    open_steps = (["确认本场身份", "恢复会话", "连接引擎"] if is_resume
+                  else ["确认本场身份", "整理本场包与热词", "连接引擎"])
 
     async def _say_open(step: int, note: str = "") -> None:
         await _broadcast({"type": "busy", "on": True, "text": "即将开始",
@@ -69,17 +75,22 @@ async def phase_endpoint(request):
         await _say_open(0)
         await asyncio.sleep(0.15)      # 只留一帧，让页面画出第一步
         await _say_open(1)
-        try:
-            from show.distill import distill
-            r = await distill()
-            log("开播前提炼：%s", ("成功 %d 字" % r.get("chars", 0)) if r.get("ok") else r.get("why"), kind=KIND_SESSION)
-            if not r.get("ok"):
-                open_note = "没有准备内容，这一场直接开播"
+        if is_resume:
+            # 从暂停恢复：本场包（brief.md / cards）首次开播已写，重提炼会白等几十秒。
+            log("从暂停恢复：跳过本场包提炼（首次开播已就绪）", kind=KIND_SESSION)
+            open_note = "恢复直播"
+        else:
+            try:
+                from show.distill import distill
+                r = await distill()
+                log("开播前提炼：%s", ("成功 %d 字" % r.get("chars", 0)) if r.get("ok") else r.get("why"), kind=KIND_SESSION)
+                if not r.get("ok"):
+                    open_note = "没有准备内容，这一场直接开播"
+                    await _say_open(1, open_note)
+            except Exception as e:
+                log("提炼失败（继续开播）：%s", e, kind=KIND_ALERT, warn=True)
+                open_note = "简报没提炼出来，先开播"
                 await _say_open(1, open_note)
-        except Exception as e:
-            log("提炼失败（继续开播）：%s", e, kind=KIND_ALERT, warn=True)
-            open_note = "简报没提炼出来，先开播"
-            await _say_open(1, open_note)
 
     if ph == "pause":
         sess = ACT.get("sess")
