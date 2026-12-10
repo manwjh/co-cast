@@ -20,18 +20,15 @@ import { useVoice } from '@/composables/useVoice'
 import { connectSse } from '@/api/sse'
 import { embedUrl } from '@/lib/media'
 
-const primaryShots: { id: StudioShot; number: string; name: string; english: string }[] = [
+const shots: { id: StudioShot; number: string; name: string; english: string }[] = [
   { id: 'wide', number: '01', name: '空间全局', english: 'THE SPACE' },
   { id: 'human', number: '02', name: '人类特写', english: 'HUMAN SIGNAL' },
   { id: 'ai', number: '03', name: 'AI 主播特写', english: 'AI PRESENTER' },
   { id: 'content', number: '04', name: 'Slide 特写', english: 'THE CONTENT' },
-]
-const secondaryShots: { id: StudioShot; number: string; name: string; english: string }[] = [
   { id: 'dialogue', number: '05', name: '双人对话', english: 'THE DIALOGUE' },
   { id: 'telemetry', number: '06', name: '语音技术屏', english: 'VOICE TELEMETRY' },
   { id: 'exhibit', number: '07', name: '内容展板特写', english: 'THE EXHIBIT' },
 ]
-const shots = [...primaryShots, ...secondaryShots]
 const lightModes: { id: StudioLight; name: string; color: string }[] =
   (Object.keys(LIGHT_PRESETS) as StudioLight[]).map((id) => ({
     id,
@@ -156,6 +153,19 @@ const activeMotion = ref<MotionEvent | null>(null)
 
 const currentShot = computed(() => shots.find((shot) => shot.id === activeShot.value) || shots[0])
 const activeCustomShot = computed(() => customShots.value.find((s) => s.id === activeCustomShotId.value) || null)
+
+// 滑动条上的机位序列：7 个系统机位 + 自定义机位，统一排成一条轨道。
+interface RailShot { id: string; number: string; name: string; isCustom: boolean }
+const railShots = computed<RailShot[]>(() => [
+  ...shots.map((s) => ({ id: s.id, number: s.number, name: s.name, isCustom: false })),
+  ...customShots.value.map((s, i) => ({ id: s.id, number: 'C' + String(i + 1).padStart(2, '0'), name: s.name, isCustom: true })),
+])
+const activeRailIndex = computed(() => {
+  const id = activeCustomShotId.value || activeShot.value
+  const idx = railShots.value.findIndex((s) => s.id === id)
+  return idx >= 0 ? idx : 0
+})
+
 const readout = computed(() => {
   const custom = activeCustomShot.value
   if (custom) {
@@ -220,6 +230,53 @@ function setShot(shot: StudioShot) {
   autoDirector.value = false
   activeCustomShotId.value = null
   director.manual(shot)
+}
+
+// 滑动条统一选择：根据是否自定义，走系统机位或自定义机位。
+function selectRailShot(id: string, isCustom: boolean) {
+  if (isCustom) applyCustomShot(id)
+  else setShot(id as StudioShot)
+}
+
+// 滑动条拖拽/点击交互。
+const railEl = ref<HTMLElement | null>(null)
+let railDragging = false
+
+function railIndexFromClientX(clientX: number): number {
+  const el = railEl.value
+  const n = railShots.value.length
+  if (!el || n === 0) return 0
+  if (n === 1) return 0
+  const rect = el.getBoundingClientRect()
+  const ratio = (clientX - rect.left) / rect.width
+  const idx = Math.round(ratio * (n - 1))
+  return Math.max(0, Math.min(n - 1, idx))
+}
+
+function onRailPointerDown(event: PointerEvent) {
+  railDragging = true
+  railEl.value?.setPointerCapture?.(event.pointerId)
+  const idx = railIndexFromClientX(event.clientX)
+  const s = railShots.value[idx]
+  if (s) selectRailShot(s.id, s.isCustom)
+}
+
+function onRailPointerMove(event: PointerEvent) {
+  if (!railDragging) return
+  const idx = railIndexFromClientX(event.clientX)
+  const s = railShots.value[idx]
+  if (s) selectRailShot(s.id, s.isCustom)
+}
+
+function onRailPointerUp() {
+  railDragging = false
+}
+
+function onRailWheel(event: WheelEvent) {
+  const delta = event.deltaY > 0 ? 1 : -1
+  const next = Math.max(0, Math.min(railShots.value.length - 1, activeRailIndex.value + delta))
+  const s = railShots.value[next]
+  if (s) selectRailShot(s.id, s.isCustom)
 }
 
 function persistCustomShots() {
@@ -550,7 +607,7 @@ function onKeydown(event: KeyboardEvent) {
     return
   }
   if ((event.target as HTMLElement).closest('input, textarea, select')) return
-  const shot = primaryShots[Number(event.key) - 1]
+  const shot = shots[Number(event.key) - 1]
   if (shot) setShot(shot.id)
   if (event.key.toLowerCase() === 'a') toggleAuto()
   if (event.key.toLowerCase() === 'h') cleanMode.value = !cleanMode.value
@@ -730,6 +787,7 @@ onMounted(async () => {
   directorTimer = setInterval(() => director.update(window.performance.now()), 250)
   healthTimer = setInterval(() => void refreshHealth(), 1500)
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('pointerup', onRailPointerUp)
 })
 
 onUnmounted(() => {
@@ -746,6 +804,7 @@ onUnmounted(() => {
     if (timer) clearTimeout(timer)
   }
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('pointerup', onRailPointerUp)
 })
 </script>
 
@@ -822,24 +881,45 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
-      <div class="shot-list" role="group" aria-label="选择演播室机位">
-        <button v-for="shot in primaryShots" :key="shot.id" class="shot-button" :class="{ active: activeShot === shot.id }" type="button" :aria-pressed="activeShot === shot.id" @click="setShot(shot.id)">
-          <span class="shot-preview" :class="`preview-${shot.id}`" aria-hidden="true">
-            <i class="preview-wall"></i><i class="preview-person one"></i><i class="preview-person two"></i><i class="preview-plinth"></i><em>{{ shot.number }}</em>
-          </span>
-          <span class="shot-copy"><b>{{ shot.name }}</b><small>CAM {{ shot.number }}</small></span>
-          <kbd>{{ Number(shot.number) }}</kbd>
-        </button>
-        <button v-for="(shot, i) in customShots" :key="shot.id" class="shot-button custom" :class="{ active: activeCustomShotId === shot.id }" type="button" :aria-pressed="activeCustomShotId === shot.id" @click="applyCustomShot(shot.id)">
-          <span class="shot-preview preview-custom" aria-hidden="true">
-            <i class="preview-wall"></i><em>{{ 'C' + String(i + 1).padStart(2, '0') }}</em>
-          </span>
-          <span class="shot-copy"><b>{{ shot.name }}</b><small>CUSTOM</small></span>
+
+      <div
+        class="shot-rail"
+        ref="railEl"
+        role="slider"
+        :aria-label="`机位：${readout.name}`"
+        :aria-valuemin="0"
+        :aria-valuemax="railShots.length - 1"
+        :aria-valuenow="activeRailIndex"
+        @pointerdown="onRailPointerDown"
+        @pointermove="onRailPointerMove"
+        @pointerup="onRailPointerUp"
+        @wheel.prevent="onRailWheel"
+      >
+        <div class="rail-track" aria-hidden="true"></div>
+        <button
+          v-for="(s, i) in railShots"
+          :key="s.id"
+          class="rail-tick"
+          :class="{ active: i === activeRailIndex, custom: s.isCustom }"
+          type="button"
+          :title="s.name"
+          :aria-pressed="i === activeRailIndex"
+          @pointerdown.stop
+          @click="selectRailShot(s.id, s.isCustom)"
+        >
+          <span class="tick-dot"></span>
+          <span class="tick-label">{{ s.number }}</span>
         </button>
       </div>
+
       <div class="dock-foot">
-        <span>{{ autoDirector ? '语音与内容驱动' : '点击机位即锁定' }}</span>
-        <span>拖动探索空间 · 滚轮调整距离</span>
+        <span class="dock-readout"><b>{{ readout.number }}</b> {{ readout.name }}</span>
+        <div v-if="activeCustomShot" class="custom-shot-ops">
+          <button type="button" @click="openRenameShot(activeCustomShot.id)">改名</button>
+          <button type="button" @click="updateShotView(activeCustomShot.id)">更新视角</button>
+          <button type="button" class="danger" @click="deleteCustomShot(activeCustomShot.id)">删除</button>
+        </div>
+        <span v-else class="dock-hint">拖动探索 · 滚轮距离</span>
         <span class="render-status"><i></i>{{ signalConnected ? 'LOCAL 3D · LINKED' : 'LOCAL 3D · DEMO' }}</span>
       </div>
     </footer>
@@ -847,32 +927,6 @@ onUnmounted(() => {
     <div v-if="settingsOpen" class="settings-veil interface-layer" @click.self="settingsOpen = false">
       <aside class="settings-panel" aria-label="演播室设置">
         <header><div><span>演播室设置</span><em>STUDIO CONTROLS</em></div><button type="button" aria-label="关闭设置" @click="settingsOpen = false">×</button></header>
-        <section>
-          <h3>更多视角</h3>
-          <div class="secondary-shots">
-            <button v-for="shot in secondaryShots" :key="shot.id" type="button" :class="{ active: activeShot === shot.id }" @click="setShot(shot.id); settingsOpen = false">
-              <span>{{ shot.number }}</span>{{ shot.name }}
-            </button>
-          </div>
-        </section>
-        <section class="custom-shots">
-          <h3>自定义机位</h3>
-          <p v-if="customShots.length" class="custom-shot-hint">点击机位切换；「更新视角」用当前相机覆盖该机位。</p>
-          <p v-else class="custom-shot-hint">拖动摆好视角后，点底部导播台的「＋ 保存机位」新建机位。</p>
-          <div v-if="customShots.length" class="custom-shot-list">
-            <div v-for="(shot, i) in customShots" :key="shot.id" class="custom-shot-item" :class="{ active: activeCustomShotId === shot.id }">
-              <button type="button" class="custom-shot-apply" @click="applyCustomShot(shot.id)">
-                <span>C{{ String(i + 1).padStart(2, '0') }}</span>
-                <b>{{ shot.name }}</b>
-              </button>
-              <div class="custom-shot-ops">
-                <button type="button" @click="openRenameShot(shot.id)">改名</button>
-                <button type="button" @click="updateShotView(shot.id)">更新视角</button>
-                <button type="button" class="danger" @click="deleteCustomShot(shot.id)">删除</button>
-              </div>
-            </div>
-          </div>
-        </section>
         <section>
           <h3>灯光颜色</h3>
           <div class="secondary-shots light-grid">

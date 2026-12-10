@@ -66,9 +66,8 @@ def main():
     _vue = Path(ROOT, "frontend", "src", "views", "console", "ConsoleApp.vue")
     _vue_src = _vue.read_text(encoding="utf-8") if _vue.is_file() else ""
     for btn in ("开始直播", "暂停", "结束", "聆听", "对话", "说完了",
-                "声音", "试听", "应用", "字幕", "版面", "同台", "看人", "看她",
-                "AI 只看不说", "静音半拍", "放开半拍", "导演", "自动增益", "删除",
-                "竖屏 9:16", "横屏 16:9", "跟随窗口", "画幅"):
+                "声音", "试听", "应用", "字幕",
+                "AI 只看不说", "静音半拍", "放开半拍", "导演", "自动增益", "删除"):
         (ok if btn in _vue_src else bad)("按钮存在：%s" % btn)
     _stu = Path(ROOT, "frontend", "src", "views", "studio", "StudioApp.vue")
     _stu_src = _stu.read_text(encoding="utf-8") if _stu.is_file() else ""
@@ -109,12 +108,6 @@ def main():
             "话语权 %s" % fl, str(st))
     st, d = req(STAGE + "/__stage", "POST", {"floor": "nope"})
     (ok if st == 400 else bad)("未知话语权被拒", str(st))
-    for o in ("portrait", "landscape", "auto"):
-        st, d = req(STAGE + "/__stage", "POST", {"orient": o})
-        (ok if st == 200 and state().get("orient") == o else bad)(
-            "画幅 %s" % o, str(st))
-    st, d = req(STAGE + "/__stage", "POST", {"orient": "nope"})
-    (ok if st == 400 else bad)("未知画幅被拒", str(st))
     for tdir in ("en2zh", "zh2en"):
         st, d = req(STAGE + "/__stage", "POST", {"translateDir": tdir})
         (ok if st == 200 and state().get("translateDir") == tdir else bad)(

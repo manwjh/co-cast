@@ -595,8 +595,6 @@ async function voiceTry() {
 const phaseLabel = computed(() => ({ prep: '准备', live: '直播', pause: '暂停', end: '结束' } as Record<string, string>)[S.phase || ''] || S.phase || '')
 const studioLabel = computed(() => ({ listen: '聆听', talk: '对话' } as Record<string, string>)[S.studio || ''] || '')
 const floorLabel = computed(() => ({ auto: '自动', human: '人' } as Record<string, string>)[S.floor || ''] || '')
-const layoutLabel = computed(() => ({ dual: '同台', media: '观看', blank: '黑场', solo: '看人', ai: '看她', card: '卡片', intro: '开场', outro: '结束' } as Record<string, string>)[S.scene || ''] || S.scene || '')
-const orientLabel = computed(() => ({ portrait: '竖屏', landscape: '横屏', auto: '自动' } as Record<string, string>)[S.orient || ''] || '自动')
 const voiceNow = computed(() => (S.voice || '服务默认') + ' · ' + Number(S.rate || 1).toFixed(2) + 'x')
 
 const rtcCfg = ref<any>(null)
@@ -683,7 +681,7 @@ const rtcHealth = computed(() => {
   if (rtcSaveBusy.value) return { label: '重启中', tone: 'work' }
   if (healthError.value) return { label: '状态未知', tone: 'bad' }
   if (!healthLoaded.value) return { label: '检测中', tone: 'idle' }
-  if (rtcCfg.value && rtcCfg.value.configure_required) return { label: '待完成配置', tone: 'warn' }
+  if (rtcCfg.value && rtcCfg.value.configure_required && !rtcCfg.value.configured) return { label: '待完成配置', tone: 'warn' }
   if (rtcStream.value) return { label: '连接正常', tone: 'good' }
   if (rtcUri.value && rtcHasToken.value) return { label: '待命', tone: 'idle' }
   return { label: '配置不全', tone: 'bad' }
@@ -827,7 +825,6 @@ async function onPickMic(e: Event) {
 
 const nowStrip = computed(() => {
   const parts: string[] = []
-  const onAir = S.phase === 'live' || S.phase === 'pause'
   if (S.phase === 'live') {
     parts.push('直播中')
     if (S.studio) parts.push(studioLabel.value)
@@ -838,7 +835,6 @@ const nowStrip = computed(() => {
     const sec = Math.max(0, Math.floor(Date.now() / 1000 - S.live_at))
     parts.push('已播 ' + String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0'))
   }
-  if (onAir) parts.push(layoutLabel.value)
   if (S.muted) parts.push('静音中')
   const lst = S.rundown || []
   if (lst.length) {
@@ -1165,31 +1161,6 @@ onUnmounted(() => {
     </div>
   </div>
 
-  <div class="block" data-block-id="layout" data-order="7">
-    <div class="sec-h"><span>版面</span><span id="layoutNow">{{ layoutLabel }}</span></div>
-    <div class="grid" id="layoutRow">
-      <button class="ph" :class="{ on: S.scene === 'dual' }" @click="setStage({ scene: 'dual' }, '版面：同台')">同台</button>
-      <button class="ph" :class="{ on: S.scene === 'solo' }" @click="setStage({ scene: 'solo' }, '版面：看人')">看人</button>
-      <button class="ph" :class="{ on: S.scene === 'ai' }" @click="setStage({ scene: 'ai' }, '版面：看她')">看她</button>
-      <button class="ph" :class="{ on: S.scene === 'media' }" @click="setStage({ scene: 'media' }, '版面：观看')">观看</button>
-      <button class="ph" :class="{ on: S.scene === 'blank' }" @click="setStage({ scene: 'blank' }, '版面：黑场')">黑场</button>
-    </div>
-    <div class="media-in">
-      <button id="aiWatch" class="ph tog" :class="{ on: (S.media as any)?.mute_ai !== false }" :disabled="!(S.media && S.media.url && S.media.kind !== 'none')" @click="setStage({ media: Object.assign({}, S.media, { mute_ai: (S.media as any)?.mute_ai === false }) }, (S.media as any)?.mute_ai === false ? 'AI 只看不说' : 'AI 可接话')">AI 只看不说</button>
-    </div>
-    <div class="media-hint">版面 = 画面归谁。同台两块等大 · 看人他满屏 · 看她她一个圆 · 观看素材为主 · 黑场只剩标题</div>
-  </div>
-
-  <div class="block" data-block-id="orient" data-order="8">
-    <div class="sec-h"><span>画幅</span><span id="orientNow">{{ orientLabel }}</span></div>
-    <div class="grid" id="orientRow">
-      <button class="ph" :class="{ on: S.orient === 'portrait' }" @click="setStage({ orient: 'portrait' }, '画幅：竖屏 9:16')">竖屏 9:16</button>
-      <button class="ph" :class="{ on: S.orient === 'landscape' }" @click="setStage({ orient: 'landscape' }, '画幅：横屏 16:9')">横屏 16:9</button>
-      <button class="ph" :class="{ on: S.orient !== 'portrait' && S.orient !== 'landscape' }" @click="setStage({ orient: 'auto' }, '画幅：跟随窗口')">自动</button>
-    </div>
-    <div class="media-hint">画幅 = 录制窗口比例。锁竖屏按 9:16 居中、锁横屏按 16:9；不选跟随窗口。录制请共享这个窗口，不要共享整个屏幕。</div>
-  </div>
-
   </div>
 
   <div class="col col-b">
@@ -1205,6 +1176,7 @@ onUnmounted(() => {
     <button id="muteAi" class="ph" :class="{ on: S.muted }" :aria-pressed="S.muted ? 'true' : 'false'" @click="toggleMute">
       {{ S.muted ? '放开半拍' : '静音半拍' }} <small>{{ S.muted ? '她只听不说' : '她会正常回答' }}</small>
     </button>
+    <button id="aiWatch" class="ph" :class="{ on: (S.media as any)?.mute_ai !== false }" :disabled="!(S.media && S.media.url && S.media.kind !== 'none')" @click="setStage({ media: Object.assign({}, S.media, { mute_ai: (S.media as any)?.mute_ai === false }) }, (S.media as any)?.mute_ai === false ? 'AI 只看不说' : 'AI 可接话')">AI 只看不说 <small>放主画面素材时</small></button>
     <div class="media-hint">静音只关她的回答，不关你的麦克风；ASR 和记录照常。</div>
   </div>
 
@@ -1635,21 +1607,6 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
 }
 .sec-h > span + span {
   margin-left: auto;
-}
-#layoutNow {
-  font-size: 12px;
-  color: var(--dim);
-  letter-spacing: 0.06em;
-}
-.media-in {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.media-in .ph {
-  flex: 0 0 auto;
-  padding: 7px 11px;
-  font-size: 12.5px;
 }
 .media-hint {
   font-size: 12px;

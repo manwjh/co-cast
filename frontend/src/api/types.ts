@@ -13,7 +13,6 @@ import type { PerformanceAction } from '@/lib/studio-capabilities'
 export type Studio = 'talk' | 'listen'
 export type TranslateDir = 'en2zh' | 'zh2en'
 export type Floor = 'auto' | 'human'
-export type Orient = 'portrait' | 'landscape' | 'auto' // 画幅锁：auto = 跟随窗口比例
 
 export interface MediaState {
   kind: string // none / image / video / embed（app/state.py 的 MEDIA_KINDS）
@@ -43,8 +42,6 @@ export interface StageState {
   translateDir: TranslateDir
   subtitle_ext: boolean
   floor: Floor
-  /** 画幅锁：auto = 跟随窗口比例，portrait/landscape = 锁 9:16 / 16:9 画布。 */
-  orient?: Orient
   voice: string
   rate: number
   agc: boolean
