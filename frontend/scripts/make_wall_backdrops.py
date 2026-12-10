@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""生成环形墙的 3 张 2:1 全景氛围图（纯代码，可复现）。
+"""生成环形墙的 4 张 2:1 氛围贴图（纯代码，可复现）。
 
 墙贴图只用到全景垂直方向中间约 21% 的一条（地平线附近），
 所以画面重心放在 Y=0.33–0.54：天空在上、地平线在 0.5、地面只露一条。
@@ -9,10 +9,11 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 W, H = 4096, 2048
 OUT = Path(__file__).resolve().parents[1] / "public" / "studio" / "backdrops"
@@ -21,6 +22,10 @@ RNG = np.random.default_rng(20261210)
 Y = np.linspace(0.0, 1.0, H, dtype=np.float32)[:, None]  # 0 = 图顶（天顶方向），1 = 图底
 U = np.linspace(0.0, 1.0, W, dtype=np.float32)[None, :]  # 横向一圈
 TAU = np.pi * 2
+# 与 studio-scene 的墙几何一致：全景图和环形墙的垂直对应关系。
+ROOM_RADIUS, WALL_HEIGHT, WALL_EYE = 12.0, 8.6, 1.6
+WALL_UV_REPEAT_Y = (math.atan2(WALL_HEIGHT - WALL_EYE, ROOM_RADIUS) - math.atan2(-WALL_EYE, ROOM_RADIUS)) / math.pi
+WALL_UV_OFFSET_Y = 0.5 - WALL_UV_REPEAT_Y * (WALL_EYE / WALL_HEIGHT)
 
 
 def rgb(value: str) -> np.ndarray:
@@ -60,7 +65,7 @@ def grain(base: np.ndarray, amount: float = 0.0035) -> None:
 
 
 def save(base: np.ndarray, name: str) -> None:
-    image = Image.fromarray(np.clip(base * 255.0, 0, 255).astype(np.uint8), "RGB")
+    image = Image.fromarray(np.clip(base * 255.0, 0, 255).astype(np.uint8))
     image.save(OUT / f"{name}.webp", "WEBP", quality=88, method=6)
     image.resize((480, 240), Image.LANCZOS).save(OUT / f"{name}-thumb.webp", "WEBP", quality=80, method=6)
     print(f"{name}: {W}x{H}")
@@ -175,11 +180,46 @@ def ridge() -> None:
     save(base, "ridge")
 
 
+
+def wave() -> None:
+    """柱面 Chladni 驻波：F(θ,h) = cos(mθ)cos(nπh/H) − cos(nθ)cos(mπh/H)。
+
+    θ = 2πu 横向闭合，所以节点线 F=0 绕一圈没有接缝；
+    m=2 / n=3 是这面 75m × 8.6m 的墙上最舒展的一组，再密就压人了。
+    只画节点线：线宽由 |F| 的高斯衰减决定，横向/纵向都是同一个尺度。
+    """
+    m, n = 2, 3
+    theta = (TAU * U).astype(np.float32)
+    height = (((1.0 - Y) - WALL_UV_OFFSET_Y) / WALL_UV_REPEAT_Y * WALL_HEIGHT).astype(np.float32)
+    field = (
+        np.cos(m * theta) * np.cos(n * np.pi * height / WALL_HEIGHT)
+        - np.cos(n * theta) * np.cos(m * np.pi * height / WALL_HEIGHT)
+    ).astype(np.float32)
+    line = np.exp(-((field / 0.055) ** 2)).astype(np.float32)
+    # 次级节点线（|F|=0.7）：像等高线一样补一点层次，别抢主线。
+    ghost = np.exp(-(((np.abs(field) - 0.7) / 0.05) ** 2)).astype(np.float32) * 0.35
+
+    base = ramp([(0.0, "#080C14"), (0.5, "#121724"), (1.0, "#05070D")])
+    cyan = rgb("#4DD9F2")
+    warm = rgb("#FFB36B")
+    base += line[..., None] * cyan * 0.30 + ghost[..., None] * warm * 0.20
+
+    # 辉光：节点线单独模糊一层加回去，屏幕上才有“发光”而不是硬描边。
+    glow = Image.fromarray((np.clip(line, 0, 1) * 255).astype(np.uint8))
+    glow = glow.resize((W // 4, H // 4), Image.BILINEAR).filter(ImageFilter.GaussianBlur(14)).resize((W, H), Image.BILINEAR)
+    base += (np.asarray(glow, dtype=np.float32) / 255.0)[..., None] * cyan * 0.16
+
+    np.clip(base, 0.0, 1.0, out=base)
+    grain(base)
+    save(base, "wave")
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     dusk()
     night()
     ridge()
+    wave()
 
 
 if __name__ == "__main__":

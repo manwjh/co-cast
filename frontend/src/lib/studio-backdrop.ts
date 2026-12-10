@@ -42,6 +42,13 @@ export const WALL_BACKDROPS: WallBackdropPreset[] = [
     url: '/studio/backdrops/ridge.webp',
     thumb: '/studio/backdrops/ridge-thumb.webp',
   },
+  {
+    id: 'wave',
+    name: '驻波',
+    hint: '函数生成的节点线',
+    url: '/studio/backdrops/wave.webp',
+    thumb: '/studio/backdrops/wave-thumb.webp',
+  },
 ]
 
 export interface WallUv {
