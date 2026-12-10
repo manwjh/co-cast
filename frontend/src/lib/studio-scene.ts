@@ -727,11 +727,6 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   prepGroup.visible = false
   world.add(prepGroup)
 
-  function prepRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
-    ctx.beginPath()
-    ctx.rect(x, y, w, h)
-  }
-
   // 显示层只由 DOM 毛玻璃负责；3D 这边只保留玻璃板、外圈光和扫描线。
   // 之前那张带边框/角标/刻度的贴图会和 DOM 边缘叠加，视觉上像残留，已移除。
   const prepBody = new THREE.Group()
@@ -765,39 +760,6 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   prepSlab.renderOrder = 10
   prepSlab.frustumCulled = false
   prepBody.add(prepSlab)
-
-  const prepGlowTexture = makeTexture(512, 804, (ctx) => {
-    ctx.clearRect(0, 0, 512, 804)
-    ctx.shadowColor = 'rgba(90, 230, 255, 0.85)'
-    ctx.shadowBlur = 64
-    ctx.strokeStyle = 'rgba(120, 242, 255, 0.55)'
-    ctx.lineWidth = 10
-    prepRect(ctx, 56, 56, 400, 692)
-    ctx.stroke()
-    const halo = ctx.createRadialGradient(256, 402, 60, 256, 402, 380)
-    halo.addColorStop(0, 'rgba(120, 242, 255, 0.10)')
-    halo.addColorStop(0.55, 'rgba(90, 220, 255, 0.045)')
-    halo.addColorStop(1, 'rgba(90, 220, 255, 0)')
-    ctx.fillStyle = halo
-    ctx.fillRect(0, 0, 512, 804)
-  })
-  prepGlowTexture.colorSpace = THREE.SRGBColorSpace
-  const prepGlowMaterial = new THREE.MeshBasicMaterial({
-    map: prepGlowTexture,
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    toneMapped: false,
-  })
-  const prepGlow = new THREE.Mesh(
-    new THREE.PlaneGeometry(PREP_SCREEN.width * 1.24, PREP_SCREEN.height * 1.18),
-    prepGlowMaterial,
-  )
-  prepGlow.position.z = -0.08
-  prepGlow.renderOrder = 9
-  prepGlow.frustumCulled = false
-  prepBody.add(prepGlow)
 
   const prepScanMaterial = new THREE.MeshBasicMaterial({
     color: '#9ff6ff',
@@ -856,13 +818,11 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     const anim = Math.max(0, Math.min(1, prepAnim))
     prepBody.scale.set(1, Math.max(0.001, anim), 1)
     prepBody.position.y = (PREP_SCREEN.height / 2) * (1 - anim)
-    prepGlowMaterial.opacity = anim * (0.32 + Math.sin(elapsed * 1.7) * 0.05)
     prepFloorMaterial.opacity = anim * 0.24
     prepLight.intensity = anim * 5.2
     const visible = anim > 0.001 || prepTarget > 0
     prepGroup.visible = visible
     prepScan.visible = visible
-    prepGlow.visible = visible
     prepFloor.visible = visible
     prepLight.visible = visible
     if (prepScan.visible) {
@@ -878,7 +838,6 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     if (visible) {
       prepGroup.visible = true
       prepScan.visible = true
-      prepGlow.visible = true
       prepFloor.visible = true
       prepLight.visible = true
     }

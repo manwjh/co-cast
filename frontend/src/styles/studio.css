@@ -2125,7 +2125,9 @@ a:focus-visible {
   width: 340px;
   height: 534px;
   box-sizing: border-box;
-  padding: 22px 22px 18px;
+  /* 准备阶段的底部机位栏要一直可见：留出它的高度，开播键/发送键别被压住。
+     64px 是按 757–1080 的窗口高量出来的，底部那块玻璃空着即可。 */
+  padding: 22px 22px 64px;
   display: flex;
   flex-direction: column;
   transform-origin: 0 0;
@@ -2148,8 +2150,6 @@ a:focus-visible {
   box-shadow:
     0 32px 90px rgba(3, 28, 42, 0.30),
     0 0 0 1px rgba(0, 38, 55, 0.08),
-    0 0 70px rgba(80, 220, 255, 0.38),
-    0 0 160px rgba(150, 120, 255, 0.20),
     inset 0 1px 0 rgba(255, 255, 255, 0.95),
     inset 0 -1px 0 rgba(255, 255, 255, 0.38),
     inset 0 0 0 1px rgba(170, 245, 255, 0.34),
