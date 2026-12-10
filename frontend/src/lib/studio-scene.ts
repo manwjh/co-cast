@@ -732,129 +732,19 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     ctx.rect(x, y, w, h)
   }
 
-  const prepPanelTexture = makeTexture(1024, 1608, (ctx) => {
-    const w = 1024
-    const h = 1608
-    const pad = 8
-    ctx.clearRect(0, 0, w, h)
-    prepRect(ctx, pad, pad, w - pad * 2, h - pad * 2)
-    const fill = ctx.createLinearGradient(0, 0, 0, h)
-    fill.addColorStop(0, 'rgba(255, 255, 255, 0.10)')
-    fill.addColorStop(0.42, 'rgba(214, 242, 255, 0.05)')
-    fill.addColorStop(1, 'rgba(255, 255, 255, 0.12)')
-    ctx.fillStyle = fill
-    ctx.fill()
-
-    // 顶部冷光
-    const topGlow = ctx.createLinearGradient(0, pad, 0, 300)
-    topGlow.addColorStop(0, 'rgba(255, 255, 255, 0.18)')
-    topGlow.addColorStop(1, 'rgba(255, 255, 255, 0)')
-    prepRect(ctx, pad, pad, w - pad * 2, h - pad * 2)
-    ctx.fillStyle = topGlow
-    ctx.fill()
-
-    ctx.save()
-    prepRect(ctx, pad, pad, w - pad * 2, h - pad * 2)
-    ctx.clip()
-    // 细扫描线 + 淡网格
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.04)'
-    for (let y = pad; y < h - pad; y += 6) ctx.fillRect(pad, y, w - pad * 2, 1)
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.045)'
-    ctx.lineWidth = 1
-    for (let x = 64; x < w; x += 64) {
-      ctx.beginPath()
-      ctx.moveTo(x, pad)
-      ctx.lineTo(x, h - pad)
-      ctx.stroke()
-    }
-    // 斜向反光
-    const sheen = ctx.createLinearGradient(0, 0, w, h)
-    sheen.addColorStop(0, 'rgba(255,255,255,0.08)')
-    sheen.addColorStop(0.28, 'rgba(255,255,255,0.02)')
-    sheen.addColorStop(0.55, 'rgba(255,255,255,0)')
-    ctx.fillStyle = sheen
-    ctx.fillRect(0, 0, w, h)
-    // 边缘压暗
-    const edge = ctx.createRadialGradient(w / 2, h * 0.42, h * 0.18, w / 2, h * 0.42, h * 0.72)
-    edge.addColorStop(0, 'rgba(0,0,0,0)')
-    edge.addColorStop(1, 'rgba(18, 58, 78, 0.10)')
-    ctx.fillStyle = edge
-    ctx.fillRect(0, 0, w, h)
-    ctx.restore()
-
-    // 主边框 + 内侧细线
-    prepRect(ctx, pad + 2, pad + 2, w - pad * 2 - 4, h - pad * 2 - 4)
-    ctx.lineWidth = 3
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.46)'
-    ctx.stroke()
-    prepRect(ctx, pad + 12, pad + 12, w - pad * 2 - 24, h - pad * 2 - 24)
-    ctx.lineWidth = 1
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)'
-    ctx.stroke()
-
-    // 四角括号
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)'
-    ctx.lineWidth = 6
-    const arm = 54
-    const inset = 26
-    const corners: [number, number, number, number][] = [
-      [inset, inset, 1, 1],
-      [w - inset, inset, -1, 1],
-      [inset, h - inset, 1, -1],
-      [w - inset, h - inset, -1, -1],
-    ]
-    for (const [x, y, sx, sy] of corners) {
-      ctx.beginPath()
-      ctx.moveTo(x + sx * arm, y)
-      ctx.lineTo(x, y)
-      ctx.lineTo(x, y + sy * arm)
-      ctx.stroke()
-    }
-
-    // 顶/底分隔线，对应 DOM 的标题区和按钮区
-    ctx.strokeStyle = 'rgba(0, 80, 110, 0.14)'
-    ctx.lineWidth = 1
-    ctx.beginPath()
-    ctx.moveTo(48, 142)
-    ctx.lineTo(w - 48, 142)
-    ctx.stroke()
-    ctx.beginPath()
-    ctx.moveTo(48, 1448)
-    ctx.lineTo(w - 48, 1448)
-    ctx.stroke()
-    // 侧边刻度
-    ctx.strokeStyle = 'rgba(0, 80, 110, 0.10)'
-    for (let y = 190; y < 1410; y += 110) {
-      ctx.beginPath()
-      ctx.moveTo(20, y)
-      ctx.lineTo(38, y)
-      ctx.stroke()
-      ctx.beginPath()
-      ctx.moveTo(w - 38, y)
-      ctx.lineTo(w - 20, y)
-      ctx.stroke()
-    }
-  })
-  prepPanelTexture.colorSpace = THREE.SRGBColorSpace
-
-  const prepPanelMaterial = new THREE.MeshBasicMaterial({
-    map: prepPanelTexture,
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-    toneMapped: false,
-    side: THREE.DoubleSide,
-  })
+  // 显示层只由 DOM 毛玻璃负责；3D 这边只保留玻璃板、外圈光和扫描线。
+  // 之前那张带边框/角标/刻度的贴图会和 DOM 边缘叠加，视觉上像残留，已移除。
   const prepBody = new THREE.Group()
   prepGroup.add(prepBody)
-  // 真正有厚度的一块玻璃板：前表面在 z=0，往后 0.08m。侧边/倒角在斜看时才会出现，
-  // 这是“它在空间里”而不是一张贴在界面上的图的关键。
+
+  // 真正有厚度的一块玻璃板：厚度是原来的一半（0.04m），前表面仍在 z=0。
+  // 显示内容只在 DOM 层，3D 这边不再叠加带边框/角标的贴图。
   const prepSlabMaterial = new THREE.MeshPhysicalMaterial({
     color: '#eaf9ff',
     metalness: 0,
     roughness: 0.42,
     transmission: 0.9,
-    thickness: 0.16,
+    thickness: 0.04,
     ior: 1.42,
     clearcoat: 1,
     clearcoatRoughness: 0.22,
@@ -868,18 +758,13 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     side: THREE.FrontSide,
   })
   const prepSlab = new THREE.Mesh(
-    new THREE.BoxGeometry(PREP_SCREEN.width, PREP_SCREEN.height, 0.08),
+    new THREE.BoxGeometry(PREP_SCREEN.width, PREP_SCREEN.height, 0.04),
     prepSlabMaterial,
   )
-  prepSlab.position.z = -0.04
+  prepSlab.position.z = -0.02
   prepSlab.renderOrder = 10
   prepSlab.frustumCulled = false
   prepBody.add(prepSlab)
-  const prepPanel = new THREE.Mesh(new THREE.PlaneGeometry(PREP_SCREEN.width, PREP_SCREEN.height), prepPanelMaterial)
-  prepPanel.position.z = 0.001
-  prepPanel.renderOrder = 12
-  prepPanel.frustumCulled = false
-  prepBody.add(prepPanel)
 
   const prepGlowTexture = makeTexture(512, 804, (ctx) => {
     ctx.clearRect(0, 0, 512, 804)
@@ -909,7 +794,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     new THREE.PlaneGeometry(PREP_SCREEN.width * 1.24, PREP_SCREEN.height * 1.18),
     prepGlowMaterial,
   )
-  prepGlow.position.z = -0.10
+  prepGlow.position.z = -0.08
   prepGlow.renderOrder = 9
   prepGlow.frustumCulled = false
   prepBody.add(prepGlow)
@@ -923,7 +808,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     toneMapped: false,
   })
   const prepScan = new THREE.Mesh(new THREE.PlaneGeometry(PREP_SCREEN.width, 0.038), prepScanMaterial)
-  prepScan.position.z = 0.03
+  prepScan.position.z = 0.01
   prepScan.renderOrder = 13
   prepScan.frustumCulled = false
   prepGroup.add(prepScan)
@@ -971,7 +856,6 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     const anim = Math.max(0, Math.min(1, prepAnim))
     prepBody.scale.set(1, Math.max(0.001, anim), 1)
     prepBody.position.y = (PREP_SCREEN.height / 2) * (1 - anim)
-    prepPanelMaterial.opacity = anim
     prepGlowMaterial.opacity = anim * (0.32 + Math.sin(elapsed * 1.7) * 0.05)
     prepFloorMaterial.opacity = anim * 0.24
     prepLight.intensity = anim * 5.2
