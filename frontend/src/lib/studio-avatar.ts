@@ -266,6 +266,20 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   let walkShown = 0
   let walkCycle = 0
   let avatarGesture: AvatarGesture = 'neutral'
+  // 动作层：离散手势（指向 / 挥手 / 摊手）带权重交叉淡入 —— 原来是一条 if/else 链，切手势会瞬跳。
+  const GESTURE_KEYS = ['point', 'wave', 'open'] as const
+  type GestureKey = typeof GESTURE_KEYS[number]
+  const gestureWeights: Record<GestureKey, number> = { point: 0, wave: 0, open: 0 }
+  const actionDelta = new THREE.Quaternion()
+  const actionScaled = new THREE.Quaternion()
+
+  /** 在骨骼当前姿态上叠一个按权重缩放的欧拉偏移（权重 0 不动，1 全量）。 */
+  function applyActionDelta(bone: THREE.Object3D | null, x: number, y: number, z: number, weight: number) {
+    if (!bone || weight < 0.002) return
+    actionDelta.setFromEuler(euler.set(x, y, z))
+    actionScaled.identity().slerp(actionDelta, weight)
+    bone.quaternion.multiply(actionScaled)
+  }
 
   // 暖场舞蹈：目标姿态按拍算，逐帧阻尼逼近，切换动作不会跳帧；null 时回正。
   let dance: AvatarDance | null = null
@@ -1638,31 +1652,20 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       target.setFromEuler(euler)
       rightForeArm.quaternion.copy(baseRightForeArm).multiply(target)
     }
-    if (avatarGesture === 'point' && rightArm && baseRightArm && rightForeArm && baseRightForeArm) {
-      // 指向目标：上臂前抬，前臂屈起
-      euler.set(0.1, 0, -0.55)
-      target.setFromEuler(euler)
-      rightArm.quaternion.copy(baseRightArm).multiply(target)
-      euler.set(0.1, 0, -0.75)
-      target.setFromEuler(euler)
-      rightForeArm.quaternion.copy(baseRightForeArm).multiply(target)
-    } else if (avatarGesture === 'wave' && rightArm && baseRightArm && rightForeArm && baseRightForeArm) {
-      // 挥手：上臂外展前抬，前臂来回摆
-      euler.set(-0.12, 0, -0.8)
-      target.setFromEuler(euler)
-      rightArm.quaternion.copy(baseRightArm).multiply(target)
-      euler.set(-0.2, 0, -1.0 + Math.sin(elapsed * 6) * 0.22)
-      target.setFromEuler(euler)
-      rightForeArm.quaternion.copy(baseRightForeArm).multiply(target)
-    } else if (avatarGesture === 'open' && leftForeArm && baseLeftForeArm && rightForeArm && baseRightForeArm) {
-      // 摊手：前臂外展 + 屈肘（左右 Z 反号）
-      euler.set(-0.12, 0, 0.45)
-      target.setFromEuler(euler)
-      leftForeArm.quaternion.copy(baseLeftForeArm).multiply(target)
-      euler.set(-0.12, 0, -0.45)
-      target.setFromEuler(euler)
-      rightForeArm.quaternion.copy(baseRightForeArm).multiply(target)
+    // —— 动作层：手势按权重交叉淡入，切手势不再瞬跳。 ——
+    for (const key of GESTURE_KEYS) {
+      gestureWeights[key] = THREE.MathUtils.damp(gestureWeights[key], avatarGesture === key ? 1 : 0, 10, delta)
     }
+    const waveSwing = Math.sin(elapsed * 6) * 0.22
+    // 指向目标：上臂前抬，前臂屈起
+    applyActionDelta(rightArm, 0.1, 0, -0.55, gestureWeights.point)
+    applyActionDelta(rightForeArm, 0.1, 0, -0.75, gestureWeights.point)
+    // 挥手：上臂外展前抬，前臂来回摆
+    applyActionDelta(rightArm, -0.12, 0, -0.8, gestureWeights.wave)
+    applyActionDelta(rightForeArm, -0.2, 0, -1.0 + waveSwing, gestureWeights.wave)
+    // 摊手：前臂外展 + 屈肘（左右 Z 反号）
+    applyActionDelta(leftForeArm, -0.12, 0, 0.45, gestureWeights.open)
+    applyActionDelta(rightForeArm, -0.12, 0, -0.45, gestureWeights.open)
 
     // —— 手指手势（说话时随能量张合；非说话时按情绪 profile）。 ——
     const handPose: HandPose = motion
@@ -1710,6 +1713,8 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       rig: () => ({ issues: rigIssues, measurements: rigMeasurements }),
       setClips: (on: boolean) => { clipsEnabled = on },
       setBase: (name: string, duration = 0.4) => setBase(name, duration),
+      setGesture: (value: AvatarGesture) => setGesture(value),
+      gestureWeights: () => ({ ...gestureWeights }),
       baseClips: () => ({ auto: baseAuto, fading: !!baseFade, clips: [...baseClips].map(([name, entry]) => ({ name, weight: entry.weight })) }),
       setDance: (value: AvatarDance | null) => setDance(value),
       setPose: (value: Partial<DancePose> | null) => { debugPose = value ? { ...zeroDancePose(), ...value } : null },
