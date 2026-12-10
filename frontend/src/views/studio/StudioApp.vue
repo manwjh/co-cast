@@ -463,12 +463,18 @@ function setSkinTone(tone: SkinTone) {
   scene?.setAvatarSkinTone(tone)
 }
 
+// 人物视频接入前的布局联动状态：断开后据此恢复，避免覆盖王哥之前的设置。
+let layoutAutoBeforeVideo = true
+
 function stopHostVideo() {
   hostStream?.getTracks().forEach((track) => track.stop())
   hostStream = null
   if (hostVideoEl.value) hostVideoEl.value.srcObject = null
   hostVideoOn.value = false
   scene?.setHostVideo(null)
+  // 断开后恢复接入前的布局联动状态，让机位重新接管布局。
+  layoutAuto.value = layoutAutoBeforeVideo
+  if (layoutAuto.value) syncLayoutToShot(activeShot.value)
 }
 
 async function startHostVideo(silent = false): Promise<boolean> {
@@ -484,7 +490,12 @@ async function startHostVideo(silent = false): Promise<boolean> {
     await hostVideoEl.value.play()
     scene?.setHostVideo(hostVideoEl.value)
     hostVideoOn.value = true
-    if (!silent) notify('人物视频已接入')
+    // 摄像头是 16:9 横屏，默认 triple 布局的人物分区只有 1.37m 窄条，会把画面
+    // 裁成一条竖线。接入后切到「人物为主」布局（5.4m 宽）并锁定联动，保证画面清晰可见。
+    layoutAutoBeforeVideo = layoutAuto.value
+    layoutAuto.value = false
+    applyScreenLayout('human')
+    if (!silent) notify('人物视频已接入 · 已切到人物布局')
     return true
   } catch (cause) {
     stopHostVideo()
