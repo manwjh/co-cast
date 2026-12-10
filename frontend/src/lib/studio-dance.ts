@@ -3,7 +3,9 @@
 //
 // 轴向约定与 studio-avatar.ts 的程序化层一致（模型面朝 +Z）：
 //   上臂 / 前臂 +X = 往身侧收，−X = 外展上抬；左臂 +Z / 右臂 −Z = 往前抬（屈肘同理，左右 Z 反号）；
-//   大腿 +X = 往前抬，小腿 +X = 屈膝，脚 +X = 绷脚；头 x = 低头、y = 转头、z = 侧倾；脊柱 y = 扭转、z = 侧倾。
+//   大腿 +X = 往前抬；小腿 +X = 伸膝，屈膝要写 −X；脚 +X = 勾脚，绷脚要写 −X；
+//   头 x = 低头、y = 转头、z = 侧倾；脊柱 y = 扭转、z = 侧倾。
+//   （轴向以 studio-rig.ts 的 RIG_CONTRACT 为准，加载模型时会实测校验。）
 import type { AvatarDance, DanceMove, StudioShot } from './studio-types'
 
 export interface DancePose {
@@ -59,18 +61,27 @@ function clamp01(value: number) {
 }
 
 /**
- * 屈膝下蹲：大小腿各转 theta，脚踝反向补偿让脚掌贴地，髋部按腿长估算下沉量。
- * 数字人还会按实际落脚点再校正一次（见 studio-avatar.ts），这里只是让姿态自身自洽。
+ * 把余弦摆动整形成「到位后停一下」：|value| ≥ hi 保持 1，≤ lo 归零，中间线性过渡。
+ * 纯余弦的峰值只在拍点那一瞬间，动作刚到位就往回走，观众（和采样）都抓不到姿势。
  */
-const LEG_LENGTH = 0.9
+function hold(value: number, lo = 0.2, hi = 0.7) {
+  return clamp01((Math.abs(value) - lo) / (hi - lo))
+}
+
+/**
+ * 屈膝下蹲：大小腿各转 theta，髋部按腿长估算下沉量。
+ * 脚掌贴地不在这里写：数字人的落脚求解（studio-avatar.ts 的 settleFeet）会把踩在地上的脚掌放平，
+ * 手写脚踝补偿的符号一旦错了，脚掌会翘起来（之前就是这样）。
+ */
+/** 髋到脚踝的模型单位长度（实测髋骨 y ≈ 1.037）。 */
+const LEG_LENGTH = 1.04
 
 function squat(pose: DancePose, theta: number) {
   pose.leftUpLegX += theta
   pose.rightUpLegX += theta
-  pose.leftLegX += theta * 2
-  pose.rightLegX += theta * 2
-  pose.leftFootX -= theta
-  pose.rightFootX -= theta
+  // 屈膝是 −X：小腿 +X 会把脚踝往前甩（伸膝），脚掌直接朝镜头翻过去。
+  pose.leftLegX -= theta * 2
+  pose.rightLegX -= theta * 2
   pose.hipsY -= LEG_LENGTH * (1 - Math.cos(theta))
 }
 
@@ -111,8 +122,8 @@ export function dancePose(move: DanceMove, beat: number, intensity = 1): DancePo
       pose.spineZ = -0.12 * k * side
       pose.spine1Y = 0.1 * k * side
       pose.headZ = 0.12 * k * side
-      pose.leftArmX = -0.95 * k * Math.max(0, side)
-      pose.rightArmX = -0.95 * k * Math.max(0, -side)
+      pose.leftArmX = -0.95 * k * (side > 0 ? hold(side) : 0)
+      pose.rightArmX = -0.95 * k * (side < 0 ? hold(side) : 0)
       pose.leftArmZ = 0.22 * k
       pose.rightArmZ = -0.22 * k
       pose.leftForeZ = 0.55 * k
@@ -122,14 +133,16 @@ export function dancePose(move: DanceMove, beat: number, intensity = 1): DancePo
     }
     case 'clap': {
       // 拍手：拍点合掌。
-      pose.leftArmZ = 0.5 * k
-      pose.rightArmZ = -0.5 * k
-      pose.leftArmX = 0.3 * k
-      pose.rightArmX = 0.3 * k
-      pose.leftForeZ = (0.8 + 0.4 * down) * k
-      pose.rightForeZ = -(0.8 + 0.4 * down) * k
-      pose.leftForeX = 0.25 * k * down
-      pose.rightForeX = 0.25 * k * down
+      // 实测：armX +0.45 / armZ +0.6 / foreX +0.3 / foreZ +1.1 时两手相距 0.065 m；
+      // 拍点合掌、半拍张开（张开靠上臂少收一点 + 前臂少屈一点）。
+      pose.leftArmZ = 0.6 * k
+      pose.rightArmZ = -0.6 * k
+      pose.leftArmX = (0.15 + 0.3 * down) * k
+      pose.rightArmX = (0.15 + 0.3 * down) * k
+      pose.leftForeZ = (0.6 + 0.5 * down) * k
+      pose.rightForeZ = -(0.6 + 0.5 * down) * k
+      pose.leftForeX = 0.3 * k
+      pose.rightForeX = 0.3 * k
       pose.headX = 0.05 * k * down
       squat(pose, 0.14 * k * down)
       break
@@ -137,12 +150,13 @@ export function dancePose(move: DanceMove, beat: number, intensity = 1): DancePo
     case 'wave': {
       // 双臂挥舞：双臂上举，前臂两拍一个来回。
       const swing = Math.sin(Math.PI * beat)
-      pose.leftArmZ = 1.35 * k
-      pose.rightArmZ = -1.35 * k
-      pose.leftArmX = -0.4 * k
-      pose.rightArmX = -0.4 * k
-      pose.leftForeZ = (0.5 + 0.45 * swing) * k
-      pose.rightForeZ = -(0.5 - 0.45 * swing) * k
+      // 实测：上臂外展 −2.2 + 前抬 0.35 时手在 2.48~2.76 m（头顶 2.37），前臂 Z 摆动带出挥手。
+      pose.leftArmZ = 0.35 * k
+      pose.rightArmZ = -0.35 * k
+      pose.leftArmX = -2.2 * k
+      pose.rightArmX = -2.2 * k
+      pose.leftForeZ = (0.4 + 0.5 * swing) * k
+      pose.rightForeZ = -(0.4 - 0.5 * swing) * k
       pose.spineZ = 0.08 * k * swing
       pose.hipsX = 0.04 * k * swing
       squat(pose, 0.12 * k * down)
@@ -150,13 +164,13 @@ export function dancePose(move: DanceMove, beat: number, intensity = 1): DancePo
     }
     case 'step': {
       // 踏步：偶数拍抬左脚、奇数拍抬右脚，手臂与腿反向摆。
-      const liftLeft = Math.max(0, side)
-      const liftRight = Math.max(0, -side)
+      const liftLeft = side > 0 ? hold(side) : 0
+      const liftRight = side < 0 ? hold(side) : 0
       pose.leftUpLegX = 0.62 * k * liftLeft
-      pose.leftLegX = 1.0 * k * liftLeft
+      pose.leftLegX = -1.0 * k * liftLeft
       pose.leftFootX = -0.25 * k * liftLeft
       pose.rightUpLegX = 0.62 * k * liftRight
-      pose.rightLegX = 1.0 * k * liftRight
+      pose.rightLegX = -1.0 * k * liftRight
       pose.rightFootX = -0.25 * k * liftRight
       pose.hipsX = -0.05 * k * side
       pose.spineY = 0.14 * k * side
@@ -170,20 +184,21 @@ export function dancePose(move: DanceMove, beat: number, intensity = 1): DancePo
     }
     case 'point': {
       // 指向：偶数拍右手、奇数拍左手举高，另一侧叉腰。
-      const upRight = Math.max(0, side)
-      const upLeft = Math.max(0, -side)
-      pose.rightArmZ = -(1.3 + 0.4 * down) * k * upRight
-      pose.rightArmX = -0.35 * k * upRight
-      pose.rightForeZ = -(0.25 + 0.2 * down) * k * upRight
-      pose.leftArmZ = (1.3 + 0.4 * down) * k * upLeft
-      pose.leftArmX = -0.35 * k * upLeft
-      pose.leftForeZ = (0.25 + 0.2 * down) * k * upLeft
-      pose.leftArmX = 0.12 * k * upRight
-      pose.leftArmZ = 0.1 * k * upRight
-      pose.leftForeZ = 0.95 * k * upRight
-      pose.rightArmX = 0.12 * k * upLeft
-      pose.rightArmZ = -0.1 * k * upLeft
-      pose.rightForeZ = -0.95 * k * upLeft
+      const upRight = side > 0 ? hold(side) : 0
+      const upLeft = side < 0 ? hold(side) : 0
+      // 实测：armZ ∓1.95 + armX −0.25 时手在 2.6 m 左右（头顶 2.37），举过头。
+      pose.rightArmZ = -(1.9 + 0.1 * down) * k * upRight
+      pose.rightArmX = -0.25 * k * upRight
+      pose.rightForeZ = -(0.25 + 0.1 * down) * k * upRight
+      pose.leftArmZ = (1.9 + 0.1 * down) * k * upLeft
+      pose.leftArmX = -0.25 * k * upLeft
+      pose.leftForeZ = (0.25 + 0.1 * down) * k * upLeft
+      // 另一侧叉腰：肘外展（armX −0.4）+ 前臂往里收（foreX +1.05），手落在腰侧。
+      // 必须用 += 叠在抬臂之外，否则会把刚写好的抬臂覆盖成 0。
+      pose.leftArmX += -0.4 * k * upRight
+      pose.leftForeX += 1.05 * k * upRight
+      pose.rightArmX += -0.4 * k * upLeft
+      pose.rightForeX += 1.05 * k * upLeft
       pose.hipsX = 0.04 * k * side
       pose.spineZ = -0.08 * k * side
       pose.headZ = 0.08 * k * side
@@ -228,8 +243,8 @@ export function dancePose(move: DanceMove, beat: number, intensity = 1): DancePo
       pose.spineZ = -0.15 * k * bar
       pose.spineY = 0.14 * k * bar
       pose.headZ = 0.1 * k * bar
-      pose.leftArmX = -0.55 * k * Math.max(0, bar)
-      pose.rightArmX = -0.55 * k * Math.max(0, -bar)
+      pose.leftArmX = -0.55 * k * (bar > 0 ? hold(bar) : 0)
+      pose.rightArmX = -0.55 * k * (bar < 0 ? hold(bar) : 0)
       pose.leftArmZ = 0.25 * k
       pose.rightArmZ = -0.25 * k
       pose.leftForeZ = 0.5 * k
@@ -239,12 +254,12 @@ export function dancePose(move: DanceMove, beat: number, intensity = 1): DancePo
     }
     case 'pose': {
       // 定格：右手高举，左手叉腰，重心偏右。
-      pose.rightArmZ = -1.9 * k
-      pose.rightArmX = -0.25 * k
-      pose.rightForeZ = -0.25 * k
-      pose.leftArmX = 0.12 * k
-      pose.leftArmZ = 0.15 * k
-      pose.leftForeZ = 0.95 * k
+      // 实测：armX −2.2 + armZ −0.4 时右手在 2.73 m、偏体侧 0.7 m；左手叉腰。
+      pose.rightArmZ = -0.4 * k
+      pose.rightArmX = -2.2 * k
+      pose.rightForeZ = -0.15 * k
+      pose.leftArmX = -0.4 * k
+      pose.leftForeX = 1.05 * k
       pose.hipsX = -0.03 * k
       pose.hipsRotZ = 0.04 * k
       pose.spineZ = 0.05 * k
