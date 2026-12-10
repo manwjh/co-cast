@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc -b && vite build",
-    "test:client": "tsc -p tsconfig.client.json && node ../tests/test_client.cjs && node ../tests/test_studio_director.cjs && node ../tests/test_studio_motion.cjs && node ../tests/test_studio_performance.cjs && node ../tests/test_studio_dance.cjs && node ../tests/test_studio_focus.cjs && node ../tests/test_studio_window.cjs && node ../tests/test_studio_turn.cjs && node ../tests/test_studio_head.cjs",
+    "test:client": "tsc -p tsconfig.client.json && node ../tests/test_client.cjs && node ../tests/test_studio_director.cjs && node ../tests/test_studio_motion.cjs && node ../tests/test_studio_performance.cjs && node ../tests/test_studio_dance.cjs && node ../tests/test_studio_focus.cjs && node ../tests/test_studio_window.cjs && node ../tests/test_studio_turn.cjs && node ../tests/test_studio_head.cjs && node ../tests/test_studio_backdrop.cjs",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -106,6 +106,9 @@ XKnot｜xknot, X-not｜产品｜4
 手动增删落在 `hotwords.edits.json`：added 优先，removed 是墓碑，
 自动抽取和开播编译都不会把手动结果冲掉。
 
+> 现状：准备阶段的对词入口已经搬到演播室的悬浮准备屏；热词条、改标题 / 人设的
+> 页面入口暂未跟着搬过去，`/__hotwords` 与 `/__identity` 接口仍在。
+
 服务端目前没有热词配置接口（`session.config` 里塞 hotwords 会被忽略），
 所以 v1 是“事后纠错 + prompt 理解”；有了接口，同一份 `hotwords.json` 直接喂。
 

@@ -15,6 +15,15 @@ import {
   type BodyPosition,
   type ScreenZoneId,
 } from '@/lib/studio-capabilities'
+import {
+  backdropModeFor,
+  cylindricalWallUv,
+  equirectWallUv,
+  tileWallUv,
+  wrap01,
+  WALL_EYE_HEIGHT,
+  type WallBackdropMode,
+} from '@/lib/studio-backdrop'
 import type { StudioLight, StudioShot, AvatarPoint, AvatarDance } from '@/lib/studio-types'
 import type { FocusTarget } from '@/lib/studio-focus'
 
@@ -31,6 +40,21 @@ export interface ShotView {
   fov: number
 }
 
+/** 准备阶段悬浮屏前表面四角在视口中的位置（TL / TR / BR / BL）；clip 是收放进度。 */
+export interface PrepScreenQuad {
+  points: Array<{ x: number; y: number }>
+  clip: number
+}
+
+export interface WallBackdropSnapshot {
+  url: string | null
+  mode: WallBackdropMode | null
+  yaw: number
+  image: { width: number; height: number } | null
+  repeat: { x: number; y: number } | null
+  offset: { x: number; y: number } | null
+}
+
 export interface StudioSceneHandle {
   setShot: (shot: StudioShot, animate?: boolean) => void
   /** 读取当前相机视角（position / target / fov），用于「保存自定义机位」。 */
@@ -39,6 +63,10 @@ export interface StudioSceneHandle {
   applyView: (view: ShotView, animate?: boolean) => void
   setLight: (mode: StudioLight) => void
   setProgram: (title: string, subtitle: string) => void
+  /** 准备阶段的悬浮对词屏：显示 / 收起（带全息收放动画）。 */
+  setPrepScreen: (visible: boolean, immediate?: boolean) => void
+  /** 悬浮屏前表面四角在视口中的位置；null 表示不在画面里（相机转开 / 已收起）。 */
+  getPrepScreenQuad: () => PrepScreenQuad | null
   setMedia: (media: { kind: string; url: string; title: string }) => void
   setHostVideo: (video: HTMLVideoElement | null) => void
   /** 右区：任意应用窗口（页面已合成成 4:3 画布）；null 回到 Logo。 */
@@ -70,6 +98,11 @@ export interface StudioSceneHandle {
   showFocusRing: (anchor: AvatarPoint | null, alpha: number) => void
   /** 调试：读红点的实际渲染状态。 */
   getFocusRingState: () => { visible: boolean; opacity: number; x: number; y: number; z: number; scale: number }
+  /** 环形墙贴图：url=null 回到默认灰墙。2:1 全景裁切铺满、宽幅全景整幅铺开、普通图平铺。 */
+  setWallBackdrop: (url: string | null, options?: { yaw?: number }) => void
+  /** 只水平旋转贴图，不重新加载图片（滑杆用）。 */
+  setWallYaw: (yaw: number) => void
+  getWallBackdrop: () => WallBackdropSnapshot
   /** 相机拖拽开始：返回取消订阅。用于把拖拽和点击区分开。 */
   onControlStart: (listener: () => void) => () => void
   destroy: () => void
@@ -85,6 +118,21 @@ function wallPlacement(x: number, inset = 0.35) {
 }
 
 const MAIN_SCREEN_WALL = wallPlacement(0)
+
+// 准备阶段的悬浮对词屏：竖屏一块，悬在大屏右前方。
+// 横屏放在主持位右前方（不挡人、不挡 NOW SHOWING）；竖屏机位更窄，收进画面中央。
+// wide 机位拖动时的旋转轴心：演播室中轴（x=0, z=0），高度取腰胸之间。
+const STUDIO_ORBIT: Point = [0, 2.5, 0]
+
+const PREP_SCREEN = {
+  width: 4.0,
+  // 顶在 6.0m，往下落到地面（ROOM_FLOOR_Y=-0.28）：高度 6.28，中心 2.86。
+  height: 6.28,
+  // 不 billboard：屏钉在空间里，朝镜头方向偏转一点，镜头一动就会看到透视和视差。
+  // 位置往大屏/墙那边收，底部落在演播室地面。
+  landscape: { position: [4.8, 2.86, -2.0] as Point, scale: 1, yaw: -0.22, pitch: -0.06 },
+  portrait: { position: [2.1, 3.02, -0.8] as Point, scale: 1.05, yaw: -0.10, pitch: -0.05 },
+}
 
 // 机位里的分区坐标：左区（人物视频，4:3）与中区（主画面，16:9）的中心。
 const LEFT_ZONE = SCREEN_ZONE_CENTER.left
@@ -306,13 +354,117 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   const floor = addMesh(world, new THREE.PlaneGeometry(40, 40), standard('#dedee3', 0.9, 0.04), [0, ROOM_FLOOR_Y, 0])
   floor.rotation.x = -Math.PI / 2
 
+  // 环形墙：默认灰墙；贴图可以是 2:1 全景（裁地平线一带铺满）、
+  // 手机全景（整幅纵向铺开）或普通图片（平铺墙纸）。UV 由 studio-backdrop 算。
+  const WALL_HEIGHT = 8.6
+  const WALL_BASE_Y = 0
+  const WALL_BASE_COLOR = '#5F6B76'
+  const wallMaterial = new THREE.MeshStandardMaterial({
+    color: WALL_BASE_COLOR,
+    roughness: 0.82,
+    metalness: 0.03,
+    side: THREE.DoubleSide,
+  })
   const roomWall = new THREE.Mesh(
-    new THREE.CylinderGeometry(ROOM_RADIUS, ROOM_RADIUS, 8.6, 128, 1, true),
-    new THREE.MeshStandardMaterial({ color: '#5F6B76', roughness: 0.82, metalness: 0.03, side: THREE.DoubleSide }),
+    new THREE.CylinderGeometry(ROOM_RADIUS, ROOM_RADIUS, WALL_HEIGHT, 128, 1, true),
+    wallMaterial,
   )
-  roomWall.position.y = 4.3
+  roomWall.position.y = WALL_BASE_Y + WALL_HEIGHT / 2
   roomWall.receiveShadow = true
   world.add(roomWall)
+
+  let wallTexture: THREE.Texture | null = null
+  let wallRequest = 0
+  let wallDisposed = false
+  const wallBackdrop: WallBackdropSnapshot = {
+    url: null,
+    mode: null,
+    yaw: 0,
+    image: null,
+    repeat: null,
+    offset: null,
+  }
+
+  function wallUvFor(mode: WallBackdropMode, width: number, height: number, yaw: number) {
+    if (mode === 'equirect') return equirectWallUv(ROOM_RADIUS, WALL_HEIGHT, WALL_BASE_Y, WALL_EYE_HEIGHT, yaw)
+    if (mode === 'cylindrical') return cylindricalWallUv(WALL_HEIGHT, WALL_BASE_Y, WALL_EYE_HEIGHT, yaw)
+    const circumference = Math.PI * 2 * ROOM_RADIUS
+    return tileWallUv(circumference, WALL_HEIGHT, width / Math.max(1, height), yaw)
+  }
+
+  function applyWallUv(texture: THREE.Texture, width: number, height: number, mode: WallBackdropMode, yaw: number) {
+    const uv = wallUvFor(mode, width, height, yaw)
+    // 只有换 wrap 才需要重传纹理；拖水平旋转只改 offset，每帧重传 4K 原图会卡。
+    const wrapChanged = texture.wrapS !== THREE.RepeatWrapping || texture.wrapT !== THREE.ClampToEdgeWrapping
+    texture.wrapS = THREE.RepeatWrapping
+    // 纵向采样区间由 offset/repeat 限定在图片内，夹边即可，避免墙顶墙脚跳图。
+    texture.wrapT = THREE.ClampToEdgeWrapping
+    texture.repeat.set(uv.repeatX, uv.repeatY)
+    texture.offset.set(uv.offsetX, uv.offsetY)
+    if (wrapChanged) texture.needsUpdate = true
+    wallBackdrop.repeat = { x: uv.repeatX, y: uv.repeatY }
+    wallBackdrop.offset = { x: uv.offsetX, y: uv.offsetY }
+  }
+
+  function setWallYaw(yaw: number) {
+    wallBackdrop.yaw = wrap01(yaw)
+    if (!wallTexture || !wallBackdrop.mode || !wallBackdrop.image) return
+    applyWallUv(wallTexture, wallBackdrop.image.width, wallBackdrop.image.height, wallBackdrop.mode, wallBackdrop.yaw)
+  }
+
+  function setWallBackdrop(url: string | null, options: { yaw?: number } = {}) {
+    const request = ++wallRequest
+    const yaw = wrap01(options.yaw ?? wallBackdrop.yaw)
+    if (!url) {
+      wallTexture?.dispose()
+      wallTexture = null
+      wallMaterial.map = null
+      wallMaterial.color.set(WALL_BASE_COLOR)
+      wallMaterial.needsUpdate = true
+      Object.assign(wallBackdrop, { url: null, mode: null, yaw, image: null, repeat: null, offset: null })
+      return
+    }
+    // 先记住本次的 yaw：图片回来前用户可能已经拖过滑杆，回来的图要按最新的转。
+    wallBackdrop.yaw = yaw
+    new THREE.TextureLoader().load(
+      url,
+      (texture) => {
+        if (wallDisposed || request !== wallRequest) {
+          texture.dispose()
+          return
+        }
+        texture.colorSpace = THREE.SRGBColorSpace
+        texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8)
+        const image = texture.image as { width?: number; height?: number } | undefined
+        const width = image?.width ?? 0
+        const height = image?.height ?? 0
+        const mode = backdropModeFor(width, height)
+        const previous = wallTexture
+        wallTexture = texture
+        wallMaterial.map = texture
+        // map 会和 material.color 相乘：有贴图时必须用白色，否则灰色会把图压暗。
+        wallMaterial.color.set('#ffffff')
+        wallMaterial.needsUpdate = true
+        Object.assign(wallBackdrop, {
+          url,
+          mode,
+          yaw: wallBackdrop.yaw,
+          image: width && height ? { width, height } : null,
+        })
+        applyWallUv(texture, width, height, mode, wallBackdrop.yaw)
+        previous?.dispose()
+      },
+      undefined,
+      (cause) => {
+        // 加载失败保持当前墙面：宁可还是上一张图，也别把场景刷成默认灰墙。
+        if (request === wallRequest) console.warn('[studio] 墙面贴图加载失败', url, cause)
+      },
+    )
+  }
+
+  function getWallBackdrop(): WallBackdropSnapshot {
+    return { ...wallBackdrop }
+  }
 
   const ceiling = new THREE.Mesh(
     new THREE.CircleGeometry(ROOM_RADIUS, 128),
@@ -547,6 +699,20 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   let targetFov = camera.fov
   let portrait = false
   let danceFraming = false
+  // 自定义机位不套演播室轴心；镜头过渡期间也不要改轴心。
+  let customViewActive = false
+  let viewTransitioning = false
+  let viewToken = 0
+  // wide 的自定义旋转：绕演播室轴心转相机，look-at 留在主持位/大屏上。
+  const WIDE_ORBIT = new THREE.Vector3(STUDIO_ORBIT[0], STUDIO_ORBIT[1], STUDIO_ORBIT[2])
+  let wideDrag: {
+    id: number
+    startX: number
+    startY: number
+    p0: THREE.Vector3
+    t0: THREE.Vector3
+    right: THREE.Vector3
+  } | null = null
   // AI 机位盯的高度：平时是胸口，跳舞时降到腰腿之间好让全身入画。
   let aiTargetHeight = 1.65
   let alive = true
@@ -554,13 +720,357 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   let lastRenderAt = 0
   const clock = new THREE.Clock()
 
-  function applyView(view: ShotView, animate = true) {
+  // ===== 准备阶段：凭空悬浮的全息对词屏 =====
+  // 3D 层只负责玻璃、边框、扫描线和光；文字/输入放在 DOM 层，按这里返回的矩形贴上来。
+  // 这样既有空间里的全息感，又能直接用原生 input 输入中文、滚动很长的对词记录。
+  const prepGroup = new THREE.Group()
+  prepGroup.visible = false
+  world.add(prepGroup)
+
+  function prepRoundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+    const radius = Math.min(r, w / 2, h / 2)
+    ctx.beginPath()
+    ctx.moveTo(x + radius, y)
+    ctx.arcTo(x + w, y, x + w, y + h, radius)
+    ctx.arcTo(x + w, y + h, x, y + h, radius)
+    ctx.arcTo(x, y + h, x, y, radius)
+    ctx.arcTo(x, y, x + w, y, radius)
+    ctx.closePath()
+  }
+
+  const prepPanelTexture = makeTexture(1024, 1608, (ctx) => {
+    const w = 1024
+    const h = 1608
+    const pad = 8
+    ctx.clearRect(0, 0, w, h)
+    prepRoundRect(ctx, pad, pad, w - pad * 2, h - pad * 2, 34)
+    const fill = ctx.createLinearGradient(0, 0, 0, h)
+    fill.addColorStop(0, 'rgba(255, 255, 255, 0.10)')
+    fill.addColorStop(0.42, 'rgba(214, 242, 255, 0.05)')
+    fill.addColorStop(1, 'rgba(255, 255, 255, 0.12)')
+    ctx.fillStyle = fill
+    ctx.fill()
+
+    // 顶部冷光
+    const topGlow = ctx.createLinearGradient(0, pad, 0, 300)
+    topGlow.addColorStop(0, 'rgba(255, 255, 255, 0.18)')
+    topGlow.addColorStop(1, 'rgba(255, 255, 255, 0)')
+    prepRoundRect(ctx, pad, pad, w - pad * 2, h - pad * 2, 34)
+    ctx.fillStyle = topGlow
+    ctx.fill()
+
+    ctx.save()
+    prepRoundRect(ctx, pad, pad, w - pad * 2, h - pad * 2, 34)
+    ctx.clip()
+    // 细扫描线 + 淡网格
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.04)'
+    for (let y = pad; y < h - pad; y += 6) ctx.fillRect(pad, y, w - pad * 2, 1)
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.045)'
+    ctx.lineWidth = 1
+    for (let x = 64; x < w; x += 64) {
+      ctx.beginPath()
+      ctx.moveTo(x, pad)
+      ctx.lineTo(x, h - pad)
+      ctx.stroke()
+    }
+    // 斜向反光
+    const sheen = ctx.createLinearGradient(0, 0, w, h)
+    sheen.addColorStop(0, 'rgba(255,255,255,0.08)')
+    sheen.addColorStop(0.28, 'rgba(255,255,255,0.02)')
+    sheen.addColorStop(0.55, 'rgba(255,255,255,0)')
+    ctx.fillStyle = sheen
+    ctx.fillRect(0, 0, w, h)
+    // 边缘压暗
+    const edge = ctx.createRadialGradient(w / 2, h * 0.42, h * 0.18, w / 2, h * 0.42, h * 0.72)
+    edge.addColorStop(0, 'rgba(0,0,0,0)')
+    edge.addColorStop(1, 'rgba(18, 58, 78, 0.10)')
+    ctx.fillStyle = edge
+    ctx.fillRect(0, 0, w, h)
+    ctx.restore()
+
+    // 主边框 + 内侧细线
+    prepRoundRect(ctx, pad + 2, pad + 2, w - pad * 2 - 4, h - pad * 2 - 4, 32)
+    ctx.lineWidth = 3
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.46)'
+    ctx.stroke()
+    prepRoundRect(ctx, pad + 12, pad + 12, w - pad * 2 - 24, h - pad * 2 - 24, 26)
+    ctx.lineWidth = 1
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)'
+    ctx.stroke()
+
+    // 四角括号
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)'
+    ctx.lineWidth = 6
+    const arm = 54
+    const inset = 26
+    const corners: [number, number, number, number][] = [
+      [inset, inset, 1, 1],
+      [w - inset, inset, -1, 1],
+      [inset, h - inset, 1, -1],
+      [w - inset, h - inset, -1, -1],
+    ]
+    for (const [x, y, sx, sy] of corners) {
+      ctx.beginPath()
+      ctx.moveTo(x + sx * arm, y)
+      ctx.lineTo(x, y)
+      ctx.lineTo(x, y + sy * arm)
+      ctx.stroke()
+    }
+
+    // 顶/底分隔线，对应 DOM 的标题区和按钮区
+    ctx.strokeStyle = 'rgba(0, 80, 110, 0.14)'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.moveTo(48, 142)
+    ctx.lineTo(w - 48, 142)
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.moveTo(48, 1448)
+    ctx.lineTo(w - 48, 1448)
+    ctx.stroke()
+    // 侧边刻度
+    ctx.strokeStyle = 'rgba(0, 80, 110, 0.10)'
+    for (let y = 190; y < 1410; y += 110) {
+      ctx.beginPath()
+      ctx.moveTo(20, y)
+      ctx.lineTo(38, y)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.moveTo(w - 38, y)
+      ctx.lineTo(w - 20, y)
+      ctx.stroke()
+    }
+  })
+  prepPanelTexture.colorSpace = THREE.SRGBColorSpace
+
+  const prepPanelMaterial = new THREE.MeshBasicMaterial({
+    map: prepPanelTexture,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    toneMapped: false,
+    side: THREE.DoubleSide,
+  })
+  const prepBody = new THREE.Group()
+  prepGroup.add(prepBody)
+  // 真正有厚度的一块玻璃板：前表面在 z=0，往后 0.08m。侧边/倒角在斜看时才会出现，
+  // 这是“它在空间里”而不是一张贴在界面上的图的关键。
+  const prepSlabMaterial = new THREE.MeshPhysicalMaterial({
+    color: '#eaf9ff',
+    metalness: 0,
+    roughness: 0.42,
+    transmission: 0.9,
+    thickness: 0.16,
+    ior: 1.42,
+    clearcoat: 1,
+    clearcoatRoughness: 0.22,
+    iridescence: 0.38,
+    iridescenceIOR: 1.32,
+    iridescenceThicknessRange: [120, 420],
+    attenuationColor: new THREE.Color('#bfeaff'),
+    attenuationDistance: 2.6,
+    transparent: true,
+    opacity: 1,
+    side: THREE.FrontSide,
+  })
+  const prepSlab = new THREE.Mesh(
+    new THREE.BoxGeometry(PREP_SCREEN.width, PREP_SCREEN.height, 0.08),
+    prepSlabMaterial,
+  )
+  prepSlab.position.z = -0.04
+  prepSlab.renderOrder = 10
+  prepSlab.frustumCulled = false
+  prepBody.add(prepSlab)
+  const prepPanel = new THREE.Mesh(new THREE.PlaneGeometry(PREP_SCREEN.width, PREP_SCREEN.height), prepPanelMaterial)
+  prepPanel.position.z = 0.001
+  prepPanel.renderOrder = 12
+  prepPanel.frustumCulled = false
+  prepBody.add(prepPanel)
+
+  const prepGlowTexture = makeTexture(512, 804, (ctx) => {
+    ctx.clearRect(0, 0, 512, 804)
+    ctx.shadowColor = 'rgba(90, 230, 255, 0.85)'
+    ctx.shadowBlur = 64
+    ctx.strokeStyle = 'rgba(120, 242, 255, 0.55)'
+    ctx.lineWidth = 10
+    prepRoundRect(ctx, 56, 56, 400, 692, 42)
+    ctx.stroke()
+    const halo = ctx.createRadialGradient(256, 402, 60, 256, 402, 380)
+    halo.addColorStop(0, 'rgba(120, 242, 255, 0.10)')
+    halo.addColorStop(0.55, 'rgba(90, 220, 255, 0.045)')
+    halo.addColorStop(1, 'rgba(90, 220, 255, 0)')
+    ctx.fillStyle = halo
+    ctx.fillRect(0, 0, 512, 804)
+  })
+  prepGlowTexture.colorSpace = THREE.SRGBColorSpace
+  const prepGlowMaterial = new THREE.MeshBasicMaterial({
+    map: prepGlowTexture,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+  })
+  const prepGlow = new THREE.Mesh(
+    new THREE.PlaneGeometry(PREP_SCREEN.width * 1.24, PREP_SCREEN.height * 1.18),
+    prepGlowMaterial,
+  )
+  prepGlow.position.z = -0.10
+  prepGlow.renderOrder = 9
+  prepGlow.frustumCulled = false
+  prepBody.add(prepGlow)
+
+  const prepScanMaterial = new THREE.MeshBasicMaterial({
+    color: '#9ff6ff',
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+  })
+  const prepScan = new THREE.Mesh(new THREE.PlaneGeometry(PREP_SCREEN.width, 0.038), prepScanMaterial)
+  prepScan.position.z = 0.03
+  prepScan.renderOrder = 13
+  prepScan.frustumCulled = false
+  prepGroup.add(prepScan)
+
+  // 地面投影光斑：不是灯，只让「悬浮」有个落点。
+  const prepFloorTexture = makeTexture(256, 256, (ctx) => {
+    const g = ctx.createRadialGradient(128, 128, 8, 128, 128, 124)
+    g.addColorStop(0, 'rgba(120, 242, 255, 0.36)')
+    g.addColorStop(0.55, 'rgba(90, 220, 255, 0.10)')
+    g.addColorStop(1, 'rgba(90, 220, 255, 0)')
+    ctx.fillStyle = g
+    ctx.fillRect(0, 0, 256, 256)
+  })
+  const prepFloorMaterial = new THREE.MeshBasicMaterial({
+    map: prepFloorTexture,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const prepFloor = new THREE.Mesh(
+    new THREE.PlaneGeometry(PREP_SCREEN.width * 1.35, PREP_SCREEN.width * 0.9),
+    prepFloorMaterial,
+  )
+  prepFloor.rotation.x = -Math.PI / 2
+  prepFloor.renderOrder = 3
+  world.add(prepFloor)
+
+  const prepLight = new THREE.PointLight('#74eaff', 0, 7, 2)
+  scene.add(prepLight)
+
+  let prepTarget = 0
+  let prepAnim = 0
+
+  function applyPrepLayout() {
+    const pose = portrait ? PREP_SCREEN.portrait : PREP_SCREEN.landscape
+    prepGroup.position.set(...pose.position)
+    prepGroup.scale.setScalar(pose.scale)
+    prepGroup.rotation.set(pose.pitch, pose.yaw, 0)
+    prepLight.position.set(pose.position[0], pose.position[1], pose.position[2])
+    prepFloor.position.set(pose.position[0], ROOM_FLOOR_Y + 0.012, pose.position[2])
+  }
+
+  function applyPrepAnim(elapsed = 0) {
+    const anim = Math.max(0, Math.min(1, prepAnim))
+    prepBody.scale.set(1, Math.max(0.001, anim), 1)
+    prepBody.position.y = (PREP_SCREEN.height / 2) * (1 - anim)
+    prepPanelMaterial.opacity = anim
+    prepGlowMaterial.opacity = anim * (0.32 + Math.sin(elapsed * 1.7) * 0.05)
+    prepFloorMaterial.opacity = anim * 0.24
+    prepLight.intensity = anim * 5.2
+    const visible = anim > 0.001 || prepTarget > 0
+    prepGroup.visible = visible
+    prepScan.visible = visible
+    prepGlow.visible = visible
+    prepFloor.visible = visible
+    prepLight.visible = visible
+    if (prepScan.visible) {
+      prepScanMaterial.opacity = anim < 0.999 ? 0.9 : 0.14 + Math.sin(elapsed * 2.1) * 0.03
+      prepScan.position.y = anim < 0.999
+        ? PREP_SCREEN.height / 2 - PREP_SCREEN.height * anim
+        : -PREP_SCREEN.height / 2 + ((elapsed * 0.16) % 1) * PREP_SCREEN.height
+    }
+  }
+
+  function setPrepScreen(visible: boolean, immediate = false) {
+    prepTarget = visible ? 1 : 0
+    if (visible) {
+      prepGroup.visible = true
+      prepScan.visible = true
+      prepGlow.visible = true
+      prepFloor.visible = true
+      prepLight.visible = true
+    }
+    if (immediate) {
+      prepAnim = prepTarget
+      applyPrepAnim(clock.elapsedTime)
+      if (!visible) prepGroup.visible = false
+    }
+  }
+
+  function getPrepScreenQuad(): PrepScreenQuad | null {
+    if (!prepGroup.visible || prepAnim < 0.001) return null
+    const viewport = renderer.domElement.getBoundingClientRect()
+    if (!viewport.width || !viewport.height) return null
+    camera.updateMatrixWorld()
+    prepGroup.updateMatrixWorld(true)
+    const forward = camera.getWorldDirection(new THREE.Vector3())
+    const center = new THREE.Vector3(0, 0, 0).applyMatrix4(prepGroup.matrixWorld)
+    if (center.clone().sub(camera.position).dot(forward) < 0.2) return null
+    const inverse = camera.matrixWorldInverse
+    const points: Array<{ x: number; y: number }> = []
+    const point = new THREE.Vector3()
+    // 顺序固定 TL / TR / BR / BL；内容层按这四角做透视贴合。
+    for (const [sx, sy] of [[-1, 1], [1, 1], [1, -1], [-1, -1]] as const) {
+      point.set((sx * PREP_SCREEN.width) / 2, (sy * PREP_SCREEN.height) / 2, 0.002)
+      point.applyMatrix4(prepGroup.matrixWorld)
+      const view = point.clone().applyMatrix4(inverse)
+      if (view.z > -0.2) return null
+      point.project(camera)
+      points.push({
+        x: viewport.left + (point.x * 0.5 + 0.5) * viewport.width,
+        y: viewport.top + (-point.y * 0.5 + 0.5) * viewport.height,
+      })
+    }
+    const xs = points.map((p) => p.x)
+    const ys = points.map((p) => p.y)
+    if (Math.max(...xs) - Math.min(...xs) < 24 || Math.max(...ys) - Math.min(...ys) < 24) return null
+    return { points, clip: prepAnim }
+  }
+
+  function syncCameraMode() {
+    // wide 左键交给自定义轴心旋转；特写/自定义机位仍交给 CameraControls 绕被摄对象转。
+    const wide = activeShot === 'wide' && !customViewActive
+    controls.mouseButtons.left = wide ? CameraControls.ACTION.NONE : CameraControls.ACTION.ROTATE
+    controls.touches.one = wide ? CameraControls.ACTION.NONE : CameraControls.ACTION.TOUCH_ROTATE
+  }
+
+  function applyViewInternal(view: ShotView, animate = true, custom = false) {
+    cancelWideDrag()
+    customViewActive = custom
+    syncCameraMode()
     targetFov = view.fov
     if (!animate) {
       camera.fov = targetFov
       camera.updateProjectionMatrix()
     }
-    controls.normalizeRotations().setLookAt(...view.position, ...view.target, animate)
+    const token = ++viewToken
+    viewTransitioning = true
+    const promise = controls.normalizeRotations().setLookAt(...view.position, ...view.target, animate)
+    if (animate) {
+      void promise.then(() => {
+        if (token === viewToken) viewTransitioning = false
+      })
+    } else {
+      viewTransitioning = false
+    }
+  }
+
+  function applyView(view: ShotView, animate = true) {
+    applyViewInternal(view, animate, true)
   }
 
   function getView(): ShotView {
@@ -584,7 +1094,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
       }
     }
     avatarFollowPosition.copy(avatar.root.position)
-    applyView(definition, animate)
+    applyViewInternal(definition, animate, false)
   }
 
   function setDanceFraming(on: boolean) {
@@ -831,11 +1341,53 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     }
   }
 
+  function cancelWideDrag() {
+    if (!wideDrag) return
+    wideDrag = null
+    window.removeEventListener('pointermove', onWidePointerMove)
+    window.removeEventListener('pointerup', onWidePointerUp)
+    window.removeEventListener('pointercancel', onWidePointerUp)
+  }
+
+  function onWidePointerDown(event: PointerEvent) {
+    if (event.button !== 0 || wideDrag) return
+    if (activeShot !== 'wide' || customViewActive || viewTransitioning) return
+    const p0 = controls.getPosition(new THREE.Vector3())
+    const t0 = controls.getTarget(new THREE.Vector3())
+    const direction = t0.clone().sub(p0).normalize()
+    const right = new THREE.Vector3().crossVectors(direction, camera.up).normalize()
+    if (right.lengthSq() < 1e-6) right.set(1, 0, 0)
+    wideDrag = { id: event.pointerId, startX: event.clientX, startY: event.clientY, p0, t0, right }
+    window.addEventListener('pointermove', onWidePointerMove, { passive: false })
+    window.addEventListener('pointerup', onWidePointerUp)
+    window.addEventListener('pointercancel', onWidePointerUp)
+  }
+
+  function onWidePointerMove(event: PointerEvent) {
+    if (!wideDrag || event.pointerId !== wideDrag.id) return
+    event.preventDefault()
+    const height = renderer.domElement.clientHeight || 1
+    // 横向绕房间 Y 轴；纵向给一点俯仰，绕初始相机右轴，避免把房间转roll。
+    const yaw = -((event.clientX - wideDrag.startX) / height) * Math.PI * 1.6
+    const pitch = Math.max(-0.28, Math.min(0.28, -((event.clientY - wideDrag.startY) / height) * Math.PI * 0.8))
+    const qYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw)
+    const qPitch = new THREE.Quaternion().setFromAxisAngle(wideDrag.right, pitch)
+    const q = qYaw.multiply(qPitch)
+    const p = wideDrag.p0.clone().sub(WIDE_ORBIT).applyQuaternion(q).add(WIDE_ORBIT)
+    controls.setLookAt(p.x, p.y, p.z, wideDrag.t0.x, wideDrag.t0.y, wideDrag.t0.z, false)
+  }
+
+  function onWidePointerUp(event: PointerEvent) {
+    if (!wideDrag || event.pointerId !== wideDrag.id) return
+    cancelWideDrag()
+  }
+
   function onControlStart(listener: () => void) {
     const handler = () => listener()
     controls.addEventListener('controlstart', handler)
     return () => controls.removeEventListener('controlstart', handler)
   }
+
 
   function setAvatarWalk(value: number) {
     avatar.setWalk(value)
@@ -881,12 +1433,14 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     camera.aspect = width / height
     camera.updateProjectionMatrix()
     if (orientationChanged) setShot(activeShot, false)
+    applyPrepLayout()
   }
 
   const resizeObserver = new ResizeObserver(resize)
   resizeObserver.observe(container)
   resize()
   setShot('wide', false)
+  renderer.domElement.addEventListener('pointerdown', onWidePointerDown)
 
   function animate(now = 0) {
     if (!alive) return
@@ -913,13 +1467,21 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     stripMaterials.forEach((material, index) => {
       material.emissiveIntensity = 1.5 + Math.sin(elapsed * 0.7 + index) * 0.18
     })
+    // 屏固定在空间里，不再跟着机位转；收放进度用阻尼，别让 3D 屏和 DOM 内容脱节。
+    const nextPrep = THREE.MathUtils.damp(prepAnim, prepTarget, 9, delta)
+    prepAnim = Math.abs(nextPrep - prepAnim) < 0.0004 ? prepTarget : nextPrep
+    applyPrepAnim(elapsed)
     renderer.render(scene, camera)
   }
   animate()
 
   function destroy() {
+    wallDisposed = true
+    wallRequest += 1
     alive = false
     cancelAnimationFrame(frame)
+    cancelWideDrag()
+    renderer.domElement.removeEventListener('pointerdown', onWidePointerDown)
     resizeObserver.disconnect()
     controls.dispose()
     clearMedia()
@@ -944,5 +1506,5 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setLight, setProgram, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, destroy }
+  return { setShot, getView, applyView, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, destroy }
 }

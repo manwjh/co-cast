@@ -8,6 +8,7 @@ import {
   type StudioSceneHandle,
   type StudioShot,
 } from '@/lib/studio-scene'
+import { WALL_BACKDROPS } from '@/lib/studio-backdrop'
 import { createStudioDirector } from '@/lib/studio-director'
 import { createMotionGate } from '@/lib/studio-motion'
 import AvatarDemoPanel from '@/views/studio/AvatarDemoPanel.vue'
@@ -123,6 +124,15 @@ if (new URLSearchParams(location.search).has('debug')) {
     busy: appWindowBusy.value,
     label: appWindowLabel.value,
   })
+  // 墙面氛围自检：读生效的贴法/采样参数，也方便截图脚本切预设。
+  ;(window as unknown as Record<string, unknown>).__wall = () => ({
+    choice: wallId.value,
+    yaw: wallYaw.value,
+    scene: scene?.getWallBackdrop() ?? null,
+  })
+  ;(window as unknown as Record<string, unknown>).__wallSet = (id: string) => selectWall(id)
+  // 镜头轴心自检：拖动前后读相机位置/看向点。
+  ;(window as unknown as Record<string, unknown>).__cameraView = () => scene?.getView() ?? null
 }
 const sceneEl = ref<HTMLElement | null>(null)
 const hostVideoEl = ref<HTMLVideoElement | null>(null)
@@ -134,6 +144,29 @@ const shotNameDialog = ref<ShotNameDialog | null>(null)
 const shotNameInput = ref('')
 const shotNameInputEl = ref<HTMLInputElement | null>(null)
 const lightMode = ref<StudioLight>('neutral')
+// 墙面氛围：贴图选择随页面记在 localStorage；上传的文件只在本次会话里有效
+// （object URL 刷新即失效，所以自定义项不落盘）。
+const WALL_BACKDROP_KEY = 'studio.wallBackdrop'
+const wallPresets = WALL_BACKDROPS
+const wallPresetIds = new Set(WALL_BACKDROPS.map((preset) => preset.id))
+
+function loadWallChoice(): { id: string; yaw: number } {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(WALL_BACKDROP_KEY) || '') as { id?: unknown; yaw?: unknown }
+    const id = typeof parsed?.id === 'string' && wallPresetIds.has(parsed.id) ? parsed.id : 'default'
+    const yaw = typeof parsed?.yaw === 'number' && Number.isFinite(parsed.yaw) ? (parsed.yaw % 1 + 1) % 1 : 0
+    return { id, yaw }
+  } catch {
+    return { id: 'default', yaw: 0 }
+  }
+}
+
+const wallChoice = loadWallChoice()
+const wallId = ref(wallChoice.id)
+const wallYaw = ref(wallChoice.yaw)
+const wallCustomName = ref('')
+const wallUploadEl = ref<HTMLInputElement | null>(null)
+let wallObjectUrl: string | null = null
 const outfitMode = ref<OutfitVariant>('studio')
 const bodyShape = ref<BodyShape>('standard')
 const skinTone = ref<SkinTone>('natural')
@@ -154,6 +187,23 @@ const toast = ref('')
 const liveCaption = ref('')
 const liveSpeaker = ref('半拍')
 const liveLines = ref<LiveLine[]>([])
+// 准备阶段的悬浮对词屏：3D 屏在场景里，文字/输入是贴在投影矩形上的 DOM 层。
+const prepScreenOn = ref(false)
+const prepScreenEl = ref<HTMLElement | null>(null)
+const prepLogEl = ref<HTMLElement | null>(null)
+const prepLines = ref<{ id: number; who: string; text: string }[]>([])
+const prepLast = ref(0)
+const prepPending = ref(false)
+const prepInput = ref('')
+const prepSending = ref(false)
+const prepErr = ref('')
+const goBusy = ref(false)
+const goErr = ref('')
+const prepBusy = computed(() => goBusy.value || (voice.busy.value && voice.busyMode.value === 'open'))
+const prepSignalLabel = computed(() => prepBusy.value ? 'OPENING' : prepPending.value ? 'THINKING' : 'LINKED')
+const prepDoingLabel = computed(() => prepBusy.value ? (voice.busyText.value || '正在开播') : '导演正在看…')
+const prepBusyStep = computed(() => voice.busySteps.value[voice.busyStep.value] || '')
+const prepMetaLabel = computed(() => `${prepLines.value.length} 条 · 准备阶段`)
 const hostVideoOn = ref(false)
 const hostVideoBusy = ref(false)
 const appWindowVideoEl = ref<HTMLVideoElement | null>(null)
@@ -203,6 +253,12 @@ let aiBuffer = ''
 let demoPreviousShot: StudioShot = 'wide'
 let demoPreviousAuto = true
 let liveLineId = 0
+let prepTimer: ReturnType<typeof setInterval> | null = null
+let prepCloseTimer: ReturnType<typeof setTimeout> | null = null
+let prepLineId = 0
+let prepLoading = false
+let prepStick = true
+let prepAutoAt = 0
 
 const director = createStudioDirector((shot) => {
   activeShot.value = shot
@@ -407,6 +463,229 @@ function onPerformanceEvent(event: PerformanceEvent) {
       reason: event.message || '',
     }),
   }).catch(() => {})
+}
+
+// ---------------------------------------------------------------- 准备屏
+// 准备阶段只有王哥和导演。对话落在悬浮屏里，开播后屏自动收起。
+async function loadPrep(reset = false) {
+  if (prepLoading) return
+  prepLoading = true
+  try {
+    if (reset) {
+      prepLines.value = []
+      prepLast.value = 0
+      prepStick = true
+    }
+    const since = reset ? 0 : prepLast.value
+    const response = await fetch('/__prep?since=' + since, { cache: 'no-store' })
+    if (!response.ok) return
+    const data = await response.json() as { rows?: Array<{ who?: string; text?: string; t?: number }>; last?: number }
+    const rows = Array.isArray(data.rows) ? data.rows : []
+    for (const row of rows) {
+      const text = String(row?.text || '').trim()
+      if (!text) continue
+      prepLines.value.push({ id: ++prepLineId, who: String(row?.who || '王哥'), text })
+      if (String(row?.who || '') === '导演') prepPending.value = false
+      const at = Number(row?.t || 0)
+      if (at > prepLast.value) prepLast.value = at
+    }
+    const last = Number(data.last || 0)
+    if (last > prepLast.value) prepLast.value = last
+    if (prepLines.value.length > 160) prepLines.value.splice(0, prepLines.value.length - 160)
+    if (reset) {
+      prepPending.value = prepLines.value[prepLines.value.length - 1]?.who === '王哥'
+    }
+    void prepToBottom(reset)
+  } catch {
+    /* 网络抖一下不打断对词 */
+  } finally {
+    prepLoading = false
+  }
+}
+
+async function prepToBottom(force = false) {
+  await nextTick()
+  const el = prepLogEl.value
+  if (!el) return
+  if (!force && !prepStick) return
+  const last = el.lastElementChild as HTMLElement | null
+  if (!force && last && last.offsetHeight > el.clientHeight * 0.6) {
+    const top = last.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop
+    el.scrollTop = Math.max(0, top - 8)
+  } else {
+    el.scrollTop = el.scrollHeight
+  }
+  prepAutoAt = Date.now()
+}
+
+function onPrepScroll() {
+  const el = prepLogEl.value
+  if (!el) return
+  if (Date.now() - prepAutoAt < 120) return
+  prepStick = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+}
+
+async function submitPrep() {
+  const text = prepInput.value.trim()
+  if (!text || prepSending.value || prepBusy.value || phase.value !== 'prep') return
+  prepErr.value = ''
+  prepPending.value = true
+  prepSending.value = true
+  try {
+    const response = await fetch('/__prep', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ who: '王哥', text, kind: 'text' }),
+    })
+    const data = await response.json().catch(() => ({} as { ok?: boolean; why?: string }))
+    if (!response.ok || !data.ok) {
+      prepPending.value = false
+      prepErr.value = data.why || '没发出去'
+      return
+    }
+    prepInput.value = ''
+    void loadPrep()
+  } catch (cause) {
+    prepPending.value = false
+    prepErr.value = '没发出去：' + (cause instanceof Error ? cause.message : '服务没应')
+  } finally {
+    prepSending.value = false
+  }
+}
+
+function onPrepEnter(event: KeyboardEvent) {
+  if (event.isComposing) return
+  event.preventDefault()
+  void submitPrep()
+}
+
+async function startLive() {
+  if (goBusy.value || phase.value !== 'prep') return
+  goBusy.value = true
+  goErr.value = ''
+  try {
+    const response = await fetch('/__phase', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phase: 'live' }),
+    })
+    const data = await response.json().catch(() => ({} as { ok?: boolean; why?: string }))
+    if (!response.ok || !data.ok) goErr.value = data.why || '没开成'
+  } catch (cause) {
+    goErr.value = '没开成：' + (cause instanceof Error ? cause.message : '服务没应')
+  } finally {
+    goBusy.value = false
+  }
+}
+
+function startPrepPoll() {
+  if (prepTimer) return
+  prepTimer = setInterval(() => {
+    if (phase.value === 'prep') void loadPrep()
+  }, 1600)
+}
+
+function stopPrepPoll() {
+  if (!prepTimer) return
+  clearInterval(prepTimer)
+  prepTimer = null
+}
+
+// 阶段/连接变了就同步悬浮屏：准备进、直播出。场次重开时自动重新展开。
+function syncPrepScreen(immediate = false) {
+  const on = signalConnected.value && phase.value === 'prep'
+  if (on) {
+    if (prepCloseTimer) {
+      clearTimeout(prepCloseTimer)
+      prepCloseTimer = null
+    }
+    const fresh = !prepScreenOn.value
+    prepScreenOn.value = true
+    scene?.setPrepScreen(true, immediate)
+    if (fresh) {
+      void loadPrep(true)
+      void prepToBottom(true)
+    }
+    startPrepPoll()
+    return
+  }
+  scene?.setPrepScreen(false)
+  stopPrepPoll()
+  if (!prepScreenOn.value) return
+  if (prepCloseTimer) clearTimeout(prepCloseTimer)
+  prepCloseTimer = setTimeout(() => {
+    prepScreenOn.value = false
+    prepCloseTimer = null
+    // 动画可能因为切后台停在半路：到点强制落到最终态，别留一块残影。
+    scene?.setPrepScreen(false, true)
+  }, 900)
+}
+
+// 把 340x425 的内容平面映射到 3D 屏前表面的四个投影角点。
+// 这不是简单的 translate+scale：透视投影下四角不构成矩形，必须用 matrix3d 做单应变换，
+// 内容才会跟着屏一起“斜过去”，而不是始终正对镜头浮在界面上。
+function prepQuadMatrix(w: number, h: number, points: Array<{ x: number; y: number }>): string {
+  const [p0, p1, p2, p3] = points
+  const x0 = p0.x, y0 = p0.y
+  const x1 = p1.x, y1 = p1.y
+  const x2 = p2.x, y2 = p2.y
+  const x3 = p3.x, y3 = p3.y
+  const dx1 = x1 - x2
+  const dx2 = x3 - x2
+  const dx3 = x0 - x1 + x2 - x3
+  const dy1 = y1 - y2
+  const dy2 = y3 - y2
+  const dy3 = y0 - y1 + y2 - y3
+  let a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0, k = 0
+  if (Math.abs(dx3) < 1e-8 && Math.abs(dy3) < 1e-8) {
+    a = x1 - x0
+    b = x3 - x0
+    c = x0
+    d = y1 - y0
+    e = y3 - y0
+    f = y0
+  } else {
+    const det = dx1 * dy2 - dx2 * dy1
+    if (Math.abs(det) < 1e-8) return ''
+    g = (dx3 * dy2 - dx2 * dy3) / det
+    k = (dx1 * dy3 - dx3 * dy1) / det
+    a = x1 - x0 + g * x1
+    b = x3 - x0 + k * x3
+    c = x0
+    d = y1 - y0 + g * y1
+    e = y3 - y0 + k * y3
+    f = y0
+  }
+  const m11 = a / w
+  const m12 = b / h
+  const m13 = c
+  const m21 = d / w
+  const m22 = e / h
+  const m23 = f
+  const m31 = g / w
+  const m32 = k / h
+  return `matrix3d(${m11}, ${m21}, 0, ${m31}, ${m12}, ${m22}, 0, ${m32}, 0, 0, 1, 0, ${m13}, ${m23}, 0, 1)`
+}
+
+// 把 DOM 内容贴到 3D 屏前表面；收屏时同步裁切，文字不会先于玻璃消失。
+function syncPrepDom() {
+  const el = prepScreenEl.value
+  if (!el) return
+  const quad = scene?.getPrepScreenQuad()
+  if (!quad) {
+    el.style.visibility = 'hidden'
+    return
+  }
+  const transform = prepQuadMatrix(340, 534, quad.points)
+  if (!transform) {
+    el.style.visibility = 'hidden'
+    return
+  }
+  el.style.visibility = 'visible'
+  el.style.transform = transform
+  el.style.clipPath = `inset(0 0 ${Math.max(0, Math.min(100, (1 - quad.clip) * 100))}% 0)`
+  el.style.opacity = String(Math.min(1, Math.max(0, quad.clip * quad.clip * 1.35)))
+  el.style.pointerEvents = quad.clip > 0.55 ? 'auto' : 'none'
 }
 
 function restoreDemoState() {
@@ -661,6 +940,7 @@ function performanceLoop(now: number) {
     scene?.setAvatarDance(dance)
     if (!dance) finishDance()
   }
+  if (prepScreenOn.value) syncPrepDom()
   performanceFrame = requestAnimationFrame(performanceLoop)
 }
 
@@ -674,6 +954,60 @@ function toggleAuto() {
 function selectLight(id: StudioLight) {
   lightMode.value = id
   scene?.setLight(id)
+}
+
+function persistWallChoice() {
+  try {
+    localStorage.setItem(WALL_BACKDROP_KEY, JSON.stringify({ id: wallId.value, yaw: wallYaw.value }))
+  } catch {
+    // 隐私模式下 localStorage 会抛；记不住不影响本次操作。
+  }
+}
+
+function releaseWallObjectUrl() {
+  if (!wallObjectUrl) return
+  URL.revokeObjectURL(wallObjectUrl)
+  wallObjectUrl = null
+}
+
+// 场景建好后把已选氛围贴回去（预设走静态路径，刷新后仍然有效）。
+function applyWallChoice() {
+  const preset = wallPresets.find((item) => item.id === wallId.value)
+  scene?.setWallBackdrop(preset?.url ?? null, { yaw: wallYaw.value })
+}
+
+function selectWall(id: string) {
+  wallId.value = id
+  wallCustomName.value = ''
+  releaseWallObjectUrl()
+  applyWallChoice()
+  persistWallChoice()
+}
+
+function onWallYawInput(event: Event) {
+  const degrees = Number((event.target as HTMLInputElement).value)
+  wallYaw.value = ((degrees % 360) / 360 + 1) % 1
+  scene?.setWallYaw(wallYaw.value)
+  persistWallChoice()
+}
+
+function openWallUpload() {
+  wallUploadEl.value?.click()
+}
+
+function onWallUpload(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  // 清空 value，同一张图连选两次也会触发 change。
+  input.value = ''
+  if (!file) return
+  releaseWallObjectUrl()
+  wallObjectUrl = URL.createObjectURL(file)
+  wallId.value = 'custom'
+  wallCustomName.value = file.name
+  // 贴法由场景按图片比例判断，这里只负责把图递过去。
+  scene?.setWallBackdrop(wallObjectUrl, { yaw: wallYaw.value })
+  persistWallChoice()
 }
 
 // 中区（主画面）现在显示什么：媒体 > 标题卡 > PerfXLab Logo。
@@ -864,9 +1198,18 @@ function onKeydown(event: KeyboardEvent) {
     cancelShotName()
     return
   }
+  // 准备阶段：⌘↵ 开播，跟准备屏里那颗按钮同一个动作。
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && phase.value === 'prep') {
+    event.preventDefault()
+    void startLive()
+    return
+  }
   if ((event.target as HTMLElement).closest('input, textarea, select')) return
-  const shot = shots[Number(event.key) - 1]
-  if (shot) setShot(shot.id)
+  // 准备阶段机位是 wide 构图：数字键切走会让悬浮屏跑出画面，先不给切。
+  if (phase.value !== 'prep') {
+    const shot = shots[Number(event.key) - 1]
+    if (shot) setShot(shot.id)
+  }
   if (event.key.toLowerCase() === 'a') toggleAuto()
   if (event.key.toLowerCase() === 'h') cleanMode.value = !cleanMode.value
   if (event.key === 'Escape') settingsOpen.value = false
@@ -890,6 +1233,15 @@ watch(phase, (next, previous) => {
   } else if (next === 'prep' || next === 'end') {
     void voice.client.setMic(false)
   }
+  if (next === 'prep') {
+    // 悬浮屏是按 wide 构图摆的：上一场手动机位留下的特写会让屏跑出画面。
+    activeShot.value = 'wide'
+    activeCustomShotId.value = null
+    autoDirector.value = true
+    director.setAuto(true)
+    scene?.setShot('wide', transition.value === 'smooth')
+    scene?.setAvatarGaze(shotGaze())
+  }
   if (next === previous || next !== 'prep') return
   liveCaption.value = ''
   liveLines.value = []
@@ -905,6 +1257,12 @@ watch(signalConnected, () => {
   }
   syncAll()
 })
+watch([phase, signalConnected], () => syncPrepScreen())
+watch(phase, (next) => { if (next === 'prep') void prepToBottom(true) })
+watch(
+  [() => prepLines.value.length, () => voice.prepStream.value, () => prepPending.value],
+  () => { void prepToBottom() },
+)
 
 onMounted(async () => {
   await nextTick()
@@ -925,6 +1283,7 @@ onMounted(async () => {
     scene.setAvatarOutfit(outfitMode.value)
     scene.setAvatarBodyShape(bodyShape.value)
     scene.setAvatarSkinTone(skinTone.value)
+    applyWallChoice()
     // 适配器：表演的机位切换必须同步到导播读数（activeShot）并让语义导播让位，
     // 否则读数会停在旧机位、语义导播还会在表演中途抢镜。
     performance = createStudioPerformance({
@@ -956,6 +1315,7 @@ onMounted(async () => {
       syncAll()
     },
     onerror: () => { signalConnected.value = false },
+    prep: () => { if (phase.value === 'prep') void loadPrep() },
     asr: (event) => {
       if (demoActive.value || performanceDemoActive.value) return
       if (!event.text || event.filler) return
@@ -1031,6 +1391,8 @@ onMounted(async () => {
     signalConnected.value = true
     syncAll()
   }
+  // 首帧直接按当前阶段摆放悬浮屏；之后的阶段变化交给 watch。
+  syncPrepScreen(true)
 
   voice.client.setDevice(String(store.state?.micDevice || ''))
   await voice.start()
@@ -1049,10 +1411,12 @@ onUnmounted(() => {
   stopVoiceSync?.()
   stopHostVideo()
   stopAppWindow(false)
+  releaseWallObjectUrl()
   stopControlStart?.()
   focusSurface?.removeEventListener('pointerdown', onScenePointerDown)
   focusSurface?.removeEventListener('pointerup', onScenePointerUp)
   focus?.abort()
+  stopPrepPoll()
   music.stop()
   voice.client.stop()
   cancelAnimationFrame(performanceFrame)
@@ -1060,7 +1424,7 @@ onUnmounted(() => {
   for (const timer of [clockTimer, directorTimer]) {
     if (timer) clearInterval(timer)
   }
-  for (const timer of [idleTimer, toastTimer, avatarTimer]) {
+  for (const timer of [idleTimer, toastTimer, avatarTimer, prepCloseTimer]) {
     if (timer) clearTimeout(timer)
   }
   window.removeEventListener('keydown', onKeydown)
@@ -1068,10 +1432,76 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="studio-shell" :class="[`shot-${activeShot}`, { 'is-clean': cleanMode, 'is-connected': signalConnected }]">
+  <main class="studio-shell" :class="[`shot-${activeShot}`, { 'is-clean': cleanMode, 'is-connected': signalConnected, 'is-prep': prepScreenOn }]">
     <div ref="sceneEl" class="scene-canvas"></div>
     <div class="scene-vignette" aria-hidden="true"></div>
     <div class="scene-grain" aria-hidden="true"></div>
+
+    <!-- 准备阶段：悬在空中的全息对词屏。3D 玻璃在场景里，这层是贴在投影上的文字与输入。 -->
+    <div
+      v-if="prepScreenOn"
+      ref="prepScreenEl"
+      class="prep-screen"
+      :class="{ 'is-busy': prepBusy }"
+      aria-label="准备阶段：导演对词"
+    >
+      <header class="prep-screen-head">
+        <div class="prep-screen-id">
+          <span class="prep-kicker">PREP // 导演对词</span>
+          <b>{{ store.state?.title || '本场' }}</b>
+        </div>
+        <div class="prep-screen-actions">
+          <button class="prep-gear" type="button" title="演播室设置" aria-label="演播室设置" @click="settingsOpen = true">⚙</button>
+          <span class="prep-signal"><i></i>{{ prepSignalLabel }}</span>
+        </div>
+      </header>
+      <div ref="prepLogEl" class="prep-screen-log" role="log" aria-live="polite" @scroll.passive="onPrepScroll">
+        <div v-if="!prepLines.length && !voice.prepStreamOn.value && !prepPending" class="prep-empty">
+          <b>还没有交办</b>
+          <span>把想法、材料发进来，导演会回。</span>
+        </div>
+        <div
+          v-for="line in prepLines"
+          :key="line.id"
+          class="prep-line"
+          :class="{ dir: line.who === '导演', sys: line.who === '系统' || line.who === '后台' }"
+        >
+          <span class="prep-who">{{ line.who === '导演' ? '导演' : line.who === '系统' ? '系统' : line.who === '后台' ? '后台' : '王哥' }}</span>
+          <p>{{ line.text }}</p>
+        </div>
+        <div v-if="voice.prepStreamOn.value" class="prep-line dir live">
+          <span class="prep-who">导演</span>
+          <p>{{ voice.prepStream.value }}<i class="prep-caret"></i></p>
+        </div>
+        <div v-if="prepPending && !voice.prepStreamOn.value" class="prep-line pending">
+          <span class="prep-who">导演</span>
+          <p><i class="prep-spin"></i>{{ prepDoingLabel }}</p>
+        </div>
+      </div>
+      <div v-if="prepBusy" class="prep-progress">
+        <span>{{ prepDoingLabel }}</span>
+        <b>{{ prepBusyStep }}</b>
+      </div>
+      <form class="prep-screen-form" autocomplete="off" @submit.prevent="submitPrep">
+        <input
+          v-model="prepInput"
+          :disabled="prepBusy"
+          maxlength="2000"
+          enterkeyhint="send"
+          placeholder="发想法、材料；导演会回"
+          aria-label="给导演发想法或材料"
+          @keydown.enter.exact="onPrepEnter"
+        />
+        <button type="submit" :disabled="!prepInput.trim() || prepSending || prepBusy">发</button>
+      </form>
+      <div v-if="prepErr || goErr" class="prep-screen-err" role="alert">{{ prepErr || goErr }}</div>
+      <footer class="prep-screen-foot">
+        <span class="prep-meta">{{ prepMetaLabel }}</span>
+        <button type="button" class="prep-go" :disabled="prepBusy" @click="startLive">
+          {{ prepBusy ? '开播中…' : '开始直播' }}<kbd>⌘↵</kbd>
+        </button>
+      </footer>
+    </div>
 
     <header class="studio-top interface-layer">
       <div class="studio-brand">
@@ -1083,7 +1513,7 @@ onUnmounted(() => {
         <span class="brand-divider"></span>
         <span class="brand-sub">SPATIAL<br />STUDIO</span>
       </div>
-      <div class="broadcast-name"><span>{{ programTitle }}</span><em>{{ signalConnected ? 'LIVE SIGNAL' : 'STUDIO 02' }}</em></div>
+      <div class="broadcast-name"><span>{{ programTitle }}</span><em>{{ signalConnected ? (phase === 'prep' ? 'PREP SIGNAL' : 'LIVE SIGNAL') : 'STUDIO 02' }}</em></div>
       <div class="top-actions">
         <button class="human-connect" :class="{ active: hostVideoOn }" type="button" :disabled="hostVideoBusy" @click="toggleHostVideo">
           <i></i>{{ hostVideoBusy ? '接入中' : hostVideoOn ? '人物已接入' : '人物接入' }}
@@ -1091,7 +1521,7 @@ onUnmounted(() => {
         <button class="human-connect window-connect" :class="{ active: appWindowOn }" type="button" :disabled="appWindowBusy" title="把任意应用窗口接到大屏右区（在系统选择器里选窗口）" @click="toggleAppWindow">
           <i></i>{{ appWindowBusy ? '选择中' : appWindowOn ? '窗口已接入' : '窗口接入' }}
         </button>
-        <div class="live-status" :data-phase="phase"><i></i><span>{{ phaseLabel }}</span><b>{{ timecode }}</b></div>
+        <div class="live-status" :data-phase="phase"><i></i><span>{{ phaseLabel }}</span><b v-if="phase !== 'prep'">{{ timecode }}</b></div>
         <button class="icon-button" type="button" title="纯净画面 H" aria-label="切换纯净画面" @click="cleanMode = true">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5" /></svg>
         </button>
@@ -1099,10 +1529,10 @@ onUnmounted(() => {
     </header>
 
     <section v-if="activeShot === 'wide'" class="program-note interface-layer" aria-label="本场主题">
-      <div class="eyebrow"><span></span> {{ signalConnected ? 'LIVE PROGRAM' : 'FUTURE STUDIO' }}</div>
+      <div class="eyebrow"><span></span> {{ signalConnected ? (phase === 'prep' ? 'PREP ROOM' : 'LIVE PROGRAM') : 'FUTURE STUDIO' }}</div>
       <h1>{{ programTitle }}</h1>
       <p>{{ programSubtitle }}</p>
-      <div class="program-index"><b>{{ signalConnected ? '●' : '02' }}</b><span>/</span>{{ signalConnected ? '语义导播' : '本地实时渲染' }}</div>
+      <div class="program-index"><b>{{ signalConnected ? (phase === 'prep' ? '○' : '●') : '02' }}</b><span>/</span>{{ signalConnected ? (phase === 'prep' ? '准备对词' : '语义导播') : '本地实时渲染' }}</div>
     </section>
 
     <aside class="shot-readout interface-layer" aria-live="polite">
@@ -1118,7 +1548,7 @@ onUnmounted(() => {
       <div v-for="line in liveLines" :key="line.id" class="comment"><b>{{ line.speaker }}</b><p>{{ line.text }}</p></div>
     </aside>
 
-    <section v-if="subtitlesOn && caption" class="subtitle-band interface-layer" aria-live="polite">
+    <section v-if="subtitlesOn && caption && phase !== 'prep'" class="subtitle-band interface-layer" aria-live="polite">
       <div class="speaker"><i></i><span>{{ captionSpeaker }}</span><em>{{ captionSpeaker === '王哥' ? '主播' : 'AI 主播' }}</em></div>
       <p>{{ caption }}</p>
     </section>
@@ -1184,6 +1614,30 @@ onUnmounted(() => {
               <span>{{ item.name }}</span>
             </button>
           </div>
+        </section>
+        <section>
+          <h3>墙面氛围</h3>
+          <div class="wall-grid">
+            <button type="button" class="wall-default" :class="{ active: wallId === 'default' }" @click="selectWall('default')">
+              <i class="wall-thumb is-default" aria-hidden="true"></i>
+              <span>默认灰墙</span>
+            </button>
+            <button v-for="preset in wallPresets" :key="preset.id" type="button" :class="{ active: wallId === preset.id }" @click="selectWall(preset.id)">
+              <i class="wall-thumb" :style="{ backgroundImage: `url(${preset.thumb})` }" aria-hidden="true"></i>
+              <span>{{ preset.name }}</span>
+              <em>{{ preset.hint }}</em>
+            </button>
+          </div>
+          <button class="wall-upload" type="button" @click="openWallUpload">
+            <span>{{ wallId === 'custom' ? wallCustomName || '已上传贴图' : '上传全景 / 贴图' }}</span>
+            <em>2:1 全景 · 宽幅全景 · 普通图片</em>
+          </button>
+          <label v-if="wallId !== 'default'" class="wall-yaw">
+            <span>水平旋转</span>
+            <input type="range" min="0" max="355" step="5" :value="Math.round(wallYaw * 360)" @input="onWallYawInput" />
+            <b>{{ Math.round(wallYaw * 360) }}°</b>
+          </label>
+          <input ref="wallUploadEl" class="wall-file" type="file" accept="image/*" @change="onWallUpload" />
         </section>
         <section>
           <h3>一体化大屏 · 固定三区</h3>

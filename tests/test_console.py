@@ -65,7 +65,7 @@ def main():
     # 按钮在 Vue 组件源码里（运行时 HTML 只是 Vue 壳），直接查源码确认按钮没丢。
     _vue = Path(ROOT, "frontend", "src", "views", "console", "ConsoleApp.vue")
     _vue_src = _vue.read_text(encoding="utf-8") if _vue.is_file() else ""
-    for btn in ("开始直播", "暂停", "结束", "聆听", "对话", "说完了",
+    for btn in ("新开一场", "暂停", "结束", "聆听", "对话", "说完了",
                 "声音", "试听", "应用", "字幕",
                 "AI 只看不说", "静音半拍", "放开半拍", "导演", "自动增益", "删除"):
         (ok if btn in _vue_src else bad)("按钮存在：%s" % btn)
@@ -73,6 +73,13 @@ def main():
     _stu_src = _stu.read_text(encoding="utf-8") if _stu.is_file() else ""
     for ui in ("人物接入", "自动导播", "设置", "演播室设置"):
         (ok if ui in _stu_src else bad)("演播室界面存在：%s" % ui)
+    # 准备阶段的开播入口在演播室悬浮屏上，不在导演台；别让导演台那句提示文案把检查骗过去。
+    for ui in ("开始直播", "prep-screen", "setPrepScreen", "getPrepScreenQuad"):
+        (ok if ui in _stu_src else bad)("演播室准备屏存在：%s" % ui)
+    _scene = Path(ROOT, "frontend", "src", "lib", "studio-scene.ts")
+    _scene_src = _scene.read_text(encoding="utf-8") if _scene.is_file() else ""
+    for ui in ("setPrepScreen", "getPrepScreenQuad"):
+        (ok if ui in _scene_src else bad)("场景准备屏接口存在：%s" % ui)
 
     # 2 版面：观看 + 主画面，全部只改传入字段
     st, d = req(STAGE + "/__stage", "POST", {
