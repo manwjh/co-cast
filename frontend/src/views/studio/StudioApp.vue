@@ -110,6 +110,8 @@ if (new URLSearchParams(location.search).has('debug')) {
     owned: focusOwned,
     bodyYaw: focusBodyYaw,
     homeYaw: focusHomeYaw,
+    turnTarget: focusTurnTarget,
+    turn: focusTurnFrame,
     targets: scene?.getFocusTargets().map((target) => target.id) ?? [],
     ring: scene?.getFocusRingState() ?? null,
   })
@@ -182,6 +184,9 @@ let focusOwned = false
 let focusReturning = false
 let focusHomeYaw = 0
 let focusBodyYaw = 0
+// 调试：转身目标与当前曲线帧（?debug 下读，用来判断「转过去没有/峰值多大」）。
+let focusTurnTarget = 0
+let focusTurnFrame: { phase: string; rate: number; progress: number; active: boolean } | null = null
 let focusAimId: string | null = null
 let focusTurn: StudioTurnController | null = null
 let stopControlStart: (() => void) | null = null
@@ -594,11 +599,15 @@ function updateFocus(now: number, delta: number) {
     if (focusAimId !== target.id) {
       const pose = focusPoseFor(target, avatar.position, DEFAULT_FOCUS_SETTINGS, focusHomeYaw)
       focusAimId = target.id
+      focusTurnTarget = pose.bodyYaw
       // 一次新的聚焦先留预备给视线；中途换目标不留，免得顿一下。
       focusTurn?.aim(focusBodyYaw, pose.bodyYaw, { anticipate: fresh })
     }
     const frame = focusTurn?.update(delta)
-    if (frame) focusBodyYaw = frame.yaw
+    if (frame) {
+      focusBodyYaw = frame.yaw
+      focusTurnFrame = { phase: frame.phase, rate: frame.rate, progress: frame.progress, active: frame.active }
+    }
     scene.setAvatarTransform(avatar.position, focusBodyYaw)
     scene.setAvatarLookAt(target.anchor)
     scene.showFocusRing(target.anchor, snapshot.alpha)
@@ -612,11 +621,14 @@ function updateFocus(now: number, delta: number) {
       scene.setAvatarGaze(shotGaze())
       focusTurn?.aim(focusBodyYaw, focusHomeYaw, {
         anticipate: false,
-        durationMs: DEFAULT_TURN_SETTINGS.returnDurationMs,
+        returning: true,
       })
     }
     const frame = focusTurn?.update(delta)
-    if (frame) focusBodyYaw = frame.yaw
+    if (frame) {
+      focusBodyYaw = frame.yaw
+      focusTurnFrame = { phase: frame.phase, rate: frame.rate, progress: frame.progress, active: frame.active }
+    }
     scene.setAvatarTransform(avatar.position, focusBodyYaw)
     scene.showFocusRing(target.anchor, snapshot.alpha)
     return
@@ -625,7 +637,10 @@ function updateFocus(now: number, delta: number) {
   // 淡出结束后身体可能还在回正：继续走 turn，直到真正到位。
   if (focusOwned) {
     const frame = focusTurn?.update(delta)
-    if (frame) focusBodyYaw = frame.yaw
+    if (frame) {
+      focusBodyYaw = frame.yaw
+      focusTurnFrame = { phase: frame.phase, rate: frame.rate, progress: frame.progress, active: frame.active }
+    }
     scene.setAvatarTransform(avatar.position, focusBodyYaw)
     if (!focusTurn?.isActive()) {
       focusOwned = false
