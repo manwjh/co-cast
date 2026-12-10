@@ -22,13 +22,6 @@ export interface MediaState {
   mute_ai: boolean // 主画面是主角时 AI 只看不说
 }
 
-/** 舞台卡片（GET /__cards 返回的 cards 数组元素，show/brief.py cards_for）。 */
-export interface Card {
-  kicker?: string
-  title?: string
-  body?: string
-}
-
 export interface StageState {
   rev: number
   phase: string // app/state.py 的 PHASES：prep / live / pause / end

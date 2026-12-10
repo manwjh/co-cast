@@ -8,7 +8,6 @@ const SHOT_PRIORITY: Record<StudioShot, number> = {
   content: 3,
   dialogue: 2,
   telemetry: 4,
-  exhibit: 2,
 }
 
 export function createStudioDirector(onChange: (shot: StudioShot) => void) {

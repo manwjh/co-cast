@@ -170,8 +170,8 @@ console.log('演播室语义导播（TS 编译后）')
   const calls = []
   const d = createStudioDirector((shot) => calls.push(shot))
   d.phase('live')
-  d.hold('exhibit')
-  check('hold 接管机位且不回调 onChange', d.held === true && d.focus === 'exhibit' && calls.length === 0, calls.join(','))
+  d.hold('telemetry')
+  check('hold 接管机位且不回调 onChange', d.held === true && d.focus === 'telemetry' && calls.length === 0, calls.join(','))
 
   advance(10000)
   d.human()
@@ -179,10 +179,10 @@ console.log('演播室语义导播（TS 编译后）')
   d.content()
   advance(6000)
   d.update(now)
-  check('hold 期间语义导播不抢机位', d.focus === 'exhibit' && calls.length === 0, calls.join(','))
+  check('hold 期间语义导播不抢机位', d.focus === 'telemetry' && calls.length === 0, calls.join(','))
 
   d.phase('prep')
-  check('hold 期间非 live 也不回 wide', d.focus === 'exhibit' && calls.length === 0, calls.join(','))
+  check('hold 期间非 live 也不回 wide', d.focus === 'telemetry' && calls.length === 0, calls.join(','))
 
   d.release()
   check('release 交还机位', d.held === false)

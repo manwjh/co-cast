@@ -29,7 +29,6 @@ export interface StudioSceneHandle {
   setScreenLayout: (layout: ScreenLayout) => void
   setProgram: (title: string, subtitle: string) => void
   setMedia: (media: { kind: string; url: string; title: string }) => void
-  setCards: (cards: { kicker?: string; title?: string; body?: string }[], index: number) => void
   setHostVideo: (video: HTMLVideoElement | null) => void
   setAvatarLevel: (level: number) => void
   setAvatarPhase: (phase: AvatarPhase) => void
@@ -57,7 +56,6 @@ function wallPlacement(x: number, inset = 0.35) {
 
 const MAIN_SCREEN_WALL = wallPlacement(0)
 const HUMAN_SCREEN_WALL = wallPlacement(-4.8)
-const EXHIBIT_WALL = wallPlacement(7.87, 0.65)
 
 const SHOTS: Record<StudioShot, ShotView> = {
   wide: { position: [6, 5.6, 9], target: [0, 2, -3.33], fov: 48 },
@@ -68,8 +66,6 @@ const SHOTS: Record<StudioShot, ShotView> = {
   // 人站在屏的侧面，不挡屏。human / content 仍是纯屏机位（人不在画内）。
   dialogue: { position: [-3, 2.1, -6.93], target: [-4.13, 2.3, -10.53], fov: 50 },
   telemetry: { position: [3, 2.1, -6.93], target: [4.13, 2.3, -10.53], fov: 50 },
-  // 「人 + 展板」：人站在壁挂展板左后方，展板在画面右侧。
-  exhibit: { position: [4.8, 2.3, -4.93], target: [7.87, 2.89, -8.18], fov: 40 },
 }
 
 const PORTRAIT_SHOTS: Record<StudioShot, ShotView> = {
@@ -80,7 +76,6 @@ const PORTRAIT_SHOTS: Record<StudioShot, ShotView> = {
   content: { position: [1.4, 3.7, -5.2], target: [0, 3.35, MAIN_SCREEN_WALL.z], fov: 70 },
   dialogue: { position: [-2.8, 2.6, -5.73], target: [-4, 2.9, -10.6], fov: 62 },
   telemetry: { position: [2.8, 2.6, -5.73], target: [4, 2.9, -10.6], fov: 62 },
-  exhibit: { position: [5.47, 2.4, -3.73], target: [7.87, 2.89, -8.18], fov: 62 },
 }
 
 // 灯光颜色预设：主光(key)/轮廓光(rim)/氛围光(ambient)/曝光，覆盖 StudioLight 全部取值。
@@ -116,7 +111,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   renderer.toneMappingExposure = 1.02
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFSoftShadowMap
-  renderer.domElement.setAttribute('aria-label', '可交互的开放圆形演播空间，壁挂内容展板随媒体信号实时切换')
+  renderer.domElement.setAttribute('aria-label', '可交互的开放圆形演播空间，一体化大屏随媒体信号实时切换')
   renderer.domElement.setAttribute('role', 'img')
   container.appendChild(renderer.domElement)
 
@@ -183,10 +178,6 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
 
   function textMaterial(texture: THREE.Texture) {
     return new THREE.MeshBasicMaterial({ map: texture, toneMapped: false })
-  }
-
-  function addPanel(parent: THREE.Object3D, size: [number, number], position: Point, texture: THREE.Texture) {
-    return addMesh(parent, new THREE.PlaneGeometry(...size), textMaterial(texture), position, false)
   }
 
   // 弧形屏幕几何：把平面沿水平方向弯曲成圆弧（弧长不变、UV 不变，画面随曲面自然弯曲）。
@@ -324,7 +315,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   techTexture.colorSpace = THREE.SRGBColorSpace
 
   // ===== 一体化大屏：正面一整块连续弧面，内分三个显示分区（主画面 / 人物 / 技术）。
-  // 一整块金框背板 + 深色底衬（分区间隙露出深色，模拟 LED 拼接缝），展板仍在侧面独立。
+  // 一整块金框背板 + 深色底衬（分区间隙露出深色，模拟 LED 拼接缝）。
   const LED_WALL_WIDTH = 11.2
   const LED_WALL_HEIGHT = 2.81
   const ledWallRadius = ROOM_RADIUS - 0.35
@@ -509,37 +500,6 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   const avatarFollowPosition = avatar.root.position.clone()
   const followDelta = new THREE.Vector3()
 
-  // 内容展板：壁挂在弧形墙上，展示舞台卡片（cards.json，跟 cardIndex 翻）。
-  // 主屏专注媒体，卡片不再和媒体争一块屏；无卡片时显示占位。
-  const storyExhibit = new THREE.Group()
-  storyExhibit.position.set(EXHIBIT_WALL.x, 2.2, EXHIBIT_WALL.z)
-  storyExhibit.rotation.y = EXHIBIT_WALL.rotY
-  world.add(storyExhibit)
-  const storyTexture = makeTexture(900, 1000, (ctx) => {
-    ctx.fillStyle = '#ffffff'
-    ctx.fillRect(0, 0, 900, 1000)
-    ctx.fillStyle = '#0a84ff'
-    ctx.fillRect(70, 74, 54, 7)
-    ctx.font = '600 30px ui-monospace, monospace'
-    ctx.fillText('CARDS  /  本场要点', 70, 150)
-    ctx.strokeStyle = '#d5d5da'
-    ctx.lineWidth = 2
-    ctx.strokeRect(70, 240, 760, 470)
-    ctx.fillStyle = '#1d1d1f'
-    ctx.font = '600 58px -apple-system, "PingFang SC", sans-serif'
-    ctx.fillText('卡片待接入', 70, 430)
-    ctx.fillStyle = '#86868b'
-    ctx.font = '400 28px -apple-system, "PingFang SC", sans-serif'
-    ctx.fillText('开播编好卡片后，这里跟机位翻页', 70, 520)
-    ctx.fillStyle = '#86868b'
-    ctx.font = '500 22px ui-monospace, monospace'
-    ctx.fillText('CARD 01  /  SYNCED', 70, 900)
-    ctx.fillRect(70, 930, 260, 5)
-  })
-  const storyBoard = addPanel(storyExhibit, [1.17, 1.3], [0, 0.69, 0], storyTexture)
-  storyBoard.rotation.y = -0.12
-  const storyBack = addBox(storyExhibit, [1.24, 1.37, 0.037], [0.07, 0.69, -0.05], brass)
-
   const particlesGeometry = new THREE.BufferGeometry()
   const particlePositions = new Float32Array(90 * 3)
   for (let i = 0; i < 90; i += 1) {
@@ -566,10 +526,6 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   const rim = new THREE.DirectionalLight('#eaf4ff', 1.15)
   rim.position.set(3.33, 5, -2.67)
   scene.add(rim)
-  const exhibitLight = new THREE.SpotLight('#ffffff', 34, 8, Math.PI * 0.22, 0.55, 1.3)
-  exhibitLight.position.set(5.33, 6, -4.67)
-  exhibitLight.target.position.set(EXHIBIT_WALL.x - 0.33, 0.8, EXHIBIT_WALL.z + 0.33)
-  scene.add(exhibitLight, exhibitLight.target)
   const warmLight = new THREE.PointLight('#fff2e0', 12, 6, 1.7)
   warmLight.position.set(-3, 3.5, 1)
   scene.add(warmLight)
@@ -629,7 +585,6 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   let hostVideoTexture: THREE.VideoTexture | null = null
   let hostVideoElement: HTMLVideoElement | null = null
   let hostVideoCrop: (() => void) | null = null
-  const storyBoardMaterial = storyBoard.material as THREE.MeshBasicMaterial
 
   // 主分区优先级：媒体（图片/视频）> 幻灯标题 > 占位。setProgram / setMedia 都走这里，避免互相覆盖。
   function applyMainZone() {
@@ -675,86 +630,6 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     }
     applyMainZone()
     previous?.dispose()
-  }
-
-  function resetStoryBoard() {
-    storyBoardMaterial.map = storyTexture
-    storyBoardMaterial.needsUpdate = true
-    storyBoard.scale.set(1, 1, 1)
-    storyBack.visible = true
-  }
-
-  let cardsTexture: THREE.CanvasTexture | null = null
-  let cardsContext: CanvasRenderingContext2D | null = null
-
-  /** 展板显示卡片：cards 是 cards.json，index 是 cardIndex（0 起）。越界/空则回占位。 */
-  function setCards(cards: { kicker?: string; title?: string; body?: string }[], index: number) {
-    const card = cards && Number.isFinite(index) && cards[index] ? cards[index] : null
-    if (!card) {
-      resetStoryBoard()
-      return
-    }
-    if (!cardsTexture || !cardsContext) {
-      const canvas = document.createElement('canvas')
-      canvas.width = 900
-      canvas.height = 1000
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return
-      cardsTexture = new THREE.CanvasTexture(canvas)
-      cardsTexture.colorSpace = THREE.SRGBColorSpace
-      cardsContext = ctx
-    }
-    const ctx = cardsContext
-    ctx.fillStyle = '#ffffff'
-    ctx.fillRect(0, 0, 900, 1000)
-    ctx.fillStyle = '#0a84ff'
-    ctx.fillRect(70, 74, 54, 7)
-    ctx.font = '600 30px ui-monospace, monospace'
-    ctx.fillText((card.kicker || ('CARD ' + String(index + 1).padStart(2, '0'))) + '  /  本场', 70, 150)
-    ctx.strokeStyle = '#d5d5da'
-    ctx.lineWidth = 2
-    ctx.strokeRect(70, 220, 760, 540)
-    // 标题：长标题自动折行，最多 3 行。
-    ctx.fillStyle = '#1d1d1f'
-    ctx.font = '600 64px -apple-system, "PingFang SC", sans-serif'
-    const title = (card.title || '').trim() || '未命名'
-    const titleLines: string[] = []
-    let line = ''
-    for (const ch of Array.from(title)) {
-      if (ctx.measureText(line + ch).width > 690 && line) {
-        titleLines.push(line)
-        line = ch
-      } else {
-        line += ch
-      }
-    }
-    if (line) titleLines.push(line)
-    titleLines.slice(0, 3).forEach((text, i) => ctx.fillText(text, 70, 330 + i * 90))
-    // 正文：要点/说明。
-    ctx.fillStyle = '#6e6e73'
-    ctx.font = '400 32px -apple-system, "PingFang SC", sans-serif'
-    const body = (card.body || '').trim()
-    const bodyLines: string[] = []
-    let bline = ''
-    for (const ch of Array.from(body)) {
-      if (ctx.measureText(bline + ch).width > 690 && bline) {
-        bodyLines.push(bline)
-        bline = ch
-      } else {
-        bline += ch
-      }
-    }
-    if (bline) bodyLines.push(bline)
-    bodyLines.slice(0, 4).forEach((text, i) => ctx.fillText(text, 70, 640 + i * 44))
-    ctx.fillStyle = '#86868b'
-    ctx.font = '500 22px ui-monospace, monospace'
-    ctx.fillText('CARD ' + String(index + 1).padStart(2, '0') + '  /  ' + String(Math.max(1, cards.length)), 70, 900)
-    ctx.fillRect(70, 930, 260, 5)
-    cardsTexture.needsUpdate = true
-    storyBoardMaterial.map = cardsTexture
-    storyBoardMaterial.needsUpdate = true
-    storyBoard.scale.set(1, 1, 1)
-    storyBack.visible = true
   }
 
   function clearMedia() {
@@ -1036,5 +911,5 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setLight, setScreenLayout, setProgram, setMedia, setCards, setHostVideo, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setTelemetry, destroy }
+  return { setShot, getView, applyView, setLight, setScreenLayout, setProgram, setMedia, setHostVideo, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setTelemetry, destroy }
 }

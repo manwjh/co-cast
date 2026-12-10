@@ -1,7 +1,7 @@
 // 3D 演播室的共享类型（纯类型，零运行时依赖）。
 // 单独抽出来：studio-director.ts 是纯逻辑，单测编译时不该拖进 three / camera-controls。
 
-export type StudioShot = 'wide' | 'human' | 'ai' | 'content' | 'dialogue' | 'telemetry' | 'exhibit'
+export type StudioShot = 'wide' | 'human' | 'ai' | 'content' | 'dialogue' | 'telemetry'
 export type AvatarMood = 'warm' | 'neutral' | 'serious' | 'excited' | 'curious' | 'empathetic'
 export type AvatarHead = 'nod' | 'shake' | 'tilt' | 'neutral'
 export type AvatarGesture = 'point' | 'wave' | 'open' | 'neutral'

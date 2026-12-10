@@ -20,10 +20,10 @@ const scene = {
   setShot: () => {},
 }
 const performance = createStudioPerformance(scene, (event) => events.push(event))
-performance.execute([{ action: 'walk_to', target: 'exhibit' }, { action: 'gesture', name: 'point', duration: 0.3 }])
+performance.execute([{ action: 'walk_to', target: 'tech' }, { action: 'gesture', name: 'point', duration: 0.3 }])
 for (let i = 0; i < 300; i += 1) performance.update(0.1)
 const state = performance.getState()
-check('行走到目标站位', Math.abs(state.position.x - POSITIONS.exhibit.x) < 0.001 && Math.abs(state.position.z - POSITIONS.exhibit.z) < 0.001)
+check('行走到目标站位', Math.abs(state.position.x - POSITIONS.tech.x) < 0.001 && Math.abs(state.position.z - POSITIONS.tech.z) < 0.001)
 check('路径结束后节目完成', state.status === 'done')
 check('执行事件包含 started/step/done', ['started', 'step', 'done'].every((status) => events.some((event) => event.status === status)))
 check('执行器保留完整节目', DEMO_SEQUENCE.length >= 20)
@@ -50,13 +50,13 @@ check('排练序列不被动作上限截断', DEMO_SEQUENCE.length <= PERFORMANC
   check('每个 walk_to 都紧跟配对机位', paired)
 }
 
-// 避障：把障碍放在 host → exhibit 的连线上，路径必须绕开且仍精确到站
+// 避障：把障碍放在 host → tech 的连线上，路径必须绕开且仍精确到站
 {
-  const obstacle = { x: 2.67, z: -6, r: 0.8 }
+  const obstacle = { x: 1.6, z: -6.6, r: 0.8 }
   const seen = []
   const detourScene = { ...scene, setAvatarTransform: (position, yaw) => seen.push(position) }
   const detour = createStudioPerformance(detourScene, () => {}, [obstacle])
-  detour.execute([{ action: 'walk_to', target: 'exhibit' }])
+  detour.execute([{ action: 'walk_to', target: 'tech' }])
   check('穿障路径插入绕行点', detour.getState().pathLength > 2, String(detour.getState().pathLength))
   let nearest = Infinity
   for (let i = 0; i < 400; i += 1) {
@@ -66,13 +66,13 @@ check('排练序列不被动作上限截断', DEMO_SEQUENCE.length <= PERFORMANC
   }
   check('行走全程不进入障碍', nearest >= obstacle.r - 1e-6, nearest.toFixed(3))
   const end = detour.getState()
-  check('绕行后仍精确到站', Math.abs(end.position.x - POSITIONS.exhibit.x) < 0.001 && Math.abs(end.position.z - POSITIONS.exhibit.z) < 0.001)
+  check('绕行后仍精确到站', Math.abs(end.position.x - POSITIONS.tech.x) < 0.001 && Math.abs(end.position.z - POSITIONS.tech.z) < 0.001)
 }
 
-// 默认障碍表：展台桌子已移除，地面无障碍，host → exhibit 走直线即可
+// 默认障碍表：展台桌子已移除，地面无障碍，host → tech 走直线即可
 {
   const plain = createStudioPerformance({ ...scene, setAvatarTransform: () => {} }, () => {})
-  plain.execute([{ action: 'walk_to', target: 'exhibit' }])
+  plain.execute([{ action: 'walk_to', target: 'tech' }])
   check('默认无障碍走直线不误伤', plain.getState().pathLength === 2, String(plain.getState().pathLength))
   check('展台移除后障碍表已清空', Array.isArray(OBSTACLES) && OBSTACLES.length === 0)
 }

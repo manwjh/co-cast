@@ -14,7 +14,7 @@ import { createMotionGate } from '@/lib/studio-motion'
 import AvatarDemoPanel from '@/views/studio/AvatarDemoPanel.vue'
 import { createStudioPerformance, type PerformanceEvent } from '@/lib/studio-performance'
 import { DEMO_SEQUENCE } from '@/lib/studio-capabilities'
-import type { Card, MotionEvent } from '@/api/types'
+import type { MotionEvent } from '@/api/types'
 import type { AvatarPhase, OutfitVariant, BodyShape, SkinTone } from '@/lib/studio-avatar'
 import { useStageStore } from '@/stores/stage'
 import { useVoice } from '@/composables/useVoice'
@@ -28,7 +28,6 @@ const shots: { id: StudioShot; number: string; name: string; english: string }[]
   { id: 'content', number: '04', name: 'Slide 特写', english: 'THE CONTENT' },
   { id: 'dialogue', number: '05', name: '双人对话', english: 'THE DIALOGUE' },
   { id: 'telemetry', number: '06', name: '语音技术屏', english: 'VOICE TELEMETRY' },
-  { id: 'exhibit', number: '07', name: '内容展板特写', english: 'THE EXHIBIT' },
 ]
 const lightModes: { id: StudioLight; name: string; color: string }[] =
   (Object.keys(LIGHT_PRESETS) as StudioLight[]).map((id) => ({
@@ -43,7 +42,7 @@ const screenLayouts: { id: ScreenLayout; name: string; hint: string }[] = [
   { id: 'human', name: '人物为主', hint: '真人信号占主导' },
 ]
 // 机位 → 大屏布局联动：切到聚焦大屏某分区的机位时，自动切到对应布局。
-// ai（主播特写）与 exhibit（展板特写）不聚焦大屏，故不在此表，保持当前布局不变。
+// ai（主播特写）不聚焦大屏，故不在此表，保持当前布局不变。
 const SHOT_LAYOUT: Partial<Record<StudioShot, ScreenLayout>> = {
   wide: 'triple',
   human: 'human',
@@ -338,7 +337,7 @@ function stopDemo() {
   scene?.setShot(demoPreviousShot, transition.value === 'smooth')
   autoDirector.value = demoPreviousAuto
   director.setAuto(demoPreviousAuto)
-  scene?.setAvatarGaze(demoPreviousShot === 'human' ? 'human' : demoPreviousShot === 'content' || demoPreviousShot === 'exhibit' ? 'content' : 'camera')
+  scene?.setAvatarGaze(demoPreviousShot === 'human' ? 'human' : demoPreviousShot === 'content' ? 'content' : 'camera')
 }
 
 function onPerformanceEvent(event: PerformanceEvent) {
@@ -370,7 +369,7 @@ function restoreDemoState() {
   scene?.setShot(demoPreviousShot, transition.value === 'smooth')
   autoDirector.value = demoPreviousAuto
   director.setAuto(demoPreviousAuto)
-  scene?.setAvatarGaze(demoPreviousShot === 'human' ? 'human' : demoPreviousShot === 'content' || demoPreviousShot === 'exhibit' ? 'content' : 'camera')
+  scene?.setAvatarGaze(demoPreviousShot === 'human' ? 'human' : demoPreviousShot === 'content' ? 'content' : 'camera')
 }
 
 function startPerformanceDemo() {
@@ -393,7 +392,7 @@ function startGaitDemo() {
   performance?.reset()
   setShot('wide')
   performance?.execute([
-    { action: 'walk_to', target: 'exhibit' },
+    { action: 'walk_to', target: 'tech' },
     { action: 'face', target: 'audience' },
     { action: 'gesture', name: 'point', duration: 2 },
   ])
@@ -519,34 +518,10 @@ function syncTelemetry() {
   scene?.setTelemetry(telemetryHealth.value, telemetryLevels.value)
 }
 
-const cards = ref<Card[]>([])
-const cardIndex = computed(() => {
-  const idx = store.state?.cardIndex
-  return typeof idx === 'number' && idx >= 0 ? idx : 0
-})
-
-function syncCards() {
-  scene?.setCards(cards.value, cardIndex.value)
-}
-
-async function refreshCards() {
-  if (!signalConnected.value) return
-  try {
-    const response = await fetch('/__cards', { cache: 'no-store' })
-    if (!response.ok) return
-    const data = await response.json() as { cards?: Card[] }
-    cards.value = Array.isArray(data.cards) ? data.cards : []
-    syncCards()
-  } catch {
-    /* 卡片拉取失败不影响直播 */
-  }
-}
-
 function syncAll() {
   syncProgram()
   syncMedia()
   syncTelemetry()
-  syncCards()
   director.phase(phase.value)
 }
 
@@ -604,16 +579,12 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 watch([programTitle, programSubtitle], syncProgram)
-watch(cardIndex, syncCards)
-watch(() => store.state?.scene, (scene, previous) => {
-  if (scene === 'card' && scene !== previous) void refreshCards()
-})
 watch(() => store.state?.rate, (rate) => voice.client.setRate(Number(rate) || 1), { immediate: true })
 watch(() => store.state?.title, () => void refreshSessionMeta())
 watch(activeShot, (shot) => {
   // 表演进行中视线由 face / gaze 动作决定，机位切换不能盖掉它。
   if (!performanceDriving) {
-    scene?.setAvatarGaze(shot === 'human' ? 'human' : shot === 'content' || shot === 'exhibit' ? 'content' : 'camera')
+    scene?.setAvatarGaze(shot === 'human' ? 'human' : shot === 'content' ? 'content' : 'camera')
   }
   void refreshHealth()
 })
@@ -625,7 +596,6 @@ watch(phase, (next, previous) => {
   director.phase(next)
   if (next === 'live') {
     void voice.client.setMic(true)
-    void refreshCards()
   } else if (next === 'prep' || next === 'end') {
     void voice.client.setMic(false)
   }
@@ -942,7 +912,7 @@ onUnmounted(() => {
             <span>完整节目排练</span><em>行走 · 交流 · 指示 · 返回</em>
           </button>
           <button class="demo-launch performance-launch" type="button" @click="startGaitDemo">
-            <span>步态专项</span><em>主持位 → 展示位</em>
+            <span>步态专项</span><em>主持位 → 技术位</em>
           </button>
         </section>
         <section>
