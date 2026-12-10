@@ -702,7 +702,11 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   // -------------------------------------------------------------------------
   // 手势：手指骨骼弯曲。
   // -------------------------------------------------------------------------
-  function applyHandPose(hand: 'Left' | 'Right', pose: HandPose, strength: number) {
+  /** 每根手指当前的弯曲量：换手势时逐指阻尼逼近，拇指最快、小指最慢，五指不再同时到位。 */
+  const fingerCurl = new Map<string, number>()
+  const FINGER_RATE: Record<string, number> = { Thumb: 16, Index: 14, Middle: 12, Ring: 10, Pinky: 8 }
+
+  function applyHandPose(hand: 'Left' | 'Right', pose: HandPose, strength: number, delta: number) {
     for (const finger of FINGER_NAMES) {
       const joints = fingers[hand + finger]
       const bases = fingerBase[hand + finger]
@@ -715,10 +719,15 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       else curl = 0.25 // relax：自然微弯
       // 手指各节弯曲：近端大、远端小，模拟真实握拳。
       const per = finger === 'Thumb' ? [0.0, 0.5, 0.35, 0.25] : [0.45, 0.35, 0.22, 0.12]
+      const key = hand + finger
+      const wanted = curl * strength
+      const current = fingerCurl.get(key) ?? wanted
+      const shown = THREE.MathUtils.damp(current, wanted, FINGER_RATE[finger] ?? 12, delta)
+      fingerCurl.set(key, shown)
       joints.forEach((joint, i) => {
         const base = bases[i]
         if (!base) return
-        const angle = -curl * per[i] * strength
+        const angle = -shown * per[i]
         target.setFromEuler(euler.set(angle, 0, 0))
         joint.quaternion.copy(base).multiply(target)
       })
@@ -814,7 +823,7 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   // 所以天然对得上骨架；以后换成外部录制的 idle，只需换掉这个片段。
   // -------------------------------------------------------------------------
   const IDLE_SECONDS = 12
-  const IDLE_FPS = 8
+  const IDLE_FPS = 15
 
   function buildIdleClip(): THREE.AnimationClip {
     const times: number[] = []
@@ -840,7 +849,11 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       tracks.push(new THREE.QuaternionKeyframeTrack(`${bone}.quaternion`, times, values))
     }
     // 12 秒循环：呼吸 3 次（4 秒一次）、重心 1 次、手臂微漂 2 次（错相）。
-    const wave = (t: number, cycles: number, phase = 0) => Math.sin((t / IDLE_SECONDS) * Math.PI * 2 * cycles + phase)
+    // 叠一个二倍频（整数倍才能首尾接上），纯正弦看起来像钟摆。
+    const wave = (t: number, cycles: number, phase = 0) => {
+      const x = (t / IDLE_SECONDS) * Math.PI * 2 * cycles + phase
+      return (Math.sin(x) + 0.28 * Math.sin(2 * x + 1.1)) / 1.28
+    }
     const breath = (t: number) => wave(t, 3)
     const sway = (t: number) => wave(t, 1)
     const drift = (t: number) => wave(t, 2, 0.7)
@@ -848,20 +861,22 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     // 站姿本身来自契约里的 RIG_STAND_POSE（主持人站姿：双手自然下垂在体侧、掌心朝大腿），
     // 这里只叠呼吸 / 重心 / 手臂微漂。站姿只有一份，动作层接管骨骼时也往它收敛。
     const stand = (bone: string) => RIG_STAND_POSE[bone] || [0, 0, 0]
-    key('LeftShoulder', (t, e) => { const s = stand('LeftShoulder'); e.x = s[0] - breath(t) * 0.012; e.z = s[2] })
-    key('RightShoulder', (t, e) => { const s = stand('RightShoulder'); e.x = s[0] - breath(t) * 0.012; e.z = s[2] })
-    key('LeftArm', (t, e) => { const s = stand('LeftArm'); e.x = s[0] + drift(t) * 0.010 + sway(t) * 0.005; e.y = s[1]; e.z = s[2] + breath(t) * 0.006 })
-    key('RightArm', (t, e) => { const s = stand('RightArm'); e.x = s[0] - drift(t) * 0.010 - sway(t) * 0.005; e.y = s[1]; e.z = s[2] - breath(t) * 0.006 })
-    key('LeftForeArm', (t, e) => { const s = stand('LeftForeArm'); e.x = s[0] + drift(t) * 0.012; e.y = s[1]; e.z = s[2] + breath(t) * 0.008 + sway(t) * 0.010 })
-    key('RightForeArm', (t, e) => { const s = stand('RightForeArm'); e.x = s[0] - drift(t) * 0.012; e.y = s[1]; e.z = s[2] - breath(t) * 0.008 + sway(t) * 0.010 })
+    // 幅度：原来只有 0.004~0.012 rad，站在那儿几乎看不出在呼吸；整体加大一档，
+    // 仍然远小于动作层的量级，不会和手势抢。
+    key('LeftShoulder', (t, e) => { const s = stand('LeftShoulder'); e.x = s[0] - breath(t) * 0.020; e.z = s[2] })
+    key('RightShoulder', (t, e) => { const s = stand('RightShoulder'); e.x = s[0] - breath(t) * 0.020; e.z = s[2] })
+    key('LeftArm', (t, e) => { const s = stand('LeftArm'); e.x = s[0] + drift(t) * 0.018 + sway(t) * 0.008; e.y = s[1]; e.z = s[2] + breath(t) * 0.010 })
+    key('RightArm', (t, e) => { const s = stand('RightArm'); e.x = s[0] - drift(t) * 0.018 - sway(t) * 0.008; e.y = s[1]; e.z = s[2] - breath(t) * 0.010 })
+    key('LeftForeArm', (t, e) => { const s = stand('LeftForeArm'); e.x = s[0] + drift(t) * 0.020; e.y = s[1]; e.z = s[2] + breath(t) * 0.012 + sway(t) * 0.014 })
+    key('RightForeArm', (t, e) => { const s = stand('RightForeArm'); e.x = s[0] - drift(t) * 0.020; e.y = s[1]; e.z = s[2] - breath(t) * 0.012 + sway(t) * 0.014 })
     key('LeftHand', (_t, e) => { const s = stand('LeftHand'); e.x = s[0]; e.y = s[1]; e.z = s[2] })
     key('RightHand', (_t, e) => { const s = stand('RightHand'); e.x = s[0]; e.y = s[1]; e.z = s[2] })
     key('LeftUpLeg', (_t, e) => { const s = stand('LeftUpLeg'); e.x = s[0]; e.y = s[1]; e.z = s[2] })
     key('RightUpLeg', (_t, e) => { const s = stand('RightUpLeg'); e.x = s[0]; e.y = s[1]; e.z = s[2] })
-    key('Spine', (t, e) => { const s = stand('Spine'); e.x = s[0] + breath(t) * 0.004; e.z = -sway(t) * 0.006 })
-    key('Spine1', (t, e) => { const s = stand('Spine1'); e.x = s[0] + breath(t) * 0.005; e.y = s[1] + sway(t) * 0.008 })
-    key('Spine2', (t, e) => { const s = stand('Spine2'); e.x = s[0] + breath(t) * 0.007; e.z = -sway(t) * 0.008 })
-    key('Hips', (t, e) => { const s = stand('Hips'); e.y = s[1] - sway(t) * 0.01; e.z = s[2] + sway(t) * 0.012 })
+    key('Spine', (t, e) => { const s = stand('Spine'); e.x = s[0] + breath(t) * 0.008; e.z = -sway(t) * 0.010 })
+    key('Spine1', (t, e) => { const s = stand('Spine1'); e.x = s[0] + breath(t) * 0.009; e.y = s[1] + sway(t) * 0.012 })
+    key('Spine2', (t, e) => { const s = stand('Spine2'); e.x = s[0] + breath(t) * 0.012; e.z = -sway(t) * 0.012 })
+    key('Hips', (t, e) => { const s = stand('Hips'); e.y = s[1] - sway(t) * 0.016; e.z = s[2] + sway(t) * 0.018 })
     key('Neck', (_t, e) => { const s = stand('Neck'); e.x = s[0]; e.y = s[1]; e.z = s[2] })
     key('Head', (_t, e) => { const s = stand('Head'); e.x = s[0]; e.y = s[1]; e.z = s[2] })
     return new THREE.AnimationClip('studio-idle', IDLE_SECONDS, tracks)
@@ -1675,8 +1690,8 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
         : (phase === 'thinking' ? 'grasp' : (MOODS[autoMood]?.handPose || 'relax'))
     const handStrength = speaking ? 0.4 + energy * 0.6 : 1.0
     const fingerPose: HandPose = danceLevel > 0.3 ? 'open' : handPose
-    applyHandPose('Left', fingerPose, handStrength)
-    applyHandPose('Right', fingerPose, handStrength)
+    applyHandPose('Left', fingerPose, handStrength, delta)
+    applyHandPose('Right', fingerPose, handStrength, delta)
 
     // —— 舞蹈层：按拍摆位，叠在常规层之上。 ——
     danceLevel = THREE.MathUtils.damp(danceLevel, dance ? 1 : 0, 8, delta)
