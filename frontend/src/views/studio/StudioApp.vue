@@ -477,13 +477,8 @@ function stopHostVideo() {
   scene?.setHostVideo(null)
 }
 
-async function toggleHostVideo() {
-  if (hostVideoBusy.value) return
-  if (hostVideoOn.value) {
-    stopHostVideo()
-    notify('人物视频已断开')
-    return
-  }
+async function startHostVideo(silent = false): Promise<boolean> {
+  if (hostVideoBusy.value) return false
   hostVideoBusy.value = true
   try {
     hostStream = await navigator.mediaDevices.getUserMedia({
@@ -495,13 +490,37 @@ async function toggleHostVideo() {
     await hostVideoEl.value.play()
     scene?.setHostVideo(hostVideoEl.value)
     hostVideoOn.value = true
-    notify('人物视频已接入')
+    if (!silent) notify('人物视频已接入')
+    return true
   } catch (cause) {
     stopHostVideo()
-    notify(cause instanceof Error ? `接入失败：${cause.message}` : '人物视频接入失败')
+    if (!silent) notify(cause instanceof Error ? `接入失败：${cause.message}` : '人物视频接入失败')
+    return false
   } finally {
     hostVideoBusy.value = false
   }
+}
+
+async function toggleHostVideo() {
+  if (hostVideoBusy.value) return
+  if (hostVideoOn.value) {
+    stopHostVideo()
+    notify('人物视频已断开')
+    return
+  }
+  await startHostVideo()
+}
+
+// 刷新/重新进入后，若浏览器已持久授权摄像头，静默恢复人物视频接入。
+async function tryAutoReconnectHostVideo() {
+  if (hostVideoOn.value || hostVideoBusy.value) return
+  try {
+    const permission = await navigator.permissions.query({ name: 'camera' as PermissionName })
+    if (permission.state !== 'granted') return
+  } catch {
+    return // Permissions API 不可用则不自动重连
+  }
+  await startHostVideo(true)
 }
 
 function syncProgram() {
@@ -649,6 +668,7 @@ onMounted(async () => {
 
   stopStateSync = store.startSync()
   void refreshSessionMeta()
+  void tryAutoReconnectHostVideo()
   stopVoiceSync = connectSse({
     onopen: () => {
       signalConnected.value = true
