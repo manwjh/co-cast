@@ -1542,6 +1542,43 @@ a:focus-visible {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+/* 布局联动开关：横贯区块顶部的整行 toggle。 */
+.layout-auto-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--studio-line);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--studio-ink-soft);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.layout-auto-toggle b {
+  font-family: ui-monospace, monospace;
+  font-size: 9px;
+  font-weight: 500;
+  color: #b0b0b5;
+}
+
+.layout-auto-toggle.on {
+  border-color: rgba(10, 132, 255, 0.45);
+  background: rgba(10, 132, 255, 0.06);
+}
+
+.layout-auto-toggle.on span {
+  color: var(--studio-accent);
+}
+
+.layout-auto-toggle.on b {
+  color: rgba(10, 132, 255, 0.75);
+}
+
 .layout-grid button em {
   color: #b0b0b5;
   font-style: normal;

@@ -114,6 +114,7 @@ const shotNameInput = ref('')
 const shotNameInputEl = ref<HTMLInputElement | null>(null)
 const lightMode = ref<StudioLight>('neutral')
 const screenLayout = ref<ScreenLayout>('triple')
+const layoutAuto = ref(true)
 const outfitMode = ref<OutfitVariant>('studio')
 const bodyShape = ref<BodyShape>('standard')
 const skinTone = ref<SkinTone>('natural')
@@ -164,8 +165,7 @@ const director = createStudioDirector((shot) => {
   activeShot.value = shot
   activeCustomShotId.value = null
   scene?.setShot(shot, transition.value === 'smooth')
-  const layout = SHOT_LAYOUT[shot]
-  if (layout) selectScreenLayout(layout)
+  if (layoutAuto.value) syncLayoutToShot(shot)
 })
 const motionGate = createMotionGate()
 const activeMotion = ref<MotionEvent | null>(null)
@@ -426,9 +426,33 @@ function selectLight(id: StudioLight) {
   scene?.setLight(id)
 }
 
-function selectScreenLayout(id: ScreenLayout) {
+// 纯应用布局到场景（不改联动状态），是联动与手动入口的公共底座。
+function applyScreenLayout(id: ScreenLayout) {
   screenLayout.value = id
   scene?.setScreenLayout(id)
+}
+
+// 手动入口：用户在设置面板点布局 → 退出自动联动（手动优先，机位不再接管）。
+function selectScreenLayout(id: ScreenLayout) {
+  layoutAuto.value = false
+  applyScreenLayout(id)
+}
+
+// 机位 → 布局联动：切机位时若处于自动模式，则同步布局。
+function syncLayoutToShot(shot: StudioShot) {
+  const layout = SHOT_LAYOUT[shot]
+  if (layout) applyScreenLayout(layout)
+}
+
+// 联动开关：开启后立即按当前机位重算布局；关闭后保持手动布局不动。
+function toggleLayoutAuto() {
+  layoutAuto.value = !layoutAuto.value
+  if (layoutAuto.value) {
+    syncLayoutToShot(activeShot.value)
+    notify('布局联动已开启，跟随机位')
+  } else {
+    notify('布局联动已关闭，手动布局生效')
+  }
 }
 
 function setOutfit(variant: OutfitVariant) {
@@ -888,6 +912,9 @@ onUnmounted(() => {
         </section>
         <section>
           <h3>一体化大屏 · 显示分区</h3>
+          <button class="layout-auto-toggle" type="button" :class="{ on: layoutAuto }" @click="toggleLayoutAuto">
+            <span>布局联动</span><b>{{ layoutAuto ? '自动 · 跟随机位' : '手动 · 已固定' }}</b>
+          </button>
           <div class="secondary-shots layout-grid">
             <button v-for="item in screenLayouts" :key="item.id" type="button" :class="{ active: screenLayout === item.id }" @click="selectScreenLayout(item.id)">
               <span>{{ item.name }}</span><em>{{ item.hint }}</em>

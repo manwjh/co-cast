@@ -347,6 +347,8 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     fallback: THREE.Texture
     center: number
     width: number
+    targetCenter: number
+    targetWidth: number
   }
 
   const ledGroup = new THREE.Group()
@@ -364,7 +366,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     const material = textMaterial(fallback)
     const mesh = addMesh(ledGroup, arcPanelGeometry(1, LED_WALL_HEIGHT, ledWallRadius), material, [0, 0, 0.04], false)
     mesh.visible = false
-    return { id, mesh, material, fallback, center: 0, width: 0 }
+    return { id, mesh, material, fallback, center: 0, width: 0, targetCenter: 0, targetWidth: 0 }
   }
 
   const zones: Record<ScreenZoneId, ScreenZone> = {
@@ -405,23 +407,63 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     applyZoneCover(zone)
   }
 
-  function setScreenLayout(layout: ScreenLayout) {
+  // 分区过渡：center / width 用同一套阻尼逼近 target，与相机平滑移动同节奏（见 animate 循环）。
+  let layoutReady = false
+  let zonesAnimating = false
+
+  function applyZoneTransform(zone: ScreenZone) {
+    const width = Math.max(0.02, zone.width)
+    zone.mesh.geometry.dispose()
+    zone.mesh.geometry = arcPanelGeometry(width, LED_WALL_HEIGHT, ledWallRadius)
+    zone.mesh.position.x = zone.center
+    applyZoneCover(zone)
+  }
+
+  function setScreenLayout(layout: ScreenLayout, animate = true) {
     const spec = SCREEN_LAYOUTS[layout]
     ;(Object.keys(spec) as ScreenZoneId[]).forEach((id) => {
       const zone = zones[id]
-      const { center, width } = spec[id]
-      zone.center = center
-      zone.width = width
-      if (width <= 0.01) {
-        zone.mesh.visible = false
-        return
-      }
-      zone.mesh.visible = true
-      zone.mesh.geometry.dispose()
-      zone.mesh.geometry = arcPanelGeometry(width, LED_WALL_HEIGHT, ledWallRadius)
-      zone.mesh.position.x = center
-      applyZoneCover(zone)
+      zone.targetCenter = spec[id].center
+      zone.targetWidth = spec[id].width
+      if (spec[id].width > 0.01) zone.mesh.visible = true
     })
+    if (!layoutReady || !animate) {
+      // 首次或硬切：直接到位，不做动画。
+      ;(Object.keys(spec) as ScreenZoneId[]).forEach((id) => {
+        const zone = zones[id]
+        zone.center = zone.targetCenter
+        zone.width = zone.targetWidth
+        if (zone.targetWidth <= 0.01) {
+          zone.mesh.visible = false
+        } else {
+          applyZoneTransform(zone)
+        }
+      })
+      layoutReady = true
+      zonesAnimating = false
+      return
+    }
+    zonesAnimating = true
+  }
+
+  function updateZones(delta: number) {
+    let settling = true
+    ;(Object.keys(zones) as ScreenZoneId[]).forEach((id) => {
+      const zone = zones[id]
+      zone.center = THREE.MathUtils.damp(zone.center, zone.targetCenter, 6, delta)
+      zone.width = THREE.MathUtils.damp(zone.width, zone.targetWidth, 6, delta)
+      const done = Math.abs(zone.center - zone.targetCenter) < 0.002 && Math.abs(zone.width - zone.targetWidth) < 0.002
+      if (done) {
+        zone.center = zone.targetCenter
+        zone.width = zone.targetWidth
+        if (zone.targetWidth <= 0.01) zone.mesh.visible = false
+        else applyZoneTransform(zone)
+      } else {
+        settling = false
+        applyZoneTransform(zone)
+      }
+    })
+    if (settling) zonesAnimating = false
   }
 
   const stripMaterials: THREE.MeshStandardMaterial[] = []
@@ -944,6 +986,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     const delta = Math.min(clock.getDelta(), 0.05)
     const elapsed = clock.elapsedTime
     controls.update(delta)
+    if (zonesAnimating) updateZones(delta)
     if (activeShot === 'ai') {
       followDelta.subVectors(avatar.root.position, avatarFollowPosition)
       if (followDelta.lengthSq() > 1e-8) {
