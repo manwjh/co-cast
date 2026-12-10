@@ -154,18 +154,6 @@ const activeMotion = ref<MotionEvent | null>(null)
 const currentShot = computed(() => shots.find((shot) => shot.id === activeShot.value) || shots[0])
 const activeCustomShot = computed(() => customShots.value.find((s) => s.id === activeCustomShotId.value) || null)
 
-// 滑动条上的机位序列：7 个系统机位 + 自定义机位，统一排成一条轨道。
-interface RailShot { id: string; number: string; name: string; isCustom: boolean }
-const railShots = computed<RailShot[]>(() => [
-  ...shots.map((s) => ({ id: s.id, number: s.number, name: s.name, isCustom: false })),
-  ...customShots.value.map((s, i) => ({ id: s.id, number: 'C' + String(i + 1).padStart(2, '0'), name: s.name, isCustom: true })),
-])
-const activeRailIndex = computed(() => {
-  const id = activeCustomShotId.value || activeShot.value
-  const idx = railShots.value.findIndex((s) => s.id === id)
-  return idx >= 0 ? idx : 0
-})
-
 const readout = computed(() => {
   const custom = activeCustomShot.value
   if (custom) {
@@ -230,53 +218,6 @@ function setShot(shot: StudioShot) {
   autoDirector.value = false
   activeCustomShotId.value = null
   director.manual(shot)
-}
-
-// 滑动条统一选择：根据是否自定义，走系统机位或自定义机位。
-function selectRailShot(id: string, isCustom: boolean) {
-  if (isCustom) applyCustomShot(id)
-  else setShot(id as StudioShot)
-}
-
-// 滑动条拖拽/点击交互。
-const railEl = ref<HTMLElement | null>(null)
-let railDragging = false
-
-function railIndexFromClientX(clientX: number): number {
-  const el = railEl.value
-  const n = railShots.value.length
-  if (!el || n === 0) return 0
-  if (n === 1) return 0
-  const rect = el.getBoundingClientRect()
-  const ratio = (clientX - rect.left) / rect.width
-  const idx = Math.round(ratio * (n - 1))
-  return Math.max(0, Math.min(n - 1, idx))
-}
-
-function onRailPointerDown(event: PointerEvent) {
-  railDragging = true
-  railEl.value?.setPointerCapture?.(event.pointerId)
-  const idx = railIndexFromClientX(event.clientX)
-  const s = railShots.value[idx]
-  if (s) selectRailShot(s.id, s.isCustom)
-}
-
-function onRailPointerMove(event: PointerEvent) {
-  if (!railDragging) return
-  const idx = railIndexFromClientX(event.clientX)
-  const s = railShots.value[idx]
-  if (s) selectRailShot(s.id, s.isCustom)
-}
-
-function onRailPointerUp() {
-  railDragging = false
-}
-
-function onRailWheel(event: WheelEvent) {
-  const delta = event.deltaY > 0 ? 1 : -1
-  const next = Math.max(0, Math.min(railShots.value.length - 1, activeRailIndex.value + delta))
-  const s = railShots.value[next]
-  if (s) selectRailShot(s.id, s.isCustom)
 }
 
 function persistCustomShots() {
@@ -787,7 +728,6 @@ onMounted(async () => {
   directorTimer = setInterval(() => director.update(window.performance.now()), 250)
   healthTimer = setInterval(() => void refreshHealth(), 1500)
   window.addEventListener('keydown', onKeydown)
-  window.addEventListener('pointerup', onRailPointerUp)
 })
 
 onUnmounted(() => {
@@ -804,7 +744,6 @@ onUnmounted(() => {
     if (timer) clearTimeout(timer)
   }
   window.removeEventListener('keydown', onKeydown)
-  window.removeEventListener('pointerup', onRailPointerUp)
 })
 </script>
 
@@ -882,33 +821,20 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div
-        class="shot-rail"
-        ref="railEl"
-        role="slider"
-        :aria-label="`机位：${readout.name}`"
-        :aria-valuemin="0"
-        :aria-valuemax="railShots.length - 1"
-        :aria-valuenow="activeRailIndex"
-        @pointerdown="onRailPointerDown"
-        @pointermove="onRailPointerMove"
-        @pointerup="onRailPointerUp"
-        @wheel.prevent="onRailWheel"
-      >
-        <div class="rail-track" aria-hidden="true"></div>
-        <button
-          v-for="(s, i) in railShots"
-          :key="s.id"
-          class="rail-tick"
-          :class="{ active: i === activeRailIndex, custom: s.isCustom }"
-          type="button"
-          :title="s.name"
-          :aria-pressed="i === activeRailIndex"
-          @pointerdown.stop
-          @click="selectRailShot(s.id, s.isCustom)"
-        >
-          <span class="tick-dot"></span>
-          <span class="tick-label">{{ s.number }}</span>
+      <div class="shot-list" role="group" aria-label="选择演播室机位">
+        <button v-for="shot in shots" :key="shot.id" class="shot-button" :class="{ active: activeShot === shot.id }" type="button" :aria-pressed="activeShot === shot.id" @click="setShot(shot.id)">
+          <span class="shot-preview" :class="`preview-${shot.id}`" aria-hidden="true">
+            <i class="preview-wall"></i><i class="preview-person one"></i><i class="preview-person two"></i><i class="preview-plinth"></i><em>{{ shot.number }}</em>
+          </span>
+          <span class="shot-copy"><b>{{ shot.name }}</b><small>CAM {{ shot.number }}</small></span>
+          <kbd>{{ Number(shot.number) }}</kbd>
+        </button>
+        <button v-for="(shot, i) in customShots" :key="shot.id" class="shot-button custom" :class="{ active: activeCustomShotId === shot.id }" type="button" :aria-pressed="activeCustomShotId === shot.id" @click="applyCustomShot(shot.id)">
+          <span class="shot-preview preview-custom" aria-hidden="true">
+            <i class="preview-wall"></i><em>{{ 'C' + String(i + 1).padStart(2, '0') }}</em>
+          </span>
+          <span class="shot-copy"><b>{{ shot.name }}</b><small>CUSTOM</small></span>
+          <button class="shot-edit" type="button" :aria-label="`重命名机位 ${shot.name}`" @click.stop="openRenameShot(shot.id)">✎</button>
         </button>
       </div>
 
@@ -919,7 +845,7 @@ onUnmounted(() => {
           <button type="button" @click="updateShotView(activeCustomShot.id)">更新视角</button>
           <button type="button" class="danger" @click="deleteCustomShot(activeCustomShot.id)">删除</button>
         </div>
-        <span v-else class="dock-hint">拖动探索 · 滚轮距离</span>
+        <span v-else class="dock-hint">左右滑动查看更多机位</span>
         <span class="render-status"><i></i>{{ signalConnected ? 'LOCAL 3D · LINKED' : 'LOCAL 3D · DEMO' }}</span>
       </div>
     </footer>
