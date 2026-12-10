@@ -19,7 +19,7 @@ import {
   type RigAxisMeasurement,
 } from '@/lib/studio-rig'
 import { createHeadFollow } from '@/lib/studio-head'
-import { UAL_CLIP_PREFIX, parseUalClips, ualClipTimes, type UalClipData } from '@/lib/studio-ual'
+import { parseUalClips, ualClipTimes, type UalClipData } from '@/lib/studio-ual'
 
 /** 模型自身单位 → 场景单位的缩放（模型骨骼位移是米，场景里放大到真人比例）。 */
 const AVATAR_SCALE = 1.67
@@ -328,7 +328,7 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   let walkAction: THREE.AnimationAction | null = null
   let idleAction: THREE.AnimationAction | null = null
   /** 基础层片段表：名字 → 动作与当前权重。新片段（弯腰 / 行礼 / 挥手…）注册进来，setBase 就能交叉淡入。 */
-  const baseClips = new Map<string, { action: THREE.AnimationAction; weight: number }>()
+  const baseClips = new Map<string, { action: THREE.AnimationAction; weight: number; loop: boolean }>()
   let baseFade: { to: string; from: Map<string, number>; t: number; duration: number } | null = null
   /** true = 基础层回到「idle ↔ walk 按走路量自动混合」；false = 停在 setBase 指定的片段上。 */
   let baseAuto = true
@@ -899,7 +899,7 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     action.setEffectiveTimeScale(1)
     action.play()
     noteClipTracks(clip)
-    baseClips.set(name, { action, weight })
+    baseClips.set(name, { action, weight, loop })
     return action
   }
 
@@ -909,6 +909,13 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
    */
   function setBase(name: string, duration = 0.4): boolean {
     if (name !== 'auto' && !baseClips.has(name)) return false
+    // 一次性片段注册后权重一直是 0，mixer 照样推进它，早就播完并停在末帧（clampWhenFinished → paused）。
+    // 重新激活时必须 reset，否则切过去只会看到末帧、不会重播。
+    const target = baseClips.get(name)
+    if (target && !target.loop) {
+      target.action.reset()
+      target.action.play()
+    }
     const from = new Map<string, number>()
     for (const [key, entry] of baseClips) from.set(key, entry.weight)
     baseFade = { to: name, from, t: 0, duration: Math.max(duration, 0.01) }
@@ -923,7 +930,7 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   // -------------------------------------------------------------------------
   let ualState: { loaded: boolean; clips: string[]; error: string | null } = { loaded: false, clips: [], error: null }
 
-  function buildUalClip(data: UalClipData, bones: string[], fps: number): THREE.AnimationClip {
+  function buildUalClip(data: UalClipData, bones: string[], fps: number, prefix: string): THREE.AnimationClip {
     const times = ualClipTimes(data, fps)
     const tracks: THREE.KeyframeTrack[] = []
     const boneCount = bones.length
@@ -939,23 +946,31 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       tracks.push(new THREE.QuaternionKeyframeTrack(`${bones[b]}.quaternion`, times, values))
     }
     tracks.push(new THREE.VectorKeyframeTrack('Hips.position', times, data.hipsPositions))
-    return new THREE.AnimationClip(UAL_CLIP_PREFIX + data.name, data.duration, tracks)
+    return new THREE.AnimationClip(prefix + data.name, data.duration, tracks)
   }
 
-  /** 加载并注册全部 UAL 片段；失败只记录并报警，不能让模型本身加载失败。 */
+  /** UAL 片段来源：UAL1 / UAL2 都是 CC0、骨架相同，片段名会重名（A_TPose），靠各自的前缀区分。 */
+  const UAL_SOURCES = ['/avatars/ual-clips.bin', '/avatars/ual2-clips.bin']
+
+  /** 加载并注册全部 UAL 片段；单个来源失败只记录并报警，不能让模型本身加载失败。 */
   async function loadUalClips(): Promise<void> {
-    try {
-      const response = await fetch('/avatars/ual-clips.bin')
-      if (!response.ok) throw new Error('HTTP ' + response.status)
-      const set = parseUalClips(await response.arrayBuffer())
-      for (const data of set.clips) {
-        registerBaseClip(UAL_CLIP_PREFIX + data.name, buildUalClip(data, set.bones, set.fps), 0, data.loop)
+    const loaded: string[] = []
+    const errors: string[] = []
+    for (const url of UAL_SOURCES) {
+      try {
+        const response = await fetch(url)
+        if (!response.ok) throw new Error('HTTP ' + response.status)
+        const set = parseUalClips(await response.arrayBuffer())
+        for (const data of set.clips) {
+          registerBaseClip(set.prefix + data.name, buildUalClip(data, set.bones, set.fps, set.prefix), 0, data.loop)
+        }
+        loaded.push(...set.clips.map((clip) => set.prefix + clip.name))
+      } catch (cause) {
+        errors.push(url + '：' + String(cause))
+        console.error('[avatar] UAL 片段加载失败：', url, cause)
       }
-      ualState = { loaded: true, clips: set.clips.map((clip) => clip.name), error: null }
-    } catch (cause) {
-      ualState = { loaded: false, clips: [], error: String(cause) }
-      console.error('[avatar] UAL 片段加载失败：', cause)
     }
+    ualState = { loaded: loaded.length > 0, clips: loaded, error: errors.length ? errors.join(' | ') : null }
   }
 
   function startIdle() {
@@ -1779,6 +1794,8 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       setClipTime: (name: string, time: number) => {
         const entry = baseClips.get(name)
         if (!entry) return false
+        // 先 reset 再钉时间：播完的动作是 paused，不复位的话钉了时间也不会生效
+        entry.action.reset()
         entry.action.time = time
         return true
       },

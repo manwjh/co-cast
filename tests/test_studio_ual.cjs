@@ -18,6 +18,7 @@ const path = require('path')
 
 const JS = path.resolve(__dirname, '..', '.vc-test', 'lib', 'studio-ual.js')
 const BIN = path.resolve(__dirname, '..', 'frontend', 'public', 'avatars', 'ual-clips.bin')
+const BIN2 = path.resolve(__dirname, '..', 'frontend', 'public', 'avatars', 'ual2-clips.bin')
 const { UAL_CLIP_PREFIX, parseUalClips, ualBoneTrack, ualClipTimes } = require(JS)
 
 let pass = 0
@@ -85,9 +86,22 @@ console.log('3 循环标记')
 const loopOk = set.clips.every((clip) => clip.loop === clip.name.endsWith('_Loop'))
 check('_Loop 结尾才是循环片段', loopOk)
 check('A_TPose 不是循环片段', byName.get('A_TPose').loop === false)
-check('注册名前缀', UAL_CLIP_PREFIX === 'ual:')
+check('默认注册名前缀', UAL_CLIP_PREFIX === 'ual:')
 
-console.log('4 坏输入必须报错')
+console.log('4 第二份产物（UAL2）')
+const set2 = parseUalClips(toArrayBuffer(fs.readFileSync(BIN2)))
+check('UAL2 片段数 43', set2.clips.length === 43, '实际 ' + set2.clips.length)
+check('UAL2 前缀 ual2:', set2.prefix === 'ual2:', '实际 ' + set2.prefix)
+check('UAL1 没写前缀时退回 ual:', set.prefix === 'ual:')
+check('两套骨骼表一致', JSON.stringify(set.bones) === JSON.stringify(set2.bones))
+const names1 = new Set(set.clips.map((clip) => set.prefix + clip.name))
+const names2 = new Set(set2.clips.map((clip) => set2.prefix + clip.name))
+check('加前缀后没有重名', [...names2].every((name) => !names1.has(name)))
+check('A_TPose 两边都在', names1.has('ual:A_TPose') && names2.has('ual2:A_TPose'))
+const idle2 = set2.clips.find((clip) => clip.name === 'Idle_FoldArms_Loop')
+check('UAL2 有 Idle_FoldArms_Loop', !!idle2 && idle2.loop === true)
+
+console.log('5 坏输入必须报错')
 function throws(label, fn) {
   let threw = false
   try {

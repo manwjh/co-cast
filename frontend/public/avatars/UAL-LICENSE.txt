@@ -1,3 +1,7 @@
+本目录下的动画片段烘焙自以下素材（均为 CC0 1.0）：
+  - Universal Animation Library [Standard]（UAL1_Standard.glb）→ ual-clips.bin
+  - Universal Animation Library 2 [Standard]（UAL2_Standard.glb）→ ual2-clips.bin
+
 -------------------------------------------------------
 License:
 CC0 1.0 Universal (CC0 1.0) 

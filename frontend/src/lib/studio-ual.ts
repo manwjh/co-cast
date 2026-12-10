@@ -22,6 +22,8 @@ export interface UalClipData {
 }
 
 export interface UalClipSet {
+  /** 注册进基础层时的名字前缀（区分不同来源里重名的片段，例如 UAL1 / UAL2 都有 A_TPose）。 */
+  prefix: string
   fps: number
   /** 轨道顺序与 quaternions 的骨骼维一致。 */
   bones: string[]
@@ -42,6 +44,7 @@ interface UalHeaderClip {
 interface UalHeader {
   version: number
   fps: number
+  prefix?: string
   bones: string[]
   hips: string
   quaternionScale: number
@@ -106,7 +109,14 @@ export function parseUalClips(buffer: ArrayBuffer): UalClipSet {
       hipsPositions,
     })
   }
-  return { fps: header.fps, bones: header.bones, hips: header.hips || 'Hips', source: header.source || '', clips }
+  return {
+    prefix: typeof header.prefix === 'string' && header.prefix ? header.prefix : UAL_CLIP_PREFIX,
+    fps: header.fps,
+    bones: header.bones,
+    hips: header.hips || 'Hips',
+    source: header.source || '',
+    clips,
+  }
 }
 
 /** 片段每帧的时间（秒）。烘焙按源片段的等间隔关键帧采样，所以直接用帧号除以帧率。 */
