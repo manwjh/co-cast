@@ -1163,10 +1163,10 @@ onUnmounted(() => {
     </details>
   </section>
 
-  <!-- 宽屏三栏：左＝直播控制，中＝对话/声音，右＝准备/场次；窄屏靠 data-order 回到单列顺序 -->
+  <!-- 宽屏三栏：左＝流程（阶段/工作），中＝实时操控（对话/聆听/声音），右＝配置（准备/场次/人设）；窄屏靠 data-order 回到单列顺序 -->
   <div class="board" @mousedown="onDragMouseDown" @dragstart="onDragStart" @dragover="onDragOver" @drop="onDrop" @dragend="onDragEnd">
   <div class="col col-a">
-  <!-- 左列：阶段 / 新场 / 工作 / 聆听 / 版面 -->
+  <!-- 左列：流程（阶段 / 工作） -->
   <div class="block" data-block-id="phase" data-order="1">
     <div class="sec-h"><span>阶段</span><span id="phaseNow">{{ phaseLabel }}</span></div>
     <button class="ph newshow-go" :disabled="S.phase === 'live' || S.phase === 'pause'" @click="openNew">
@@ -1177,7 +1177,7 @@ onUnmounted(() => {
     <div class="phase-hint" v-else-if="S.phase === 'live' || S.phase === 'pause'">收播在「工作」栏的红色按钮</div>
   </div>
 
-  <div class="block" data-block-id="work" data-order="3">
+  <div class="block" data-block-id="work" data-order="2">
     <div class="sec-h"><span>工作</span><span id="studioNow">{{ studioLabel }}</span></div>
     <div class="grid" id="workRow">
       <button class="ph" :class="{ on: phaseLive && S.studio === 'listen' }" :disabled="S.phase === 'prep' || S.phase === 'end'" @click="workMode('listen')">聆听</button>
@@ -1188,23 +1188,11 @@ onUnmounted(() => {
     <div class="media-hint">聆听：她只记；对话：她参与；暂停：都离开；结束：收这场（会生成总结）。</div>
   </div>
 
-  <div class="block" id="listenBlock" data-block-id="listen" data-order="4">
-    <div class="sec-h"><span>聆听</span></div>
-    <div class="grid2">
-      <button id="translate" class="ph tog" :class="{ on: S.translate }" :disabled="!listenOn" @click="setStage({ translate: !S.translate }, S.translate ? '翻译关' : '翻译开')">翻译</button>
-      <button id="sub" class="ph tog" :class="{ on: S.subtitle_ext }" @click="toggleSubtitle">字幕</button>
-    </div>
-    <div class="grid2" id="dirRow">
-      <button class="ph" :class="{ on: S.translateDir === 'en2zh' }" :disabled="S.studio !== 'listen' || !S.translate" @click="setStage({ translateDir: 'en2zh' }, '翻译：英 → 中')">英 → 中</button>
-      <button class="ph" :class="{ on: S.translateDir === 'zh2en' }" :disabled="S.studio !== 'listen' || !S.translate" @click="setStage({ translateDir: 'zh2en' }, '翻译：中 → 英')">中 → 英</button>
-    </div>
-  </div>
-
   </div>
 
   <div class="col col-b">
-  <!-- 中列：对话 / 声音 -->
-  <div class="block" id="talkBlock" data-block-id="talk" data-order="5">
+  <!-- 中列：对话 / 聆听 / 声音 -->
+  <div class="block" id="talkBlock" data-block-id="talk" data-order="3">
     <div class="sec-h"><span>对话</span><span id="floorNow">{{ floorLabel }}</span></div>
     <div class="grid2" id="floorRow">
       <button class="ph" :class="{ on: S.floor === 'auto' }" :disabled="!talkOn" @click="setStage({ floor: 'auto' }, '话语权：自动')">自动</button>
@@ -1219,7 +1207,19 @@ onUnmounted(() => {
     <div class="media-hint">静音只关她的回答，不关你的麦克风；ASR 和记录照常。</div>
   </div>
 
-  <div class="block" id="voiceBlock" data-block-id="voice" data-order="6">
+  <div class="block" id="listenBlock" data-block-id="listen" data-order="4">
+    <div class="sec-h"><span>聆听</span></div>
+    <div class="grid2">
+      <button id="translate" class="ph tog" :class="{ on: S.translate }" :disabled="!listenOn" @click="setStage({ translate: !S.translate }, S.translate ? '翻译关' : '翻译开')">翻译</button>
+      <button id="sub" class="ph tog" :class="{ on: S.subtitle_ext }" @click="toggleSubtitle">字幕</button>
+    </div>
+    <div class="grid2" id="dirRow">
+      <button class="ph" :class="{ on: S.translateDir === 'en2zh' }" :disabled="S.studio !== 'listen' || !S.translate" @click="setStage({ translateDir: 'en2zh' }, '翻译：英 → 中')">英 → 中</button>
+      <button class="ph" :class="{ on: S.translateDir === 'zh2en' }" :disabled="S.studio !== 'listen' || !S.translate" @click="setStage({ translateDir: 'zh2en' }, '翻译：中 → 英')">中 → 英</button>
+    </div>
+  </div>
+
+  <div class="block" id="voiceBlock" data-block-id="voice" data-order="5">
     <div class="sec-h"><span>声音</span><span id="voiceNow">{{ voiceNow }}</span></div>
     <div class="voice-row"><span>音源</span><span class="mic-now">{{ micDevNow || '—' }}</span></div>
     <select class="voice-id mic-sel" :value="micDevNow" aria-label="输入音源" @change="onPickMic">
@@ -1249,8 +1249,8 @@ onUnmounted(() => {
   </div>
 
   <div class="col col-c">
-  <!-- 右列：准备 / 场次历史 -->
-  <div class="sec" data-block-id="prep" data-order="8">
+  <!-- 右列：配置（准备 / 场次 / 人设） -->
+  <div class="sec" data-block-id="prep" data-order="6">
     <div class="sec-h"><span>准备 · 导演</span><span id="prepCnt">{{ prepCnt }}</span></div>
     <div id="prepLog" class="prep-log" ref="prepLogEl" @scroll.passive="onPrepScroll">
       <div v-for="(l, i) in prepLines" :key="i" class="prep-msg" :class="{ dir: l.who === '导演' }">
@@ -1267,7 +1267,7 @@ onUnmounted(() => {
     </form>
   </div>
 
-  <div class="sec" data-block-id="hist" data-order="9">
+  <div class="sec" data-block-id="hist" data-order="7">
     <div class="sec-h"><span>场次历史</span><span id="cnt">{{ histTotal }}</span></div>
     <div id="hist" :class="{ err: histError }">
       <div v-if="histError && !histList.length" class="hist-empty">
@@ -1294,7 +1294,7 @@ onUnmounted(() => {
     </div>
   </div>
 
-  <div class="block" id="personaBlock" data-block-id="persona" data-order="11">
+  <div class="block" id="personaBlock" data-block-id="persona" data-order="8">
     <div class="sec-h"><span>人设 · AI 主播</span><span>{{ personaCurLabel }}</span></div>
     <select v-model="personaEditId" class="persona-sel" aria-label="编辑哪个人设" @change="editPersona(($event.target as HTMLSelectElement).value)">
       <option value="" disabled>选择要编辑的人设</option>
@@ -1404,86 +1404,6 @@ h1 .obs {
   font-weight: 400;
 }
 h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
-#stop {
-  flex: 0 0 auto;
-  height: 72px;
-  min-height: 72px;
-  border: 0;
-  border-radius: 16px;
-  background: linear-gradient(180deg, #ff6a56, #d8321f);
-  color: #fff;
-  font-size: clamp(20px, 5.5vw, 26px);
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  box-shadow: 0 8px 26px rgba(255, 77, 61, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.28);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.25em;
-}
-#stop:not([disabled]) {
-  animation: breathe 2.6s ease-in-out infinite;
-}
-#stop:active {
-  transform: translateY(2px);
-  filter: brightness(1.12);
-}
-#stop[disabled] {
-  opacity: 0.4;
-  box-shadow: none;
-  animation: none;
-}
-#stop small {
-  font-size: 0.34em;
-  font-weight: 400;
-  opacity: 0.75;
-  letter-spacing: 0.08em;
-}
-@keyframes breathe {
-  0%,
-  100% {
-    box-shadow: 0 8px 26px rgba(255, 77, 61, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.28);
-  }
-  50% {
-    box-shadow: 0 8px 34px rgba(255, 77, 61, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.28);
-  }
-}
-#hold {
-  flex: 0 0 auto;
-  height: 36px;
-  border: 1px solid var(--line-hi);
-  border-radius: 10px;
-  background: linear-gradient(180deg, var(--panel-2), var(--panel));
-  color: var(--dim);
-  font: inherit;
-  font-size: 12.5px;
-  letter-spacing: 0.06em;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.4em;
-  transition: border-color 0.2s, color 0.2s, background 0.2s;
-}
-#hold small {
-  font-size: 0.76em;
-  opacity: 0.65;
-  letter-spacing: 0.04em;
-}
-#hold.on {
-  border-color: var(--warm);
-  color: var(--warm);
-  background: linear-gradient(180deg, var(--warm-soft), rgba(255, 122, 69, 0.05));
-  box-shadow: 0 0 0 1px rgba(255, 122, 69, 0.25), 0 0 12px rgba(255, 122, 69, 0.15);
-}
-#hold[disabled] {
-  opacity: 0.35;
-}
-.row3 {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: 10px;
-  flex: 0 0 auto;
-}
 /* 控制台按钮统一走 .ph（紧凑档）：新增面板直接复用，别再单独把字号/内边距写大。
    宽屏在 760px 断点再收紧一档，给后续新增内容留高度。 */
 .ph {
@@ -1510,6 +1430,12 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
 }
 .ph[disabled] {
   opacity: 0.35;
+}
+.ph small {
+  font-size: 0.74em;
+  font-weight: 400;
+  opacity: 0.62;
+  letter-spacing: 0.04em;
 }
 .grid {
   display: grid;
@@ -1611,6 +1537,12 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   margin-right: 8px;
   box-shadow: 0 0 6px rgba(255, 122, 69, 0.6);
 }
+/* 实时操控块（对话/聆听）用冷色竖条，与顶部 /rtc 卡呼应；流程与配置保持暖色默认 */
+[data-block-id='talk'] .sec-h::before,
+[data-block-id='listen'] .sec-h::before {
+  background: var(--cool);
+  box-shadow: 0 0 6px rgba(63, 224, 255, 0.5);
+}
 .sec-h > span + span {
   margin-left: auto;
 }
@@ -1619,69 +1551,6 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   color: var(--dim);
   line-height: 1.5;
   letter-spacing: 0.02em;
-}
-.newshow {
-  flex: 0 0 auto;
-  border: 1px solid rgba(255, 122, 69, 0.4);
-  border-radius: 16px;
-  padding: 0 14px;
-  background: linear-gradient(180deg, rgba(255, 122, 69, 0.08), rgba(255, 122, 69, 0.03));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-.newshow summary {
-  cursor: pointer;
-  font-size: 14px;
-  color: var(--warm);
-  letter-spacing: 0.1em;
-  padding: 14px 0;
-  list-style: none;
-  text-align: center;
-  font-weight: 500;
-}
-.newshow summary::-webkit-details-marker {
-  display: none;
-}
-.newshow summary::before {
-  content: '＋ ';
-}
-.newshow[open] summary::before {
-  content: '－ ';
-}
-.newshow input {
-  width: 100%;
-  box-sizing: border-box;
-  font: inherit;
-  font-size: 14px;
-  background: var(--panel);
-  color: var(--ink);
-  border: 1px solid var(--line-hi);
-  border-radius: 10px;
-  padding: 10px 12px;
-  margin-bottom: 8px;
-  transition: border-color 0.2s, box-shadow 0.2s;
-}
-.newshow input:focus {
-  border-color: var(--cool);
-  box-shadow: 0 0 0 1px rgba(63, 224, 255, 0.25);
-}
-.newshow .ph {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 12px;
-  font-size: 14px;
-  margin-bottom: 12px;
-}
-.newshow .newshow-sel {
-  width: 100%;
-  box-sizing: border-box;
-  font: inherit;
-  font-size: 14px;
-  background: var(--panel);
-  color: var(--ink);
-  border: 1px solid var(--line-hi);
-  border-radius: 10px;
-  padding: 10px 12px;
-  margin-bottom: 8px;
 }
 .persona-sel {
   width: 100%;
@@ -2068,66 +1937,6 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   gap: 8px;
   padding: 12px;
 }
-#add {
-  background: transparent;
-  border: 1px solid var(--line-hi);
-  color: var(--dim);
-  font: inherit;
-  font-size: 13px;
-  border-radius: 8px;
-  padding: 5px 12px;
-  letter-spacing: 0.06em;
-  transition: color 0.2s, border-color 0.2s;
-}
-#add:active {
-  color: var(--cool);
-  border-color: var(--cool);
-}
-#list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  align-content: start;
-}
-.p {
-  background: linear-gradient(180deg, var(--panel-3), var(--panel-2));
-  border: 1px solid var(--line-hi);
-  border-radius: 12px;
-  color: var(--ink);
-  font: inherit;
-  font-size: clamp(14px, 3.6vw, 18px);
-  line-height: 1.35;
-  padding: 14px 12px;
-  text-align: left;
-  min-height: 64px;
-  transition: transform 0.15s ease, border-color 0.2s, color 0.2s;
-}
-.p:active {
-  transform: translateY(1px);
-  border-color: var(--cool);
-  color: var(--cool);
-}
-.p.hold {
-  border-color: var(--warm);
-  color: var(--warm);
-  box-shadow: 0 0 0 1px rgba(255, 122, 69, 0.3);
-}
-.p b {
-  display: block;
-  font-weight: 500;
-  margin-bottom: 2px;
-}
-.p span {
-  display: block;
-  font-size: 0.78em;
-  color: var(--dim);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 #hist {
   flex: 1;
   min-height: 0;
@@ -2390,9 +2199,6 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
 [data-order="6"] { order: 6; }
 [data-order="7"] { order: 7; }
 [data-order="8"] { order: 8; }
-[data-order="9"] { order: 9; }
-[data-order="10"] { order: 10; }
-[data-order="11"] { order: 11; }
 [data-block-id] .sec-h,
 [data-block-id] summary {
   cursor: grab;
@@ -2415,7 +2221,7 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   box-shadow: 0 2px 0 var(--warm);
 }
 
-/* 三档列模式：窄窗 1 列 → 中窗 2 列（左＝控制+对话，右＝导演/配置）→ 宽窗 3 列。
+/* 三档列模式：窄窗 1 列 → 中窗 2 列（左＝流程+实时，右＝配置）→ 宽窗 3 列。
    都按窗口宽度自动切换；2 列时 col-a/col-b 叠在左列，col-c 跨两行放右列。 */
 @media (min-width: 760px) {
   #app {
@@ -2427,8 +2233,7 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   .systems { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .system-card { padding: 12px; }
   .block,
-  .sec,
-  .newshow {
+  .sec {
     flex: 0 0 auto;
   }
   #hist {
@@ -2461,11 +2266,6 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   .newshow-go {
     padding: 10px;
     font-size: 15.5px;
-  }
-  #stop {
-    height: 64px;
-    min-height: 64px;
-    font-size: 22px;
   }
   .media-hint {
     font-size: 11px;
