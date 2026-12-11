@@ -309,10 +309,10 @@ const timecode = computed(() => {
 })
 const hasMedia = computed(() => !!store.state?.media?.url && store.state.media.kind !== 'none')
 const caption = computed(() => {
+  // 实时字幕只给王哥的语音转写（有 partial 中间态）。
+  // 半拍的回复是流式且确定性的，直接整段进对话记录，不在这里逐字滚动。
   if (signalConnected.value) {
     if (liveCaption.value) return liveCaption.value
-    const persisted = store.state?.ai?.text?.trim()
-    if (persisted) return persisted
     if (phase.value === 'prep') return '本场正在准备，等待直播信号。'
     if (phase.value === 'pause') return '直播已暂停，马上回来。'
     if (phase.value === 'end') return '本场直播已结束。'
@@ -1517,14 +1517,13 @@ onMounted(async () => {
       if (demoActive.value || performanceDemoActive.value) return
       aiBuffer += event.text || ''
       liveSpeaker.value = '半拍'
-      liveCaption.value = aiBuffer
+      // 半拍流式文本不进实时字幕，累积在 aiBuffer 里，aiDone 时整段进对话记录。
       avatarPhase('speaking')
       director.ai()
     },
     aiCut: (event) => {
       if (demoActive.value || performanceDemoActive.value) return
       aiBuffer = event.text || ''
-      liveCaption.value = aiBuffer
     },
     aiDone: () => {
       if (demoActive.value || performanceDemoActive.value) return
