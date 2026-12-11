@@ -357,7 +357,7 @@ bone = slerp(base, stand, w) ⊗ offset
 | 3. 语义/舞蹈改层生产者 | ✅ | `fillSemanticLayer` / `fillDanceLayer`，签名里没有骨骼参数 |
 | 4. 审计读层清单 | ✅ | `ownershipAudit()` 遍历 `poseLayers`，不再手写 claims |
 | 5. 全量验证 | ✅ | 32/32，鞠躬 19.70°、行礼 0.132m、锁定脚滑 0.000 m/s |
-| 6. 状态机接管 | ⬜ | 下一步；`state.ts` 已恢复并有 44 项单测，尚未接入 |
+| 6. 状态机接管 | ✅ | `bodyMachine` 每帧推进；验收新增 12 条模式断言（44/44） |
 
 接线后的实测（与接线前对比）：
 
@@ -371,6 +371,23 @@ bone = slerp(base, stand, w) ⊗ offset
 
 鞠躬脚位移从 ~1cm 变成 2.1cm：合成顺序变成"写回全部骨骼 → 髋位移 → 足锁"，
 髋位移之前多了一次全量写回。仍在 5cm 阈值内，但记在这里，便于以后追。
+
+### 6.9.6.1 状态机接管了什么、没接管什么
+
+接管：**模式与所有权**。`bodyMachine` 每帧由三个权威输入推进（dance → act → walk → stand，
+按所有权强弱），`__avatar.mode()` 输出 `{mode, pose, action, routine, baseClip, semanticLayer, danceLayer}`。
+验收断言"状态机看到的"与"实际生效的层"一致：
+
+```
+走路 → walk；站住 → stand
+idle/listening/thinking/speaking/interrupted → idle/listen/think/speak/listen
+鞠躬/行礼 → act，且 action 名对得上
+舞蹈 → dance
+```
+
+**没有**接管：权重。`semanticShare = 1 - danceLevel`、`danceLevel` 的阻尼、
+`standFactor` 的 smoothstep 仍然是连续混合——状态机给的是"谁能写"，不是"写多少"。
+把权重也塞进状态机就等于取消交叉淡化，动作进出会变成硬切。这是 §2.4 说的"状态机 + 少量混合"。
 
 ### 6.9.7 明确不做
 

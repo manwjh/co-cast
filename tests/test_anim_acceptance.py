@@ -192,11 +192,14 @@ PROBE_JS = r"""
   await sleep(500);
   const idleRows = await collect(60);
 
+  const idleMode = A.mode ? A.mode().mode : null;
   A.setWalk(1);
   await sleep(900);
   const walkRows = await collect(120);
+  const walkMode = A.mode ? A.mode().mode : null;
   A.setWalk(0);
   await sleep(300);
+  const backMode = A.mode ? A.mode().mode : null;
 
   const stats = {};
   for (const key of keys) {
@@ -205,7 +208,7 @@ PROBE_JS = r"""
     if (idle === null || walk === null) continue;
     stats[key] = { idle, walk, delta: walk - idle };
   }
-  return { accept, samples: walkRows.length, stats };
+  return { accept, samples: walkRows.length, stats, idleMode, walkMode, backMode };
 })()
 """
 
@@ -250,6 +253,7 @@ DANCE_JS = r"""
     });
   }
   const danceAudit = A.layers ? A.layers().overflow.length : null;
+  const danceMode = A.mode ? A.mode().mode : null;
   A.setDance(null);
   await sleep(200);
 
@@ -279,6 +283,7 @@ DANCE_JS = r"""
     frames: rows.length,
     plantedFrames,
     danceAudit,
+    danceMode,
     left: plantedSlide(rows.map((r) => r.left), leftPlanted),
     right: plantedSlide(rows.map((r) => r.right), rightPlanted),
   };
@@ -369,6 +374,7 @@ POSTURE_JS = r"""
     else A.setPhase(phase)
     await sleep(700);
     result.phases[phase] = await measure();
+    result.phases[phase].modePose = A.mode ? A.mode().pose : null;
   }
   if (A.pinPhase) A.pinPhase(null)
   A.setPhase('listening');
@@ -412,6 +418,7 @@ POSTURE_JS = r"""
     A.setSemantic(action);
     await waitSemantic(true);
     result.actions[action] = await measurePeak();
+    if (A.mode) result.actions[action].mode = A.mode();
     if (A.layers) result.audit[action] = A.layers().overflow.length;
     A.setSemantic(null);
     await waitSemantic(false);
@@ -570,6 +577,10 @@ async def main():
             # 片段→站姿标定（calibrateClipToStand）之后收紧到真实目标。
             # 标定前：headLean Δ −23.3°、armAbduct 26.7/22.7°、elbow 少 20°。
             head_row = stats.get("headLean")
+            case("状态机：走起来进入 walk", walk.get("walkMode") == "walk",
+                 str(walk.get("walkMode")))
+            case("状态机：站住回到 stand", walk.get("backMode") == "stand",
+                 str(walk.get("backMode")))
             case("走路 headLean 增量在阈值内",
                  head_row is not None and abs(head_row["delta"]) <= 8.0,
                  "Δ %.2f°" % head_row["delta"] if head_row else "不可测")
@@ -604,6 +615,12 @@ async def main():
                 case("体态 %s 不改变躯干（只改手臂/头）" % name,
                      abs(row["spineLean"] - base["spineLean"]) <= 6.0,
                      "Δ脊柱 %.2f°" % (row["spineLean"] - base["spineLean"]))
+            expect_pose = {"idle": "idle", "listening": "listen", "thinking": "think",
+                           "speaking": "speak", "interrupted": "listen"}
+            for name, want in expect_pose.items():
+                row = (posture.get("phases") or {}).get(name) or {}
+                case("状态机体态 %s → %s" % (name, want), row.get("modePose") == want,
+                     str(row.get("modePose")))
             case("thinking 抬起前臂（思考姿态）",
                  abs(phases["thinking"]["elbowR"] - base["elbowR"]) >= 5.0,
                  "Δ肘 %.2f°" % (phases["thinking"]["elbowR"] - base["elbowR"]))
@@ -636,6 +653,13 @@ async def main():
             case("行礼：右手移到胸前（且比鞠躬离胸更近）",
                  actions["salute"]["handChest"] < actions["bow"]["handChest"] - 0.02,
                  "salute %.3f vs bow %.3f" % (actions["salute"]["handChest"], actions["bow"]["handChest"]))
+            for action in ("bow", "salute"):
+                row = (posture.get("actions") or {}).get(action) or {}
+                info = row.get("mode") or {}
+                case("状态机：%s 进入 act" % action, info.get("mode") == "act",
+                     str(info.get("mode")))
+                case("状态机：动作名是 %s" % action, info.get("action") == action,
+                     str(info.get("action")))
             case("覆盖层预算不溢出（骨骼所有权）",
                  all(v == 0 for v in (posture.get("audit") or {}).values()),
                  json.dumps(posture.get("audit"), ensure_ascii=False))
@@ -682,6 +706,8 @@ async def main():
             case("确实锁定过足够帧数", dance["plantedFrames"] >= 40, str(dance["plantedFrames"]))
             case("已锁定的脚不滑", max(left, right) <= limit,
                  "max %.3f m/s" % max(left, right))
+            case("状态机：舞蹈进入 dance", dance.get("danceMode") == "dance",
+                 str(dance.get("danceMode")))
             case("舞蹈时覆盖层预算不溢出", dance.get("danceAudit") == 0,
                  str(dance.get("danceAudit")))
 

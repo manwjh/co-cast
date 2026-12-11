@@ -33,6 +33,11 @@ import {
 import { createPoseRig, createRigPose, readPose, writePose, type PoseRig } from '@/lib/anim/bridge'
 import { resetPose, type PoseBuffer } from '@/lib/anim/pose'
 import { createMask, fullBodyMask, type BoneMask } from '@/lib/anim/mask'
+import {
+  baseClip, createBodyMachine, endAction, endDance, playAction, setPose,
+  setWalk as markWalking,
+  startDance, updateMachine, type BodyMachine, type StandPose,
+} from '@/lib/anim/state'
 import { SEMANTICS, createSemanticRunner, isMotionSemantic, type MotionSemantic, type SemanticFrame, type SemanticPose } from '@/lib/studio-semantics'
 import { solveLegReach, swingToward } from '@/lib/studio-ik'
 
@@ -400,6 +405,12 @@ export function mountStudioAvatar(
   let semActive = false
   let danceActive = false
   const poseLayers: Layer[] = []
+  // 身体状态机：回答"现在在干什么"。它不参与权重计算（权重是包络与交叉淡化），
+  // 它负责的是**所有权**——谁能写、谁必须让位，以及基础层该用哪个片段。
+  const bodyMachine: BodyMachine = createBodyMachine()
+  const STAND_OF_PHASE: Record<string, StandPose> = {
+    idle: 'idle', listening: 'listen', thinking: 'think', speaking: 'speak', interrupted: 'listen',
+  }
   const deltaIndex = new Map<THREE.Object3D, number>()
 
   /** 把一根骨的旋转偏移写进 bodyDelta（层栈以加法层应用）。 */
@@ -2282,6 +2293,26 @@ export function mountStudioAvatar(
       footRestY = lowestFootY()
       toeRestY = lowestToeY()
     }
+    // —— 状态机推进：只记时间与模式，不为权重做任何隐式转移 ——
+    updateMachine(bodyMachine, delta)
+    if (dance) {
+      // 已经在舞蹈模式时 startDance 会拒绝，所以每帧调用是安全的；
+      // routine 只是给调试看的标签，用一个稳定的值即可。
+      if (bodyMachine.mode !== 'dance') startDance(bodyMachine, 'routine')
+    } else if (bodyMachine.mode === 'dance') {
+      endDance(bodyMachine)
+    }
+    if (semanticFrame.active && semanticWeight > 0.002) {
+      // 只在动作名变化时进入 act，否则每帧都会重置 elapsed。
+      if (bodyMachine.mode !== 'act' || bodyMachine.action !== semanticFrame.name) {
+        playAction(bodyMachine, semanticFrame.name)
+      }
+    } else if (bodyMachine.mode === 'act') {
+      endAction(bodyMachine)
+    }
+    markWalking(bodyMachine, walkAmount > 0.05)
+    setPose(bodyMachine, STAND_OF_PHASE[phase] || 'idle')
+
     if (debugPose) fillDanceLayer(debugPose, 1)
     else if (danceShown) fillDanceLayer(danceNow, danceLevel)
     else danceActive = false
@@ -2358,6 +2389,17 @@ export function mountStudioAvatar(
       acceptance: () => valuesOf(ACCEPTANCE),
       /** 骨骼所有权审计：当前各覆盖层的声明与预算溢出。 */
       layers: () => ownershipAudit(),
+      /** 身体状态机：模式、体态细分、动作名、基础片段。 */
+      mode: () => ({
+        mode: bodyMachine.mode,
+        pose: bodyMachine.pose,
+        action: bodyMachine.action,
+        routine: bodyMachine.routine,
+        elapsed: bodyMachine.elapsed,
+        baseClip: baseClip(bodyMachine),
+        semanticLayer: semActive,
+        danceLayer: danceActive,
+      }),
       /** 立刻触发一次眨眼（眨眼是随机定时的，验收需要确定性入口）。 */
       forceBlink: () => { blinkStarted = lastElapsed },
       /** 模型实际带的 morph 通道名（排查"通道缺失"用）。 */
