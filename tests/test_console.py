@@ -71,7 +71,7 @@ def main():
         (ok if btn in _vue_src else bad)("按钮存在：%s" % btn)
     _stu = Path(ROOT, "frontend", "src", "views", "studio", "StudioApp.vue")
     _stu_src = _stu.read_text(encoding="utf-8") if _stu.is_file() else ""
-    for ui in ("人物接入", "自动导播", "设置", "演播室设置"):
+    for ui in ("人物接入", "手动机位", "设置", "演播室设置"):
         (ok if ui in _stu_src else bad)("演播室界面存在：%s" % ui)
     # 准备阶段的开播入口在演播室悬浮屏上，不在导演台；别让导演台那句提示文案把检查骗过去。
     for ui in ("开始直播", "prep-screen", "setPrepScreen", "getPrepScreenQuad"):

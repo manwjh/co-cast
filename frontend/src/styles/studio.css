@@ -1101,8 +1101,7 @@ a:focus-visible {
   color: var(--studio-accent);
 }
 
-.human-connect.active i,
-.auto-director.active i {
+.human-connect.active i {
   background: var(--studio-accent);
   box-shadow: 0 0 7px rgba(10, 132, 255, 0.5);
 }
@@ -1124,10 +1123,6 @@ a:focus-visible {
   font-size: 9px;
   letter-spacing: 0.1em;
   cursor: pointer;
-}
-
-.auto-director.active {
-  color: var(--studio-accent);
 }
 
 .settings-toggle svg {

@@ -185,7 +185,6 @@ const outfitMode = ref<OutfitVariant>('studio')
 const bodyShape = ref<BodyShape>('standard')
 const skinTone = ref<SkinTone>('natural')
 const transition = ref<'smooth' | 'cut'>('smooth')
-const autoDirector = ref(true)
 const settingsOpen = ref(false)
 const demoActive = ref(false)
 const performanceDemoActive = ref(false)
@@ -237,9 +236,7 @@ let scene: StudioSceneHandle | null = null
 let hostStream: MediaStream | null = null
 let windowCapture: WindowCaptureHandle | null = null
 let clockTimer: ReturnType<typeof setInterval> | null = null
-let directorTimer: ReturnType<typeof setInterval> | null = null
 let skyTimer: ReturnType<typeof setInterval> | null = null
-let idleTimer: ReturnType<typeof setTimeout> | null = null
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 let avatarTimer: ReturnType<typeof setTimeout> | null = null
 let stopStateSync: (() => void) | null = null
@@ -272,10 +269,8 @@ const musicVolume = ref(70)
 const music = createStudioMusic()
 let dancePlayer: DancePlayer | null = null
 let dancePreviousShot: StudioShot = 'wide'
-let dancePreviousAuto = true
 let aiBuffer = ''
 let demoPreviousShot: StudioShot = 'wide'
-let demoPreviousAuto = true
 let liveLineId = 0
 let prepTimer: ReturnType<typeof setInterval> | null = null
 let prepCloseTimer: ReturnType<typeof setTimeout> | null = null
@@ -290,6 +285,8 @@ const director = createStudioDirector((shot) => {
   activeCustomShotId.value = null
   scene?.setShot(shot, transition.value === 'smooth')
 })
+// 自动导播已停用：机位只由人手动切、动作导演序列和排练/舞蹈的保存恢复决定。
+director.setAuto(false)
 const motionGate = createMotionGate()
 const activeMotion = ref<MotionEvent | null>(null)
 
@@ -322,7 +319,6 @@ const timecode = computed(() => {
   const seconds = total % 60
   return [hours, minutes, seconds].map((part) => String(part).padStart(2, '0')).join(':')
 })
-const hasMedia = computed(() => !!store.state?.media?.url && store.state.media.kind !== 'none')
 // 玻璃屏顶部实时字幕：只显示王哥的语音转写（有 partial 中间态）。
 // 半拍的回复是流式且确定性的，直接整段进对话记录，不在这里逐字滚动。
 const caption = computed(() => liveCaption.value)
@@ -347,9 +343,21 @@ function pushLiveLine(speaker: string, text: string) {
 }
 
 function setShot(shot: StudioShot) {
-  autoDirector.value = false
   activeCustomShotId.value = null
   director.manual(shot)
+}
+
+/**
+ * 离开直播回到全景：原先由语义导播的 phase() 负责，自动导播停用后只保留这一条收场规则。
+ * 只在真的从 live 离开的那一刻生效 —— 准备/结束阶段的状态刷新、 SSE 重连都不能把
+ * 手动选好的机位重置掉；动作导演持锁（held）或正在驱动表演时一律不碰。
+ */
+function settleShot(value: string, previous: string) {
+  // 断线时 phase 会回落到 demo（signalConnected=false），那不是收场，不能动机位。
+  if (previous !== 'live' || value === 'live' || value === 'demo') return
+  if (performanceDriving || director.held) return
+  if (director.focus === 'wide') return
+  director.manual('wide')
 }
 
 function persistCustomShots() {
@@ -402,8 +410,6 @@ function confirmShotName() {
     customShots.value = [...customShots.value, { id, name, view }]
     persistCustomShots()
     activeCustomShotId.value = id
-    autoDirector.value = false
-    director.setAuto(false)
     notify(`已保存机位「${name}」`)
   } else if (dialog.id) {
     customShots.value = customShots.value.map((s) => (s.id === dialog.id ? { ...s, name } : s))
@@ -421,8 +427,6 @@ function applyCustomShot(id: string) {
   const shot = customShots.value.find((s) => s.id === id)
   if (!shot || !scene) return
   activeCustomShotId.value = id
-  autoDirector.value = false
-  director.setAuto(false)
   scene.applyView(shot.view, transition.value === 'smooth')
   settingsOpen.value = false
 }
@@ -437,7 +441,6 @@ function startDemo() {
   stopDance()
   endFocus()
   demoPreviousShot = activeShot.value
-  demoPreviousAuto = autoDirector.value
   settingsOpen.value = false
   demoActive.value = true
   setShot('ai')
@@ -451,15 +454,13 @@ function stopDemo() {
   scene?.setAvatarPhase('listening')
   activeShot.value = demoPreviousShot
   scene?.setShot(demoPreviousShot, transition.value === 'smooth')
-  autoDirector.value = demoPreviousAuto
-  director.setAuto(demoPreviousAuto)
   scene?.setAvatarGaze(shotGaze())
 }
 
 function onPerformanceEvent(event: PerformanceEvent) {
   performanceStatus.value = event
   const terminal = event.status === 'done' || event.status === 'stopped' || event.status === 'failed'
-  // 动作导演跑序列期间持有导播台；结束后把机位还给语义导播。
+  // 动作导演跑序列期间持有导播台；结束后释放。
   performanceDriving = !terminal
   if (terminal) director.release()
   if ((event.status === 'done' || event.status === 'failed') && performanceDemoActive.value) stopPerformanceDemo()
@@ -837,8 +838,6 @@ watch([() => liveLog.value.length], () => {
 function restoreDemoState() {
   activeShot.value = demoPreviousShot
   scene?.setShot(demoPreviousShot, transition.value === 'smooth')
-  autoDirector.value = demoPreviousAuto
-  director.setAuto(demoPreviousAuto)
   scene?.setAvatarGaze(shotGaze())
 }
 
@@ -846,7 +845,6 @@ function startPerformanceDemo() {
   stopDance()
   endFocus()
   demoPreviousShot = activeShot.value
-  demoPreviousAuto = autoDirector.value
   settingsOpen.value = false
   performanceDemoActive.value = true
   performanceContext = null
@@ -858,7 +856,6 @@ function startPerformanceDemo() {
 function startGaitDemo() {
   stopDance()
   demoPreviousShot = activeShot.value
-  demoPreviousAuto = autoDirector.value
   settingsOpen.value = false
   performanceDemoActive.value = true
   performanceContext = null
@@ -890,9 +887,6 @@ async function startDance(id: string) {
   stopDance()
   settingsOpen.value = false
   dancePreviousShot = activeShot.value
-  dancePreviousAuto = autoDirector.value
-  autoDirector.value = false
-  director.setAuto(false)
   scene.setAvatarPhase('idle')
   scene.setAvatarMotion(null)
   scene.setDanceFraming(true)
@@ -939,8 +933,6 @@ function finishDance() {
   director.release()
   activeShot.value = dancePreviousShot
   scene?.setShot(dancePreviousShot, transition.value === 'smooth')
-  autoDirector.value = dancePreviousAuto
-  director.setAuto(dancePreviousAuto)
   scene?.setAvatarPhase('listening')
 }
 
@@ -1099,13 +1091,6 @@ function performanceLoop(now: number) {
   if (prepScreenOn.value) syncPrepDom()
   if (liveScreenOn.value) syncLiveDom()
   performanceFrame = requestAnimationFrame(performanceLoop)
-}
-
-function toggleAuto() {
-  autoDirector.value = !autoDirector.value
-  director.setAuto(autoDirector.value)
-  if (autoDirector.value) director.idle(hasMedia.value)
-  notify(autoDirector.value ? '语义导播已开启' : '已切换为手动机位')
 }
 
 function selectLight(id: StudioLight) {
@@ -1335,7 +1320,6 @@ function syncMedia() {
 function syncAll() {
   syncProgram()
   syncMedia()
-  director.phase(phase.value)
 }
 
 let lastSessionId = ''
@@ -1353,11 +1337,6 @@ async function refreshSessionMeta() {
   } catch {
     /* 下轮开播再取 */
   }
-}
-
-function scheduleIdle() {
-  if (idleTimer) clearTimeout(idleTimer)
-  idleTimer = setTimeout(() => director.idle(hasMedia.value), 1800)
 }
 
 function avatarPhase(value: AvatarPhase) {
@@ -1386,7 +1365,6 @@ function onKeydown(event: KeyboardEvent) {
     const shot = shots[Number(event.key) - 1]
     if (shot) setShot(shot.id)
   }
-  if (event.key.toLowerCase() === 'a') toggleAuto()
   if (event.key.toLowerCase() === 'h') cleanMode.value = !cleanMode.value
   if (event.key === 'Escape') {
     if (liveScreenOn.value) closeLiveScreen()
@@ -1401,23 +1379,21 @@ watch(activeShot, () => {
   // 表演进行中视线由 face / gaze 动作决定、指针聚焦期间由焦点接管；机位切换不能盖掉它们。
   if (!performanceDriving && !focusOwned) scene?.setAvatarGaze(shotGaze())
 })
-watch(() => store.state?.media, (next, previous) => {
+watch(() => store.state?.media, () => {
   syncMedia()
-  if (next?.url && next.url !== previous?.url) director.content()
 }, { deep: true })
 watch(phase, (next, previous) => {
-  director.phase(next)
+  settleShot(next, previous)
   if (next === 'live') {
     void voice.client.setMic(true)
   } else if (next === 'prep' || next === 'end') {
     void voice.client.setMic(false)
   }
-  if (next === 'prep') {
+  if (next === 'prep' && previous !== 'demo') {
     // 悬浮屏是按 wide 构图摆的：上一场手动机位留下的特写会让屏跑出画面。
+    // previous === 'demo' 是断线重连回到准备阶段，不是新的一场，手动机位要留着。
     activeShot.value = 'wide'
     activeCustomShotId.value = null
-    autoDirector.value = true
-    director.setAuto(true)
     scene?.setShot('wide', transition.value === 'smooth')
     scene?.setAvatarGaze(shotGaze())
   }
@@ -1468,8 +1444,7 @@ onMounted(async () => {
     scene.setAvatarSkinTone(skinTone.value)
     applyWallChoice()
     void fetchSky()
-    // 适配器：表演的机位切换必须同步到导播读数（activeShot）并让语义导播让位，
-    // 否则读数会停在旧机位、语义导播还会在表演中途抢镜。
+    // 适配器：表演的机位切换必须同步到导播读数（activeShot）。
     performance = createStudioPerformance({
       setAvatarTransform: (position, yaw) => { scene?.setAvatarTransform(position, yaw) },
       setAvatarWalk: (amount) => { scene?.setAvatarWalk(amount) },
@@ -1505,7 +1480,6 @@ onMounted(async () => {
       if (demoActive.value || performanceDemoActive.value) return
       if (!event.text || event.filler) return
       liveCaption.value = event.text
-      director.human()
       if (event.final) pushLiveLine('王哥', event.text)
     },
     turn: (event) => {
@@ -1516,7 +1490,6 @@ onMounted(async () => {
       aiBuffer = ''
       liveCaption.value = ''
       avatarPhase('thinking')
-      director.ai()
     },
     phase: (event) => {
       if (demoActive.value || performanceDemoActive.value) return
@@ -1535,7 +1508,6 @@ onMounted(async () => {
       aiBuffer += event.text || ''
       // 半拍流式文本不进实时字幕，累积在 aiBuffer 里，aiDone 时整段进对话记录。
       avatarPhase('speaking')
-      director.ai()
     },
     aiCut: (event) => {
       if (demoActive.value || performanceDemoActive.value) return
@@ -1545,7 +1517,6 @@ onMounted(async () => {
       if (demoActive.value || performanceDemoActive.value) return
       avatarPhase('listening')
       if (aiBuffer.trim()) pushLiveLine('半拍', aiBuffer)
-      scheduleIdle()
     },
     levels: (event) => {
       if (!demoActive.value && !performanceDemoActive.value) scene?.setAvatarLevel(outputGain(event.spk))
@@ -1603,7 +1574,6 @@ onMounted(async () => {
   }, 1000)
   // 天气 10 分钟一刷（/__sky 后端缓存 LIVE_SKY_TTL 秒），太阳随本地时间推进。
   skyTimer = setInterval(() => { void fetchSky() }, 600000)
-  directorTimer = setInterval(() => director.update(window.performance.now()), 250)
   window.addEventListener('keydown', onKeydown)
 })
 
@@ -1622,10 +1592,10 @@ onUnmounted(() => {
   voice.client.stop()
   cancelAnimationFrame(performanceFrame)
   scene?.destroy()
-  for (const timer of [clockTimer, directorTimer, skyTimer]) {
+  for (const timer of [clockTimer, skyTimer]) {
     if (timer) clearInterval(timer)
   }
-  for (const timer of [idleTimer, toastTimer, avatarTimer, prepCloseTimer, liveCloseTimer]) {
+  for (const timer of [toastTimer, avatarTimer, prepCloseTimer, liveCloseTimer]) {
     if (timer) clearTimeout(timer)
   }
   window.removeEventListener('keydown', onKeydown)
@@ -1790,7 +1760,7 @@ onUnmounted(() => {
       <div class="eyebrow"><span></span> {{ signalConnected ? (phase === 'prep' ? 'PREP ROOM' : 'LIVE PROGRAM') : 'FUTURE STUDIO' }}</div>
       <h1>{{ programTitle }}</h1>
       <p>{{ programSubtitle }}</p>
-      <div class="program-index"><b>{{ signalConnected ? (phase === 'prep' ? '○' : '●') : '02' }}</b><span>/</span>{{ signalConnected ? (phase === 'prep' ? '准备对词' : '语义导播') : '本地实时渲染' }}</div>
+      <div class="program-index"><b>{{ signalConnected ? (phase === 'prep' ? '○' : '●') : '02' }}</b><span>/</span>{{ signalConnected ? (phase === 'prep' ? '准备对词' : '手动机位') : '本地实时渲染' }}</div>
     </section>
 
     <aside class="shot-readout interface-layer" aria-live="polite">
@@ -1808,9 +1778,7 @@ onUnmounted(() => {
 
     <footer class="director-dock interface-layer">
       <div class="dock-meta">
-        <button class="auto-director" type="button" :class="{ active: autoDirector }" @click="toggleAuto">
-          <i></i>{{ autoDirector ? '自动导播' : '手动机位' }}
-        </button>
+        <span class="auto-director"><i></i>手动机位</span>
         <button v-if="phase === 'prep' && prepDismissed" class="prep-reopen" type="button" @click="reopenPrepScreen">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM8 9h8v6H8z" /></svg>
           对词
