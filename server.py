@@ -28,7 +28,7 @@ from app.http.rtc_config import get_rtc_config, post_rtc_config
 from app.http.stage import (
     MEDIA_MAX, console_page, delete_persona, events, get_cards, get_meta,
     get_jobs, get_personas, get_prep, get_sessions, get_state, get_summary,
-    get_work, post_slide,
+    get_transcript, get_work, post_slide,
     media_file, observe_page, post_identity, post_link, post_media_file, post_newshow,
     post_persona, post_prep, post_reply, post_restart, post_rundown,
     post_performance_ack, post_motion,
@@ -105,6 +105,7 @@ def make_app():
     app.router.add_post("/__hotwords", post_hotwords)
     app.router.add_post("/__reply", post_reply)
     app.router.add_get("/__summary", get_summary)
+    app.router.add_get("/__transcript", get_transcript)
     app.router.add_get("/__cards", get_cards)
     app.router.add_get("/__meta", get_meta)
     app.router.add_get("/__sessions", get_sessions)

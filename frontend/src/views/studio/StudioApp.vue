@@ -758,6 +758,27 @@ function onLiveScroll() {
   liveStick = el.scrollHeight - el.scrollTop - el.clientHeight < 48
 }
 
+async function syncLiveHistory() {
+  // 每次打开玻璃屏都从服务端拉一份完整历史（落盘 audio.jsonl），
+  // 这样刷新页面 / 断线重连后，内存里丢掉的对话也能恢复出来。
+  try {
+    const response = await fetch('/__transcript', { cache: 'no-store' })
+    if (!response.ok) return
+    const data = await response.json() as { lines?: { t: number; speaker: string; text: string }[] }
+    const remote = data.lines || []
+    const remoteKeys = new Set(remote.map((l) => `${l.speaker}\u0000${l.text}`))
+    // 服务端历史为权威，先整体替换；再把内存里「还没落盘」的新句补回末尾，避免竞态丢句。
+    const pending = liveLog.value.filter((l) => !remoteKeys.has(`${l.speaker}\u0000${l.text}`))
+    liveLog.value = [
+      ...remote.map((l) => ({ id: ++liveLineId, speaker: l.speaker, text: l.text })),
+      ...pending,
+    ]
+    void liveToBottom(true)
+  } catch {
+    /* 拉不到历史就用内存里已有的 */
+  }
+}
+
 function openLiveScreen() {
   if (liveCloseTimer) {
     clearTimeout(liveCloseTimer)
@@ -765,6 +786,7 @@ function openLiveScreen() {
   }
   liveScreenOn.value = true
   scene?.setLiveScreen(true)
+  void syncLiveHistory()
   nextTick(() => {
     liveInputEl.value?.focus()
     void liveToBottom(true)

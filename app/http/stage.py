@@ -1010,6 +1010,46 @@ async def get_summary(request):
     return web.json_response(_summary())
 
 
+def _transcript():
+    """当前场次的完整对话历史（不截断、不摘要）：user.said → 王哥，ai.said → 半拍。
+
+    前端玻璃对话屏打开时用它恢复历史：刷新页面 / 断线重连后，内存里的 liveLog
+    丢了，但落盘的 audio.jsonl 还在，这里按时间序重放出来。
+    """
+    from show.recorder import current_session
+    sid = current_session()["id"]
+    if not sid:
+        return {"lines": []}
+    f = recorder.SESSIONS / sid / "audio.jsonl"
+    rows = []
+    if f.exists():
+        for line in f.read_text("utf-8", errors="replace").splitlines():
+            try:
+                rows.append(json.loads(line))
+            except Exception:
+                continue
+    lines = []
+    for r in rows:
+        typ = r.get("type")
+        text = (r.get("text") or "").strip()
+        if not text:
+            continue
+        if typ == "user.said":
+            lines.append({"t": r.get("t") or 0, "speaker": "王哥", "text": text})
+        elif typ == "ai.said":
+            lines.append({"t": r.get("t") or 0, "speaker": "半拍", "text": text})
+    lines.sort(key=lambda x: x["t"])
+    return {"lines": lines}
+
+
+async def get_transcript(request):
+    """GET /__transcript —— 当前场次完整对话历史，玻璃对话屏打开时拉取。"""
+    try:
+        return web.json_response(_transcript())
+    except Exception as e:
+        return web.json_response({"lines": [], "error": str(e)})
+
+
 def _read_doc(name: str, raw: bytes) -> str:
     """把上传的文档抽成一段文字（阻塞；调用方放线程里跑）。"""
     import io
