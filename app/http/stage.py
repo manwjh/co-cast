@@ -64,10 +64,10 @@ _MEDIA_CTYPE_EXT = {
 # 场次号只允许这些字符：挡住 `../` 之类的路径穿越。
 _SID_RE = re.compile(r"[0-9A-Za-z_-]{1,64}")
 
-# 静态兜底只放行这些扩展名，别把仓库里的 .py/.json 源码当静态文件泄出去。
+# 静态兜底只放行这些扩展名，别把 .py/.json 源码当静态文件泄出去（.bin=烘焙动画片段）。
 _STATIC_EXT = (".html", ".js", ".css", ".svg", ".ico", ".png", ".jpg", ".jpeg",
                ".gif", ".webp", ".avif", ".woff", ".woff2", ".ttf", ".map",
-               ".mp4", ".webm", ".mov", ".m4v", ".wav", ".mp3", ".webmanifest", ".glb", ".gltf", ".fbx")
+               ".mp4", ".webm", ".mov", ".m4v", ".wav", ".mp3", ".webmanifest", ".glb", ".gltf", ".fbx", ".bin")  # .bin=烘焙动画片段
 
 RUNDOWN_ACTIONS = ("add", "next", "prev", "close", "clear")
 
