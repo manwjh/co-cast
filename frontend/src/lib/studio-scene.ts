@@ -129,6 +129,56 @@ function wallPlacement(x: number, inset = 0.35) {
 
 const MAIN_SCREEN_WALL = wallPlacement(0)
 
+// ===== 演播室环境布局：房间/墙/天花板/灯带/挂画/粒子/灯光 的几何与外观。
+// 只收「布局类」参数（位置 / 尺寸 / 数量 / 颜色 / 光强）；材质质感（roughness / metalness）
+// 与相机交互参数留在 mountStudioScene 原地。调房间外观改这里，不用在函数体里翻字面量。
+const STUDIO_LAYOUT = {
+  floor: { size: 40, color: '#dedee3', roughness: 0.9, metalness: 0.04 },
+  wall: { height: 8.6, baseY: 0, baseColor: '#5F6B76', roughness: 0.82, metalness: 0.03 },
+  ceiling: {
+    y: 8.55,
+    color: '#f2f2f6',
+    ring: { radius: 4.53, tube: 0.09, intensity: 2.6, y: 8.46 },
+    trim: { radius: 4.65, tube: 0.025, y: 8.47 },
+    glow: { color: '#ffffff', intensity: 45, distance: 21, decay: 1.6, position: [0, 7.9, 0] as Point },
+  },
+  lightStrips: {
+    wallX: { left: -9.2, right: 9.2 },
+    size: [0.055, 4.8, 0.08] as Point,
+    y: 3.15,
+    intensity: 1.5,
+  },
+  wallArt: {
+    height: 2.1,
+    hangY: 3.65,
+    light: { color: '#fff1dc', intensity: 55, distance: 10, angle: 0.5, penumbra: 0.9, decay: 1.2, y: 6.2, forward: 1.4 },
+    items: [
+      { url: '/wall-art/zuo-ge-su-ren.jpg', x: -10.33, aspect: 690 / 1497, id: 'art.portrait', label: '左墙挂画·人物' },
+      { url: '/wall-art/wall-art-02.webp', x: -11.29, aspect: 1371 / 3057, id: 'art.ink', label: '外圈挂画·水墨' },
+    ],
+  },
+  particles: {
+    count: 90,
+    spreadX: 18.7,
+    yMin: 0.4,
+    ySpan: 6.8,
+    spreadZ: 17.3,
+    zBase: -2,
+    color: '#b8c4d8',
+    size: 0.016,
+    opacity: 0.2,
+  },
+  lights: {
+    hemisphere: { sky: '#ffffff', ground: '#c8c8d0', intensity: 1.15 },
+    key: {
+      color: '#ffffff', intensity: 2.0, position: [-2, 8, 4] as Point,
+      shadowMapSize: 1536, shadow: { left: -6, right: 6, top: 8, bottom: -6, bias: -0.00025 },
+    },
+    rim: { color: '#eaf4ff', intensity: 1.15, position: [3.33, 5, -2.67] as Point },
+    warm: { color: '#fff2e0', intensity: 12, distance: 6, decay: 1.7, position: [-3, 3.5, 1] as Point },
+  },
+}
+
 // 准备阶段的悬浮对词屏：竖屏一块，悬在大屏右前方。
 // 横屏放在主持位右前方（不挡人、不挡 NOW SHOWING）；竖屏机位更窄，收进画面中央。
 // wide 机位拖动时的旋转轴心：演播室中轴（x=0, z=0），高度取腰胸之间。
@@ -389,18 +439,23 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     return geometry
   }
 
-  const floor = addMesh(world, new THREE.PlaneGeometry(40, 40), standard('#dedee3', 0.9, 0.04), [0, ROOM_FLOOR_Y, 0])
+  const floor = addMesh(
+    world,
+    new THREE.PlaneGeometry(STUDIO_LAYOUT.floor.size, STUDIO_LAYOUT.floor.size),
+    standard(STUDIO_LAYOUT.floor.color, STUDIO_LAYOUT.floor.roughness, STUDIO_LAYOUT.floor.metalness),
+    [0, ROOM_FLOOR_Y, 0],
+  )
   floor.rotation.x = -Math.PI / 2
 
   // 环形墙：默认灰墙；贴图可以是 2:1 全景（裁地平线一带铺满）、
   // 手机全景（整幅纵向铺开）或普通图片（平铺墙纸）。UV 由 studio-backdrop 算。
-  const WALL_HEIGHT = 8.6
-  const WALL_BASE_Y = 0
-  const WALL_BASE_COLOR = '#5F6B76'
+  const WALL_HEIGHT = STUDIO_LAYOUT.wall.height
+  const WALL_BASE_Y = STUDIO_LAYOUT.wall.baseY
+  const WALL_BASE_COLOR = STUDIO_LAYOUT.wall.baseColor
   const wallMaterial = new THREE.MeshStandardMaterial({
     color: WALL_BASE_COLOR,
-    roughness: 0.82,
-    metalness: 0.03,
+    roughness: STUDIO_LAYOUT.wall.roughness,
+    metalness: STUDIO_LAYOUT.wall.metalness,
     side: THREE.DoubleSide,
   })
   const roomWall = new THREE.Mesh(
@@ -506,31 +561,36 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
 
   const ceiling = new THREE.Mesh(
     new THREE.CircleGeometry(ROOM_RADIUS, 128),
-    new THREE.MeshStandardMaterial({ color: '#f2f2f6', roughness: 0.95, metalness: 0.02 }),
+    new THREE.MeshStandardMaterial({ color: STUDIO_LAYOUT.ceiling.color, roughness: 0.95, metalness: 0.02 }),
   )
   ceiling.rotation.x = Math.PI / 2
-  ceiling.position.y = 8.55
+  ceiling.position.y = STUDIO_LAYOUT.ceiling.y
   ceiling.receiveShadow = true
   world.add(ceiling)
 
   const ceilingRing = new THREE.Mesh(
-    new THREE.TorusGeometry(4.53, 0.09, 12, 128),
-    luminous('#ffffff', 2.6),
+    new THREE.TorusGeometry(STUDIO_LAYOUT.ceiling.ring.radius, STUDIO_LAYOUT.ceiling.ring.tube, 12, 128),
+    luminous('#ffffff', STUDIO_LAYOUT.ceiling.ring.intensity),
   )
   ceilingRing.rotation.x = Math.PI / 2
-  ceilingRing.position.y = 8.46
+  ceilingRing.position.y = STUDIO_LAYOUT.ceiling.ring.y
   world.add(ceilingRing)
 
   const ceilingRingTrim = new THREE.Mesh(
-    new THREE.TorusGeometry(4.65, 0.025, 8, 128),
+    new THREE.TorusGeometry(STUDIO_LAYOUT.ceiling.trim.radius, STUDIO_LAYOUT.ceiling.trim.tube, 8, 128),
     brass,
   )
   ceilingRingTrim.rotation.x = Math.PI / 2
-  ceilingRingTrim.position.y = 8.47
+  ceilingRingTrim.position.y = STUDIO_LAYOUT.ceiling.trim.y
   world.add(ceilingRingTrim)
 
-  const ceilingGlow = new THREE.PointLight('#ffffff', 45, 21, 1.6)
-  ceilingGlow.position.set(0, 7.9, 0)
+  const ceilingGlow = new THREE.PointLight(
+    STUDIO_LAYOUT.ceiling.glow.color,
+    STUDIO_LAYOUT.ceiling.glow.intensity,
+    STUDIO_LAYOUT.ceiling.glow.distance,
+    STUDIO_LAYOUT.ceiling.glow.decay,
+  )
+  ceilingGlow.position.set(...STUDIO_LAYOUT.ceiling.glow.position)
   scene.add(ceilingGlow)
 
   // PerfXLab 待机标：分区没有内容时显示。纯代码绘制，换成品牌图只需替换这里。
@@ -648,16 +708,16 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
 
   const stripMaterials: THREE.MeshStandardMaterial[] = []
   for (const side of ['left', 'right'] as const) {
-    const material = luminous('#ffffff', 1.5)
+    const material = luminous('#ffffff', STUDIO_LAYOUT.lightStrips.intensity)
     stripMaterials.push(material)
-    const p = wallPlacement(side === 'left' ? -9.2 : 9.2, 0.25)
-    const strip = addBox(world, [0.055, 4.8, 0.08], [p.x, 3.15, p.z + 0.05], material, false)
+    const p = wallPlacement(side === 'left' ? STUDIO_LAYOUT.lightStrips.wallX.left : STUDIO_LAYOUT.lightStrips.wallX.right, 0.25)
+    const strip = addBox(world, STUDIO_LAYOUT.lightStrips.size, [p.x, STUDIO_LAYOUT.lightStrips.y, p.z + 0.05], material, false)
     strip.rotation.y = p.rotY
     registerFocus({
       id: `light.${side}`,
       label: side === 'left' ? '左灯带' : '右灯带',
       kind: 'light',
-      anchor: { x: p.x, y: 3.15, z: p.z },
+      anchor: { x: p.x, y: STUDIO_LAYOUT.lightStrips.y, z: p.z },
     }, [strip])
   }
 
@@ -665,7 +725,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   // 弧形墙按弧长定间距：x 是弦坐标，不是直线距离，所以第二幅的 x 由角度递推。
   const wallArtFrame = standard('#221a14', 0.55, 0.1)
   const wallArtMat = standard('#ece4d3', 0.92, 0.02)
-  const WALL_ART_HEIGHT = 2.1
+  const WALL_ART_HEIGHT = STUDIO_LAYOUT.wallArt.height
   function addWallArt(url: string, x: number, aspect: number, focus: { id: string; label: string }) {
     const texture = new THREE.TextureLoader().load(url)
     texture.colorSpace = THREE.SRGBColorSpace
@@ -674,27 +734,34 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     const material = new THREE.MeshBasicMaterial({ map: texture, toneMapped: false })
     const p = wallPlacement(x, 0.1)
     const group = new THREE.Group()
-    group.position.set(p.x, 3.65, p.z)
+    group.position.set(p.x, STUDIO_LAYOUT.wallArt.hangY, p.z)
     group.rotation.y = p.rotY
     world.add(group)
     const width = WALL_ART_HEIGHT * aspect
     addBox(group, [width + 0.18, WALL_ART_HEIGHT + 0.18, 0.06], [0, 0, 0], wallArtFrame)
     addMesh(group, new THREE.PlaneGeometry(width + 0.04, WALL_ART_HEIGHT + 0.04), wallArtMat, [0, 0, 0.026], false)
     addMesh(group, new THREE.PlaneGeometry(width, WALL_ART_HEIGHT), material, [0, 0, 0.032], false)
-    const artLight = new THREE.SpotLight('#fff1dc', 55, 10, 0.5, 0.9, 1.2)
-    artLight.position.set(p.x, 6.2, p.z + 1.4)
-    artLight.target.position.set(p.x, 3.65, p.z)
+    const artLight = new THREE.SpotLight(
+      STUDIO_LAYOUT.wallArt.light.color,
+      STUDIO_LAYOUT.wallArt.light.intensity,
+      STUDIO_LAYOUT.wallArt.light.distance,
+      STUDIO_LAYOUT.wallArt.light.angle,
+      STUDIO_LAYOUT.wallArt.light.penumbra,
+      STUDIO_LAYOUT.wallArt.light.decay,
+    )
+    artLight.position.set(p.x, STUDIO_LAYOUT.wallArt.light.y, p.z + STUDIO_LAYOUT.wallArt.light.forward)
+    artLight.target.position.set(p.x, STUDIO_LAYOUT.wallArt.hangY, p.z)
     scene.add(artLight, artLight.target)
     registerFocus({
       id: focus.id,
       label: focus.label,
       kind: 'art',
-      anchor: { x: p.x, y: 3.65, z: p.z },
+      anchor: { x: p.x, y: STUDIO_LAYOUT.wallArt.hangY, z: p.z },
     }, [group])
   }
-  addWallArt('/wall-art/zuo-ge-su-ren.jpg', -10.33, 690 / 1497, { id: 'art.portrait', label: '左墙挂画·人物' })
-  // 第二幅：同高，外框间距缩到 1.2m，沿弧长 2.27m 一跨。
-  addWallArt('/wall-art/wall-art-02.webp', -11.29, 1371 / 3057, { id: 'art.ink', label: '外圈挂画·水墨' })
+  for (const item of STUDIO_LAYOUT.wallArt.items) {
+    addWallArt(item.url, item.x, item.aspect, { id: item.id, label: item.label })
+  }
 
   const avatar = mountStudioAvatar(new THREE.Vector3(POSITIONS.host.x, POSITIONS.host.y, POSITIONS.host.z))
   world.add(avatar.root)
@@ -702,35 +769,50 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   const followDelta = new THREE.Vector3()
 
   const particlesGeometry = new THREE.BufferGeometry()
-  const particlePositions = new Float32Array(90 * 3)
-  for (let i = 0; i < 90; i += 1) {
-    particlePositions[i * 3] = (Math.random() - 0.5) * 18.7
-    particlePositions[i * 3 + 1] = Math.random() * 6.8 + 0.4
-    particlePositions[i * 3 + 2] = (Math.random() - 0.5) * 17.3 - 2
+  const particlePositions = new Float32Array(STUDIO_LAYOUT.particles.count * 3)
+  for (let i = 0; i < STUDIO_LAYOUT.particles.count; i += 1) {
+    particlePositions[i * 3] = (Math.random() - 0.5) * STUDIO_LAYOUT.particles.spreadX
+    particlePositions[i * 3 + 1] = Math.random() * STUDIO_LAYOUT.particles.ySpan + STUDIO_LAYOUT.particles.yMin
+    particlePositions[i * 3 + 2] = (Math.random() - 0.5) * STUDIO_LAYOUT.particles.spreadZ + STUDIO_LAYOUT.particles.zBase
   }
   particlesGeometry.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3))
-  const particles = new THREE.Points(particlesGeometry, new THREE.PointsMaterial({ color: '#b8c4d8', size: 0.016, transparent: true, opacity: 0.2, depthWrite: false }))
+  const particles = new THREE.Points(particlesGeometry, new THREE.PointsMaterial({
+    color: STUDIO_LAYOUT.particles.color,
+    size: STUDIO_LAYOUT.particles.size,
+    transparent: true,
+    opacity: STUDIO_LAYOUT.particles.opacity,
+    depthWrite: false,
+  }))
   // 漂浮粒子不参与拾取：否则一根射线被随机尘埃挡住，会让指针焦点莫名其妙丢目标。
   particles.raycast = () => {}
   world.add(particles)
 
-  const hemisphere = new THREE.HemisphereLight('#ffffff', '#c8c8d0', 1.15)
+  const hemisphere = new THREE.HemisphereLight(
+    STUDIO_LAYOUT.lights.hemisphere.sky,
+    STUDIO_LAYOUT.lights.hemisphere.ground,
+    STUDIO_LAYOUT.lights.hemisphere.intensity,
+  )
   scene.add(hemisphere)
-  const key = new THREE.DirectionalLight('#ffffff', 2.0)
-  key.position.set(-2, 8, 4)
+  const key = new THREE.DirectionalLight(STUDIO_LAYOUT.lights.key.color, STUDIO_LAYOUT.lights.key.intensity)
+  key.position.set(...STUDIO_LAYOUT.lights.key.position)
   key.castShadow = true
-  key.shadow.mapSize.set(1536, 1536)
-  key.shadow.camera.left = -6
-  key.shadow.camera.right = 6
-  key.shadow.camera.top = 8
-  key.shadow.camera.bottom = -6
-  key.shadow.bias = -0.00025
+  key.shadow.mapSize.set(STUDIO_LAYOUT.lights.key.shadowMapSize, STUDIO_LAYOUT.lights.key.shadowMapSize)
+  key.shadow.camera.left = STUDIO_LAYOUT.lights.key.shadow.left
+  key.shadow.camera.right = STUDIO_LAYOUT.lights.key.shadow.right
+  key.shadow.camera.top = STUDIO_LAYOUT.lights.key.shadow.top
+  key.shadow.camera.bottom = STUDIO_LAYOUT.lights.key.shadow.bottom
+  key.shadow.bias = STUDIO_LAYOUT.lights.key.shadow.bias
   scene.add(key)
-  const rim = new THREE.DirectionalLight('#eaf4ff', 1.15)
-  rim.position.set(3.33, 5, -2.67)
+  const rim = new THREE.DirectionalLight(STUDIO_LAYOUT.lights.rim.color, STUDIO_LAYOUT.lights.rim.intensity)
+  rim.position.set(...STUDIO_LAYOUT.lights.rim.position)
   scene.add(rim)
-  const warmLight = new THREE.PointLight('#fff2e0', 12, 6, 1.7)
-  warmLight.position.set(-3, 3.5, 1)
+  const warmLight = new THREE.PointLight(
+    STUDIO_LAYOUT.lights.warm.color,
+    STUDIO_LAYOUT.lights.warm.intensity,
+    STUDIO_LAYOUT.lights.warm.distance,
+    STUDIO_LAYOUT.lights.warm.decay,
+  )
+  warmLight.position.set(...STUDIO_LAYOUT.lights.warm.position)
   scene.add(warmLight)
 
   let activeShot: StudioShot = 'wide'
