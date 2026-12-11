@@ -3,7 +3,8 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import {
   LIGHT_PRESETS,
   mountStudioScene,
-  type ScreenId,
+  WINDOW_SLOTS,
+  type WindowSlot,
   type ShotView,
   type StudioLight,
   type StudioSceneHandle,
@@ -124,10 +125,13 @@ if (new URLSearchParams(location.search).has('debug')) {
   ;(window as unknown as Record<string, unknown>).__focusPick = (x: number, y: number) =>
     scene?.pickFocus(x, y)?.id ?? null
   // 窗口接入的自检：不靠截图判断「按钮亮了但右区没画面」。
-  ;(window as unknown as Record<string, unknown>).__appWindow = () => ({
-    main: { on: appWindowOn.main, busy: appWindowBusy.main, label: appWindowLabel.main },
-    side: { on: appWindowOn.side, busy: appWindowBusy.side, label: appWindowLabel.side },
-  })
+  ;(window as unknown as Record<string, unknown>).__appWindow = () => {
+    const out: Record<string, unknown> = {}
+    for (const slot of WINDOW_SLOTS) {
+      out[slot] = { on: appWindowOn[slot], busy: appWindowBusy[slot], label: appWindowLabel[slot] }
+    }
+    return out
+  }
   // 墙面氛围自检：读生效的贴法/采样参数，也方便截图脚本切预设。
   ;(window as unknown as Record<string, unknown>).__wall = () => ({
     choice: wallId.value,
@@ -235,17 +239,42 @@ let liveStick = true
 let liveAutoAt = 0
 const hostVideoOn = ref(false)
 const hostVideoBusy = ref(false)
-const appWindowVideoElMain = ref<HTMLVideoElement | null>(null)
-const appWindowVideoElSide = ref<HTMLVideoElement | null>(null)
-function appWindowVideoEl(slot: ScreenId): HTMLVideoElement | null {
-  return slot === 'side' ? appWindowVideoElSide.value : appWindowVideoElMain.value
+const appWindowVideoElMainRight = ref<HTMLVideoElement | null>(null)
+const appWindowVideoElSideLeft = ref<HTMLVideoElement | null>(null)
+const appWindowVideoElSideCenter = ref<HTMLVideoElement | null>(null)
+const appWindowVideoElSideRight = ref<HTMLVideoElement | null>(null)
+function appWindowVideoEl(slot: WindowSlot): HTMLVideoElement | null {
+  switch (slot) {
+    case 'main.right': return appWindowVideoElMainRight.value
+    case 'side.left': return appWindowVideoElSideLeft.value
+    case 'side.center': return appWindowVideoElSideCenter.value
+    case 'side.right': return appWindowVideoElSideRight.value
+  }
 }
-const appWindowOn = reactive<Record<ScreenId, boolean>>({ main: false, side: false })
-const appWindowBusy = reactive<Record<ScreenId, boolean>>({ main: false, side: false })
-const appWindowLabel = reactive<Record<ScreenId, string>>({ main: '', side: '' })
+function windowSlotMap<T>(init: T): Record<WindowSlot, T> {
+  const out = {} as Record<WindowSlot, T>
+  for (const slot of WINDOW_SLOTS) out[slot] = init
+  return out
+}
+const appWindowOn = reactive(windowSlotMap(false))
+const appWindowBusy = reactive(windowSlotMap(false))
+const appWindowLabel = reactive(windowSlotMap(''))
+const WINDOW_SLOT_LABEL: Record<WindowSlot, string> = {
+  'main.right': '主屏右区',
+  'side.left': '右屏左区',
+  'side.center': '右屏中区',
+  'side.right': '右屏右区',
+}
+// 各槽位合成画布尺寸：宽高比匹配对应分区（4:3 / 16:9），避免窗口被 cover 裁切。
+const WINDOW_SLOT_CANVAS: Record<WindowSlot, { width: number; height: number }> = {
+  'main.right': { width: 1280, height: 960 },
+  'side.left': { width: 1280, height: 960 },
+  'side.center': { width: 1280, height: 720 },
+  'side.right': { width: 1280, height: 960 },
+}
 let scene: StudioSceneHandle | null = null
 let hostStream: MediaStream | null = null
-const windowCaptures: Partial<Record<ScreenId, WindowCaptureHandle>> = {}
+const windowCaptures: Partial<Record<WindowSlot, WindowCaptureHandle>> = {}
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let skyTimer: ReturnType<typeof setInterval> | null = null
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -1197,8 +1226,8 @@ const centerZoneLabel = computed(() => {
   return 'PerfXLab Logo'
 })
 
-// 各屏右区（应用窗口）现在显示什么：窗口标题只作辅助信息，太长就靠 CSS 省略。
-function rightZoneLabel(slot: ScreenId) {
+// 各窗口槽位现在显示什么：窗口标题只作辅助信息，太长就靠 CSS 省略。
+function windowSlotLabel(slot: WindowSlot) {
   if (!appWindowOn[slot]) return 'PerfXLab Logo'
   const label = appWindowLabel[slot]
   return label && label !== '应用窗口' ? `应用窗口 · ${label}` : '应用窗口'
@@ -1261,18 +1290,18 @@ async function toggleHostVideo() {
   await startHostVideo()
 }
 
-// 各屏右区：任意应用窗口。浏览器只允许通过系统选择器选一个窗口，不能预置/记住；
+// 窗口槽位：任意应用窗口。浏览器只允许通过系统选择器选一个窗口，不能预置/记住；
 // 也不尝试自动恢复——getDisplayMedia 没有持久授权，刷新后必须人工重新接入。
-// 每块屏独立一个窗口位：主大屏（main）+ 右侧第二块（side），互不干扰。
-function stopAppWindow(slot: ScreenId, announce = true) {
+// 每个槽位独立一个窗口位：主屏右区 + 右侧屏左/中/右（右侧屏三块都可接信号），互不干扰。
+function stopAppWindow(slot: WindowSlot, announce = true) {
   windowCaptures[slot]?.stop()
   scene?.setAppScreen(slot, null)
   appWindowOn[slot] = false
   appWindowLabel[slot] = ''
-  if (announce) notify(slot === 'side' ? '右屏窗口已断开' : '应用窗口已断开')
+  if (announce) notify(`${WINDOW_SLOT_LABEL[slot]}窗口已断开`)
 }
 
-async function startAppWindow(slot: ScreenId) {
+async function startAppWindow(slot: WindowSlot) {
   if (appWindowBusy[slot]) return
   if (!scene) {
     notify('演播室尚未就绪')
@@ -1288,13 +1317,14 @@ async function startAppWindow(slot: ScreenId) {
     let capture = windowCaptures[slot]
     if (!capture) {
       capture = createWindowCapture({
+        ...WINDOW_SLOT_CANVAS[slot],
         onFrame: () => scene?.refreshAppScreen(slot),
         onEnd: () => {
           if (!appWindowOn[slot]) return
           appWindowOn[slot] = false
           appWindowLabel[slot] = ''
           scene?.setAppScreen(slot, null)
-          notify(slot === 'side' ? '右屏窗口已断开' : '应用窗口已断开')
+          notify(`${WINDOW_SLOT_LABEL[slot]}窗口已断开`)
         },
       })
       windowCaptures[slot] = capture
@@ -1303,7 +1333,7 @@ async function startAppWindow(slot: ScreenId) {
     scene.setAppScreen(slot, capture.canvas)
     appWindowLabel[slot] = label
     appWindowOn[slot] = true
-    const where = slot === 'side' ? '右屏右区' : '大屏右区'
+    const where = WINDOW_SLOT_LABEL[slot]
     notify(label === '应用窗口' ? `应用窗口已接入 · ${where}显示窗口画面` : `应用窗口已接入 · ${where}显示「${label}」`)
   } catch (cause) {
     stopAppWindow(slot, false)
@@ -1314,7 +1344,7 @@ async function startAppWindow(slot: ScreenId) {
   }
 }
 
-function toggleAppWindow(slot: ScreenId) {
+function toggleAppWindow(slot: WindowSlot) {
   if (appWindowBusy[slot]) return
   if (appWindowOn[slot]) {
     stopAppWindow(slot)
@@ -1613,8 +1643,7 @@ onUnmounted(() => {
   stopStateSync?.()
   stopVoiceSync?.()
   stopHostVideo()
-  stopAppWindow('main', false)
-  stopAppWindow('side', false)
+  for (const slot of WINDOW_SLOTS) stopAppWindow(slot, false)
   releaseWallObjectUrl()
   stopControlStart?.()
   focusSurface?.removeEventListener('pointerdown', onScenePointerDown)
@@ -1779,11 +1808,11 @@ onUnmounted(() => {
         <button class="human-connect" :class="{ active: hostVideoOn }" type="button" :disabled="hostVideoBusy" @click="toggleHostVideo">
           <i></i>{{ hostVideoBusy ? '接入中' : hostVideoOn ? '人物已接入' : '人物接入' }}
         </button>
-        <button class="human-connect window-connect" :class="{ active: appWindowOn.main }" type="button" :disabled="appWindowBusy.main" title="把任意应用窗口接到主大屏右区（在系统选择器里选窗口）" @click="toggleAppWindow('main')">
-          <i></i>{{ appWindowBusy.main ? '选择中' : appWindowOn.main ? '主屏已接入' : '主屏窗口' }}
+        <button class="human-connect window-connect" :class="{ active: appWindowOn['main.right'] }" type="button" :disabled="appWindowBusy['main.right']" title="把任意应用窗口接到主大屏右区（在系统选择器里选窗口）" @click="toggleAppWindow('main.right')">
+          <i></i>{{ appWindowBusy['main.right'] ? '选择中' : appWindowOn['main.right'] ? '主屏已接入' : '主屏窗口' }}
         </button>
-        <button class="human-connect window-connect" :class="{ active: appWindowOn.side }" type="button" :disabled="appWindowBusy.side" title="把任意应用窗口接到右侧第二块屏（在系统选择器里选窗口）" @click="toggleAppWindow('side')">
-          <i></i>{{ appWindowBusy.side ? '选择中' : appWindowOn.side ? '右屏已接入' : '右屏窗口' }}
+        <button class="human-connect window-connect" :class="{ active: appWindowOn['side.right'] }" type="button" :disabled="appWindowBusy['side.right']" title="把任意应用窗口接到右侧屏右区（在系统选择器里选窗口）" @click="toggleAppWindow('side.right')">
+          <i></i>{{ appWindowBusy['side.right'] ? '选择中' : appWindowOn['side.right'] ? '右屏右区已接入' : '右屏窗口' }}
         </button>
         <div class="live-status" :data-phase="phase"><i></i><span>{{ phaseLabel }}</span><b v-if="phase !== 'prep'">{{ timecode }}</b></div>
         <button class="icon-button" type="button" title="纯净画面 H" aria-label="切换纯净画面" @click="cleanMode = true">
@@ -1904,11 +1933,21 @@ onUnmounted(() => {
             <div class="zone-row" :class="{ live: centerZoneLabel !== 'PerfXLab Logo' }">
               <span>主屏中区 · 16:9</span><b>{{ centerZoneLabel }}</b>
             </div>
-            <div class="zone-row" :class="{ live: appWindowOn.main }">
-              <span>主屏右区 · 4:3</span><b>{{ rightZoneLabel('main') }}</b>
+            <div class="zone-row" :class="{ live: appWindowOn['main.right'] }">
+              <span>主屏右区 · 4:3</span><b>{{ windowSlotLabel('main.right') }}</b>
+              <button class="zone-connect" type="button" :disabled="appWindowBusy['main.right']" @click="toggleAppWindow('main.right')">{{ appWindowBusy['main.right'] ? '选择中' : appWindowOn['main.right'] ? '断开' : '接入' }}</button>
             </div>
-            <div class="zone-row" :class="{ live: appWindowOn.side }">
-              <span>右屏右区 · 4:3</span><b>{{ rightZoneLabel('side') }}</b>
+            <div class="zone-row" :class="{ live: appWindowOn['side.left'] }">
+              <span>右屏左区 · 4:3</span><b>{{ windowSlotLabel('side.left') }}</b>
+              <button class="zone-connect" type="button" :disabled="appWindowBusy['side.left']" @click="toggleAppWindow('side.left')">{{ appWindowBusy['side.left'] ? '选择中' : appWindowOn['side.left'] ? '断开' : '接入' }}</button>
+            </div>
+            <div class="zone-row" :class="{ live: appWindowOn['side.center'] }">
+              <span>右屏中区 · 16:9</span><b>{{ windowSlotLabel('side.center') }}</b>
+              <button class="zone-connect" type="button" :disabled="appWindowBusy['side.center']" @click="toggleAppWindow('side.center')">{{ appWindowBusy['side.center'] ? '选择中' : appWindowOn['side.center'] ? '断开' : '接入' }}</button>
+            </div>
+            <div class="zone-row" :class="{ live: appWindowOn['side.right'] }">
+              <span>右屏右区 · 4:3</span><b>{{ windowSlotLabel('side.right') }}</b>
+              <button class="zone-connect" type="button" :disabled="appWindowBusy['side.right']" @click="toggleAppWindow('side.right')">{{ appWindowBusy['side.right'] ? '选择中' : appWindowOn['side.right'] ? '断开' : '接入' }}</button>
             </div>
           </div>
         </section>
@@ -1999,8 +2038,10 @@ onUnmounted(() => {
       <button type="button" @click="stopDance">停止舞蹈</button>
     </aside>
     <video ref="hostVideoEl" class="host-video-source" autoplay muted playsinline></video>
-    <video ref="appWindowVideoElMain" class="host-video-source" autoplay muted playsinline></video>
-    <video ref="appWindowVideoElSide" class="host-video-source" autoplay muted playsinline></video>
+    <video ref="appWindowVideoElMainRight" class="host-video-source" autoplay muted playsinline></video>
+    <video ref="appWindowVideoElSideLeft" class="host-video-source" autoplay muted playsinline></video>
+    <video ref="appWindowVideoElSideCenter" class="host-video-source" autoplay muted playsinline></video>
+    <video ref="appWindowVideoElSideRight" class="host-video-source" autoplay muted playsinline></video>
     <div v-if="toast" class="studio-toast" role="status">{{ toast }}</div>
     <button v-if="cleanMode" class="restore-ui" type="button" @click="cleanMode = false">显示导播界面 <kbd>H</kbd></button>
     <div v-if="!ready && !error" class="scene-loading"><span class="loading-mark"></span><p>正在布置未来演播空间</p><em>LOCAL AVATAR + REAL-TIME 3D</em></div>

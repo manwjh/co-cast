@@ -1512,6 +1512,39 @@ a:focus-visible {
   color: rgba(10, 132, 255, 0.75);
 }
 
+.zone-connect {
+  flex: none;
+  padding: 3px 8px;
+  border: 1px solid var(--studio-line);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--studio-ink-soft);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.zone-connect:hover:not(:disabled) {
+  border-color: rgba(10, 132, 255, 0.55);
+  color: rgba(10, 132, 255, 0.9);
+}
+
+.zone-connect:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.zone-row.live .zone-connect {
+  border-color: rgba(255, 120, 120, 0.5);
+  color: #ff8787;
+}
+
+.zone-row.live .zone-connect:hover:not(:disabled) {
+  background: rgba(255, 120, 120, 0.08);
+}
+
 /* 机位命名对话框。 */
 .shot-name-veil {
   inset: 0;
