@@ -28,7 +28,7 @@ import {
 } from '@/lib/studio-backdrop'
 import type { StudioLight, StudioShot, AvatarPoint, AvatarDance } from '@/lib/studio-types'
 import type { FocusTarget } from '@/lib/studio-focus'
-import { mountGlassScreen, type GlassScreenSpec } from '@/lib/studio-glass-screen'
+import { mountGlassScreen, type GlassScreenQuad, type GlassScreenSpec } from '@/lib/studio-glass-screen'
 
 CameraControls.install({ THREE })
 
@@ -41,12 +41,6 @@ export interface ShotView {
   position: Point
   target: Point
   fov: number
-}
-
-/** 准备阶段悬浮屏前表面四角在视口中的位置（TL / TR / BR / BL）；clip 是收放进度。 */
-export interface PrepScreenQuad {
-  points: Array<{ x: number; y: number }>
-  clip: number
 }
 
 export interface WallBackdropSnapshot {
@@ -69,11 +63,11 @@ export interface StudioSceneHandle {
   /** 准备阶段的悬浮对词屏：显示 / 收起（带全息收放动画）。 */
   setPrepScreen: (visible: boolean, immediate?: boolean) => void
   /** 悬浮屏前表面四角在视口中的位置；null 表示不在画面里（相机转开 / 已收起）。 */
-  getPrepScreenQuad: () => PrepScreenQuad | null
+  getPrepScreenQuad: () => GlassScreenQuad | null
   /** 直播阶段的对话屏：点数字人展开，显示对话记录 + 文字输入；再点数字人/点空白收起。 */
   setLiveScreen: (visible: boolean, immediate?: boolean) => void
   /** 直播对话屏前表面四角在视口中的位置；null 表示不可见。 */
-  getLiveScreenQuad: () => PrepScreenQuad | null
+  getLiveScreenQuad: () => GlassScreenQuad | null
   /** 指针是否落在数字人身上（直播阶段点击数字人弹出对话屏）。 */
   pickAvatar: (clientX: number, clientY: number) => boolean
   setMedia: (media: { kind: string; url: string; title: string }) => void
@@ -851,7 +845,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     prepScreen.setVisible(visible, immediate)
   }
 
-  function getPrepScreenQuad(): PrepScreenQuad | null {
+  function getPrepScreenQuad(): GlassScreenQuad | null {
     return prepScreen.getQuad()
   }
 
@@ -859,7 +853,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     liveScreen.setVisible(visible, immediate)
   }
 
-  function getLiveScreenQuad(): PrepScreenQuad | null {
+  function getLiveScreenQuad(): GlassScreenQuad | null {
     return liveScreen.getQuad()
   }
 

@@ -182,7 +182,6 @@ const elapsed = ref(0)
 const clockTick = ref(0)
 const toast = ref('')
 const liveCaption = ref('')
-const liveSpeaker = ref('半拍')
 // 直播对话屏的完整对话记录（历史对话统一收拢进玻璃屏）。
 const liveLog = ref<LiveLine[]>([])
 // 准备阶段的悬浮对词屏：3D 屏在场景里，文字/输入是贴在投影矩形上的 DOM 层。
@@ -308,19 +307,9 @@ const timecode = computed(() => {
   return [hours, minutes, seconds].map((part) => String(part).padStart(2, '0')).join(':')
 })
 const hasMedia = computed(() => !!store.state?.media?.url && store.state.media.kind !== 'none')
-const caption = computed(() => {
-  // 实时字幕只给王哥的语音转写（有 partial 中间态）。
-  // 半拍的回复是流式且确定性的，直接整段进对话记录，不在这里逐字滚动。
-  if (signalConnected.value) {
-    if (liveCaption.value) return liveCaption.value
-    if (phase.value === 'prep') return '本场正在准备，等待直播信号。'
-    if (phase.value === 'pause') return '直播已暂停，马上回来。'
-    if (phase.value === 'end') return '本场直播已结束。'
-    return ''
-  }
-  return '真实人物视频、AI 主播与内容，在同一个实时演播空间中。'
-})
-const captionSpeaker = computed(() => signalConnected.value ? liveSpeaker.value : '半拍')
+// 玻璃屏顶部实时字幕：只显示王哥的语音转写（有 partial 中间态）。
+// 半拍的回复是流式且确定性的，直接整段进对话记录，不在这里逐字滚动。
+const caption = computed(() => liveCaption.value)
 const embedMediaUrl = computed(() => {
   if (!signalConnected.value || store.state?.media?.kind !== 'embed' || !store.state.media.url) return ''
   return embedUrl(store.state.media.url, !!store.state.media.sound)
@@ -1485,7 +1474,6 @@ onMounted(async () => {
     asr: (event) => {
       if (demoActive.value || performanceDemoActive.value) return
       if (!event.text || event.filler) return
-      liveSpeaker.value = '王哥'
       liveCaption.value = event.text
       director.human()
       if (event.final) pushLiveLine('王哥', event.text)
@@ -1496,7 +1484,6 @@ onMounted(async () => {
       motionGate.start(event.turn_id)
       activeMotion.value = null
       aiBuffer = ''
-      liveSpeaker.value = '半拍'
       liveCaption.value = ''
       avatarPhase('thinking')
       director.ai()
@@ -1516,7 +1503,6 @@ onMounted(async () => {
     aiText: (event) => {
       if (demoActive.value || performanceDemoActive.value) return
       aiBuffer += event.text || ''
-      liveSpeaker.value = '半拍'
       // 半拍流式文本不进实时字幕，累积在 aiBuffer 里，aiDone 时整段进对话记录。
       avatarPhase('speaking')
       director.ai()
@@ -1704,9 +1690,9 @@ onUnmounted(() => {
           <button class="screen-close" type="button" title="关闭对话屏" aria-label="关闭对话屏" @click="closeLiveScreen">×</button>
         </div>
       </header>
-      <!-- 实时字幕：正在说的那句话（原底部字幕带收拢到这里）。 -->
+      <!-- 实时字幕：王哥正在说的那句话（原底部字幕带收拢到这里）。 -->
       <div v-if="caption" class="live-screen-live" aria-live="polite">
-        <span class="live-screen-speaker">{{ captionSpeaker }}</span>
+        <span class="live-screen-speaker">王哥</span>
         <p>{{ caption }}</p>
       </div>
       <div ref="liveLogEl" class="live-screen-log" role="log" aria-live="polite" @scroll.passive="onLiveScroll">
