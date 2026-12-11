@@ -1916,7 +1916,7 @@ onUnmounted(() => {
           <button type="button" @click="transition = transition === 'smooth' ? 'cut' : 'smooth'"><span>转场</span><b>{{ transition === 'smooth' ? '平滑移动' : '直接硬切' }}</b></button>
           <button type="button" @click="toggleCameraGuides"><span>机位标记</span><b>{{ cameraGuidesOn ? '显示中' : '已隐藏' }}</b></button>
         </section>
-        <p v-if="cameraGuidesOn" class="settings-note">切到「空间全局」机位后拖动画面，可以环视检查各机位的位置与朝向；当前机位自己的标记会自动隐藏。</p>
+        <p v-if="cameraGuidesOn" class="settings-note">切到「空间全局」机位后拖动画面，可以环视检查各机位的位置、朝向与取景范围（半透明框 = 目标点处的取景框）；当前机位自己的标记会自动隐藏。</p>
         <section v-if="activeMotion" class="motion-status">
           <h3>动作导演 · TURN {{ activeMotion.turn_id }}</h3>
           <div class="motion-summary">

@@ -38,8 +38,11 @@ export type { OutfitVariant, BodyShape, SkinTone } from '@/lib/studio-avatar'
 
 type Point = [number, number, number]
 
-/** 大屏位：main = 正面主大屏，side = 右侧第二块（窗口接入用）。 */
-export type ScreenId = 'main' | 'side'
+/** 窗口接入槽位：主屏右区 + 右侧第二块屏三个分区（都用来接「窗口接入」信号）。 */
+export type WindowSlot = 'main.right' | 'side.left' | 'side.center' | 'side.right'
+
+/** 全部窗口槽位（固定顺序，UI 与清理都按这份走）。 */
+export const WINDOW_SLOTS: WindowSlot[] = ['main.right', 'side.left', 'side.center', 'side.right']
 
 export interface ShotView {
   position: Point
@@ -76,7 +79,7 @@ export interface StudioSceneHandle {
     total: number
     visible: number
     labels: string[]
-    entries: Array<{ label: string; visible: boolean }>
+    entries: Array<{ label: string; visible: boolean; frustum: boolean }>
   }
   setLight: (mode: StudioLight) => void
   setProgram: (title: string, subtitle: string) => void
@@ -92,10 +95,10 @@ export interface StudioSceneHandle {
   pickAvatar: (clientX: number, clientY: number) => boolean
   setMedia: (media: { kind: string; url: string; title: string }) => void
   setHostVideo: (video: HTMLVideoElement | null) => void
-  /** 应用窗口（4:3 画布）贴到指定屏的右区；null 回到 Logo。screen = main / side。 */
-  setAppScreen: (screen: ScreenId, canvas: HTMLCanvasElement | null) => void
+  /** 应用窗口（4:3 画布）贴到指定槽位的分区；null 回到 Logo。slot ∈ WINDOW_SLOTS。 */
+  setAppScreen: (slot: WindowSlot, canvas: HTMLCanvasElement | null) => void
   /** 页面重绘画布后调用，标记纹理需要上传。 */
-  refreshAppScreen: (screen: ScreenId) => void
+  refreshAppScreen: (slot: WindowSlot) => void
   setAvatarLevel: (level: number) => void
   setAvatarPhase: (phase: AvatarPhase) => void
   setAvatarGaze: (target: AvatarGaze) => void
@@ -1025,6 +1028,55 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     return sprite
   }
 
+  const GUIDE_UP = new THREE.Vector3(0, 1, 0)
+
+  /**
+   * 取景范围：从相机位置画四条棱到「目标点距离处」的取景框，框内半透明填充。
+   * 宽高比用当前画面比例，fov 用机位自己的视场角 —— 框有多大，这台机位就拍多大。
+   */
+  function buildFrustum(position: THREE.Vector3, target: THREE.Vector3, fov: number, color: string) {
+    const group = new THREE.Group()
+    group.name = 'frustum'
+    const distance = THREE.MathUtils.clamp(position.distanceTo(target), 1.5, 14)
+    const halfHeight = distance * Math.tan(THREE.MathUtils.degToRad(fov) / 2)
+    const halfWidth = halfHeight * camera.aspect
+    const forward = target.clone().sub(position).normalize()
+    const right = new THREE.Vector3().crossVectors(forward, GUIDE_UP)
+    // 正俯视 / 正仰视时 forward 与 up 共线，叉积为零向量：退回用 +x 当右方向。
+    if (right.lengthSq() < 1e-6) right.set(1, 0, 0)
+    right.normalize()
+    const up = new THREE.Vector3().crossVectors(right, forward).normalize()
+    const center = position.clone().addScaledVector(forward, distance)
+    const corners = [
+      center.clone().addScaledVector(right, -halfWidth).addScaledVector(up, halfHeight),
+      center.clone().addScaledVector(right, halfWidth).addScaledVector(up, halfHeight),
+      center.clone().addScaledVector(right, halfWidth).addScaledVector(up, -halfHeight),
+      center.clone().addScaledVector(right, -halfWidth).addScaledVector(up, -halfHeight),
+    ]
+    const points: THREE.Vector3[] = []
+    for (let index = 0; index < 4; index++) {
+      points.push(position, corners[index])
+      points.push(corners[index], corners[(index + 1) % 4])
+    }
+    const edges = new THREE.LineSegments(
+      new THREE.BufferGeometry().setFromPoints(points),
+      new THREE.LineBasicMaterial({ color, toneMapped: false, transparent: true, opacity: 0.75 }),
+    )
+    const frame = new THREE.Mesh(
+      new THREE.BufferGeometry().setFromPoints(corners).setIndex([0, 1, 2, 0, 2, 3]),
+      new THREE.MeshBasicMaterial({
+        color,
+        toneMapped: false,
+        transparent: true,
+        opacity: 0.1,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    )
+    group.add(edges, frame)
+    return group
+  }
+
   function buildCameraGuides() {
     disposeCameraGuides()
     const table = portrait ? PORTRAIT_SHOTS : SHOTS
@@ -1057,7 +1109,8 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
       const label = guideLabelSprite(spec.label, spec.color)
       label.position.copy(position)
       label.position.y += 0.42
-      entry.add(rig, line, dot, label)
+      const frustum = buildFrustum(position, target, spec.view.fov, spec.color)
+      entry.add(rig, line, dot, label, frustum)
       root.add(entry)
       cameraGuideEntries.push({ group: entry, position, label: spec.label })
     }
@@ -1080,7 +1133,11 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
       total: cameraGuideEntries.length,
       visible: cameraGuideEntries.filter((entry) => entry.group.visible).length,
       labels: cameraGuideEntries.map((entry) => entry.label),
-      entries: cameraGuideEntries.map((entry) => ({ label: entry.label, visible: entry.group.visible })),
+      entries: cameraGuideEntries.map((entry) => ({
+        label: entry.label,
+        visible: entry.group.visible,
+        frustum: !!entry.group.getObjectByName('frustum'),
+      })),
     }
   }
 
@@ -1124,7 +1181,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   let hostVideoTexture: THREE.VideoTexture | null = null
   let hostVideoElement: HTMLVideoElement | null = null
   let hostVideoCrop: (() => void) | null = null
-  const appScreenTextures: Partial<Record<ScreenId, THREE.CanvasTexture>> = {}
+  const appScreenTextures: Partial<Record<WindowSlot, THREE.CanvasTexture>> = {}
 
   // 中区（主画面）优先级：媒体（图片/视频）> 幻灯标题 > PerfXLab Logo。
   // setProgram / setMedia 都走这里，避免互相覆盖。
@@ -1249,29 +1306,34 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     crop()
   }
 
-  // 右区：应用窗口。画面由页面在 canvas 上做 4:3 contain 合成，场景只负责贴图；
+  // 窗口接入：画面由页面在 canvas 上做 4:3 contain 合成，场景只负责贴图；
   // 画布尺寸固定，所以不需要像人物视频那样监听 resize。
-  // 每块屏都有自己的「右区」窗口位：screen = 'main'（正面大屏）或 'side'（右侧第二块）。
-  function appWindowZone(screen: ScreenId): ScreenZone {
-    return screen === 'side' ? sideZones.right : zones.right
+  // 每个槽位对应一块具体分区：主屏右区 + 右侧屏左/中/右（右侧屏三块都可接信号）。
+  function windowZone(slot: WindowSlot): ScreenZone {
+    switch (slot) {
+      case 'main.right': return zones.right
+      case 'side.left': return sideZones.left
+      case 'side.center': return sideZones.center
+      case 'side.right': return sideZones.right
+    }
   }
 
-  function setAppScreen(screen: ScreenId, canvas: HTMLCanvasElement | null) {
-    appScreenTextures[screen]?.dispose()
-    delete appScreenTextures[screen]
+  function setAppScreen(slot: WindowSlot, canvas: HTMLCanvasElement | null) {
+    appScreenTextures[slot]?.dispose()
+    delete appScreenTextures[slot]
     if (!canvas) {
-      setZoneContent(appWindowZone(screen), null)
+      setZoneContent(windowZone(slot), null)
       return
     }
     const texture = new THREE.CanvasTexture(canvas)
     texture.colorSpace = THREE.SRGBColorSpace
     texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8)
-    appScreenTextures[screen] = texture
-    setZoneContent(appWindowZone(screen), texture)
+    appScreenTextures[slot] = texture
+    setZoneContent(windowZone(slot), texture)
   }
 
-  function refreshAppScreen(screen: ScreenId) {
-    const texture = appScreenTextures[screen]
+  function refreshAppScreen(slot: WindowSlot) {
+    const texture = appScreenTextures[slot]
     if (texture) texture.needsUpdate = true
   }
 
@@ -1464,7 +1526,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     camera.aspect = width / height
     camera.updateProjectionMatrix()
     if (orientationChanged) setShot(activeShot, false)
-    // 横竖屏用的是两套机位表，标记要跟着重建。
+    // 横竖屏换的是机位表，窗口缩放换的是取景框宽高比：两种情况都要重建标记。
     if (cameraGuides) buildCameraGuides()
     prepScreen.applyLayout()
     liveScreen.applyLayout()
@@ -1527,8 +1589,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     controls.dispose()
     clearMedia()
     setHostVideo(null)
-    setAppScreen('main', null)
-    setAppScreen('side', null)
+    for (const slot of WINDOW_SLOTS) setAppScreen(slot, null)
     prepScreen.dispose()
     liveScreen.dispose()
     sky.dispose()
