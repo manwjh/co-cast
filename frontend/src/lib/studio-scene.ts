@@ -149,6 +149,8 @@ export interface StudioSceneHandle {
   /** 开口处天空：按 /__sky 的「时间+天气」驱动太阳/云。 */
   setSky: (data: SkyData) => void
   getSky: () => SkyData | null
+  /** 地面贴字：数组前两项（主行 / 副行）；传 null 或空数组隐藏。 */
+  setFloorText: (lines: string[] | null) => void
   /** 相机拖拽开始：返回取消订阅。用于把拖拽和点击区分开。 */
   onControlStart: (listener: () => void) => () => void
   destroy: () => void
@@ -194,6 +196,13 @@ const MAIN_SCREEN_WALL = wallPlacement(0)
 // 与相机交互参数留在 mountStudioScene 原地。调房间外观改这里，不用在函数体里翻字面量。
 const STUDIO_LAYOUT = {
   floor: { size: 40, color: '#dedee3', roughness: 0.9, metalness: 0.04 },
+  // 地面贴字：两行等大的字直接落在地板上（无底板），位于主持位前方的空地。
+  floorText: {
+    size: [5.6, 1.75] as [number, number],   // 宽 × 高（米）
+    position: [0, 0.9] as [number, number],  // x, z 落点；y 抬高 lift 避免与地板共面闪烁
+    lift: 0.012,
+    lines: ['Hello World', 'Hello humans'],
+  },
   wall: { height: 8.6, baseY: 0, baseColor: '#5F6B76', roughness: 0.82, metalness: 0.03 },
   ceiling: {
     y: 8.55,
@@ -483,6 +492,38 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     return new THREE.MeshBasicMaterial({ map: texture, toneMapped: false })
   }
 
+  // 地面贴字贴图：只有字，没有底板。两行字直接落在地板上，用深色 + 轻微投影
+  // 保证在浅灰地面上依然读得清。画布顶部对应世界 -z（屏幕方向），所以从观众侧（+z）看是正的。
+  function makeFloorTextTexture(lines: readonly string[]): THREE.Texture {
+    const W = 2240
+    const H = 700
+    const line1 = (lines[0] ?? '').trim()
+    const line2 = (lines[1] ?? '').trim()
+    return makeTexture(W, H, (ctx) => {
+      ctx.clearRect(0, 0, W, H)
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'alphabetic'
+      // 轻微投影：让字从浅灰地板上浮起来一点。
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.28)'
+      ctx.shadowBlur = 10
+      ctx.shadowOffsetY = 4
+
+      // 两行一样大，用颜色区分：主行深蓝灰、副行品牌蓝。
+      const font = '600 150px -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", sans-serif'
+      ctx.font = font
+      ctx.fillStyle = '#243240'
+      ctx.fillText(line1, W / 2, 340)
+
+      ctx.fillStyle = '#0a84ff'
+      ctx.fillText(line2, W / 2, 540)
+
+      // 关掉阴影，避免影响后续绘制（这里没有后续，但保持干净）。
+      ctx.shadowColor = 'transparent'
+      ctx.shadowBlur = 0
+      ctx.shadowOffsetY = 0
+    })
+  }
+
   // 聚焦红点：激光笔的光晕。用 Sprite 始终面向相机，按距离缩放保持屏幕上大小恒定；
   // 加法混合让它在亮屏上也读得出来。射线检测时跳过它，否则红点会挡住自己。
   const FOCUS_RING = {
@@ -552,6 +593,39 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     [0, ROOM_FLOOR_Y, 0],
   )
   floor.rotation.x = -Math.PI / 2
+
+  // 地面贴字：只有字没有底板，平铺在地板上（抬高一点避免 z-fighting）。
+  // MeshBasic + toneMapped:false 保证字不被灯光/色调映射洗灰，永远清晰。
+  const floorTextMaterial = new THREE.MeshBasicMaterial({
+    map: makeFloorTextTexture(STUDIO_LAYOUT.floorText.lines),
+    transparent: true,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const floorText = addMesh(
+    world,
+    new THREE.PlaneGeometry(STUDIO_LAYOUT.floorText.size[0], STUDIO_LAYOUT.floorText.size[1]),
+    floorTextMaterial,
+    [
+      STUDIO_LAYOUT.floorText.position[0],
+      ROOM_FLOOR_Y + STUDIO_LAYOUT.floorText.lift,
+      STUDIO_LAYOUT.floorText.position[1],
+    ],
+    false,
+  )
+  floorText.rotation.x = -Math.PI / 2
+
+  // 更换地面贴字：数组前两项（主行 / 副行）；传 null 或空数组隐藏。
+  function setFloorText(lines: readonly string[] | null) {
+    const text = (lines ?? []).map((line) => String(line).trim()).filter(Boolean).slice(0, 2)
+    floorText.visible = text.length > 0
+    if (!text.length) return
+    const next = makeFloorTextTexture(text)
+    const previous = floorTextMaterial.map
+    floorTextMaterial.map = next
+    floorTextMaterial.needsUpdate = true
+    previous?.dispose()
+  }
 
   // 环形墙：默认灰墙；贴图可以是 2:1 全景（裁地平线一带铺满）、
   // 手机全景（整幅纵向铺开）或普通图片（平铺墙纸）。UV 由 studio-backdrop 算。
@@ -1895,5 +1969,5 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, destroy }
+  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, setFloorText, destroy }
 }
