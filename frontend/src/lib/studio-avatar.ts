@@ -8,9 +8,7 @@ import {
   RIG_CONTRACT,
   RIG_STAND_POSE,
   checkRigContract,
-  deltaFromPose,
   normalizeDirection,
-  overrideToward,
   poseFromBind,
   quatFromEuler,
   quatMultiply,
@@ -28,7 +26,13 @@ import {
 import { vec } from '@/lib/anim/vec'
 import { ACCEPTANCE, TURN, valuesOf } from '@/lib/anim/tuning'
 import { calibrateTracks } from '@/lib/anim/clipcal'
-import { findOwnerOverflow, type OwnerClaim } from '@/lib/anim/ownership'
+import {
+  effectiveWeight, evaluateLayers, findOwnerOverflow,
+  type Layer, type OwnerClaim,
+} from '@/lib/anim/layers'
+import { createPoseRig, createRigPose, readPose, writePose, type PoseRig } from '@/lib/anim/bridge'
+import { resetPose, type PoseBuffer } from '@/lib/anim/pose'
+import { createMask, fullBodyMask, type BoneMask } from '@/lib/anim/mask'
 import { SEMANTICS, createSemanticRunner, isMotionSemantic, type MotionSemantic, type SemanticFrame, type SemanticPose } from '@/lib/studio-semantics'
 import { solveLegReach, swingToward } from '@/lib/studio-ik'
 
@@ -380,6 +384,65 @@ export function mountStudioAvatar(
   const clipBones = new Set<string>()
   /** 骨骼名 → 骨骼对象（片段轨道按名字找骨骼）。 */
   const boneObjects = new Map<string, THREE.Bone>()
+  // —— 姿态层栈 ——
+  // 每帧只有 composeFrame() 调 writePose 写骨骼。生产者（身体/语义/舞蹈）只填姿态缓冲，
+  // 它们的签名里没有骨骼参数，所以想"顺手改一下骨骼"都没有入口。
+  let rig: PoseRig | null = null
+  let clipPose: PoseBuffer | null = null
+  let bodyDelta: PoseBuffer | null = null
+  let outPose: PoseBuffer | null = null
+  let standAbs: PoseBuffer | null = null
+  let semPose: PoseBuffer | null = null
+  let danceOffset: PoseBuffer | null = null
+  let fullMask: BoneMask | null = null
+  let danceMask: BoneMask | null = null
+  let semMask: BoneMask | null = null
+  let semActive = false
+  let danceActive = false
+  const poseLayers: Layer[] = []
+  const deltaIndex = new Map<THREE.Object3D, number>()
+
+  /** 把一根骨的旋转偏移写进 bodyDelta（层栈以加法层应用）。 */
+  function setDelta(bone: THREE.Object3D | null, q: THREE.Quaternion) {
+    if (!bone || !bodyDelta) return
+    const i = deltaIndex.get(bone)
+    if (i === undefined) return
+    const o = i * 4
+    bodyDelta.quats[o] = q.x
+    bodyDelta.quats[o + 1] = q.y
+    bodyDelta.quats[o + 2] = q.z
+    bodyDelta.quats[o + 3] = q.w
+  }
+
+  /** 建姿态栈：一个 rig、六块缓冲、两张遮罩。 */
+  function buildPoseStack() {
+    if (!root || boneObjects.size === 0) return
+    const names = [...boneObjects.keys()]
+    rig = createPoseRig(root, names)
+    clipPose = createRigPose(rig)
+    bodyDelta = createRigPose(rig)
+    outPose = createRigPose(rig)
+    standAbs = createRigPose(rig)
+    semPose = createRigPose(rig)
+    danceOffset = createRigPose(rig)
+    fullMask = fullBodyMask(names)
+    deltaIndex.clear()
+    rig.nodes.forEach((node, i) => { if (node) deltaIndex.set(node as unknown as THREE.Object3D, i) })
+    // 绝对站姿 = bind ⊗ RIG_STAND_POSE，舞蹈的 offset 层拿它当 anchor。
+    for (const [name, e] of Object.entries(RIG_STAND_POSE)) {
+      const bind = bindQuats.get(name)
+      if (!bind || !standAbs) continue
+      const q = poseFromBind(bind, quatFromEuler(e[0], e[1], e[2]))
+      const i = standAbs.bones.indexOf(name)
+      if (i < 0) continue
+      const o = i * 4
+      standAbs.quats[o] = q.x
+      standAbs.quats[o + 1] = q.y
+      standAbs.quats[o + 2] = q.z
+      standAbs.quats[o + 3] = q.w
+    }
+    danceMask = createMask(Object.fromEntries(DANCE_OWNED_BONES.map((bone) => [bone, 1])))
+  }
   /** 动画片段的输出。mixer 只在累计值变化时才写回骨骼；没写时骨骼会停在程序化层上一次的结果上，
    *  所以每帧先把骨骼摆回这份输出、mixer 之后再读回来，程序化层才不会把偏移逐帧累加。 */
   const clipOut = new Map<string, THREE.Quaternion>()
@@ -436,11 +499,6 @@ export function mountStudioAvatar(
   // 趾骨：足锁锁的是趾（脚掌前缘），不是整只脚。模型没有趾骨时退回脚踝。
   let leftToe: THREE.Object3D | null = null
   let rightToe: THREE.Object3D | null = null
-  let spine0: THREE.Object3D | null = null
-  let leftShoulder: THREE.Object3D | null = null
-  let rightShoulder: THREE.Object3D | null = null
-  let leftHand: THREE.Object3D | null = null
-  let rightHand: THREE.Object3D | null = null
   let baseHead: THREE.Quaternion | null = null
   let baseNeck: THREE.Quaternion | null = null
   let baseSpine: THREE.Quaternion | null = null
@@ -1144,11 +1202,6 @@ export function mountStudioAvatar(
     rightFoot = root.getObjectByName('RightFoot') || null
     leftToe = root.getObjectByName('LeftToeBase') || null
     rightToe = root.getObjectByName('RightToeBase') || null
-    spine0 = root.getObjectByName('Spine') || null
-    leftShoulder = root.getObjectByName('LeftShoulder') || null
-    rightShoulder = root.getObjectByName('RightShoulder') || null
-    leftHand = root.getObjectByName('LeftHand') || null
-    rightHand = root.getObjectByName('RightHand') || null
     baseHead = head?.quaternion.clone() || null
     baseNeck = neck?.quaternion.clone() || null
     baseSpine = spine?.quaternion.clone() || null
@@ -1170,6 +1223,7 @@ export function mountStudioAvatar(
     captureBind()
     collectLayers()
     captureStandPose()
+    buildPoseStack()
     standReady = true
     registerWalkIfReady()
     captureBindFeet()
@@ -1240,26 +1294,44 @@ export function mountStudioAvatar(
    * 权重 1 时结果只由语义姿态决定，与基础片段写了什么无关。
    * 髋骨后移配重按父空间换算；腿按实测腿长倾斜，脚留在原地。
    */
-  function applySemanticPose(pose: SemanticPose, weight: number | ((bone: string) => number), delta = 0) {
-    const weightOf = typeof weight === 'function' ? weight : () => weight
-    const toward = (bone: THREE.Object3D | null, x: number, y: number, z: number) => {
-      if (!bone) return
-      const bind = bindQuats.get(bone.name)
-      if (!bind) return
-      const k = weightOf(bone.name)
-      if (k <= 0.002) return
-      const stand = standDeltas.get(bone.name) || IDENTITY_QUAT
-      const target = poseFromBind(bind, quatMultiply(stand, quatFromEuler(x, y, z)))
-      const current: Quat = { x: bone.quaternion.x, y: bone.quaternion.y, z: bone.quaternion.z, w: bone.quaternion.w }
-      const next = overrideToward(current, target, IDENTITY_QUAT, k)
-      bone.quaternion.set(next.x, next.y, next.z, next.w)
-    }
+  /**
+   * 语义层：把「bind × 站姿 × 语义偏移」写成绝对姿态（override 层）。
+   * 只写 semPose 与遮罩权重，不碰骨骼——骨骼由 composeFrame 统一写。
+   */
+  function fillSemanticLayer(pose: SemanticPose, weightOf: (bone: string) => number) {
+    if (!semPose) return
+    resetPose(semPose)
+    const weights: Record<string, number> = {}
     for (const [name, e] of Object.entries(pose.bones)) {
-      toward(boneObjects.get(name) ?? null, e[0], e[1], e[2])
+      const bind = bindQuats.get(name)
+      const k = weightOf(name)
+      if (!bind || k <= 0.002) continue
+      const stand = standDeltas.get(name) || IDENTITY_QUAT
+      const target = poseFromBind(bind, quatMultiply(stand, quatFromEuler(e[0], e[1], e[2])))
+      const i = semPose.bones.indexOf(name)
+      if (i < 0) continue
+      const o = i * 4
+      semPose.quats[o] = target.x
+      semPose.quats[o + 1] = target.y
+      semPose.quats[o + 2] = target.z
+      semPose.quats[o + 3] = target.w
+      weights[name] = k
     }
+    semMask = createMask(weights)
+    semActive = Object.keys(weights).length > 0
+  }
+
+  /**
+   * 语义动作的髋部位移 + 足锁。
+   * 必须在 composeFrame 之后调用：它要基于**最终姿态**把脚锁住，而不是基于片段输出。
+   */
+  function applySemanticHips(pose: SemanticPose, weightOf: (bone: string) => number, delta: number) {
     if (!hips || !hips.parent || !model) return
     const back = pose.hipsBack * weightOf('Hips')
-    if (back <= 0) return
+    if (back <= 0) {
+      applyFootLock(delta, 1, 1, 1)
+      return
+    }
     // 髋骨位置从「片段输出 / bind」这份明确基线算，不读当前值：同一帧里被套两次会累加。
     const hipsBaseline = clipOutPosition.get('Hips') || baseHipsPosition
     if (hipsBaseline) hips.position.copy(hipsBaseline)
@@ -1440,64 +1512,83 @@ export function mountStudioAvatar(
    * 也是"多写入者"从口头约束变成可测指标的地方。
    */
   function ownershipAudit() {
+    // 审计的输入就是 composeFrame 用过的层清单——同一份数据，
+    // 不会出现"改了求值忘了改审计"的静默失配。
     const claims: OwnerClaim[] = []
-    if (semanticFrame.pose) {
-      claims.push({
-        name: 'semantic',
-        bones: Object.keys(semanticFrame.pose.bones),
-        weight: 1 - danceLevel,
-      })
+    for (const layer of poseLayers) {
+      if (layer.kind === 'additive') continue
+      for (const bone of layer.pose.bones) {
+        const weight = effectiveWeight(layer, bone)
+        if (weight <= 0) continue
+        claims.push({ name: layer.name, bones: [bone], weight })
+      }
     }
-    claims.push({ name: 'dance', bones: DANCE_OWNED_BONES, weight: danceLevel })
     return { claims, overflow: findOwnerOverflow(claims) }
   }
 
-  function applyDancePose(pose: DancePose, level: number, delta = 0) {
-    const own = (bone: THREE.Object3D | null, x: number, y: number, z: number) => {
-      if (!bone) return
-      const bind = bindQuats.get(bone.name)
-      if (!bind) return
-      const base = deltaFromPose(bind, bone.quaternion)
-      const stand = standDeltas.get(bone.name) || IDENTITY_QUAT
-      const next = poseFromBind(bind, overrideToward(base, stand, quatFromEuler(x, y, z), level))
-      bone.quaternion.set(next.x, next.y, next.z, next.w)
+  /**
+   * 舞蹈层：把动作偏移写成 offset 层（先回站姿，再乘偏移）。
+   * 只写 danceOffset 与激活标志，不碰骨骼。
+   */
+  function fillDanceLayer(pose: DancePose, level: number) {
+    if (!danceOffset) return
+    resetPose(danceOffset)
+    danceActive = level > 0.002
+    if (!danceActive) return
+    const put = (name: string, x: number, y: number, z: number) => {
+      const i = danceOffset!.bones.indexOf(name)
+      if (i < 0) return
+      const q = quatFromEuler(x, y, z)
+      const o = i * 4
+      danceOffset!.quats[o] = q.x
+      danceOffset!.quats[o + 1] = q.y
+      danceOffset!.quats[o + 2] = q.z
+      danceOffset!.quats[o + 3] = q.w
     }
-    // 髋部位置从「片段输出 / bind」这份明确基线算，不读当前值：
-    // 上一帧的落脚校正还留在骨骼上，读当前值会把校正累加进下一帧。
-    const hipsBaseline = clipOutPosition.get('Hips') || baseHipsPosition
-    if (hips && baseHipsPosition && hipsBaseline) {
-      hips.position.set(
-        THREE.MathUtils.lerp(hipsBaseline.x, baseHipsPosition.x, level) + pose.hipsX,
-        THREE.MathUtils.lerp(hipsBaseline.y, baseHipsPosition.y, level) + pose.hipsY,
-        THREE.MathUtils.lerp(hipsBaseline.z, baseHipsPosition.z, level),
-      )
-    }
-    own(hips, 0, pose.hipsRotY, pose.hipsRotZ)
     // 舞蹈层要接管整条链：肩、颈、手腕不接管的话，它们会跟着片段走，
     // 同一个舞蹈姿态在「有片段 / 片段全关」下结果就不一样了。
-    own(spine0, 0, 0, 0)
-    own(leftShoulder, 0, 0, 0)
-    own(rightShoulder, 0, 0, 0)
-    own(neck, 0, 0, 0)
-    own(leftHand, 0, 0, 0)
-    own(rightHand, 0, 0, 0)
-    own(spine, pose.spineX, pose.spineY, pose.spineZ)
-    own(spine1, 0, pose.spine1Y, 0)
-    own(head, pose.headX, pose.headY, pose.headZ)
-    own(leftArm, pose.leftArmX, 0, pose.leftArmZ)
-    own(rightArm, pose.rightArmX, 0, pose.rightArmZ)
-    own(leftForeArm, pose.leftForeX, 0, pose.leftForeZ)
-    own(rightForeArm, pose.rightForeX, 0, pose.rightForeZ)
-    own(leftUpLeg, pose.leftUpLegX, 0, 0)
-    own(leftLeg, pose.leftLegX, 0, 0)
-    own(leftFoot, pose.leftFootX, 0, 0)
-    own(rightUpLeg, pose.rightUpLegX, 0, 0)
-    own(rightLeg, pose.rightLegX, 0, 0)
-    own(rightFoot, pose.rightFootX, 0, 0)
-    settleFeet(level)
-    // 足锁在垂直校正之后跑：先定高度，再锁水平。
-    // 接触由动作编排声明（supportLeft/Right），不靠趾速推断。
-    applyFootLock(delta, level, pose.supportLeft, pose.supportRight)
+    // 写 0 偏移不是"不写"：offset 层会把它们收敛到站姿，这正是接管的意思。
+    put('Hips', 0, pose.hipsRotY, pose.hipsRotZ)
+    put('LeftShoulder', 0, 0, 0)
+    put('RightShoulder', 0, 0, 0)
+    put('Neck', 0, 0, 0)
+    put('LeftHand', 0, 0, 0)
+    put('RightHand', 0, 0, 0)
+    put('Spine', pose.spineX, pose.spineY, pose.spineZ)
+    put('Spine1', 0, pose.spine1Y, 0)
+    put('Head', pose.headX, pose.headY, pose.headZ)
+    put('LeftArm', pose.leftArmX, 0, pose.leftArmZ)
+    put('RightArm', pose.rightArmX, 0, pose.rightArmZ)
+    put('LeftForeArm', pose.leftForeX, 0, pose.leftForeZ)
+    put('RightForeArm', pose.rightForeX, 0, pose.rightForeZ)
+    put('LeftUpLeg', pose.leftUpLegX, 0, 0)
+    put('LeftLeg', pose.leftLegX, 0, 0)
+    put('LeftFoot', pose.leftFootX, 0, 0)
+    put('RightUpLeg', pose.rightUpLegX, 0, 0)
+    put('RightLeg', pose.rightLegX, 0, 0)
+    put('RightFoot', pose.rightFootX, 0, 0)
+  }
+
+  /**
+   * 每帧唯一的骨骼写入点：读片段 → 组装层 → 求值 → 写回。
+   * 这里不含任何角色语义，只有层清单；层清单也是所有权审计的输入。
+   */
+  function composeFrame() {
+    if (!rig || !clipPose || !bodyDelta || !outPose || !fullMask || !standAbs) return
+    readPose(rig, clipPose)
+    poseLayers.length = 0
+    poseLayers.push({ name: 'body', kind: 'additive', mask: fullMask, weight: 1, pose: bodyDelta })
+    if (semActive && semPose && semMask) {
+      poseLayers.push({ name: 'semantic', kind: 'override', mask: semMask, weight: 1, pose: semPose })
+    }
+    if (danceActive && danceOffset && danceMask) {
+      poseLayers.push({
+        name: 'dance', kind: 'offset', mask: danceMask, weight: danceLevel,
+        pose: danceOffset, anchor: standAbs,
+      })
+    }
+    evaluateLayers(clipPose, poseLayers, outPose)
+    writePose(rig, outPose)
   }
 
   const footProbe = new THREE.Vector3()
@@ -1667,11 +1758,13 @@ export function mountStudioAvatar(
     mTilt: number
   }
 
-  function applyBodyBones(ctx: BodyCtx) {
+  /** 身体层：把呼吸/点头/手势/程序化腿写成加法层偏移。不碰骨骼（没有骨骼参数）。 */
+  function fillBodyDeltas(ctx: BodyCtx) {
     const {
       delta, speaking, idleWeight, standFactor, turnLag, turnLean,
       mArms, mNod, mShake, mTilt,
     } = ctx
+    if (bodyDelta) resetPose(bodyDelta)
     // —— 头部姿态。 ——
     if (head && baseHead) {
       const listenNod = phase === 'listening' ? Math.pow((1 + Math.sin(lastElapsed * 0.6)) / 2, 4) * 0.018 : 0
@@ -1706,7 +1799,7 @@ export function mountStudioAvatar(
         shown.tilt,
       )
       target.setFromEuler(euler)
-      head.quaternion.copy(baseHead).multiply(target)
+      setDelta(head, target)
       if (DEBUG) {
         headDebug.phase = phase
         headDebug.speaking = speaking
@@ -1733,7 +1826,7 @@ export function mountStudioAvatar(
     if (neck && baseNeck) {
       euler.set(0, Math.sin(lastElapsed * 0.4) * 0.01, 0)
       target.setFromEuler(euler)
-      neck.quaternion.copy(baseNeck).multiply(target)
+      setDelta(neck, target)
     }
 
     // —— 身体 / 重心 / 呼吸。 ——
@@ -1746,12 +1839,12 @@ export function mountStudioAvatar(
         Math.sin(lastElapsed * 0.4) * 0.006 + turnLean * standFactor,
       )
       target.setFromEuler(euler)
-      spine.quaternion.copy(baseSpine).multiply(target)
+      setDelta(spine, target)
     }
     if (spine1 && baseSpine1) {
       euler.set(Math.sin(lastElapsed * 0.85) * 0.005, turnLag * 0.35 * standFactor, turnLean * 0.4 * standFactor)
       target.setFromEuler(euler)
-      spine1.quaternion.copy(baseSpine1).multiply(target)
+      setDelta(spine1, target)
     }
     if (hips && baseHips && baseHipsPosition) {
       // 重心摆动交给 idle 动画；这里只在动画没驱动髋部时用 bind 位置。
@@ -1764,7 +1857,7 @@ export function mountStudioAvatar(
       if (!walkAction) hips.position.y += Math.abs(Math.sin(walkCycle)) * 0.022 * walkShown
       euler.set(0, weight * 0.006, weight * 0.008)
       target.setFromEuler(euler)
-      hips.quaternion.copy(baseHips).multiply(target)
+      setDelta(hips, target)
     }
 
     const legSwing = walkAction ? 0 : Math.sin(walkCycle) * 0.34 * walkShown
@@ -1777,34 +1870,34 @@ export function mountStudioAvatar(
       if (leftUpLeg && baseLeftUpLeg) {
       euler.set(legSwing + stepLeft * 0.22, 0, 0)
       target.setFromEuler(euler)
-      leftUpLeg.quaternion.copy(baseLeftUpLeg).multiply(target)
+      setDelta(leftUpLeg, target)
     }
     if (rightUpLeg && baseRightUpLeg) {
       euler.set(-legSwing + stepRight * 0.22, 0, 0)
       target.setFromEuler(euler)
-      rightUpLeg.quaternion.copy(baseRightUpLeg).multiply(target)
+      setDelta(rightUpLeg, target)
     }
     if (leftLeg && baseLeftLeg) {
       // 屈膝是 −X（实测：+X 会把脚踝往前甩成伸膝）。
       euler.set(-(Math.max(0, -legSwing) * 0.72 + stepLeft * 0.34 + stepRight * 0.06), 0, 0)
       target.setFromEuler(euler)
-      leftLeg.quaternion.copy(baseLeftLeg).multiply(target)
+      setDelta(leftLeg, target)
     }
     if (rightLeg && baseRightLeg) {
       euler.set(-(Math.max(0, legSwing) * 0.72 + stepRight * 0.34 + stepLeft * 0.06), 0, 0)
       target.setFromEuler(euler)
-      rightLeg.quaternion.copy(baseRightLeg).multiply(target)
+      setDelta(rightLeg, target)
     }
     if (leftFoot && baseLeftFoot) {
       // 脚 +X 是勾脚、−X 是绷脚（实测），所以这里整体取反才是原本想写的方向。
       euler.set(legSwing * 0.42 + stepLeft * 0.18, 0, 0)
       target.setFromEuler(euler)
-      leftFoot.quaternion.copy(baseLeftFoot).multiply(target)
+      setDelta(leftFoot, target)
     }
     if (rightFoot && baseRightFoot) {
       euler.set(-legSwing * 0.42 + stepRight * 0.18, 0, 0)
       target.setFromEuler(euler)
-      rightFoot.quaternion.copy(baseRightFoot).multiply(target)
+      setDelta(rightFoot, target)
     }
     }
 
@@ -1837,7 +1930,7 @@ export function mountStudioAvatar(
         THREE.MathUtils.clamp(pose.leftArmZ * idleWeight + gesture * 0.8, -0.4, 0.6),
       )
       target.setFromEuler(euler)
-      leftArm.quaternion.copy(baseLeftArm).multiply(target)
+      setDelta(leftArm, target)
     }
     if (rightArm && baseRightArm) {
       euler.set(
@@ -1846,7 +1939,7 @@ export function mountStudioAvatar(
         THREE.MathUtils.clamp(pose.rightArmZ * idleWeight - gesture * 0.8, -0.6, 0.4),
       )
       target.setFromEuler(euler)
-      rightArm.quaternion.copy(baseRightArm).multiply(target)
+      setDelta(rightArm, target)
     }
     if (leftForeArm && baseLeftForeArm) {
       euler.set(
@@ -1855,7 +1948,7 @@ export function mountStudioAvatar(
         THREE.MathUtils.clamp(pose.leftForeZ * idleWeight + gesture * 1.5 + (speaking ? shownLevel * 0.2 : 0), -0.35, 1.2),
       )
       target.setFromEuler(euler)
-      leftForeArm.quaternion.copy(baseLeftForeArm).multiply(target)
+      setDelta(leftForeArm, target)
     }
     if (rightForeArm && baseRightForeArm) {
       euler.set(
@@ -1864,7 +1957,7 @@ export function mountStudioAvatar(
         THREE.MathUtils.clamp(pose.rightForeZ * idleWeight - gesture * 1.5 - (speaking ? shownLevel * 0.2 : 0), -1.2, 0.35),
       )
       target.setFromEuler(euler)
-      rightForeArm.quaternion.copy(baseRightForeArm).multiply(target)
+      setDelta(rightForeArm, target)
     }
     // —— 动作层：手势按权重交叉淡入，切手势不再瞬跳。 ——
     for (const key of GESTURE_KEYS) {
@@ -2149,7 +2242,7 @@ export function mountStudioAvatar(
     const energy = speaking ? shownLevel : 0
 
         const face = applyFace({ delta, speaking, energy })
-    applyBodyBones({
+    fillBodyDeltas({
       delta, speaking, idleWeight, standFactor, turnLag, turnLean,
       mArms: face.mArms, mNod: face.mNod, mShake: face.mShake, mTilt: face.mTilt,
     })
@@ -2159,20 +2252,9 @@ export function mountStudioAvatar(
     // 不再额外做一层阻尼：包络本身已经是平滑曲线，再加阻尼只会让末端骨骼拖得更久。
     const semanticShare = 1 - danceLevel
     semanticWeight = semanticFrame.weight * semanticShare
-    if (semanticWeight > 0.002 && semanticFrame.pose) {
-      applySemanticPose(semanticFrame.pose, (bone) => (semanticFrame.weights[bone] ?? semanticFrame.weight) * semanticShare, delta)
-    }
-
-    // —— 手指手势（说话时随能量张合；非说话时按情绪 profile）。 ——
-    const handPose: HandPose = motion
-      ? (face.mArms > 0.5 ? 'open' : 'relax')
-      : speaking
-        ? (energy > 0.4 ? 'open' : 'relax')
-        : (phase === 'thinking' ? 'grasp' : (MOODS[autoMood]?.handPose || 'relax'))
-    const handStrength = speaking ? 0.4 + energy * 0.6 : 1.0
-    const fingerPose: HandPose = danceLevel > 0.3 ? 'open' : handPose
-    applyHandPose('Left', fingerPose, handStrength, delta)
-    applyHandPose('Right', fingerPose, handStrength, delta)
+    const semWeightOf = (bone: string) => (semanticFrame.weights[bone] ?? semanticFrame.weight) * semanticShare
+    if (semanticWeight > 0.002 && semanticFrame.pose) fillSemanticLayer(semanticFrame.pose, semWeightOf)
+    else semActive = false
 
     // —— 舞蹈层：按拍摆位，叠在常规层之上。 ——
     danceLevel = THREE.MathUtils.damp(danceLevel, dance ? 1 : 0, 8, delta)
@@ -2200,8 +2282,36 @@ export function mountStudioAvatar(
       footRestY = lowestFootY()
       toeRestY = lowestToeY()
     }
-    if (debugPose) applyDancePose(debugPose, 1)
-    else if (danceShown) applyDancePose(danceNow, danceLevel, delta)
+    if (debugPose) fillDanceLayer(debugPose, 1)
+    else if (danceShown) fillDanceLayer(danceNow, danceLevel)
+    else danceActive = false
+
+    // —— 唯一的骨骼写入点 ——
+    composeFrame()
+
+    // 语义动作的髋部位移 + 足锁：必须在合成之后，基于最终姿态。
+    if (semActive && semanticFrame.pose) applySemanticHips(semanticFrame.pose, semWeightOf, delta)
+
+    // —— 手指手势（说话时随能量张合；非说话时按情绪 profile）。 ——
+    const handPose: HandPose = motion
+      ? (face.mArms > 0.5 ? 'open' : 'relax')
+      : speaking
+        ? (energy > 0.4 ? 'open' : 'relax')
+        : (phase === 'thinking' ? 'grasp' : (MOODS[autoMood]?.handPose || 'relax'))
+    const handStrength = speaking ? 0.4 + energy * 0.6 : 1.0
+    const fingerPose: HandPose = danceLevel > 0.3 ? 'open' : handPose
+    applyHandPose('Left', fingerPose, handStrength, delta)
+    applyHandPose('Right', fingerPose, handStrength, delta)
+
+    // 舞蹈落脚：合成之后再锁，脚才跟着最终姿态走。
+    // settleFeet 负责脚掌朝向与高度，applyFootLock 负责水平锁定——两者按轴分工，顺序不能反。
+    if (debugPose) {
+      settleFeet(1)
+      applyFootLock(delta, 1, debugPose.supportLeft, debugPose.supportRight)
+    } else if (danceShown) {
+      settleFeet(danceLevel)
+      applyFootLock(delta, danceLevel, danceNow.supportLeft, danceNow.supportRight)
+    }
   }
 
   // 调试出口（仅 ?debug）：读动画权重与骨骼世界坐标，验证姿态时不必靠截图猜。
@@ -2317,7 +2427,9 @@ export function mountStudioAvatar(
        */
       probeSemanticPose: (bones: Record<string, [number, number, number]>, hipsBack = 0) => {
         if (!model) return null
-        applySemanticPose({ bones, hipsBack }, 1)
+        fillSemanticLayer({ bones, hipsBack }, () => 1)
+        composeFrame()
+        applySemanticHips({ bones, hipsBack }, () => 1, 0)
         root.updateWorldMatrix(true, true)
         return Object.fromEntries(['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head', 'LeftShoulder', 'LeftArm',
           'LeftForeArm', 'LeftHand', 'RightShoulder', 'RightArm', 'RightForeArm', 'RightHand',
@@ -2374,7 +2486,9 @@ export function mountStudioAvatar(
       }),
       /** 同步套一份舞蹈姿态并立刻读骨骼（标定幅度用，不等下一帧）。 */
       poseNow: (value: Partial<DancePose>) => {
-        applyDancePose({ ...zeroDancePose(), ...value }, 1)
+        // 标定探针也走同一条路径：填层 → 合成，不另开一条写骨骼的捷径。
+        fillDanceLayer({ ...zeroDancePose(), ...value }, 1)
+        composeFrame()
         return Object.fromEntries(['LeftHand', 'RightHand', 'LeftFoot', 'RightFoot', 'LeftToeBase', 'Hips', 'Head'].map((name) => {
           const bone = root.getObjectByName(name)
           const e = bone?.matrixWorld.elements
