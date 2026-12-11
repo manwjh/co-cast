@@ -133,10 +133,3 @@ export function valuesOf<T extends Record<string, Tunable>>(table: T): Record<ke
   for (const key of Object.keys(table) as (keyof T)[]) out[key] = table[key].value
   return out
 }
-
-/** 遍历所有表（校验用）。 */
-export const TUNING_TABLES: Record<string, Record<string, Tunable>> = {
-  footLock: FOOT_LOCK,
-  turn: TURN,
-  acceptance: ACCEPTANCE,
-}

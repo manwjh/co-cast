@@ -27,15 +27,6 @@ export const REQUIRED_MORPHS = [
   'browInnerUp',
 ] as const
 
-/** 可选通道：缺了只影响细节（眼球转动、脸颊、挑眉外侧），不报错。 */
-export const OPTIONAL_MORPHS = [
-  'eyeLookUpLeft', 'eyeLookUpRight', 'eyeLookDownLeft', 'eyeLookDownRight',
-  'eyeLookInLeft', 'eyeLookInRight', 'eyeLookOutLeft', 'eyeLookOutRight',
-  'eyeSquintLeft', 'eyeSquintRight', 'eyeWideLeft', 'eyeWideRight',
-  'cheekSquintLeft', 'cheekSquintRight', 'browOuterUpLeft', 'browOuterUpRight',
-  'mouthSmile',
-] as const
-
 export interface AvatarContractReport {
   ok: boolean
   missingBones: string[]

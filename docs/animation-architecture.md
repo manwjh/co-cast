@@ -207,15 +207,19 @@ speaking / mArms / mNod / mShake / mTilt`），其余声明都在块内。抽取
 
 模块切分（`frontend/src/lib/anim/`，全部纯逻辑、不引 three，可按需单测）：
 
-| 模块 | 职责 | 依赖 |
+| 模块 | 职责 | 生产使用点 |
 |---|---|---|
-| `pose.ts` | Pose 缓冲（骨骼索引 + Float32Array）、blend / additive / exp-log | 无 |
-| `mask.ts` | BoneMask 求值、组合、规范化 | 无 |
-| `layers.ts` | 层栈求值 + **single-writer 检查** | pose, mask |
-| `inertialize.ts` | 三次 offset 惯性化（位置 + 速度） | 无 |
-| `footlock.ts` | 逐脚接触状态机、toe 目标、惯性化切换 | inert |
-| `state.ts` | 身体状态机（idle/listen/think/speak/walk/act/dance）+ 转移表 | 无 |
-| `tuning.ts` | 全部可调常数：值 + 单位 + 来源 + 标定方法 | 无 |
+| `tuning.ts` | 可调常数：值 + 单位 + 来源 + 标定方法 | 足锁默认值、转身系数、验收阈值 |
+| `footlock.ts` | 逐脚接触状态机、toe 目标、惯性化切换 | 舞蹈层 + 语义动作的落脚 |
+| `inertialize.ts` | 三次 offset 惯性化（位置 + 速度）+ 阻尼 | footlock |
+| `clipcal.ts` | 片段 → 站姿标定（Retarget Pose） | 走路片段加载 |
+| `ownership.ts` | 骨骼所有权预算（覆盖层权重和 ≤ 1） | `__avatar.layers()` 审计 |
+| `vec.ts` | 两个向量原语（`vec` / `copyVec`） | footlock、inertialize |
+
+> **审核后收缩（2026-12-11 二轮）**：最初还实现了 `pose` / `mask` / `layers` 的完整求值器、
+> `state` 身体状态机、`bridge` 骨骼适配器。审核发现它们在生产里**没有任何调用点**，
+> 只有单测在跑——按"不留死代码"的规矩删掉了，只保留真正被调用的 `ownership` 那一半。
+> 设计文档里"显式层栈求值"作为**目标**保留，不作为现状。
 
 `studio-avatar.ts` 退化为**渲染适配器**：读层栈输出的 pose、写骨骼、跑 FootLock IK。不再拥有动作决策。
 
@@ -246,7 +250,7 @@ S1–S3 是纯新增，不动线上代码；S4 开始替换；S5 收口。
 
 ---
 
-## 5.9 一个刻意的"没做"：逐骨合成没有换成 evaluateLayers
+## 5.9 一个刻意的"没做"：逐骨合成没有换成层栈求值
 
 `applyBodyBones` 里每根骨的合成是 `bone.quaternion = base × offset(euler)`。这**等价于**
 一个权重 1 的加法层（`exp(1·log(delta)) · base`），所以把它改写成 `evaluateLayers` 求值
@@ -257,8 +261,21 @@ S1–S3 是纯新增，不动线上代码；S4 开始替换；S5 收口。
 真正需要通用求值的是**覆盖层仲裁**（语义 vs 舞蹈），而那一块已经用 `findOwnerOverflow`
 接进了运行期审计。
 
-什么时候该回头做：当动作来源从"脚本触发"扩展到"外部/数据驱动"、
-或者需要按身体部位动态开关某一层时。到那时 `layers.ts` 已经是现成的。
+通用求值器已经删了（审核时确认无调用点）。什么时候该重建：当动作来源从"脚本触发"
+扩展到"外部/数据驱动"、或者需要按身体部位动态开关某一层时。届时的起点是
+`docs/animation-architecture.md` 的 §2.2 / §2.3 与 git 历史里的 `layers.ts`。
+
+### 5.10 二轮审核还清掉了什么
+
+| 项 | 证据 | 处理 |
+|---|---|---|
+| `anim/pose.ts` `mask.ts` `layers.ts`（求值部分）`state.ts` `bridge.ts` | 生产 0 引用 | 删除（保留 `ownership.ts`） |
+| `lib/face.ts`（196 行）、`lib/audio-display.ts`（262）、`lib/mic-dot.ts`（78） | 全仓库 0 import | 删除（旧舞台页遗留） |
+| `presence.ts` 里的 rAF 驱动 | 只剩类型被用 | 收缩到 `PresenceMode` |
+| `media.ts` 的 `mediaKindOf` | 0 引用 | 删除 |
+| `JsonResp` / `SseEventName` / `StageEvent` / `RoleEvent` / `MicEvent` / `LogEvent` | 0 引用（`StageEvent` 是它们的唯一消费者） | 删除 |
+| `MotionGate` / `StudioDirector` / `StudioMusic` / `StudioPerformance` 类型别名 | 0 引用 | 删除 |
+| `OPTIONAL_MORPHS`、`TUNING_TABLES` | 0 引用 | 删除 |
 
 ## 6. 明确拒绝的方案
 

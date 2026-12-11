@@ -46,4 +46,3 @@ export function createMotionGate() {
   }
 }
 
-export type MotionGate = ReturnType<typeof createMotionGate>

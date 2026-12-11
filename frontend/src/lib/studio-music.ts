@@ -78,4 +78,3 @@ export function createStudioMusic() {
   }
 }
 
-export type StudioMusic = ReturnType<typeof createStudioMusic>

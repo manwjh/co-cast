@@ -38,4 +38,3 @@ export function createStudioDirector(onChange: (shot: StudioShot) => void) {
   }
 }
 
-export type StudioDirector = ReturnType<typeof createStudioDirector>

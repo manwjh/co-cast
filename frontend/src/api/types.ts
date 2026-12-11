@@ -89,11 +89,6 @@ export interface StageWriteResp {
 // 引擎事件（asr/ai_text/ai_done/turn/translation/say/log）经
 // ws.py `emit()` 同时 publish 进 SSE，观测台/控制台才能看到语音链路本身。
 
-export type SseEventName =
-  | 'state' | 'prep' | 'busy' | 'stop_play' | 'directive' | 'mic' | 'levels'
-  | 'asr' | 'ai_text' | 'ai_done' | 'turn' | 'translation'
-  | 'say' | 'log' | 'role' | 'director' | 'motion'
-
 export interface SseBusyPayload {
   on: boolean
   text?: string
@@ -192,11 +187,6 @@ export interface TranslationEvent {
   final?: boolean
 }
 
-export interface RoleEvent {
-  type: 'role'
-  leader: boolean
-}
-
 export interface DirectiveEvent {
   type: 'directive'
   name: string
@@ -219,17 +209,6 @@ export interface BusyEvent {
 export interface SubtitleEvent {
   type: 'subtitle'
   text: string
-}
-
-export interface MicEvent {
-  type: 'mic'
-  on: boolean
-}
-
-export interface LogEvent {
-  type: 'log'
-  level: string
-  msg: string
 }
 
 /** 导演/委托（DSH 第二脑）活动事件（SSE `director`）。 */
@@ -272,27 +251,6 @@ export interface MotionEvent {
   reason?: string
 }
 
-export type StageEvent =
-  | AsrEvent
-  | AiTextEvent
-  | AiCutEvent
-  | AiDoneEvent
-  | TurnEvent
-  | PhaseEvent
-  | DecideEvent
-  | InterruptedEvent
-  | TranslationEvent
-  | RoleEvent
-  | DirectiveEvent
-  | BusyEvent
-  | SubtitleEvent
-  | MicEvent
-  | LogEvent
-  | DirectorEvent
-  | { type: 'say'; text: string; [k: string]: unknown }
-  | { type: 'config_ack'; mic: number; [k: string]: unknown }
-  | { type: 'stop_play' }
-
 // ---------------------------------------------------------------- 准备材料（/__prep）
 
 export interface PrepRow {
@@ -319,9 +277,3 @@ export interface PrepSnapshot {
 }
 
 // ---------------------------------------------------------------- 通用 HTTP 包装
-
-export interface JsonResp<T = unknown> {
-  ok: boolean
-  data?: T
-  error?: string
-}

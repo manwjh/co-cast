@@ -5,8 +5,11 @@
 
 const path = require('path')
 const {
-  FOOT_LOCK, TURN, ACCEPTANCE, TUNING_TABLES, valuesOf,
+  FOOT_LOCK, TURN, ACCEPTANCE, valuesOf,
 } = require(path.resolve(__dirname, '..', '.vc-test', 'lib', 'anim', 'tuning.js'))
+
+// 表清单就在测试里，不放在生产代码里（生产只需要这几张表本身）。
+const TUNING_TABLES = { footLock: FOOT_LOCK, turn: TURN, acceptance: ACCEPTANCE }
 const { DEFAULT_FOOT_LOCK } = require(path.resolve(__dirname, '..', '.vc-test', 'lib', 'anim', 'footlock.js'))
 
 let pass = 0

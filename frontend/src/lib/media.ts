@@ -1,12 +1,4 @@
-// 媒体 URL / 类型判断的纯函数（无 DOM、无状态）。
-// 供舞台页（主画面 / 卡片）和素材带共用。
-
-export function mediaKindOf(url: string): string {
-  const low = String(url || '').toLowerCase().split('?')[0].split('#')[0]
-  if (/\.(mp4|webm|mov|m4v)$/.test(low)) return 'video'
-  if (/\.(png|jpe?g|gif|webp|avif)$/.test(low)) return 'image'
-  return 'embed'
-}
+// 媒体 URL 的纯函数（无 DOM、无状态）：把常见站点链接转成可嵌入地址。
 
 /** 把常见站点链接转成可嵌入的播放地址（YouTube / Bilibili）。 */
 export function embedUrl(url: string, sound: boolean): string {

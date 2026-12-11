@@ -1,4 +1,4 @@
-// 暖场舞蹈：动作数学（节拍 → 骨骼偏移）、两段编排、按拍推进的播放器。
+// 暖场舞蹈：动作数学（节拍 → 骨骼偏移）、编排、按拍推进的播放器。
 // 纯逻辑、零运行时依赖（单测编译后直接跑）；数字人在 studio-avatar.ts 里把偏移叠到骨骼上。
 //
 // 轴向约定与 studio-avatar.ts 的程序化层一致（模型面朝 +Z）：
@@ -98,7 +98,6 @@ function squat(pose: DancePose, theta: number) {
 /**
  * 一个动作在某一拍的骨骼偏移（弧度；hipsX / hipsY 是模型单位）。
  * beat 是连续节拍：1 = 一拍。偶数拍 side = +1、奇数拍 −1（两拍一个来回）；
- * bar / barSin 四拍一个来回；down 在拍点取 1、半拍取 0（"踩在拍上"）。
  */
 export function dancePose(move: DanceMove, beat: number, intensity = 1): DancePose {
   const k = clamp01(intensity)

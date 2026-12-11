@@ -379,4 +379,3 @@ export function createStudioPerformance(
   }
 }
 
-export type StudioPerformance = ReturnType<typeof createStudioPerformance>

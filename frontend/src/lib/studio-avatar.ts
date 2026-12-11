@@ -28,7 +28,7 @@ import {
 import { vec } from '@/lib/anim/vec'
 import { ACCEPTANCE, TURN, valuesOf } from '@/lib/anim/tuning'
 import { calibrateTracks } from '@/lib/anim/clipcal'
-import { findOwnerOverflow, type OwnerClaim } from '@/lib/anim/layers'
+import { findOwnerOverflow, type OwnerClaim } from '@/lib/anim/ownership'
 import { SEMANTICS, createSemanticRunner, isMotionSemantic, type MotionSemantic, type SemanticFrame, type SemanticPose } from '@/lib/studio-semantics'
 import { solveLegReach, swingToward } from '@/lib/studio-ik'
 
