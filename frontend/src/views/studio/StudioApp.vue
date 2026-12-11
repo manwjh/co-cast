@@ -174,8 +174,6 @@ const autoDirector = ref(true)
 const settingsOpen = ref(false)
 const demoActive = ref(false)
 const performanceDemoActive = ref(false)
-const subtitlesOn = ref(true)
-const commentsOn = ref(false)
 const cleanMode = ref(false)
 const ready = ref(false)
 const error = ref('')
@@ -185,8 +183,7 @@ const clockTick = ref(0)
 const toast = ref('')
 const liveCaption = ref('')
 const liveSpeaker = ref('半拍')
-const liveLines = ref<LiveLine[]>([])
-// 直播对话屏的完整对话记录：独立于现场信号（audience-feed 只留最近 3 条）。
+// 直播对话屏的完整对话记录（历史对话统一收拢进玻璃屏）。
 const liveLog = ref<LiveLine[]>([])
 // 准备阶段的悬浮对词屏：3D 屏在场景里，文字/输入是贴在投影矩形上的 DOM 层。
 const prepScreenOn = ref(false)
@@ -338,12 +335,9 @@ function notify(message: string) {
 function pushLiveLine(speaker: string, text: string) {
   const value = text.trim()
   if (!value) return
-  const previous = liveLines.value[liveLines.value.length - 1]
+  const previous = liveLog.value[liveLog.value.length - 1]
   if (previous?.speaker === speaker && previous.text === value) return
-  const id = ++liveLineId
-  liveLines.value.push({ id, speaker, text: value })
-  if (liveLines.value.length > 3) liveLines.value.shift()
-  liveLog.value.push({ id, speaker, text: value })
+  liveLog.value.push({ id: ++liveLineId, speaker, text: value })
   if (liveLog.value.length > 160) liveLog.value.splice(0, liveLog.value.length - 160)
 }
 
@@ -1389,7 +1383,7 @@ watch(phase, (next, previous) => {
   }
   if (next === previous || next !== 'prep') return
   liveCaption.value = ''
-  liveLines.value = []
+  liveLog.value = []
   aiBuffer = ''
   activeMotion.value = null
   motionGate.reset()
@@ -1398,7 +1392,7 @@ watch(phase, (next, previous) => {
 watch(signalConnected, () => {
   if (!signalConnected.value) {
     liveCaption.value = ''
-    liveLines.value = []
+    liveLog.value = []
   }
   syncAll()
 })
@@ -1689,6 +1683,11 @@ onUnmounted(() => {
           <button class="screen-close" type="button" title="关闭对话屏" aria-label="关闭对话屏" @click="closeLiveScreen">×</button>
         </div>
       </header>
+      <!-- 实时字幕：正在说的那句话（原底部字幕带收拢到这里）。 -->
+      <div v-if="caption" class="live-screen-live" aria-live="polite">
+        <span class="live-screen-speaker">{{ captionSpeaker }}</span>
+        <p>{{ caption }}</p>
+      </div>
       <div ref="liveLogEl" class="live-screen-log" role="log" aria-live="polite" @scroll.passive="onLiveScroll">
         <div v-if="!liveLog.length" class="live-empty">
           <b>点数字人，打字跟她聊</b>
@@ -1762,16 +1761,6 @@ onUnmounted(() => {
       <p>{{ readout.english }}</p>
       <div class="readout-line"><i></i><span>PROGRAM</span></div>
     </aside>
-
-    <aside v-if="commentsOn && liveLines.length" class="audience-feed interface-layer" aria-label="现场信号">
-      <div class="feed-title"><i></i> 现场信号 <span>SYNC</span></div>
-      <div v-for="line in liveLines" :key="line.id" class="comment"><b>{{ line.speaker }}</b><p>{{ line.text }}</p></div>
-    </aside>
-
-    <section v-if="subtitlesOn && caption && phase !== 'prep'" class="subtitle-band interface-layer" aria-live="polite">
-      <div class="speaker"><i></i><span>{{ captionSpeaker }}</span><em>{{ captionSpeaker === '王哥' ? '主播' : 'AI 主播' }}</em></div>
-      <p>{{ caption }}</p>
-    </section>
 
     <section v-if="embedMediaUrl" class="embed-surface interface-layer" aria-label="直播嵌入内容">
       <header><span>{{ store.state?.media?.title || '主画面' }}</span><em>LIVE MEDIA</em></header>
@@ -1879,8 +1868,6 @@ onUnmounted(() => {
         </section>
         <section class="settings-grid">
           <button type="button" @click="transition = transition === 'smooth' ? 'cut' : 'smooth'"><span>转场</span><b>{{ transition === 'smooth' ? '平滑移动' : '直接硬切' }}</b></button>
-          <button type="button" @click="subtitlesOn = !subtitlesOn"><span>字幕</span><b>{{ subtitlesOn ? '显示' : '隐藏' }}</b></button>
-          <button type="button" @click="commentsOn = !commentsOn"><span>现场文本</span><b>{{ commentsOn ? '显示' : '隐藏' }}</b></button>
         </section>
         <section v-if="activeMotion" class="motion-status">
           <h3>动作导演 · TURN {{ activeMotion.turn_id }}</h3>

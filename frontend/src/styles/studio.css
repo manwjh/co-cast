@@ -369,107 +369,6 @@ a:focus-visible {
   background: var(--studio-accent);
 }
 
-.audience-feed {
-  right: 40px;
-  bottom: 213px;
-  width: 270px;
-  padding: 13px 15px;
-  border-left: 1px solid rgba(10, 132, 255, 0.25);
-  background: linear-gradient(90deg, rgba(255, 255, 255, 0.56), transparent);
-  pointer-events: none;
-}
-
-.feed-title {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-bottom: 11px;
-  color: var(--studio-dim);
-  font-size: 9px;
-  letter-spacing: 0.1em;
-}
-
-.feed-title i {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--studio-accent);
-}
-
-.feed-title span {
-  margin-left: auto;
-  color: var(--studio-faint);
-  font-family: ui-monospace, monospace;
-  font-size: 9px;
-}
-
-.comment {
-  display: flex;
-  align-items: baseline;
-  gap: 9px;
-  margin-top: 7px;
-  font-size: 10px;
-  line-height: 1.5;
-}
-
-.comment b {
-  flex: 0 0 auto;
-  color: var(--studio-ink-soft);
-  font-size: 9px;
-  font-weight: 450;
-}
-
-.comment p {
-  margin: 0;
-  color: var(--studio-dim);
-}
-
-.subtitle-band {
-  bottom: 188px;
-  left: 50%;
-  width: min(760px, 64vw);
-  padding: 0 20px;
-  transform: translateX(-50%);
-  text-align: center;
-  pointer-events: none;
-}
-
-.speaker {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin-bottom: 11px;
-  color: var(--studio-accent);
-  font-size: 10px;
-  letter-spacing: 0.1em;
-}
-
-.speaker i {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.speaker em {
-  padding-left: 7px;
-  border-left: 1px solid rgba(10, 132, 255, 0.28);
-  color: var(--studio-dim);
-  font-size: 8px;
-  font-style: normal;
-}
-
-.subtitle-band > p {
-  margin: 0;
-  color: var(--studio-ink);
-  font-size: clamp(15px, 1.35vw, 20px);
-  font-weight: 400;
-  line-height: 1.65;
-  letter-spacing: 0.045em;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
-  text-wrap: balance;
-}
-
 /* 底部机位栏：磨砂透明玻璃。低不透明度 + 大半径模糊，让地面光和场景色透上来，
    靠 1px 白边、顶部高光和斜向反光把“玻璃”读出来；不用纯白实底。 */
 .director-dock {
@@ -922,10 +821,6 @@ a:focus-visible {
   .shot-readout {
     right: 28px;
   }
-
-  .audience-feed {
-    display: none;
-  }
 }
 
 @media (max-width: 900px) {
@@ -955,11 +850,6 @@ a:focus-visible {
 
   .director-dock {
     width: calc(100vw - 40px);
-  }
-
-  .subtitle-band {
-    bottom: 180px;
-    width: min(650px, 78vw);
   }
 }
 
@@ -1021,26 +911,6 @@ a:focus-visible {
     display: none;
   }
 
-  .subtitle-band {
-    bottom: 154px;
-    width: calc(100vw - 36px);
-    padding: 0 8px;
-  }
-
-  .subtitle-band > p {
-    display: -webkit-box;
-    overflow: hidden;
-    font-size: 14px;
-    line-height: 1.6;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-  }
-
-  .speaker {
-    margin-bottom: 7px;
-    font-size: 9px;
-  }
-
   .director-dock {
     bottom: 10px;
     width: calc(100vw - 20px);
@@ -1098,14 +968,6 @@ a:focus-visible {
 
   .shot-readout {
     top: 96px;
-  }
-
-  .audience-feed {
-    display: none;
-  }
-
-  .subtitle-band {
-    bottom: 164px;
   }
 
   .director-dock {
@@ -2705,6 +2567,37 @@ a:focus-visible {
   border-radius: 50%;
   background: #12b886;
   box-shadow: 0 0 8px rgba(18, 184, 134, 0.7);
+}
+
+/* 实时字幕：正在说的那句话（原底部字幕带收拢到这里），常驻在历史记录上方。 */
+.live-screen-live {
+  flex: none;
+  margin: 12px -8px 6px;
+  padding: 8px 10px;
+  border-left: 2px solid #0a8fb0;
+  background: rgba(255, 255, 255, 0.40);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.live-screen-speaker {
+  display: block;
+  margin-bottom: 3px;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  color: #0b7a96;
+}
+
+.live-screen-live p {
+  margin: 0;
+  color: #071a22;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .live-screen-log {
