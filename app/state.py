@@ -44,8 +44,8 @@ TRANSLATE_DIRS = ("en2zh", "zh2en")
 
 # 3D 主播形象。三个维度都是 id 而不是自由文本：舞台只认自己那几套预设。
 # 跟音色一样属于「人设卡」的属性，但落在这里 —— 舞台页只读场次状态。
-AVATAR_KEYS = ("body", "skin", "outfit")
-DEFAULT_AVATAR = {"body": "standard", "skin": "natural", "outfit": "studio"}
+AVATAR_KEYS = ("model", "body", "skin", "outfit")  # model=换一个人；其余三个=换装
+DEFAULT_AVATAR = {"model": "default", "body": "standard", "skin": "natural", "outfit": "studio"}
 
 DEFAULT = {
     "rev": 0,

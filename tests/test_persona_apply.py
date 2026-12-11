@@ -116,7 +116,8 @@ def main():
         (ok if abs(float(s.get("rate") or 0) - 1.2) < 0.001 else bad)(
             "本场语速跟着卡", repr(s.get("rate")))
         av = s.get("avatar") or {}
-        (ok if av == {"body": "tall", "skin": "tan", "outfit": "formal"} else bad)(
+        (ok if av == {"model": "default", "body": "tall", "skin": "tan",
+                      "outfit": "formal"} else bad)(
             "本场形象跟着卡", json.dumps(av, ensure_ascii=False))
 
         # 3 准备阶段换回默认「半拍」：绑定的东西一起退回去，不许残留

@@ -353,7 +353,12 @@ export const LIGHT_PRESETS: Record<StudioLight, LightPreset> = {
   rose: { key: '#ffeaf1', rim: '#ffc2d6', ambient: '#ffd2e0', ambientIntensity: 15, exposure: 1.0, label: '玫瑰粉' },
 }
 
-export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
+/** 挂载参数：目前只有形象模型。换模型要重载骨架，所以只在挂载时定，不支持热切。 */
+export interface StudioSceneOptions {
+  avatarModelUrl?: string
+}
+
+export function mountStudioScene(container: HTMLElement, options: StudioSceneOptions = {}): StudioSceneHandle {
   const scene = new THREE.Scene()
   scene.background = null
   scene.fog = null
@@ -1064,7 +1069,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     }
   }
 
-  const avatar = mountStudioAvatar(new THREE.Vector3(CENTER.x, CENTER.y, CENTER.z))
+  const avatar = mountStudioAvatar(new THREE.Vector3(CENTER.x, CENTER.y, CENTER.z), options.avatarModelUrl)
   world.add(avatar.root)
   const avatarFollowPosition = avatar.root.position.clone()
   const followDelta = new THREE.Vector3()

@@ -12,7 +12,7 @@ go / act / wait / stop。
 
 from __future__ import annotations
 
-SEMANTICS = ("stand", "walk", "turn", "bow", "salute")
+POSTURES = ("bow", "salute")  # 作者语言只有原地姿态；走用 go、转身用 face
 
 TOOLS = [
     {

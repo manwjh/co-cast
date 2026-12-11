@@ -1,6 +1,6 @@
 const path = require('path')
 const { createStudioPerformance } = require(path.resolve(__dirname, '..', '.vc-test', 'lib', 'studio-performance.js'))
-const { CENTER, DEMO_SEQUENCE, PERFORMANCE_LIMITS, OBSTACLES, ARC_LANE_RADIUS, arcPoint, arcS } = require(path.resolve(__dirname, '..', '.vc-test', 'lib', 'studio-capabilities.js'))
+const { CENTER, PERFORMANCE_LIMITS, ARC_LANE_RADIUS, arcPoint, arcS } = require(path.resolve(__dirname, '..', '.vc-test', 'lib', 'studio-capabilities.js'))
 
 let pass = 0
 let fail = 0
@@ -24,60 +24,23 @@ const scene = {
 const focusPlace = { anchor: { x: 0, y: 3.35, z: -11.65 }, approach: arcPoint(0) }
 const resolver = (id) => (id === 'screen.center' ? focusPlace : null)
 
-const performance = createStudioPerformance(scene, (event) => events.push(event), [], resolver)
+const performance = createStudioPerformance(scene, (event) => events.push(event), resolver)
 performance.execute([{ action: 'walk_focus', focus: 'screen.center' }, { action: 'gesture', name: 'point', duration: 0.3 }])
 for (let i = 0; i < 300; i += 1) performance.update(0.1)
 const state = performance.getState()
 check('走到物件站位点', Math.hypot(state.position.x - focusPlace.approach.x, state.position.z - focusPlace.approach.z) < 0.001)
 check('路径结束后节目完成', state.status === 'done')
 check('执行事件包含 started/step/done', ['started', 'step', 'done'].every((status) => events.some((event) => event.status === status)))
-check('执行器保留完整节目', DEMO_SEQUENCE.length >= 12, String(DEMO_SEQUENCE.length))
 check('位置变化是连续路径', transforms.length > 20 && transforms[0].position.x !== transforms[transforms.length - 1].position.x)
 
 {
   const badEvents = []
-  const invalid = createStudioPerformance(scene, (event) => badEvents.push(event), [], resolver)
+  const invalid = createStudioPerformance(scene, (event) => badEvents.push(event), resolver)
   const beforeInvalid = transforms.length
   invalid.execute([{ action: 'walk_focus', focus: 'moon' }])
   invalid.update(0.1)
   check('未知物件返回 failed', badEvents.some((event) => event.status === 'failed'))
   check('非法计划不会写人物坐标', transforms.length === beforeInvalid)
-}
-
-// 排练序列不能被 maxActions 截断，否则界面 STEP n / N 会和实际不符
-check('排练序列不被动作上限截断', DEMO_SEQUENCE.length <= PERFORMANCE_LIMITS.maxActions)
-check('排练序列包含新走位', DEMO_SEQUENCE.some((s) => s.action === 'walk_center') && DEMO_SEQUENCE.some((s) => s.action === 'walk_focus'))
-check('排练序列没有旧动作', !DEMO_SEQUENCE.some((s) => ['walk_to', 'return_home', 'gaze', 'idle'].includes(s.action)))
-
-// 避障：把障碍放在中心 → 物件站位点的连线上，路径必须绕开且仍精确到站
-{
-  const obstacle = {
-    x: (CENTER.x + focusPlace.approach.x) / 2,
-    z: (CENTER.z + focusPlace.approach.z) / 2,
-    r: 0.8,
-  }
-  const seen = []
-  const detourScene = { ...scene, setAvatarTransform: (position, yaw) => seen.push(position) }
-  const detour = createStudioPerformance(detourScene, () => {}, [obstacle], resolver)
-  detour.execute([{ action: 'walk_focus', focus: 'screen.center' }])
-  check('穿障路径插入绕行点', detour.getState().pathLength > 2, String(detour.getState().pathLength))
-  let nearest = Infinity
-  for (let i = 0; i < 400; i += 1) {
-    detour.update(0.05)
-    const pos = detour.getState().position
-    nearest = Math.min(nearest, Math.hypot(pos.x - obstacle.x, pos.z - obstacle.z))
-  }
-  check('行走全程不进入障碍', nearest >= obstacle.r - 1e-6, nearest.toFixed(3))
-  const end = detour.getState()
-  check('绕行后仍精确到站', Math.hypot(end.position.x - focusPlace.approach.x, end.position.z - focusPlace.approach.z) < 0.001)
-}
-
-// 默认障碍表：展台桌子已移除，地面无障碍，点到物件走直线即可
-{
-  const plain = createStudioPerformance({ ...scene, setAvatarTransform: () => {} }, () => {}, [], resolver)
-  plain.execute([{ action: 'walk_focus', focus: 'screen.center' }])
-  check('默认无障碍走直线不误伤', plain.getState().pathLength === 2, String(plain.getState().pathLength))
-  check('展台移除后障碍表已清空', Array.isArray(OBSTACLES) && OBSTACLES.length === 0)
 }
 
 // 语义动作：下发后进入语义层，播完（或被停掉）交还控制权
@@ -107,7 +70,7 @@ check('排练序列没有旧动作', !DEMO_SEQUENCE.some((s) => ['walk_to', 'ret
   const arcScene = { ...scene, setAvatarTransform: () => {} }
 
   // 从中心沿墙走 5 米：先上道（同方位角），再沿弧；终点是 arcPoint(上道 s + 5)
-  const along = createStudioPerformance(arcScene, () => {}, [], resolver)
+  const along = createStudioPerformance(arcScene, () => {}, resolver)
   along.execute([{ action: 'arc_walk', mode: 'along', delta: 5 }])
   for (let i = 0; i < 400; i += 1) along.update(0.05)
   const entryS = arcS(center)
@@ -116,7 +79,7 @@ check('排练序列没有旧动作', !DEMO_SEQUENCE.some((s) => ['walk_to', 'ret
   check('沿墙走 5 米包含上道段', along.getState().pathLength > 11, String(along.getState().pathLength))
 
   // 绝对弧长：从中心直接斜插到 arcPoint(5)，不绕入口
-  const absolute = createStudioPerformance(arcScene, () => {}, [], resolver)
+  const absolute = createStudioPerformance(arcScene, () => {}, resolver)
   absolute.execute([{ action: 'arc_walk', mode: 'absolute', s: 5 }])
   for (let i = 0; i < 400; i += 1) absolute.update(0.05)
   const target = arcPoint(5)
@@ -124,7 +87,7 @@ check('排练序列没有旧动作', !DEMO_SEQUENCE.some((s) => ['walk_to', 'ret
   check('绝对弧长走直线不绕入口', absolute.getState().pathLength < 12, String(absolute.getState().pathLength))
 
   // 点物件：走到锚点同方位角的走道点，再面向物件
-  const focus = createStudioPerformance(arcScene, () => {}, [], resolver)
+  const focus = createStudioPerformance(arcScene, () => {}, resolver)
   focus.execute([{ action: 'walk_focus', focus: 'screen.center' }, { action: 'face', target: 'object:screen.center' }])
   check('点击后可打断走位', focus.canInterrupt() === true)
   for (let i = 0; i < 500; i += 1) focus.update(0.05)
@@ -134,13 +97,13 @@ check('排练序列没有旧动作', !DEMO_SEQUENCE.some((s) => ['walk_to', 'ret
   check('点物件后面向物件', Math.abs(dy) < 0.05, String(dy))
 
   // 回中心
-  const home = createStudioPerformance(arcScene, () => {}, [], resolver)
+  const home = createStudioPerformance(arcScene, () => {}, resolver)
   home.execute([{ action: 'walk_focus', focus: 'screen.center' }, { action: 'walk_center' }])
   for (let i = 0; i < 500; i += 1) home.update(0.05)
   check('walk_center 回中心', Math.hypot(home.getState().position.x - CENTER.x, home.getState().position.z - CENTER.z) < 0.01)
 
   // 一次性姿态不被打断
-  const pose = createStudioPerformance(arcScene, () => {}, [], resolver)
+  const pose = createStudioPerformance(arcScene, () => {}, resolver)
   pose.execute([{ action: 'semantic', semantic: 'bow' }])
   pose.update(0.1)
   check('鞠躬期间点击不打断', pose.canInterrupt() === false)

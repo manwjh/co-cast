@@ -34,6 +34,15 @@ export interface DancePose {
   rightUpLegX: number
   rightLegX: number
   rightFootX: number
+  /**
+   * 支撑脚声明（0..1）：这一拍这只脚该被当成踩在地上。
+   *
+   * 为什么不能靠"趾速低 = 接触"去推断：手写舞蹈本身就在把脚往前扫，
+   * 趾速一直高于阈值，按速度判会永远判不出接触、足锁永远不生效。
+   * 速度启发式是给 mocap 用的；作者动画的接触要由作者写出来。
+   */
+  supportLeft: number
+  supportRight: number
 }
 
 export function zeroDancePose(): DancePose {
@@ -45,6 +54,7 @@ export function zeroDancePose(): DancePose {
     leftForeX: 0, leftForeZ: 0, rightForeX: 0, rightForeZ: 0,
     leftUpLegX: 0, leftLegX: 0, leftFootX: 0,
     rightUpLegX: 0, rightLegX: 0, rightFootX: 0,
+    supportLeft: 1, supportRight: 1,
   }
 }
 
@@ -172,6 +182,9 @@ export function dancePose(move: DanceMove, beat: number, intensity = 1): DancePo
       pose.rightUpLegX = 0.62 * k * liftRight
       pose.rightLegX = -1.0 * k * liftRight
       pose.rightFootX = -0.25 * k * liftRight
+      // 抬起来的那只脚不承重：另一只才是支撑脚。
+      pose.supportLeft = 1 - liftLeft
+      pose.supportRight = 1 - liftRight
       pose.hipsX = -0.05 * k * side
       pose.spineY = 0.14 * k * side
       pose.leftArmX = -0.12 * k

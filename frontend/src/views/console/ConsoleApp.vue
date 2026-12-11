@@ -5,6 +5,7 @@ import { connectSse } from '@/api/sse'
 import type { StageState } from '@/api/types'
 import {
   AVATAR_BODIES,
+  AVATAR_MODELS,
   AVATAR_OUTFITS,
   AVATAR_SKINS,
   DEFAULT_AVATAR_LOOK,
@@ -1779,10 +1780,15 @@ onUnmounted(() => {
       <div class="media-hint">试听念这张卡自己的自我介绍；保存后音色下一场生效，语速立即。本场在用：{{ liveVoiceLabel }}。</div>
     </div>
 
-    <!-- ③ 形象：现在驱动 3D 主播；以后接数字人模型时换的是 model，不是贴图 -->
+    <!-- ③ 形象：模型（换一个人）+ 体型/肤色/服装（同一个人换装） -->
     <div class="persona-sec">
       <div class="persona-sec-h"><span>③ 形象</span><a class="persona-link" href="/studio" target="_blank" rel="noopener">去舞台看 ↗</a></div>
       <div class="look-grid">
+        <label>模型
+          <select v-model="personaDraft.avatar.model" aria-label="形象模型">
+            <option v-for="o in AVATAR_MODELS" :key="o.id" :value="o.id">{{ o.name }}</option>
+          </select>
+        </label>
         <label>体型
           <select v-model="personaDraft.avatar.body" aria-label="体型">
             <option v-for="o in AVATAR_BODIES" :key="o.id" :value="o.id">{{ o.name }}</option>
@@ -1799,7 +1805,7 @@ onUnmounted(() => {
           </select>
         </label>
       </div>
-      <div class="media-hint">和 3D 数字人共用同一份参数；保存后本场立即生效（舞台页得连着）。</div>
+      <div class="media-hint">和 3D 数字人共用同一份参数；保存后本场立即生效（舞台页得连着）。换模型要刷新舞台页才会重载骨架。</div>
     </div>
 
     <button class="ph persona-open" @click="openNewWithPersona">用这套开新场</button>

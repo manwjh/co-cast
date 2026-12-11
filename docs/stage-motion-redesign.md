@@ -499,3 +499,58 @@ ping        → {}                                                           ✓
   最后改解析器，顺序不能反。
 - MCP 服务的 stdio 协议不依赖 DSH；即使不装 bundle，也可以用
   `python3 -m mcp.motion_server` 单独测。
+
+---
+
+## 11. 二轮清洗（2026-12-11 晚）
+
+S7 之后仍留了几处「新老并存」。这一轮只做减法，不改可见行为：
+
+| 清理 | 原来的做法 | 现在 |
+| --- | --- | --- |
+| 避障 | `OBSTACLES` 恒空，`detourPoint / planPath` 每次空转 | 删除。走位就是「直线段 + 走道圆弧」 |
+| `act.posture` 后门 | schema 只允许 `bow/salute`，解析器却接受 `stand/walk/turn` 和旧字段名 `semantic` | 只认 `POSTURES`，旧字段名拒收 |
+| `shotGaze()` | 恒返回 `'camera'` | 删除，6 处调用直接写 `'camera'` |
+| 节目编排位置 | `DEMO_SEQUENCE` 住在几何契约 `studio-capabilities.ts` 里 | 搬到 `studio-rehearsal.ts`（`SHOW_REHEARSAL` / `GAIT_REHEARSAL`） |
+| 排练入口 | `demoActive / performanceDemoActive / danceActive` 三个布尔，11 处门禁各写一遍 | 一个 `rehearsalKind`；互斥规则只在 `planRehearsalStart` 定义一次 |
+
+行为变化只有一处：**舞蹈现在也参与互斥**——跳暖场舞期间不再接 DSH 的 `motion`
+和语音回合（此前只有表情排练和节目排练会挡，舞蹈会和它们抢动作层）。
+
+### 形象槽位（P1，已落地）
+
+- **状态**：`avatar.model` 进 `AVATAR_KEYS`，跟 `body/skin/outfit` 一样属于人设卡；
+  前后端对不认识的 id 都回落 `default`。
+- **清单**：`avatar-presets.ts:AVATAR_MODELS`。加一个模型 = 加一项
+  `{id, name, url, rig}`；`resolveAvatarModel()` 负责回落。
+- **加载**：`mountStudioAvatar(pos, modelUrl)` / `mountStudioScene(el, {avatarModelUrl})`，
+  模型地址不再写死在 loader 里。
+- **门禁**：`avatar-contract.ts` —— 20 根骨骼 + 9 个表情通道，加载时逐名对照，
+  缺什么打一行可读清单（`describeContractIssues`）。
+- **界面**：演播室「设置 → 主播形象 → 形象模型」；导演台人设卡也有一个下拉。
+- **限制**：换模型要重建骨架与动画，只在页面挂载时生效；切换后提示刷新。
+  同骨架（ReadyPlayerMe 系）可直接复用 UAL / Mixamo 动画；异骨架要重跑
+  `frontend/scripts/bake_ual_clips.py`。
+
+### 全动作演练（P2，已落地）
+
+设置菜单里原来的三个排练入口（表情与动作排练 / 完整节目排练 / 步态专项）收成一个
+**全动作演练**：一个目录、一个播放器、一个浮层。
+
+- **目录**：`studio-rehearsal.ts:DRILLS`，7 组 31 项——表情 6 / 头部 4 /
+  姿态 3 / 手势 3 / 阶段体态 5 / 走位 7 / 机位 3。每项声明 `look`（直接写场景）
+  或 `cue`（进动作队列），二选一；两段现成节目变成「走位」组里的两项。
+  视线不单独演练：它由 `face` 朝向、点击焦点和阶段体态共同决定，单独摆一个
+  「看哪里」的按钮反而看不出因果。
+- **播放器**：项内按 `seconds` 自动翻下一项，可暂停/上下项/按组跳转。
+- **浮层**：显示当前组、项、实际传给人物的参数（MOOD/HEAD/GAZE/PHASE/LEVEL 或
+  动作队列的每一步）。
+- **舞蹈不并进来**：它跟 BGM 时钟和音乐播放器绑在一起，仍在「暖场舞蹈」区单独跑。
+
+`tests/test_studio_rehearsal.cjs` 守三件事：每一项都恰好一种驱动、每段 cue 都能
+真的跑完、组表里没有空组。
+
+下一步候选：模型热切换（现在是刷新生效）、排练录制回放。
+
+> 注意：`app/turn/motion.py` 的改动要重启 `server.py` 才生效；前端改动已构建进
+> `frontend/dist`，刷新页面即生效。直播中不重启。

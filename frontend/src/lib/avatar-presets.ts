@@ -8,20 +8,58 @@ export type AvatarSkin = 'fair' | 'natural' | 'tan' | 'deep'
 export type AvatarOutfit =
   | 'studio' | 'classic' | 'jk' | 'scholar' | 'casual' | 'formal' | 'sport'
 
+/**
+ * 形象模型（整份 GLB）。这是「换一个人」的槽位，跟体型/肤色/服装那种「同一个人换装」
+ * 是两回事：换模型要重新加载骨架、重新绑动画。
+ *
+ * 目前只有一个默认模型，槽位先留着——加模型 = 往 AVATAR_MODELS 里加一项。
+ */
+export type AvatarModel = 'default'
+
 export interface AvatarOption<T extends string> {
   id: T
   name: string
   hint: string
 }
 
-/** 一张人设卡上的形象：三个维度都是预设 id。 */
+export interface AvatarModelOption {
+  id: AvatarModel
+  name: string
+  /** 模型地址（public 下）。 */
+  url: string
+  /** 骨架系；只有同系才能直接复用现有 UAL / Mixamo 动画。 */
+  rig: 'rpm'
+  hint: string
+}
+
+export const AVATAR_MODELS: AvatarModelOption[] = [
+  {
+    id: 'default',
+    name: '半拍（默认）',
+    url: '/avatars/brunette.glb',
+    rig: 'rpm',
+    hint: 'ReadyPlayerMe 骨架 · 现有动画可直接复用',
+  },
+]
+
+const modelIds = new Set<string>(AVATAR_MODELS.map((x) => x.id))
+
+/** 不认识的模型 id 回落默认：舞台宁可换回熟悉的那个人，也不要空场。 */
+export function resolveAvatarModel(id?: string | null): AvatarModelOption {
+  const found = AVATAR_MODELS.find((x) => x.id === id)
+  return found || AVATAR_MODELS[0]
+}
+
+/** 一张人设卡上的形象：模型 + 三个外观维度，都是预设 id。 */
 export interface AvatarLook {
+  model: AvatarModel
   body: AvatarBody
   skin: AvatarSkin
   outfit: AvatarOutfit
 }
 
 export const DEFAULT_AVATAR_LOOK: AvatarLook = {
+  model: 'default',
   body: 'standard',
   skin: 'natural',
   outfit: 'studio',
@@ -61,6 +99,7 @@ export function normalizeAvatarLook(
 ): AvatarLook {
   const out: AvatarLook = { ...DEFAULT_AVATAR_LOOK }
   if (!raw) return out
+  if (raw.model && modelIds.has(raw.model)) out.model = raw.model as AvatarModel
   if (raw.body && bodyIds.has(raw.body)) out.body = raw.body as AvatarBody
   if (raw.skin && skinIds.has(raw.skin)) out.skin = raw.skin as AvatarSkin
   if (raw.outfit && outfitIds.has(raw.outfit)) out.outfit = raw.outfit as AvatarOutfit

@@ -17,6 +17,9 @@ export interface AvatarMotion {
 }
 export type StudioLight = 'neutral' | 'warm' | 'cool' | 'violet' | 'cyan' | 'mint' | 'rose'
 
+/** 数字人的体态阶段：由对话引擎的回合状态驱动，口型另由 level 驱动。 */
+export type AvatarPhase = 'idle' | 'listening' | 'thinking' | 'speaking' | 'interrupted'
+
 // 数字人视线的物理上限（弧度）。颈/头分摊 yaw 和 pitch，焦点系统用同一组数算「身体要转多少」。
 // 改这里等于改「头 + 眼最多能补多少」，studio-focus 的 reachRad 会跟着变。
 export const AVATAR_GAZE_LIMITS = {

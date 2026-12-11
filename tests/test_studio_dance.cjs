@@ -72,7 +72,11 @@ console.log('暖场舞蹈（TS 编译后）')
   check('律动：半拍站直', Math.abs(offBeat.hipsY) < 1e-9)
 
   const zero = zeroDancePose()
-  check('强度 0 = 零姿态', DANCE_POSE_KEYS.every((key) => dancePose('bounce', 4, 0)[key] === 0 && zero[key] === 0))
+  // supportLeft/Right 是"接触声明"，不是骨骼偏移：强度 0 时它们仍然有效（默认支撑）。
+  const OFFSET_KEYS = DANCE_POSE_KEYS.filter((key) => !key.startsWith('support'))
+  check('强度 0 = 零姿态', OFFSET_KEYS.every((key) => dancePose('bounce', 4, 0)[key] === 0 && zero[key] === 0))
+  check('强度 0 时支撑声明仍是默认值', dancePose('bounce', 4, 0).supportLeft === 1
+    && dancePose('bounce', 4, 0).supportRight === 1)
 
   let finite = true
   for (const move of DANCE_MOVES) {

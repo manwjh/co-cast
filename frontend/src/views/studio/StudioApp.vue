@@ -15,12 +15,14 @@ import { createStudioDirector } from '@/lib/studio-director'
 import { createMotionGate } from '@/lib/studio-motion'
 import AvatarDemoPanel from '@/views/studio/AvatarDemoPanel.vue'
 import { createStudioPerformance, type PerformanceEvent } from '@/lib/studio-performance'
-import { DEMO_SEQUENCE, focusApproach } from '@/lib/studio-capabilities'
+import { focusApproach } from '@/lib/studio-capabilities'
+import { AVATAR_MODELS, resolveAvatarModel, type AvatarModel } from '@/lib/avatar-presets'
+import { DRILLS, planRehearsalStart, type Drill, type RehearsalKind } from '@/lib/studio-rehearsal'
 import { DANCE_MOVE_LABELS, DANCE_ROUTINES, createDancePlayer, type DancePlayer } from '@/lib/studio-dance'
 import { createStudioMusic } from '@/lib/studio-music'
 import { createWindowCapture, type WindowCaptureHandle } from '@/lib/studio-window-source'
 import type { MotionEvent } from '@/api/types'
-import type { AvatarPhase, AvatarGaze, OutfitVariant, BodyShape, SkinTone } from '@/lib/studio-avatar'
+import type { AvatarPhase, OutfitVariant, BodyShape, SkinTone } from '@/lib/studio-avatar'
 import { useStageStore } from '@/stores/stage'
 import { useVoice } from '@/composables/useVoice'
 import { connectSse } from '@/api/sse'
@@ -275,13 +277,19 @@ function persistWallArtImages() {
     // 图片太大超出 localStorage 配额时静默失败，不影响当前会话里的显示。
   }
 }
+const avatarModels = AVATAR_MODELS
+// 形象模型：整份 GLB。换模型要重载骨架与动画，只在页面挂载时生效，不热切。
+const avatarModel = ref<AvatarModel>(resolveAvatarModel(undefined).id)
 const outfitMode = ref<OutfitVariant>('studio')
 const bodyShape = ref<BodyShape>('standard')
 const skinTone = ref<SkinTone>('natural')
 const transition = ref<'smooth' | 'cut'>('smooth')
 const settingsOpen = ref(false)
-const demoActive = ref(false)
-const performanceDemoActive = ref(false)
+// 排练互斥：表情 / 节目 / 步态 / 舞蹈，同一时刻只允许一段在跑。
+// 规则只在 studio-rehearsal.ts:planRehearsalStart 里定义一次，这里只存「现在是谁」。
+const rehearsalKind = ref<RehearsalKind | null>(null)
+const rehearsalActive = computed(() => rehearsalKind.value !== null)
+const drillActive = computed(() => rehearsalKind.value === 'drill')
 const cleanMode = ref(false)
 const ready = ref(false)
 const error = ref('')
@@ -387,9 +395,8 @@ let focusTurn: StudioTurnController | null = null
 let focusWalkTarget: FocusTarget | null = null
 let focusWalkDoneAt = 0
 let stopControlStart: (() => void) | null = null
-const performanceStatus = ref<PerformanceEvent | null>(null)
 const danceRoutines = DANCE_ROUTINES
-const danceActive = ref(false)
+const danceActive = computed(() => rehearsalKind.value === 'dance')
 const danceStatus = ref<{ name: string; move: string; index: number; total: number; bpm: number } | null>(null)
 const musicVolume = ref(70)
 const music = createStudioMusic()
@@ -631,34 +638,90 @@ function deleteCustomShot(id: string) {
   notify(`已删除机位「${shot.name}」`)
 }
 
-function startDemo() {
-  stopDance()
-  endFocus()
-  demoPreviousShot = activeShot.value
-  settingsOpen.value = false
-  demoActive.value = true
-  setShot('ai')
-}
+// ---------------------------------------------------------------- 排练
+// 设置菜单里那几段「不是直播、只为观察」的编排：表情 / 节目 / 步态 / 舞蹈。
+//
+// 四类互斥：每段都在直接写人物的动作层（步态、手势、表情、舞蹈），叠着跑会
+// 互相抢权重。启动前先把上一段收干净 —— 规则在 studio-rehearsal.ts 里只写一次。
+// 排练期间 rehearsalActive 同时挡住 DSH 的 motion、语音回合和点击焦点。
 
-function stopDemo() {
-  demoActive.value = false
+/** 把一段排练收干净（不负责清 rehearsalKind，调用方决定顺序）。 */
+function teardownRehearsal(kind: RehearsalKind) {
+  if (kind === 'dance') {
+    const player = dancePlayer
+    dancePlayer = null
+    player?.stop()
+    danceStatus.value = null
+    music.stop()
+    scene?.setAvatarDance(null)
+    scene?.setDanceFraming(false)
+    scene?.setAvatarPhase('listening')
+    return
+  }
   performance?.stop()
+  performanceContext = null
   scene?.setAvatarMotion(null)
   scene?.setAvatarLevel(0)
   scene?.setAvatarPhase('listening')
-  activeShot.value = demoPreviousShot
-  activeCustomShotId.value = null
-  scene?.setShot(demoPreviousShot, transition.value === 'smooth')
-  scene?.setAvatarGaze(shotGaze())
+  restoreDemoState()
+}
+
+/** 启动一段排练：先收掉上一段。返回 false 表示这一段已经在跑（不重入）。 */
+function beginRehearsal(kind: RehearsalKind): boolean {
+  const plan = planRehearsalStart(rehearsalKind.value, kind)
+  if (plan.noop) return false
+  rehearsalKind.value = null
+  if (plan.previous) teardownRehearsal(plan.previous)
+  rehearsalKind.value = kind
+  return true
+}
+
+function stopRehearsal() {
+  const kind = rehearsalKind.value
+  if (!kind) return
+  rehearsalKind.value = null
+  teardownRehearsal(kind)
+}
+
+/** 演练一项：表情/视线/体态直接写场景，走位/姿态/手势/机位交给动作队列。 */
+function applyDrill(drill: Drill) {
+  if (!scene) return
+  if (drill.cue) {
+    // 队列本身就是「一次一段」：execute 会顶掉上一段，不会叠着跑。
+    performance?.execute(drill.cue)
+    return
+  }
+  const look = drill.look
+  if (!look) return
+  if (look.mood || look.head || look.arms !== undefined || look.smile !== undefined || look.brows !== undefined) {
+    scene.setAvatarMotion({
+      mood: look.mood || 'neutral',
+      head: look.head || 'neutral',
+      arms: look.arms ?? 0.3,
+      smile: look.smile ?? 0.2,
+      brows: look.brows ?? 0.05,
+      reason: drill.name,
+    })
+  } else {
+    scene.setAvatarMotion(null)
+  }
+  if (look.phase) scene.setAvatarPhase(look.phase)
+  if (look.level !== undefined) scene.setAvatarLevel(look.level)
+}
+
+function startDemo() {
+  if (!beginRehearsal('drill')) return
+  endFocus()
+  demoPreviousShot = activeShot.value
+  settingsOpen.value = false
+  setShot('wide')
 }
 
 function onPerformanceEvent(event: PerformanceEvent) {
-  performanceStatus.value = event
   const terminal = event.status === 'done' || event.status === 'stopped' || event.status === 'failed'
   // 动作导演跑序列期间持有导播台；结束后释放。
   performanceDriving = !terminal
   if (terminal) director.release()
-  if ((event.status === 'done' || event.status === 'failed') && performanceDemoActive.value) stopPerformanceDemo()
   if (terminal && focusWalkTarget) focusWalkDoneAt = window.performance.now()
   if (!terminal || !performanceContext) return
   const context = performanceContext
@@ -1035,43 +1098,7 @@ function restoreDemoState() {
   activeShot.value = demoPreviousShot
   activeCustomShotId.value = null
   scene?.setShot(demoPreviousShot, transition.value === 'smooth')
-  scene?.setAvatarGaze(shotGaze())
-}
-
-function startPerformanceDemo() {
-  stopDance()
-  endFocus()
-  demoPreviousShot = activeShot.value
-  settingsOpen.value = false
-  performanceDemoActive.value = true
-  performanceContext = null
-  performance?.reset()
-  setShot('wide')
-  performance?.execute(DEMO_SEQUENCE)
-}
-
-function startGaitDemo() {
-  stopDance()
-  demoPreviousShot = activeShot.value
-  settingsOpen.value = false
-  performanceDemoActive.value = true
-  performanceContext = null
-  performance?.reset()
-  setShot('wide')
-  performance?.execute([
-    { action: 'walk_focus', focus: 'screen.left' },
-    { action: 'camera', target: 'orbit' },
-    { action: 'face', target: 'audience' },
-    { action: 'gesture', name: 'point', duration: 2 },
-  ])
-}
-
-function stopPerformanceDemo() {
-  performanceDemoActive.value = false
-  performance?.stop()
-  scene?.setAvatarPhase('listening')
-  scene?.setAvatarLevel(0)
-  restoreDemoState()
+  scene?.setAvatarGaze('camera')
 }
 
 // ---------------------------------------------------------------- 暖场舞蹈
@@ -1081,18 +1108,18 @@ function stopPerformanceDemo() {
 async function startDance(id: string) {
   const routine = DANCE_ROUTINES.find((item) => item.id === id)
   if (!routine || !scene) return
+  // 换曲子 = 换一段编排：舞蹈的「段」是曲目，不是 dance 这个类别，所以要先收再起。
+  if (rehearsalKind.value === 'dance') stopRehearsal()
+  if (!beginRehearsal('dance')) return
   endFocus()
-  if (demoActive.value) stopDemo()
-  if (performanceDemoActive.value) stopPerformanceDemo()
-  stopDance()
   settingsOpen.value = false
   scene.setAvatarPhase('idle')
   scene.setAvatarMotion(null)
   scene.setDanceFraming(true)
   danceStatus.value = { name: routine.name, move: '', index: 0, total: routine.steps.length, bpm: routine.bpm }
-  danceActive.value = true
   await music.load({ url: routine.track, bpm: routine.bpm, offset: routine.offset })
-  if (!danceActive.value) return
+  // 音乐载入期间可能已经被停掉/换段：别再把播放器装上。
+  if (rehearsalKind.value !== 'dance') return
   dancePlayer = createDancePlayer(routine, {
     onEvent: (event) => {
       if (event.status === 'done' || event.status === 'stopped') {
@@ -1114,22 +1141,10 @@ async function startDance(id: string) {
   await music.play()
 }
 
-// 收场：停音乐、收回舞蹈层、恢复 ai 特写的常规取景；当前机位不动。
+// 曲子跳完（或被停掉）：走统一的收尾路径，当前机位不动。
 function finishDance() {
-  if (!danceActive.value) return
-  danceActive.value = false
-  dancePlayer = null
-  danceStatus.value = null
-  music.stop()
-  scene?.setAvatarDance(null)
-  scene?.setDanceFraming(false)
-  scene?.setAvatarPhase('listening')
-}
-
-function stopDance() {
-  if (!danceActive.value) return
-  dancePlayer?.stop()
-  finishDance()
+  if (rehearsalKind.value !== 'dance') return
+  stopRehearsal()
 }
 
 function applyMusicVolume() {
@@ -1140,13 +1155,8 @@ function applyMusicVolume() {
 // 鼠标下的物件 → 身体朝向 + 视线。物件表和锚点在场景里登记，这里只负责接线与仲裁：
 // 表演 / 排练 / 舞蹈期间让位；机位切换不能盖掉正在进行的聚焦。
 
-// 机位只剩 wide / ai / orbit；视线统一回观众/相机方向，具体人或内容目标由 face 给。
-function shotGaze(): AvatarGaze {
-  return 'camera'
-}
-
 function focusBlocked(): boolean {
-  if (!scene || !focus || demoActive.value || performanceDemoActive.value || danceActive.value) return true
+  if (!scene || !focus || rehearsalActive.value) return true
   // 走位/等待可以被点击打断；鞠躬/行礼/手势等一次性动作用 canInterrupt 挡住。
   const state = performance?.getState()
   return state?.status === 'running' && !performance?.canInterrupt()
@@ -1167,7 +1177,7 @@ function endFocus(snap = true, restoreGaze = true) {
   focusOwned = false
   focusReturning = false
   focusAimId = null
-  if (restoreGaze) scene?.setAvatarGaze(shotGaze())
+  if (restoreGaze) scene?.setAvatarGaze('camera')
   scene?.showFocusRing(null, 0)
 }
 
@@ -1295,7 +1305,7 @@ function updateFocus(now: number, delta: number) {
     if (!focusReturning) {
       focusReturning = true
       focusAimId = null
-      scene.setAvatarGaze(shotGaze())
+      scene.setAvatarGaze('camera')
       focusTurn?.aim(focusBodyYaw, focusHomeYaw, {
         anticipate: false,
         returning: true,
@@ -1479,6 +1489,14 @@ function windowSlotLabel(slot: WindowSlot) {
   if (!appWindowOn[slot]) return 'PerfXLab Logo'
   const label = appWindowLabel[slot]
   return label && label !== '应用窗口' ? `应用窗口 · ${label}` : '应用窗口'
+}
+
+/** 换形象模型：写回场次状态，但要刷新页面才会真的重载（骨架 + 动画都要重建）。 */
+function setAvatarModel(id: AvatarModel) {
+  if (id === avatarModel.value) return
+  avatarModel.value = id
+  pushAvatar()
+  notify('形象模型已切换 · 刷新页面后生效')
 }
 
 function setOutfit(variant: OutfitVariant) {
@@ -1687,7 +1705,7 @@ watch(() => store.state?.rate, (rate) => voice.client.setRate(Number(rate) || 1)
 watch(() => store.state?.title, () => void refreshSessionMeta())
 watch(activeShot, () => {
   // 表演进行中视线由 face / gaze 动作决定、指针聚焦期间由焦点接管；机位切换不能盖掉它们。
-  if (!performanceDriving && !focusOwned) scene?.setAvatarGaze(shotGaze())
+  if (!performanceDriving && !focusOwned) scene?.setAvatarGaze('camera')
 })
 watch(customShots, () => {
   if (cameraGuidesOn.value) applyCameraGuides()
@@ -1707,13 +1725,23 @@ const AVATAR_SKIN_IDS = new Set<string>(skinTones.map((x) => x.id))
 let avatarAppliedKey = ''
 let avatarLocalAt = 0
 
-function avatarKey(a?: { body?: string; skin?: string; outfit?: string }) {
-  return a ? [a.body || '', a.skin || '', a.outfit || ''].join('|') : ''
+type AvatarLookPatch = { model?: string; body?: string; skin?: string; outfit?: string }
+
+function avatarKey(a?: AvatarLookPatch) {
+  return a ? [a.model || '', a.body || '', a.skin || '', a.outfit || ''].join('|') : ''
 }
 
 /** 只贴确实变了的维度：换肤色不该把服装也重刷一遍。 */
-function applyAvatarLook(a?: { body?: string; skin?: string; outfit?: string }) {
+function applyAvatarLook(a?: AvatarLookPatch) {
   if (!a) return
+  // 模型是「换一个人」，不是换装：骨架与动画都换，当前页只能提示刷新。
+  if (a.model && a.model !== avatarModel.value) {
+    const next = resolveAvatarModel(a.model)
+    if (next.id !== avatarModel.value) {
+      avatarModel.value = next.id
+      notify('形象模型已切换 · 刷新页面后生效')
+    }
+  }
   if (a.outfit && AVATAR_OUTFIT_IDS.has(a.outfit) && a.outfit !== outfitMode.value) {
     outfitMode.value = a.outfit as OutfitVariant
     scene?.setAvatarOutfit(outfitMode.value)
@@ -1730,7 +1758,7 @@ function applyAvatarLook(a?: { body?: string; skin?: string; outfit?: string }) 
 
 /** 本页改的形象写回服务端：回声明媚（next 状态里会带回来），先记 key 再发。 */
 function pushAvatar() {
-  const look = { body: bodyShape.value, skin: skinTone.value, outfit: outfitMode.value }
+  const look = { model: avatarModel.value, body: bodyShape.value, skin: skinTone.value, outfit: outfitMode.value }
   avatarAppliedKey = avatarKey(look)
   avatarLocalAt = Date.now()
   void fetch('/__stage', {
@@ -1763,7 +1791,7 @@ watch(phase, (next, previous) => {
     activeShot.value = 'wide'
     activeCustomShotId.value = null
     scene?.setShot('wide', transition.value === 'smooth')
-    scene?.setAvatarGaze(shotGaze())
+    scene?.setAvatarGaze('camera')
   }
   if (next === 'prep') {
     // 准备阶段回中心站立：上一场走位留下的位置/队列在这里清掉。
@@ -1806,7 +1834,9 @@ onMounted(async () => {
   await nextTick()
   try {
     if (!sceneEl.value) return
-    scene = mountStudioScene(sceneEl.value)
+    scene = mountStudioScene(sceneEl.value, {
+      avatarModelUrl: resolveAvatarModel(avatarModel.value).url,
+    })
     // 焦点物件表由场景登记（锚点来自几何），这里只建索引，不写任何坐标。
     focusTargets = new Map(scene.getFocusTargets().map((target) => [target.id, target]))
     focus = createStudioFocus(DEFAULT_FOCUS_SETTINGS)
@@ -1845,7 +1875,7 @@ onMounted(async () => {
         director.hold(shot)
         scene?.setShot(shot, animate)
       },
-    }, onPerformanceEvent, undefined, (id) => {
+    }, onPerformanceEvent, (id) => {
       const target = focusTargets.get(id)
       if (!target) return null
       return { anchor: target.anchor, approach: target.approach ?? focusApproach(target.anchor) }
@@ -1868,13 +1898,13 @@ onMounted(async () => {
     onerror: () => { signalConnected.value = false },
     prep: () => { if (phase.value === 'prep') void loadPrep() },
     asr: (event) => {
-      if (demoActive.value || performanceDemoActive.value) return
+      if (rehearsalActive.value) return
       if (!event.text || event.filler) return
       liveCaption.value = event.text
       if (event.final) pushLiveLine('王哥', event.text)
     },
     turn: (event) => {
-      if (demoActive.value || performanceDemoActive.value || event.state !== 'start') return
+      if (rehearsalActive.value || event.state !== 'start') return
       performance?.stop()
       motionGate.start(event.turn_id)
       activeMotion.value = null
@@ -1883,37 +1913,37 @@ onMounted(async () => {
       avatarPhase('thinking')
     },
     phase: (event) => {
-      if (demoActive.value || performanceDemoActive.value) return
+      if (rehearsalActive.value) return
       if (event.phase === 'listening') avatarPhase('listening')
       if (event.phase === 'responding' || event.phase === 'awaiting') avatarPhase('thinking')
     },
-    decide: () => { if (!demoActive.value && !performanceDemoActive.value) avatarPhase('listening') },
+    decide: () => { if (!rehearsalActive.value) avatarPhase('listening') },
     interrupted: () => {
-      if (demoActive.value || performanceDemoActive.value) return
+      if (rehearsalActive.value) return
       avatarPhase('interrupted')
       if (avatarTimer) clearTimeout(avatarTimer)
       avatarTimer = setTimeout(() => avatarPhase('listening'), 700)
     },
     aiText: (event) => {
-      if (demoActive.value || performanceDemoActive.value) return
+      if (rehearsalActive.value) return
       aiBuffer += event.text || ''
       // 半拍流式文本不进实时字幕，累积在 aiBuffer 里，aiDone 时整段进对话记录。
       avatarPhase('speaking')
     },
     aiCut: (event) => {
-      if (demoActive.value || performanceDemoActive.value) return
+      if (rehearsalActive.value) return
       aiBuffer = event.text || ''
     },
     aiDone: () => {
-      if (demoActive.value || performanceDemoActive.value) return
+      if (rehearsalActive.value) return
       avatarPhase('listening')
       if (aiBuffer.trim()) pushLiveLine('半拍', aiBuffer)
     },
     levels: (event) => {
-      if (!demoActive.value && !performanceDemoActive.value) scene?.setAvatarLevel(outputGain(event.spk))
+      if (!rehearsalActive.value) scene?.setAvatarLevel(outputGain(event.spk))
     },
     motion: (event) => {
-      if (demoActive.value || performanceDemoActive.value || phase.value !== 'live') return
+      if (rehearsalActive.value || phase.value !== 'live') return
       if (focusWalkTarget) clearFocusWalk()
       if (event.source === 'mcp') {
         // 外部工具调用：只查时间戳，不占用当前回合的 DSH 名额。
@@ -1938,9 +1968,7 @@ onMounted(async () => {
           performance?.stop()
           return
         }
-        const steps = event.sequence?.length
-          ? event.sequence
-          : (event.semantic ? [{ action: 'semantic' as const, semantic: event.semantic }] : [])
+        const steps = event.sequence || []
         if (steps.length) {
           performance?.execute(steps)
         } else {
@@ -2321,15 +2349,11 @@ onUnmounted(() => {
         </section>
         <section>
           <h3>动作系统</h3>
-          <button class="demo-launch" type="button" @click="startDemo">
-            <span>表情与动作排练</span><em>12 项本地演示</em>
+          <button class="demo-launch drill-launch" type="button" @click="startDemo">
+            <span>全动作演练</span>
+            <em>{{ DRILLS.length }} 项 · 表情 / 头部 / 姿态 / 手势 / 阶段 / 走位 / 机位</em>
           </button>
-          <button class="demo-launch performance-launch" type="button" @click="startPerformanceDemo">
-            <span>完整节目排练</span><em>行走 · 交流 · 指示 · 返回</em>
-          </button>
-          <button class="demo-launch performance-launch" type="button" @click="startGaitDemo">
-            <span>步态专项</span><em>主持位 → 交流位</em>
-          </button>
+          <p class="settings-note">逐项走一遍并按组切换；每一屏都显示当前项实际传给人物的是什么值。</p>
         </section>
         <section>
           <h3>暖场舞蹈</h3>
@@ -2345,6 +2369,13 @@ onUnmounted(() => {
         <section>
           <h3>主播形象</h3>
           <p class="settings-note">形象跟人设卡走：这里改了会同步到场次状态；导演台保存那张卡时，以卡上的形象为准。</p>
+          <h4 class="sub-head">形象模型</h4>
+          <div class="secondary-shots outfit-grid">
+            <button v-for="item in avatarModels" :key="item.id" type="button" :class="{ active: avatarModel === item.id }" @click="setAvatarModel(item.id)">
+              <span>{{ item.name }}</span><em>{{ item.hint }}</em>
+            </button>
+          </div>
+          <p class="settings-note">预留槽位：现在只有默认模型。新模型要同骨架（ReadyPlayerMe 系），否则 UAL 动画绑不上。</p>
           <h4 class="sub-head">身体</h4>
           <div class="secondary-shots outfit-grid">
             <button v-for="item in bodyShapes" :key="item.id" type="button" :class="{ active: bodyShape === item.id }" @click="setBodyShape(item.id)">
@@ -2381,18 +2412,12 @@ onUnmounted(() => {
       </form>
     </div>
 
-    <AvatarDemoPanel v-if="demoActive" :scene="scene" @close="stopDemo" />
-    <aside v-if="performanceDemoActive" class="performance-rehearsal interface-layer">
-      <div><span>完整节目排练</span><em>{{ performanceStatus?.status || 'prepare' }}</em></div>
-      <b>{{ performanceStatus?.action?.action || 'prepare' }}</b>
-      <small>STEP {{ (performanceStatus?.index || 0) + 1 }} / {{ DEMO_SEQUENCE.length }}</small>
-      <button type="button" @click="stopPerformanceDemo">停止排练</button>
-    </aside>
+    <AvatarDemoPanel v-if="drillActive" :drills="DRILLS" :on-apply="applyDrill" @close="stopRehearsal" />
     <aside v-if="danceActive && danceStatus" class="performance-rehearsal dance-rehearsal interface-layer">
       <div><span>{{ danceStatus.name }}</span><em>{{ danceStatus.bpm }} BPM</em></div>
       <b>{{ danceStatus.move || '准备' }}</b>
       <small>STEP {{ danceStatus.index }} / {{ danceStatus.total }}</small>
-      <button type="button" @click="stopDance">停止舞蹈</button>
+      <button type="button" @click="stopRehearsal">停止舞蹈</button>
     </aside>
     <video ref="hostVideoEl" class="host-video-source" autoplay muted playsinline></video>
     <video ref="appWindowVideoElMainRight" class="host-video-source" autoplay muted playsinline></video>

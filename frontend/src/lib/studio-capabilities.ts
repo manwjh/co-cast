@@ -28,8 +28,6 @@ export interface PerformanceAction {
 
 export interface BodyPosition { x: number; y: number; z: number }
 
-export interface Obstacle { x: number; z: number; r: number }
-
 // 房间几何：与 studio-scene.ts 的 wallPlacement / 后端 app/turn/capabilities.py 保持一致。
 // 直径已缩小到原 2/3（ROOM_RADIUS 18 → 12）：水平坐标与水平尺寸均 ×2/3，垂直（y）保持不变。
 export const ROOM_RADIUS = 12
@@ -137,8 +135,8 @@ export function focusApproach(anchor: BodyPosition): BodyPosition {
   }
 }
 
-// 走位避障：桌子已移除，地面无障碍物。
-export const OBSTACLES: Obstacle[] = []
+// 地面无障碍物：房间里没有桌台，走位一律直线段 + 走道圆弧。
+// 这里曾经有一张 OBSTACLES 表和一套绕行算法；展台移除后表恒空，已删除。
 
 export const TARGETS: Record<string, BodyPosition> = {
   audience: { x: 0, y: 1.65, z: 5.33 },
@@ -147,20 +145,3 @@ export const TARGETS: Record<string, BodyPosition> = {
   content: SCREEN_ZONE_CENTER.center,
 }
 
-export const DEMO_SEQUENCE: PerformanceAction[] = [
-  { action: 'walk_center' },
-  { action: 'camera', target: 'wide' },
-  { action: 'face', target: 'audience' },
-  { action: 'gesture', name: 'wave', duration: 2.4 },
-  { action: 'emotion', mood: 'warm', head: 'nod', arms: 0.35, smile: 0.45, brows: 0.1 },
-  { action: 'wait', duration: 1.2 },
-  { action: 'walk_focus', focus: 'screen.left' },
-  { action: 'camera', target: 'orbit' },
-  { action: 'face', target: 'audience' },
-  { action: 'gesture', name: 'open', duration: 2.2 },
-  { action: 'walk_center' },
-  { action: 'camera', target: 'wide' },
-  { action: 'face', target: 'audience' },
-  { action: 'gesture', name: 'wave', duration: 2.2 },
-  { action: 'wait', duration: 0.5 },
-]

@@ -1993,6 +1993,34 @@ a:focus-visible {
   margin-top: 8px;
 }
 
+/* 全动作演练：分组标签 + 单项入口。练的是身体，视觉上比普通开关重一档。 */
+.demo-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.demo-tabs button {
+  padding: 6px 10px;
+  border: 1px solid var(--studio-line);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--studio-dim);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.demo-tabs button.active {
+  border-color: rgba(10, 132, 255, 0.4);
+  background: rgba(10, 132, 255, 0.07);
+  color: var(--studio-accent);
+}
+
+.drill-launch {
+  border-color: rgba(10, 132, 255, 0.3);
+}
+
 .performance-rehearsal {
   left: 28px;
   bottom: 190px;

@@ -1,6 +1,6 @@
 import type { AvatarMotion, AvatarGesture, AvatarGaze, StudioShot } from './studio-types'
-import type { BodyPosition, Obstacle, PerformanceAction } from './studio-capabilities'
-import { ARC_LANE_RADIUS, ARC_S_LIMIT, CENTER, CUE_LIMITS, OBSTACLES, PERFORMANCE_LIMITS, TARGETS, arcPoint, arcS, clampArcS } from './studio-capabilities'
+import type { BodyPosition, PerformanceAction } from './studio-capabilities'
+import { ARC_LANE_RADIUS, ARC_S_LIMIT, CENTER, CUE_LIMITS, PERFORMANCE_LIMITS, TARGETS, arcPoint, arcS, clampArcS } from './studio-capabilities'
 import { SEMANTICS, isMotionSemantic, poseChainDelay, type MotionSemantic } from './studio-semantics'
 
 export interface PerformanceScene {
@@ -29,7 +29,6 @@ const GESTURES = ['point', 'wave', 'open', 'neutral']
 const GAZE_TARGETS = ['audience', 'human', 'content', 'camera']
 const MOODS = ['warm', 'neutral', 'serious', 'excited', 'curious', 'empathetic']
 const HEADS = ['nod', 'shake', 'tilt', 'neutral']
-const DETOUR_MARGIN = 0.35
 
 function validateSequence(sequence: PerformanceAction[]) {
   if (!Array.isArray(sequence)) throw new Error('动作序列不是数组')
@@ -69,52 +68,6 @@ function dampAngle(current: number, target: number, lambda: number, delta: numbe
   return current + angleDelta(target, current) * (1 - Math.exp(-lambda * delta))
 }
 
-// 走位避障：直线段穿过圆形障碍时，在障碍外沿插一个绕行点。
-function detourPoint(from: BodyPosition, to: BodyPosition, obstacles: Obstacle[]): BodyPosition | null {
-  const dx = to.x - from.x
-  const dz = to.z - from.z
-  const lengthSq = dx * dx + dz * dz
-  if (lengthSq < 1e-6) return null
-  for (const obstacle of obstacles) {
-    const t = Math.max(0, Math.min(1, ((obstacle.x - from.x) * dx + (obstacle.z - from.z) * dz) / lengthSq))
-    const nearestX = from.x + dx * t
-    const nearestZ = from.z + dz * t
-    let offsetX = nearestX - obstacle.x
-    let offsetZ = nearestZ - obstacle.z
-    const distance = Math.hypot(offsetX, offsetZ)
-    if (distance >= obstacle.r) continue
-    if (distance < 1e-4) {
-      // 路径正好穿过圆心：改用线段的法线方向
-      const length = Math.sqrt(lengthSq)
-      offsetX = -dz / length
-      offsetZ = dx / length
-    } else {
-      offsetX /= distance
-      offsetZ /= distance
-    }
-    const reach = obstacle.r + DETOUR_MARGIN
-    return { x: obstacle.x + offsetX * reach, y: from.y, z: obstacle.z + offsetZ * reach }
-  }
-  return null
-}
-
-function planPath(from: BodyPosition, to: BodyPosition, obstacles: Obstacle[]): BodyPosition[] {
-  const points: BodyPosition[] = [{ ...from }, { ...to }]
-  for (let pass = 0; pass < 6; pass += 1) {
-    let inserted = false
-    for (let i = 0; i < points.length - 1; i += 1) {
-      const detour = detourPoint(points[i], points[i + 1], obstacles)
-      if (detour) {
-        points.splice(i + 1, 0, detour)
-        inserted = true
-        break
-      }
-    }
-    if (!inserted) break
-  }
-  return points
-}
-
 export interface FocusPlace {
   /** 物件锚点（站住后朝这里）。 */
   anchor: BodyPosition
@@ -128,7 +81,6 @@ export type FocusResolver = (id: string) => FocusPlace | null
 export function createStudioPerformance(
   scene: PerformanceScene,
   emit: (event: PerformanceEvent) => void,
-  obstacles: Obstacle[] = OBSTACLES,
   resolveFocus?: FocusResolver,
 ) {
   let queue: PerformanceAction[] = []
@@ -252,7 +204,7 @@ export function createStudioPerformance(
     }
     report('step')
     if (current.action === 'walk_center') {
-      startWalk(planPath(position, CENTER, obstacles), current.speed)
+      startWalk([{ ...position }, { ...CENTER }], current.speed)
       return
     }
     if (current.action === 'arc_walk') {
@@ -286,7 +238,7 @@ export function createStudioPerformance(
         report('failed', '未知物件')
         return
       }
-      startWalk(planPath(position, place.approach, obstacles), current.speed)
+      startWalk([{ ...position }, { ...place.approach }], current.speed)
       return
     }
     if (current.action === 'face') {

@@ -55,6 +55,16 @@ class MotionCueTest(unittest.TestCase):
         self.assertEqual(len(sequence), 4)
         self.assertEqual(sequence[1], {"action": "face", "target": "audience"})
 
+    def test_normalize_cue_only_accepts_bow_and_salute(self):
+        """作者语言只有 bow/salute：stand/walk/turn 会造出第二套走位，必须拒收。"""
+        sequence, _ = motion.normalize_cue([
+            {"act": {"posture": "walk"}},
+            {"act": {"posture": "stand"}},
+            {"act": {"posture": "turn"}},
+            {"act": {"semantic": "bow"}},   # 旧字段名：已不允许
+        ])
+        self.assertEqual(sequence, [])
+
     def test_normalize_cue_stop(self):
         sequence, stop = motion.normalize_cue([{"go": {"to": "center"}}, {"stop": {}}])
         self.assertTrue(stop)

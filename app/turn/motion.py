@@ -16,7 +16,7 @@ import time
 
 from app.turn.core import KIND_ALERT, log
 from app.turn.capabilities import ARC_S_LIMIT, CUE_LIMITS
-from app.turn.motion_tools import SEMANTICS
+from app.turn.motion_tools import POSTURES
 
 _MOODS = frozenset({"warm", "neutral", "serious", "excited", "curious", "empathetic"})
 _HEADS = frozenset({"nod", "shake", "tilt", "neutral"})
@@ -160,8 +160,8 @@ def normalize_cue(value) -> tuple[list[dict], bool]:
             continue
         if "act" in item:
             spec = item.get("act") if isinstance(item.get("act"), dict) else {}
-            posture = str(spec.get("posture") or spec.get("semantic") or "")
-            if posture in SEMANTICS:
+            posture = str(spec.get("posture") or "")
+            if posture in POSTURES:
                 steps.append({"action": "semantic", "semantic": posture})
                 continue
             gesture = str(spec.get("gesture") or "")
