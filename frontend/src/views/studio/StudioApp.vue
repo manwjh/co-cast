@@ -640,15 +640,7 @@ function syncPrepScreen(immediate = false) {
 // 王哥点屏上的 × 手动收起对词屏：记下 dismissed，底部 dock 亮出「对词」入口重新展开。
 function dismissPrepScreen() {
   prepDismissed.value = true
-  scene?.setPrepScreen(false)
-  stopPrepPoll()
-  if (!prepScreenOn.value) return
-  if (prepCloseTimer) clearTimeout(prepCloseTimer)
-  prepCloseTimer = setTimeout(() => {
-    prepScreenOn.value = false
-    prepCloseTimer = null
-    scene?.setPrepScreen(false, true)
-  }, 900)
+  syncPrepScreen()
 }
 
 function reopenPrepScreen() {
@@ -1312,12 +1304,18 @@ function syncAll() {
   director.phase(phase.value)
 }
 
+let lastSessionId = ''
 async function refreshSessionMeta() {
   try {
     const response = await fetch('/__meta', { cache: 'no-store' })
     if (!response.ok) return
     const meta = await response.json() as { id?: string }
     motionGate.setSession(meta.id || '')
+    // 新场次：重置对词屏的「手动收起」标记，让准备屏在新场次里默认重新展开。
+    if (meta.id && meta.id !== lastSessionId) {
+      lastSessionId = meta.id
+      prepDismissed.value = false
+    }
   } catch {
     /* 下轮开播再取 */
   }

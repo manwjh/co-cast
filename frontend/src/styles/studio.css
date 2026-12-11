@@ -2885,37 +2885,6 @@ a:focus-visible {
   white-space: nowrap;
 }
 
-.live-close {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid rgba(255, 255, 255, 0.55);
-  border-radius: 0;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.7), rgba(235, 245, 250, 0.55));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
-  color: #0b1f28;
-  font-family: inherit;
-  font-size: 11px;
-  letter-spacing: 0.06em;
-  cursor: pointer;
-}
-
-.live-close:hover {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(240, 248, 252, 0.75));
-}
-
-.live-close kbd {
-  padding: 2px 4px;
-  border: 1px solid rgba(0, 60, 80, 0.2);
-  border-radius: 0;
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 8px;
-  opacity: 0.7;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .live-screen::before {
     animation: none;
