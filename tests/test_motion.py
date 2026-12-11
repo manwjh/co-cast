@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app.turn import motion
+from app.turn import motion_tools
 from show import director
 
 
@@ -46,6 +47,53 @@ class MotionParseTest(unittest.TestCase):
                          {"action": "walk_to", "target": "human"})
         self.assertEqual(cmd["sequence"][1]["name"], "point")
         self.assertEqual(cmd["sequence"][1]["duration"], 2.5)
+
+
+class MotionSemanticTest(unittest.TestCase):
+    def test_parse_accepts_top_level_semantic(self):
+        cmd = motion._parse('{"mood":"warm","semantic":"bow"}')
+        self.assertEqual(cmd["semantic"], "bow")
+        self.assertNotIn("semantic", motion._parse('{"mood":"warm","semantic":"dance"}'))
+
+    def test_sequence_keeps_semantic_step(self):
+        cmd = motion._parse('{"sequence":['
+                             '{"action":"semantic","semantic":"salute","duration":3},'
+                             '{"action":"semantic","semantic":"dance"},'
+                             '{"action":"walk_to","target":"human"}]}')
+        self.assertEqual(cmd["sequence"][0],
+                         {"action": "semantic", "semantic": "salute", "duration": 3.0})
+        self.assertEqual(len(cmd["sequence"]), 2)
+
+
+class MotionToolsTest(unittest.TestCase):
+    def test_tool_definitions(self):
+        tools = motion_tools.list_tools()
+        self.assertEqual([t["name"] for t in tools],
+                         ["avatar_semantic", "avatar_perform", "avatar_stop"])
+        for tool in tools:
+            self.assertTrue(tool["description"])
+            self.assertEqual(tool["inputSchema"]["type"], "object")
+        self.assertEqual(motion_tools.list_tools()[0]["inputSchema"]
+                         ["properties"]["name"]["enum"], list(motion_tools.SEMANTICS))
+
+    def test_call_tool_validates(self):
+        ok = motion_tools.call_tool("avatar_semantic", {"name": "bow"})
+        self.assertTrue(ok["ok"])
+        self.assertEqual(ok["command"], {"semantic": "bow"})
+        self.assertFalse(motion_tools.call_tool("avatar_semantic", {"name": "dance"})["ok"])
+        self.assertFalse(motion_tools.call_tool("avatar_semantic", None)["ok"])
+        self.assertFalse(motion_tools.call_tool("nope", {})["ok"])
+        self.assertEqual(motion_tools.call_tool("avatar_stop", {})["command"], {"stop": True})
+
+    def test_perform_filters_sequence(self):
+        result = motion_tools.call_tool("avatar_perform", {"sequence": [
+            {"action": "semantic", "semantic": "salute"},
+            {"action": "semantic", "semantic": "dance"},
+            {"action": "walk_to", "target": "human"},
+        ]})
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(result["command"]["sequence"]), 2)
+        self.assertFalse(motion_tools.call_tool("avatar_perform", {"sequence": []})["ok"])
 
 
 class MotionFeedbackTest(unittest.TestCase):

@@ -17,6 +17,7 @@ const scene = {
   setAvatarGaze: () => {},
   setAvatarLookAt: () => {},
   setAvatarMotion: () => {},
+  setAvatarSemantic: () => true,
   setShot: () => {},
 }
 const performance = createStudioPerformance(scene, (event) => events.push(event))
@@ -80,6 +81,27 @@ check('排练序列不被动作上限截断', DEMO_SEQUENCE.length <= PERFORMANC
   plain.execute([{ action: 'walk_to', target: 'human' }])
   check('默认无障碍走直线不误伤', plain.getState().pathLength === 2, String(plain.getState().pathLength))
   check('展台移除后障碍表已清空', Array.isArray(OBSTACLES) && OBSTACLES.length === 0)
+}
+
+// 语义动作：下发后进入语义层，播完（或被停掉）交还控制权
+{
+  const semantics = []
+  const semanticScene = { ...scene, setAvatarSemantic: (value) => { semantics.push(value); return true } }
+  const run = createStudioPerformance(semanticScene, () => {})
+  run.execute([{ action: 'semantic', semantic: 'bow' }, { action: 'semantic', semantic: 'stand', duration: 0.5 }])
+  check('语义动作下发到场景', semantics[0] === 'bow')
+  for (let i = 0; i < 80; i += 1) run.update(0.05)
+  // 播完先交还（null）再下发下一个语义：bow → null → stand
+  check('一次性动作播完自动交还', semantics[0] === 'bow' && semantics[1] === null && semantics[2] === 'stand', JSON.stringify(semantics))
+  check('序列结束时再交还一次', semantics[semantics.length - 1] === null && run.getState().status === 'done')
+  const stopped = createStudioPerformance(semanticScene, () => {})
+  stopped.execute([{ action: 'semantic', semantic: 'salute' }])
+  stopped.update(0.1)
+  stopped.stop()
+  check('停掉表演时交还语义', semantics[semantics.length - 1] === null)
+  const bad = createStudioPerformance(semanticScene, (event) => events.push(event))
+  bad.execute([{ action: 'semantic', semantic: 'dance' }])
+  check('未知语义返回 failed', events.some((event) => event.status === 'failed'))
 }
 
 console.log('----------------------------------------------')

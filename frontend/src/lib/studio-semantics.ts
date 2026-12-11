@@ -157,6 +157,44 @@ function smoothstep(u: number): number {
 /** 被打断时退出段最长这么久（秒），免得让人干等。 */
 export const INTERRUPT_EXIT = 0.25
 
+/**
+ * 链式延迟（秒）：越靠末端的骨骼越晚跟上目标。
+ *
+ * 真人弯腰不是「所有关节同时到位」：躯干先动，头和手臂慢半拍跟上；起身时也一样。
+ * 全部骨骼共用一条包络时，动作看起来像一块板在转 —— 这就是「僵硬」的主要来源之一。
+ * 这里给每根骨骼一个延迟，进入 / 保持 / 退出三段都按它错开。
+ */
+export const CHAIN_DELAY: Record<string, number> = {
+  Hips: 0,
+  Spine: 0,
+  Spine1: 0.02,
+  Spine2: 0.04,
+  Neck: 0.07,
+  Head: 0.09,
+  LeftShoulder: 0.03,
+  LeftArm: 0.06,
+  LeftForeArm: 0.1,
+  LeftHand: 0.13,
+  RightShoulder: 0.03,
+  RightArm: 0.06,
+  RightForeArm: 0.1,
+  RightHand: 0.13,
+}
+
+/** 某根骨骼的链式延迟（没声明的骨骼按 0 算，即与躯干同步）。 */
+export function chainDelay(bone: string): number {
+  const delay = CHAIN_DELAY[bone]
+  return typeof delay === 'number' && Number.isFinite(delay) && delay > 0 ? delay : 0
+}
+
+/** 一份姿态里最长的链式延迟：动作要等它走完才算结束。 */
+export function poseChainDelay(pose: SemanticPose | null): number {
+  if (!pose) return 0
+  let max = 0
+  for (const bone of Object.keys(pose.bones)) max = Math.max(max, chainDelay(bone))
+  return max
+}
+
 export interface SemanticFrame {
   /** 当前生效的语义（一次性动作播完后回到上一个语义）。 */
   name: MotionSemantic
@@ -164,8 +202,10 @@ export interface SemanticFrame {
   requested: MotionSemantic
   base: 'auto' | string
   walk: number
-  /** 叠加层权重 0..1（进入 / 保持 / 退出的包络）。 */
+  /** 叠加层基准权重 0..1（进入 / 保持 / 退出的包络，不含链式延迟；髋骨位移用它）。 */
   weight: number
+  /** 各骨骼的权重：基准包络按链式延迟错开后的结果。 */
+  weights: Record<string, number>
   pose: SemanticPose | null
   heading: boolean
   /** 一次性动作进行中。 */
@@ -184,29 +224,62 @@ export interface SemanticRunner {
 export function createSemanticRunner(initial: MotionSemantic = 'stand'): SemanticRunner {
   let current: MotionSemantic = initial
   let requested: MotionSemantic = initial
-  let active: { spec: SemanticSpec; t: number; returnTo: MotionSemantic; exit: number; from: number; interrupted: boolean } | null = null
+  let active: {
+    spec: SemanticSpec
+    t: number
+    returnTo: MotionSemantic
+    exit: number
+    /** 被打断那一刻的基准权重 / 各骨骼权重：退出段从它们往下走。 */
+    fromBase: number
+    from: Record<string, number>
+    interrupted: boolean
+  } | null = null
   let pending: MotionSemantic | null = null
   let done = false
+  /** 上一帧的权重（打断时作为退出起点，避免末端骨骼从 1 突然开始退）。 */
+  let lastBase = 0
+  let lastWeights: Record<string, number> = {}
 
-  /** 一次性动作的权重包络：进入 → 保持 → 退出；被打断时从打断那一刻的权重直接往下走。 */
-  function envelope(): number {
+  /**
+   * 某根骨骼在时刻 t 的权重。延迟只推迟时间轴，不改包络形状：
+   * 进入段晚一点开始、退出段晚一点结束，保持段仍然是 1。
+   */
+  function weightAt(bone: string, t: number): number {
     if (!active) return 0
-    const { spec, t } = active
-    if (t < spec.enter) return smoothstep(t / Math.max(0.01, spec.enter))
-    if (t < spec.enter + spec.hold) return 1
-    const start = active.interrupted ? active.from : 1
-    return start * (1 - smoothstep((t - spec.enter - spec.hold) / Math.max(0.01, active.exit)))
+    const { spec } = active
+    const holdEnd = spec.enter + spec.hold
+    const exit = Math.max(0.01, active.exit)
+    const local = t - chainDelay(bone)
+    if (active.interrupted) {
+      // 打断时 t 直接跳到保持段末尾；每根骨骼从「自己的退出起点」开始退（延迟照旧），
+      // 所以末端骨骼在打断那一帧不会掉权重 —— 权重只会从当时的位置往下走。
+      const start = bone === 'Hips' ? active.fromBase : (active.from[bone] ?? active.fromBase)
+      const since = local - holdEnd
+      return since <= 0 ? start : start * (1 - smoothstep(since / exit))
+    }
+    if (local <= 0) return 0
+    if (local < spec.enter) return smoothstep(local / Math.max(0.01, spec.enter))
+    if (local < holdEnd) return 1
+    return 1 - smoothstep((local - holdEnd) / exit)
   }
 
   function frame(): SemanticFrame {
     const spec = active ? active.spec : SEMANTICS[current]
-    const weight = envelope()
+    const t = active ? active.t : 0
+    const weight = weightAt('Hips', t)
+    const weights: Record<string, number> = {}
+    if (active && active.spec.pose) {
+      for (const bone of Object.keys(active.spec.pose.bones)) weights[bone] = weightAt(bone, t)
+    }
+    lastBase = weight
+    lastWeights = weights
     return {
       name: active ? active.spec.name : current,
       requested,
       base: spec.base,
       walk: active ? 0 : spec.walk,
       weight,
+      weights,
       pose: active ? active.spec.pose : null,
       heading: spec.heading,
       active: !!active,
@@ -223,7 +296,7 @@ export function createSemanticRunner(initial: MotionSemantic = 'stand'): Semanti
     // 只能站着做的动作：先把走路量收掉，再开始。
     const returnTo: MotionSemantic = current === 'walk' || spec.standOnly ? 'stand' : current
     current = returnTo
-    active = { spec, t: 0, returnTo, exit: spec.exit, from: 1, interrupted: false }
+    active = { spec, t: 0, returnTo, exit: spec.exit, fromBase: 1, from: {}, interrupted: false }
   }
 
   function set(name: MotionSemantic): boolean {
@@ -232,7 +305,8 @@ export function createSemanticRunner(initial: MotionSemantic = 'stand'): Semanti
     if (active) {
       // 打断：从当前权重直接走一段缩短的退出（不再等进入 / 保持走完），再切到新语义。
       pending = name
-      active.from = envelope()
+      active.fromBase = lastBase
+      active.from = { ...lastWeights }
       active.interrupted = true
       active.t = active.spec.enter + active.spec.hold
       active.exit = Math.min(active.exit, INTERRUPT_EXIT)
@@ -247,7 +321,7 @@ export function createSemanticRunner(initial: MotionSemantic = 'stand'): Semanti
     done = false
     if (active) {
       active.t += Math.max(0, delta)
-      const total = active.spec.enter + active.spec.hold + active.exit
+      const total = active.spec.enter + active.spec.hold + active.exit + poseChainDelay(active.spec.pose)
       if (active.t >= total) {
         const next = pending ?? active.returnTo
         active = null

@@ -38,6 +38,14 @@ gate.start(4)
 check('超过 120 秒的动作被拒绝', !accept(gate, 's2', 4, now - 121))
 check('明显未来时间的动作被拒绝', !accept(gate, 's2', 4, now + 6))
 
+// 外部（MCP）指令：只查时间戳，不占用当前回合
+const external = (issued, source = 'mcp') => ({ ...event('s1', 99, issued), source })
+check('外部指令不要求对上回合', gate.acceptExternal(external(now - 1), now))
+check('非外部指令走不了外部通道', !gate.acceptExternal(external(now - 1, 'dsh'), now))
+check('没有 source 的指令走不了外部通道', !gate.acceptExternal(event('s1', 99, now - 1), now))
+check('过期外部指令被拒绝', !gate.acceptExternal(external(now - 121), now))
+check('明显未来时间的外部指令被拒绝', !gate.acceptExternal(external(now + 6), now))
+
 console.log('----------------------------------------------')
 console.log(pass + '/' + (pass + fail) + ' 通过')
 process.exit(fail ? 1 : 0)

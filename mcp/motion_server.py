@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""统一运动系统的 MCP stdio 服务：把 app/turn/motion_tools.py 的工具暴露给任何 MCP 客户端。
+
+    python3 -m mcp.motion_server
+
+协议：MCP stdio 传输 = 换行分隔的 JSON-RPC 2.0（stdin 读一行、stdout 写一行）。
+只实现 initialize / tools/list / tools/call / ping，够驱动数字人就行。
+工具调用转成 POST /__motion，交给正在跑的 co-cast 服务（默认 http://127.0.0.1:8765）。
+
+环境变量：
+  COCAST_URL       覆盖服务地址（默认 http://127.0.0.1:$LIVE_STAGE_PORT）
+  LIVE_STAGE_PORT  舞台端口（默认 8765，与 server.py 一致）
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+PROTOCOL_VERSION = "2024-11-05"
+SERVER_INFO = {"name": "co-cast-motion", "version": "1.0.0"}
+
+
+def _base_url() -> str:
+    url = os.environ.get("COCAST_URL")
+    if url:
+        return url.rstrip("/")
+    port = os.environ.get("LIVE_STAGE_PORT") or "8765"
+    return "http://127.0.0.1:%s" % port
+
+
+def _post_motion(tool: str, arguments: dict) -> dict:
+    """把工具调用交给舞台服务；服务没起来时返回可读的错误，不抛。"""
+    body = json.dumps({"tool": tool, "arguments": arguments}).encode("utf-8")
+    req = urllib.request.Request(_base_url() + "/__motion", data=body,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return json.loads(resp.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return json.loads(e.read().decode("utf-8") or "{}")
+        except Exception:
+            return {"ok": False, "error": "舞台服务返回 %s" % e.code}
+    except Exception as e:
+        return {"ok": False, "error": "连不上舞台服务（%s）：%s" % (_base_url(), e)}
+
+
+def _result(request_id, payload: dict) -> dict:
+    return {"jsonrpc": "2.0", "id": request_id, "result": payload}
+
+
+def _error(request_id, code: int, message: str) -> dict:
+    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+
+
+def handle(message: dict) -> dict | None:
+    """处理一条 JSON-RPC 消息；通知（没有 id）不返回响应。"""
+    method = message.get("method")
+    request_id = message.get("id")
+    params = message.get("params") or {}
+    if request_id is None:
+        return None
+    if method == "initialize":
+        return _result(request_id, {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": SERVER_INFO,
+        })
+    if method == "ping":
+        return _result(request_id, {})
+    if method == "tools/list":
+        from app.turn.motion_tools import list_tools
+        return _result(request_id, {"tools": list_tools()})
+    if method == "tools/call":
+        name = str(params.get("name") or "")
+        arguments = params.get("arguments") or {}
+        result = _post_motion(name, arguments)
+        text = json.dumps(result, ensure_ascii=False)
+        return _result(request_id, {
+            "content": [{"type": "text", "text": text}],
+            "isError": not bool(result.get("ok")),
+        })
+    return _error(request_id, -32601, "未知方法：%s" % method)
+
+
+def main() -> int:
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except Exception:
+            sys.stdout.write(json.dumps(_error(None, -32700, "不是 JSON")) + "\n")
+            sys.stdout.flush()
+            continue
+        if not isinstance(message, dict):
+            continue
+        response = handle(message)
+        if response is None:
+            continue
+        sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

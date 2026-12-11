@@ -37,7 +37,6 @@ const shots: { id: StudioShot; number: string; name: string; english: string }[]
   { id: 'human', number: '02', name: '人类特写', english: 'HUMAN SIGNAL' },
   { id: 'ai', number: '03', name: 'AI 主播特写', english: 'AI PRESENTER' },
   { id: 'content', number: '04', name: 'Slide 特写', english: 'THE CONTENT' },
-  { id: 'dialogue', number: '05', name: '双人对话', english: 'THE DIALOGUE' },
 ]
 const lightModes: { id: StudioLight; name: string; color: string }[] =
   (Object.keys(LIGHT_PRESETS) as StudioLight[]).map((id) => ({
@@ -187,8 +186,12 @@ const toast = ref('')
 const liveCaption = ref('')
 const liveSpeaker = ref('半拍')
 const liveLines = ref<LiveLine[]>([])
+// 直播对话屏的完整对话记录：独立于现场信号（audience-feed 只留最近 3 条）。
+const liveLog = ref<LiveLine[]>([])
 // 准备阶段的悬浮对词屏：3D 屏在场景里，文字/输入是贴在投影矩形上的 DOM 层。
 const prepScreenOn = ref(false)
+// 王哥手动收起对词屏后置位；下次进准备阶段前保持收起，直到他重新展开。
+const prepDismissed = ref(false)
 const prepScreenEl = ref<HTMLElement | null>(null)
 const prepLogEl = ref<HTMLElement | null>(null)
 const prepLines = ref<{ id: number; who: string; text: string }[]>([])
@@ -204,6 +207,15 @@ const prepSignalLabel = computed(() => prepBusy.value ? 'OPENING' : prepPending.
 const prepDoingLabel = computed(() => prepBusy.value ? (voice.busyText.value || '正在开播') : '导演正在看…')
 const prepBusyStep = computed(() => voice.busySteps.value[voice.busyStep.value] || '')
 const prepMetaLabel = computed(() => `${prepLines.value.length} 条 · 准备阶段`)
+// 直播阶段的对话屏：点数字人弹出，对话记录 + 键盘输入（文字直接喂给数字人说话）。
+const liveScreenOn = ref(false)
+const liveScreenEl = ref<HTMLElement | null>(null)
+const liveLogEl = ref<HTMLElement | null>(null)
+const liveInputEl = ref<HTMLInputElement | null>(null)
+const liveInput = ref('')
+const liveErr = ref('')
+let liveStick = true
+let liveAutoAt = 0
 const hostVideoOn = ref(false)
 const hostVideoBusy = ref(false)
 const appWindowVideoEl = ref<HTMLVideoElement | null>(null)
@@ -255,6 +267,7 @@ let demoPreviousAuto = true
 let liveLineId = 0
 let prepTimer: ReturnType<typeof setInterval> | null = null
 let prepCloseTimer: ReturnType<typeof setTimeout> | null = null
+let liveCloseTimer: ReturnType<typeof setTimeout> | null = null
 let prepLineId = 0
 let prepLoading = false
 let prepStick = true
@@ -327,8 +340,11 @@ function pushLiveLine(speaker: string, text: string) {
   if (!value) return
   const previous = liveLines.value[liveLines.value.length - 1]
   if (previous?.speaker === speaker && previous.text === value) return
-  liveLines.value.push({ id: ++liveLineId, speaker, text: value })
+  const id = ++liveLineId
+  liveLines.value.push({ id, speaker, text: value })
   if (liveLines.value.length > 3) liveLines.value.shift()
+  liveLog.value.push({ id, speaker, text: value })
+  if (liveLog.value.length > 160) liveLog.value.splice(0, liveLog.value.length - 160)
 }
 
 function setShot(shot: StudioShot) {
@@ -593,7 +609,7 @@ function stopPrepPoll() {
 
 // 阶段/连接变了就同步悬浮屏：准备进、直播出。场次重开时自动重新展开。
 function syncPrepScreen(immediate = false) {
-  const on = signalConnected.value && phase.value === 'prep'
+  const on = signalConnected.value && phase.value === 'prep' && !prepDismissed.value
   if (on) {
     if (prepCloseTimer) {
       clearTimeout(prepCloseTimer)
@@ -619,6 +635,29 @@ function syncPrepScreen(immediate = false) {
     // 动画可能因为切后台停在半路：到点强制落到最终态，别留一块残影。
     scene?.setPrepScreen(false, true)
   }, 900)
+}
+
+// 王哥点屏上的 × 手动收起对词屏：记下 dismissed，底部 dock 亮出「对词」入口重新展开。
+function dismissPrepScreen() {
+  prepDismissed.value = true
+  scene?.setPrepScreen(false)
+  stopPrepPoll()
+  if (!prepScreenOn.value) return
+  if (prepCloseTimer) clearTimeout(prepCloseTimer)
+  prepCloseTimer = setTimeout(() => {
+    prepScreenOn.value = false
+    prepCloseTimer = null
+    scene?.setPrepScreen(false, true)
+  }, 900)
+}
+
+function reopenPrepScreen() {
+  prepDismissed.value = false
+  prepScreenOn.value = true
+  scene?.setPrepScreen(true)
+  void loadPrep(true)
+  void prepToBottom(true)
+  startPrepPoll()
 }
 
 // 把 340x425 的内容平面映射到 3D 屏前表面的四个投影角点。
@@ -687,6 +726,100 @@ function syncPrepDom() {
   el.style.opacity = String(Math.min(1, Math.max(0, quad.clip * quad.clip * 1.35)))
   el.style.pointerEvents = quad.clip > 0.55 ? 'auto' : 'none'
 }
+
+// ---------------------------------------------------------------- 直播对话屏
+// 直播阶段点数字人弹出：对话记录 + 键盘输入。3D 玻璃复用同一套玻璃屏组件，这里只贴 DOM。
+
+function syncLiveDom() {
+  const el = liveScreenEl.value
+  if (!el) return
+  const quad = scene?.getLiveScreenQuad()
+  if (!quad) {
+    el.style.visibility = 'hidden'
+    return
+  }
+  const transform = prepQuadMatrix(340, 534, quad.points)
+  if (!transform) {
+    el.style.visibility = 'hidden'
+    return
+  }
+  el.style.visibility = 'visible'
+  el.style.transform = transform
+  el.style.clipPath = `inset(0 0 ${Math.max(0, Math.min(100, (1 - quad.clip) * 100))}% 0)`
+  el.style.opacity = String(Math.min(1, Math.max(0, quad.clip * quad.clip * 1.35)))
+  el.style.pointerEvents = quad.clip > 0.55 ? 'auto' : 'none'
+}
+
+async function liveToBottom(force = false) {
+  await nextTick()
+  const el = liveLogEl.value
+  if (!el) return
+  if (!force && !liveStick) return
+  const last = el.lastElementChild as HTMLElement | null
+  if (!force && last && last.offsetHeight > el.clientHeight * 0.6) {
+    const top = last.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop
+    el.scrollTop = Math.max(0, top - 8)
+  } else {
+    el.scrollTop = el.scrollHeight
+  }
+  liveAutoAt = Date.now()
+}
+
+function onLiveScroll() {
+  const el = liveLogEl.value
+  if (!el) return
+  if (Date.now() - liveAutoAt < 120) return
+  liveStick = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+}
+
+function openLiveScreen() {
+  if (liveCloseTimer) {
+    clearTimeout(liveCloseTimer)
+    liveCloseTimer = null
+  }
+  liveScreenOn.value = true
+  scene?.setLiveScreen(true)
+  nextTick(() => {
+    liveInputEl.value?.focus()
+    void liveToBottom(true)
+  })
+}
+
+function closeLiveScreen() {
+  scene?.setLiveScreen(false)
+  if (!liveScreenOn.value) return
+  if (liveCloseTimer) clearTimeout(liveCloseTimer)
+  liveCloseTimer = setTimeout(() => {
+    liveScreenOn.value = false
+    liveCloseTimer = null
+    // 动画可能因为切后台停在半路：到点强制落到最终态，别留一块残影。
+    scene?.setLiveScreen(false, true)
+  }, 900)
+}
+
+function toggleLiveScreen() {
+  if (liveScreenOn.value) closeLiveScreen()
+  else openLiveScreen()
+}
+
+function submitLiveInput() {
+  const text = liveInput.value.trim()
+  if (!text) return
+  liveErr.value = ''
+  const ok = voice.client.sayText(text)
+  if (!ok) {
+    liveErr.value = '没发出去：语音通道未就绪'
+    return
+  }
+  liveInput.value = ''
+  // 本地立即回显王哥这句；服务端转写回来若连续相同会去重。
+  pushLiveLine('王哥', text)
+  void liveToBottom(true)
+}
+
+watch([() => liveLog.value.length], () => {
+  if (liveScreenOn.value) void liveToBottom()
+})
 
 function restoreDemoState() {
   activeShot.value = demoPreviousShot
@@ -849,6 +982,16 @@ function onScenePointerUp(event: PointerEvent) {
   const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y)
   if (moved > DEFAULT_FOCUS_SETTINGS.clickSlopPx) return
   if (window.performance.now() - down.at > DEFAULT_FOCUS_SETTINGS.clickMaxMs) return
+  // 直播阶段点数字人 → 弹出/收起对话屏（对话记录 + 文字输入），不抢聚焦转身。
+  if (phase.value === 'live' && scene.pickAvatar(event.clientX, event.clientY)) {
+    toggleLiveScreen()
+    return
+  }
+  // 对话屏展开时点空白 → 收起。
+  if (liveScreenOn.value) {
+    closeLiveScreen()
+    return
+  }
   const hit = scene.pickFocus(event.clientX, event.clientY)
   // 只认点击：点物件开始聚焦，点空白立即收口。
   focus.focus(hit ? hit.id : null, window.performance.now())
@@ -941,6 +1084,7 @@ function performanceLoop(now: number) {
     if (!dance) finishDance()
   }
   if (prepScreenOn.value) syncPrepDom()
+  if (liveScreenOn.value) syncLiveDom()
   performanceFrame = requestAnimationFrame(performanceLoop)
 }
 
@@ -1212,7 +1356,10 @@ function onKeydown(event: KeyboardEvent) {
   }
   if (event.key.toLowerCase() === 'a') toggleAuto()
   if (event.key.toLowerCase() === 'h') cleanMode.value = !cleanMode.value
-  if (event.key === 'Escape') settingsOpen.value = false
+  if (event.key === 'Escape') {
+    if (liveScreenOn.value) closeLiveScreen()
+    settingsOpen.value = false
+  }
 }
 
 watch(() => [store.state?.title, store.state?.subtitle], syncProgram)
@@ -1258,7 +1405,11 @@ watch(signalConnected, () => {
   syncAll()
 })
 watch([phase, signalConnected], () => syncPrepScreen())
-watch(phase, (next) => { if (next === 'prep') void prepToBottom(true) })
+watch(phase, (next) => {
+  if (next === 'prep') void prepToBottom(true)
+  // 离开直播阶段，对话屏自动收起。
+  if (next !== 'live') closeLiveScreen()
+})
 watch(
   [() => prepLines.value.length, () => voice.prepStream.value, () => prepPending.value],
   () => { void prepToBottom() },
@@ -1293,6 +1444,7 @@ onMounted(async () => {
       setAvatarGaze: (target) => { scene?.setAvatarGaze(target) },
       setAvatarLookAt: (position) => { scene?.setAvatarLookAt(position) },
       setAvatarMotion: (motion) => { scene?.setAvatarMotion(motion) },
+      setAvatarSemantic: (semantic) => scene?.setAvatarSemantic(semantic) ?? false,
       setShot: (shot, animate) => {
         activeShot.value = shot
         director.hold(shot)
@@ -1370,7 +1522,25 @@ onMounted(async () => {
       if (!demoActive.value && !performanceDemoActive.value) scene?.setAvatarLevel(outputGain(event.spk))
     },
     motion: (event) => {
-      if (demoActive.value || performanceDemoActive.value || phase.value !== 'live' || !motionGate.accept(event)) return
+      if (demoActive.value || performanceDemoActive.value || phase.value !== 'live') return
+      if (event.source === 'mcp') {
+        // 外部工具调用：只查时间戳，不占用当前回合的 DSH 名额。
+        if (!motionGate.acceptExternal(event)) return
+        activeMotion.value = event
+        if (event.stop) {
+          performance?.stop()
+          return
+        }
+        const steps = event.sequence?.length
+          ? event.sequence
+          : (event.semantic ? [{ action: 'semantic' as const, semantic: event.semantic }] : [])
+        if (steps.length) {
+          performanceContext = null
+          performance?.execute(steps)
+        }
+        return
+      }
+      if (!motionGate.accept(event)) return
       activeMotion.value = event
       scene?.setAvatarMotion({
         mood: event.mood,
@@ -1424,7 +1594,7 @@ onUnmounted(() => {
   for (const timer of [clockTimer, directorTimer]) {
     if (timer) clearInterval(timer)
   }
-  for (const timer of [idleTimer, toastTimer, avatarTimer, prepCloseTimer]) {
+  for (const timer of [idleTimer, toastTimer, avatarTimer, prepCloseTimer, liveCloseTimer]) {
     if (timer) clearTimeout(timer)
   }
   window.removeEventListener('keydown', onKeydown)
@@ -1453,6 +1623,7 @@ onUnmounted(() => {
         <div class="prep-screen-actions">
           <button class="prep-gear" type="button" title="演播室设置" aria-label="演播室设置" @click="settingsOpen = true">⚙</button>
           <span class="prep-signal"><i></i>{{ prepSignalLabel }}</span>
+          <button class="screen-close" type="button" title="收起对词屏" aria-label="收起对词屏" @click="dismissPrepScreen">×</button>
         </div>
       </header>
       <div ref="prepLogEl" class="prep-screen-log" role="log" aria-live="polite" @scroll.passive="onPrepScroll">
@@ -1500,6 +1671,57 @@ onUnmounted(() => {
         <button type="button" class="prep-go" :disabled="prepBusy" @click="startLive">
           {{ prepBusy ? '开播中…' : '开始直播' }}<kbd>⌘↵</kbd>
         </button>
+      </footer>
+    </div>
+
+    <!-- 直播阶段：点数字人弹出的对话屏。3D 玻璃复用同一套，这层是对话记录 + 键盘输入。 -->
+    <div
+      v-if="liveScreenOn"
+      ref="liveScreenEl"
+      class="live-screen"
+      aria-label="直播对话屏"
+    >
+      <header class="live-screen-head">
+        <div class="live-screen-id">
+          <span class="live-kicker">LIVE // 对话</span>
+          <b>{{ programTitle }}</b>
+        </div>
+        <div class="live-screen-actions">
+          <span class="live-signal"><i></i>LINKED</span>
+          <button class="screen-close" type="button" title="关闭对话屏" aria-label="关闭对话屏" @click="closeLiveScreen">×</button>
+        </div>
+      </header>
+      <div ref="liveLogEl" class="live-screen-log" role="log" aria-live="polite" @scroll.passive="onLiveScroll">
+        <div v-if="!liveLog.length" class="live-empty">
+          <b>点数字人，打字跟她聊</b>
+          <span>你说的每句话，她都会接。</span>
+        </div>
+        <div
+          v-for="line in liveLog"
+          :key="line.id"
+          class="live-line"
+          :class="{ ai: line.speaker === '半拍', host: line.speaker !== '半拍' }"
+        >
+          <span class="live-who">{{ line.speaker }}</span>
+          <p>{{ line.text }}</p>
+        </div>
+      </div>
+      <form class="live-screen-form" autocomplete="off" @submit.prevent="submitLiveInput">
+        <input
+          ref="liveInputEl"
+          v-model="liveInput"
+          maxlength="2000"
+          enterkeyhint="send"
+          placeholder="打字跟她聊 · 回车发送"
+          aria-label="给数字人发消息"
+          @keydown.esc="closeLiveScreen"
+        />
+        <button type="submit" :disabled="!liveInput.trim()">发</button>
+      </form>
+      <div v-if="liveErr" class="live-screen-err" role="alert">{{ liveErr }}</div>
+      <footer class="live-screen-foot">
+        <span class="live-meta">{{ liveLog.length }} 条 · 直播对话</span>
+        <span class="live-hint">Esc 关闭</span>
       </footer>
     </div>
 
@@ -1562,6 +1784,10 @@ onUnmounted(() => {
       <div class="dock-meta">
         <button class="auto-director" type="button" :class="{ active: autoDirector }" @click="toggleAuto">
           <i></i>{{ autoDirector ? '自动导播' : '手动机位' }}
+        </button>
+        <button v-if="phase === 'prep' && prepDismissed" class="prep-reopen" type="button" @click="reopenPrepScreen">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM8 9h8v6H8z" /></svg>
+          对词
         </button>
         <div class="dock-meta-actions">
           <button class="save-view-button" type="button" title="将当前视角保存为自定义机位" @click="openCreateShot">

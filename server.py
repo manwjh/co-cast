@@ -31,7 +31,7 @@ from app.http.stage import (
     get_work, post_slide,
     media_file, observe_page, post_identity, post_link, post_media_file, post_newshow,
     post_persona, post_prep, post_reply, post_restart, post_rundown,
-    post_performance_ack,
+    post_performance_ack, post_motion,
     post_session_delete, post_stage,
     post_state, post_touch, post_upload, post_voice_preview, post_work,
     post_yield, stage_index, static_file, studio_page, tail_log, _watch_loop,
@@ -94,6 +94,7 @@ def make_app():
     app.router.add_post("/__restart", post_restart)
     app.router.add_post("/__rundown", post_rundown)
     app.router.add_post("/__performance/ack", post_performance_ack)
+    app.router.add_post("/__motion", post_motion)
     app.router.add_get("/__work", get_work)
     app.router.add_get("/__jobs", get_jobs)
     app.router.add_post("/__slide", post_slide)

@@ -22,7 +22,7 @@
 {"mood":"warm","head":"nod","arms":0.4,"smile":0.5,"brows":0.1,"reason":"接住对方情绪","sequence":[]}
 
 完整行动示例（走到真人交流位 → 切配对机位 → 指向人物分区）：
-{"mood":"curious","head":"tilt","arms":0.5,"smile":0.3,"brows":0.5,"reason":"引导观众看人物交流","sequence":[{"action":"gaze","target":"human","duration":0.6},{"action":"walk_to","target":"human"},{"action":"camera","target":"dialogue"},{"action":"face","target":"audience"},{"action":"gesture","name":"point","target":"human","duration":2.5}]}
+{"mood":"curious","head":"tilt","arms":0.5,"smile":0.3,"brows":0.5,"reason":"引导观众看人物交流","sequence":[{"action":"gaze","target":"human","duration":0.6},{"action":"walk_to","target":"human"},{"action":"camera","target":"wide"},{"action":"face","target":"audience"},{"action":"gesture","name":"point","target":"human","duration":2.5}]}
 
 ## 硬性要求
 

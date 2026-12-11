@@ -21,6 +21,7 @@ import {
 import { createHeadFollow } from '@/lib/studio-head'
 import { parseUalClips, ualClipTimes, type UalClipData } from '@/lib/studio-ual'
 import { SEMANTICS, createSemanticRunner, isMotionSemantic, type MotionSemantic, type SemanticFrame, type SemanticPose } from '@/lib/studio-semantics'
+import { MAX_STRETCH, solveLegReach, swingToward } from '@/lib/studio-ik'
 
 /** 模型自身单位 → 场景单位的缩放（模型骨骼位移是米，场景里放大到真人比例）。 */
 const AVATAR_SCALE = 1.67
@@ -1153,11 +1154,16 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     if (value === null) {
       semanticEngaged = false
       semanticBase = null
+      // 立刻反映「交还」：不等下一帧，否则读到的还是上一帧的弯腰状态。
+      semanticFrame = semantic.getState()
       return true
     }
     if (!isMotionSemantic(value)) return false
     semanticEngaged = true
-    return semantic.set(value)
+    const ok = semantic.set(value)
+    // 立刻反映新请求：调用方（探针 / 表演层）读到的是「已经开始」，而不是上一帧的旧状态。
+    semanticFrame = semantic.getState()
+    return ok
   }
 
   /**
@@ -1165,22 +1171,26 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
    * 权重 1 时结果只由语义姿态决定，与基础片段写了什么无关。
    * 髋骨后移配重按父空间换算；腿按实测腿长倾斜，脚留在原地。
    */
-  function applySemanticPose(pose: SemanticPose, weight: number) {
+  function applySemanticPose(pose: SemanticPose, weight: number | ((bone: string) => number)) {
+    const weightOf = typeof weight === 'function' ? weight : () => weight
     const toward = (bone: THREE.Object3D | null, x: number, y: number, z: number) => {
       if (!bone) return
       const bind = bindQuats.get(bone.name)
       if (!bind) return
+      const k = weightOf(bone.name)
+      if (k <= 0.002) return
       const stand = standDeltas.get(bone.name) || IDENTITY_QUAT
       const target = poseFromBind(bind, quatMultiply(stand, quatFromEuler(x, y, z)))
       const current: Quat = { x: bone.quaternion.x, y: bone.quaternion.y, z: bone.quaternion.z, w: bone.quaternion.w }
-      const next = overrideToward(current, target, IDENTITY_QUAT, weight)
+      const next = overrideToward(current, target, IDENTITY_QUAT, k)
       bone.quaternion.set(next.x, next.y, next.z, next.w)
     }
     for (const [name, e] of Object.entries(pose.bones)) {
       toward(boneObjects.get(name) ?? null, e[0], e[1], e[2])
     }
-    if (!hips || !hips.parent || !model || pose.hipsBack <= 0) return
-    const back = pose.hipsBack * weight
+    if (!hips || !hips.parent || !model) return
+    const back = pose.hipsBack * weightOf('Hips')
+    if (back <= 0) return
     // 髋骨位置从「片段输出 / bind」这份明确基线算，不读当前值：同一帧里被套两次会累加。
     const hipsBaseline = clipOutPosition.get('Hips') || baseHipsPosition
     if (hipsBaseline) hips.position.copy(hipsBaseline)
@@ -1190,15 +1200,144 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     const scale = hips.parent.getWorldScale(semanticVecA).x || 1
     semanticVecB.set(0, 0, -1).applyQuaternion(semanticQuatA).applyQuaternion(semanticQuatB)
     hips.position.addScaledVector(semanticVecB, back / scale)
-    // 腿按腿长倾斜：髋后移 back、腿长 L 时，大腿前倾 atan(back / L)，脚掌反向补偿保持放平。
-    const legLength = leftUpLeg && leftFoot
-      ? leftUpLeg.getWorldPosition(semanticVecA).distanceTo(leftFoot.getWorldPosition(semanticVecB))
-      : 1.5
-    const tilt = Math.atan2(back, Math.max(0.3, legLength))
-    toward(leftUpLeg, tilt, 0, 0)
-    toward(rightUpLeg, tilt, 0, 0)
-    toward(leftFoot, -tilt, 0, 0)
-    toward(rightFoot, -tilt, 0, 0)
+    // 髋骨挪完，脚不能跟着走：IK 把脚踝拉回站姿时记下的落点。
+    plantFeet(weightOf('Hips'))
+  }
+
+  // —— IK 落脚：髋骨被挪动（弯腰配重 / 语义叠加）时，把脚踝拉回站姿落点、脚掌放平。 ——
+  // 之前是「按腿长估一个倾角」近似：髋后移 13 cm 时脚仍会漂 2~3 cm，膝盖朝向也不对。
+  const footPlants = new Map<THREE.Object3D, THREE.Vector3>()
+  /** 落脚时连脚掌朝向一起记（root 局部）：只恢复位置的话脚尖会跟着转 1~2 cm。 */
+  const footPlantQuats = new Map<THREE.Object3D, THREE.Quaternion>()
+  const ikHip = new THREE.Vector3()
+  const ikKnee = new THREE.Vector3()
+  const ikAnkle = new THREE.Vector3()
+  const ikTarget = new THREE.Vector3()
+  const ikGoal = new THREE.Vector3()
+  const ikCurrent = new THREE.Vector3()
+  const ikDesired = new THREE.Vector3()
+  const ikForward = new THREE.Vector3()
+  const ikQuat = new THREE.Quaternion()
+  const ikWorld = new THREE.Quaternion()
+  const ikParent = new THREE.Quaternion()
+  const ikModelQuat = new THREE.Quaternion()
+  /** 上一帧 IK 有没有够不着的目标（调试 / 探针读）。 */
+  let ikClamped = false
+
+  /** 记下两只脚踝当前的位置与朝向（root 局部）：之后 IK 就往这里拉。 */
+  function captureFootPlants() {
+    if (!leftFoot || !rightFoot) return
+    root.updateWorldMatrix(true, true)
+    root.getWorldQuaternion(ikModelQuat)
+    const rootInverse = ikModelQuat.clone().invert()
+    for (const foot of [leftFoot, rightFoot]) {
+      foot.getWorldPosition(ikAnkle)
+      const local = root.worldToLocal(ikAnkle.clone())
+      const stored = footPlants.get(foot)
+      if (stored) stored.copy(local)
+      else footPlants.set(foot, local)
+      const localQuat = rootInverse.clone().multiply(foot.getWorldQuaternion(ikWorld))
+      const storedQuat = footPlantQuats.get(foot)
+      if (storedQuat) storedQuat.copy(localQuat)
+      else footPlantQuats.set(foot, localQuat)
+    }
+  }
+
+  /** 用最小旋转把「骨骼 → 子骨」的方向对准世界方向 dir（原有扭转保持不变）。 */
+  function aimBone(bone: THREE.Object3D, child: THREE.Object3D, dir: THREE.Vector3) {
+    bone.getWorldPosition(ikHip)
+    child.getWorldPosition(ikKnee)
+    ikCurrent.copy(ikKnee).sub(ikHip)
+    if (ikCurrent.lengthSq() < 1e-8) return
+    ikCurrent.normalize()
+    ikQuat.setFromUnitVectors(ikCurrent, dir)
+    bone.getWorldQuaternion(ikWorld).premultiply(ikQuat)
+    if (!bone.parent) return
+    bone.parent.getWorldQuaternion(ikParent).invert()
+    bone.quaternion.copy(ikParent.multiply(ikWorld))
+    bone.updateWorldMatrix(false, true)
+  }
+
+  /** 两骨 IK：大腿朝前摆、小腿对准目标，脚踝落在 goal 上（够不着时夹到最长）。 */
+  function solveLeg(upLeg: THREE.Object3D | null, leg: THREE.Object3D | null, foot: THREE.Object3D | null, goal: THREE.Vector3) {
+    if (!upLeg || !leg || !foot || !model) return
+    upLeg.getWorldPosition(ikHip)
+    leg.getWorldPosition(ikKnee)
+    foot.getWorldPosition(ikAnkle)
+    const upper = ikHip.distanceTo(ikKnee)
+    const lower = ikKnee.distanceTo(ikAnkle)
+    const toGoal = ikGoal.copy(goal).sub(ikHip)
+    const distance = toGoal.length()
+    if (distance < 1e-4 || upper < 1e-4 || lower < 1e-4) return
+    const reach = solveLegReach(distance, upper, lower)
+    if (reach.clamped) ikClamped = true
+    // 膝盖往前顶：模型 +Z 是正前方。
+    model.getWorldQuaternion(ikModelQuat)
+    ikForward.set(0, 0, 1).applyQuaternion(ikModelQuat)
+    const swung = swingToward(
+      { x: toGoal.x / distance, y: toGoal.y / distance, z: toGoal.z / distance },
+      { x: ikForward.x, y: ikForward.y, z: ikForward.z },
+      reach.thighSwing,
+    )
+    if (!swung) return
+    aimBone(upLeg, leg, ikDesired.set(swung.x, swung.y, swung.z))
+    // 大腿摆到位后再定小腿：膝盖到目标的方向就是小腿方向。
+    leg.getWorldPosition(ikKnee)
+    ikDesired.copy(goal).sub(ikKnee)
+    if (ikDesired.lengthSq() < 1e-8) return
+    aimBone(leg, foot, ikDesired.normalize())
+  }
+
+  /** 把脚拉回站姿落点并放平；level 0..1 是语义叠加层的权重（过渡时脚不会跳）。 */
+  function plantFeet(level: number) {
+    if (level <= 0.002 || !root) return
+    root.updateWorldMatrix(true, true)
+    ikClamped = false
+    const legs: [THREE.Object3D | null, THREE.Object3D | null, THREE.Object3D | null][] = [
+      [leftUpLeg, leftLeg, leftFoot],
+      [rightUpLeg, rightLeg, rightFoot],
+    ]
+    // 髋骨挪开后腿可能够不着落点：先把髋骨放低一点（真人弯腰时膝盖会微屈），而不是让脚漂走。
+    let drop = 0
+    for (const [upLeg, leg, foot] of legs) {
+      const plant = foot ? footPlants.get(foot) : null
+      if (!upLeg || !leg || !foot || !plant) continue
+      upLeg.getWorldPosition(ikHip)
+      leg.getWorldPosition(ikKnee)
+      foot.getWorldPosition(ikAnkle)
+      // 留 0.1% 余量：正好降到「刚好够得着」时浮点误差会让求解器判成够不着。
+      const max = (ikHip.distanceTo(ikKnee) + ikKnee.distanceTo(ikAnkle)) * MAX_STRETCH * 0.999
+      ikTarget.copy(plant)
+      root.localToWorld(ikTarget)
+      const horizontal = Math.hypot(ikTarget.x - ikHip.x, ikTarget.z - ikHip.z)
+      if (horizontal >= max) continue
+      const maxVertical = Math.sqrt(max * max - horizontal * horizontal)
+      const vertical = ikHip.y - ikTarget.y
+      if (vertical > maxVertical) drop = Math.max(drop, vertical - maxVertical)
+    }
+    if (drop > 0 && hips) {
+      settleOffset.set(0, -drop * level, 0)
+      hips.position.add(worldToHipsLocal(settleOffset))
+      root.updateWorldMatrix(true, true)
+    }
+    for (const [upLeg, leg, foot] of legs) {
+      const plant = foot ? footPlants.get(foot) : null
+      if (!upLeg || !leg || !foot || !plant) continue
+      ikTarget.copy(plant)
+      root.localToWorld(ikTarget)
+      foot.getWorldPosition(ikAnkle)
+      ikTarget.lerpVectors(ikAnkle, ikTarget, level)
+      solveLeg(upLeg, leg, foot, ikTarget)
+    }
+    // 脚掌回到落脚时记下的朝向（站姿的脚掌朝向，不是 bind 的）。
+    root.getWorldQuaternion(rootWorldQuat)
+    for (const foot of [leftFoot, rightFoot]) {
+      const planted = foot ? footPlantQuats.get(foot) : null
+      if (!foot?.parent || !planted) continue
+      foot.parent.getWorldQuaternion(parentWorldQuat)
+      desiredQuat.copy(rootWorldQuat).multiply(planted)
+      foot.quaternion.slerp(parentWorldQuat.invert().multiply(desiredQuat), level)
+    }
   }
 
   function setGesture(value: AvatarGesture) {
@@ -1443,18 +1582,23 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
         base: spec.base,
         walk: 0,
         weight: 1,
+        weights: {},
         pose: spec.pose,
         heading: spec.heading,
         active: true,
         done: false,
       }
       walkAmount = 0
-    } else if (semanticEngaged) {
+    } else {
+      // 语义执行器每帧都推进：交还控制权后，已经在播的一次性动作仍要把退出段走完，
+      // 否则叠加层会停在最后一帧上（姿势被冻在弯腰里）。
       semanticFrame = semantic.update(delta)
-      walkAmount = semanticFrame.walk
-      if (semanticFrame.base !== semanticBase) {
-        semanticBase = semanticFrame.base
-        setBase(semanticBase, 0.4)
+      if (semanticEngaged) {
+        walkAmount = semanticFrame.walk
+        if (semanticFrame.base !== semanticBase) {
+          semanticBase = semanticFrame.base
+          setBase(semanticBase, 0.4)
+        }
       }
     }
     walkShown = THREE.MathUtils.damp(walkShown, walkAmount, 8, delta)
@@ -1838,10 +1982,12 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     applyActionDelta(leftForeArm, -0.12, 0, 0.45, gestureWeights.open)
     applyActionDelta(rightForeArm, -0.12, 0, -0.45, gestureWeights.open)
 
-    // —— 语义叠加层：弯腰 / 行礼。权重来自语义层的包络，舞蹈接管时让位。 ——
-    semanticWeight = THREE.MathUtils.damp(semanticWeight, semanticFrame.weight * (1 - danceLevel), 16, delta)
+    // —— 语义叠加层：弯腰 / 行礼。权重来自语义层的包络（每根骨骼按链式延迟错开），舞蹈接管时让位。 ——
+    // 不再额外做一层阻尼：包络本身已经是平滑曲线，再加阻尼只会让末端骨骼拖得更久。
+    const semanticShare = 1 - danceLevel
+    semanticWeight = semanticFrame.weight * semanticShare
     if (semanticWeight > 0.002 && semanticFrame.pose) {
-      applySemanticPose(semanticFrame.pose, semanticWeight)
+      applySemanticPose(semanticFrame.pose, (bone) => (semanticFrame.weights[bone] ?? semanticFrame.weight) * semanticShare)
     }
 
     // —— 手指手势（说话时随能量张合；非说话时按情绪 profile）。 ——
@@ -1878,6 +2024,8 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     }
     // 站姿时记下脚踝高度，舞蹈层的落脚校正以它为基准。
     if (!dance && !danceShown) footRestY = lowestFootY()
+    // 站着、没在走、也没有语义姿态时，记下脚踝落点：之后的 IK 落脚以它为目标。
+    if (semanticWeight <= 0.002 && !semanticFrame.active && walkShown < 0.02 && !dance && !danceShown) captureFootPlants()
     if (debugPose) applyDancePose(debugPose, 1)
     else if (danceShown) applyDancePose(danceNow, danceLevel)
   }
@@ -1945,6 +2093,23 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
         return true
       },
       semantic: () => ({ ...semanticFrame, engaged: semanticEngaged, shownWeight: semanticWeight }),
+      /** IK 落脚状态：脚踝目标（root 局部）与上一帧有没有够不着。 */
+      ik: () => ({
+        clamped: ikClamped,
+        plants: [...footPlants].map(([foot, local]) => ({ bone: foot.name, local: local.toArray() })),
+      }),
+      /** 调试：把所有骨骼摆到「bind × 站姿」并记下脚踝落点（关掉片段层标定时用）。 */
+      standPose: () => {
+        for (const [name, bone] of boneObjects) {
+          const bind = bindQuats.get(name)
+          if (!bind) continue
+          const next = poseFromBind(bind, standDeltas.get(name) || IDENTITY_QUAT)
+          bone.quaternion.set(next.x, next.y, next.z, next.w)
+        }
+        if (hips && baseHipsPosition) hips.position.copy(baseHipsPosition)
+        captureFootPlants()
+        return true
+      },
       gestureWeights: () => ({ ...gestureWeights }),
       baseClips: () => ({ auto: baseAuto, fading: !!baseFade, clips: [...baseClips].map(([name, entry]) => ({ name, weight: entry.weight })) }),
       setDance: (value: AvatarDance | null) => setDance(value),

@@ -4,7 +4,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { mountStudioAvatar, type AvatarPhase, type AvatarGaze, type AvatarGesture, type AvatarMotion, type MotionSemantic, type OutfitVariant, type BodyShape, type SkinTone } from '@/lib/studio-avatar'
 import {
   POSITIONS,
+  ROOM_RADIUS,
   SCREEN_CENTER_Y,
+  SCREEN_SCALE,
   SCREEN_WALL_RADIUS,
   SCREEN_WALL_SPAN,
   SCREEN_ZONE_ARC,
@@ -26,6 +28,7 @@ import {
 } from '@/lib/studio-backdrop'
 import type { StudioLight, StudioShot, AvatarPoint, AvatarDance } from '@/lib/studio-types'
 import type { FocusTarget } from '@/lib/studio-focus'
+import { mountGlassScreen, type GlassScreenSpec } from '@/lib/studio-glass-screen'
 
 CameraControls.install({ THREE })
 
@@ -67,6 +70,12 @@ export interface StudioSceneHandle {
   setPrepScreen: (visible: boolean, immediate?: boolean) => void
   /** 悬浮屏前表面四角在视口中的位置；null 表示不在画面里（相机转开 / 已收起）。 */
   getPrepScreenQuad: () => PrepScreenQuad | null
+  /** 直播阶段的对话屏：点数字人展开，显示对话记录 + 文字输入；再点数字人/点空白收起。 */
+  setLiveScreen: (visible: boolean, immediate?: boolean) => void
+  /** 直播对话屏前表面四角在视口中的位置；null 表示不可见。 */
+  getLiveScreenQuad: () => PrepScreenQuad | null
+  /** 指针是否落在数字人身上（直播阶段点击数字人弹出对话屏）。 */
+  pickAvatar: (clientX: number, clientY: number) => boolean
   setMedia: (media: { kind: string; url: string; title: string }) => void
   setHostVideo: (video: HTMLVideoElement | null) => void
   /** 右区：任意应用窗口（页面已合成成 4:3 画布）；null 回到 Logo。 */
@@ -110,8 +119,7 @@ export interface StudioSceneHandle {
   destroy: () => void
 }
 
-// 直径已缩小到原 2/3（ROOM_RADIUS 18 → 12）：水平坐标与水平尺寸均 ×2/3，垂直（y）保持不变。
-const ROOM_RADIUS = 12
+// 房间半径 ROOM_RADIUS 来自 studio-capabilities.ts（与后端能力契约共用同一口径）。
 const ROOM_FLOOR_Y = -0.28
 
 function wallPlacement(x: number, inset = 0.35) {
@@ -126,14 +134,20 @@ const MAIN_SCREEN_WALL = wallPlacement(0)
 // wide 机位拖动时的旋转轴心：演播室中轴（x=0, z=0），高度取腰胸之间。
 const STUDIO_ORBIT: Point = [0, 2.5, 0]
 
-const PREP_SCREEN = {
+// 悬浮全息玻璃屏（准备对词屏 / 直播对话屏共用这一套姿态）。
+// 竖屏一块，悬在大屏右前方；横屏放主持位右前方（不挡人、不挡 NOW SHOWING），
+// 竖屏机位更窄，收进画面中央。
+const GLASS_SCREEN_SPEC: GlassScreenSpec = {
   width: 4.0,
   // 顶在 6.0m，往下落到地面（ROOM_FLOOR_Y=-0.28）：高度 6.28，中心 2.86。
   height: 6.28,
+  floorY: ROOM_FLOOR_Y,
   // 不 billboard：屏钉在空间里，朝镜头方向偏转一点，镜头一动就会看到透视和视差。
   // 位置往大屏/墙那边收，底部落在演播室地面。
-  landscape: { position: [4.8, 2.86, -2.0] as Point, scale: 1, yaw: -0.22, pitch: -0.06 },
-  portrait: { position: [2.1, 3.02, -0.8] as Point, scale: 1.05, yaw: -0.10, pitch: -0.05 },
+  poses: {
+    landscape: { position: [4.8, 2.86, -2.0], scale: 1, yaw: -0.22, pitch: -0.06 },
+    portrait: { position: [2.1, 3.02, -0.8], scale: 1.05, yaw: -0.10, pitch: -0.05 },
+  },
 }
 
 // 机位里的分区坐标：左区（人物视频，4:3）与中区（主画面，16:9）的中心。
@@ -150,16 +164,41 @@ function zoneShot(zone: BodyPosition, distance: number, fov: number): ShotView {
   }
 }
 
+// ===== 机位构图参数 =====
+// 纯屏机位（human / content）随 SCREEN_SCALE 后退以保证「整块分区完整入画」，
+// 这里的距离都是 SCREEN_SCALE=1.0 时的基准值，实际使用再乘 SCREEN_SCALE。
+// wide / ai 是绝对构图坐标（取景主体是房间整体 / 数字人），不随大屏缩放。
+
+// 左区特写（4:3）：横 / 竖屏下的取景距离与视场角。
+const HUMAN_SHOT_DISTANCE = 4.3
+const HUMAN_SHOT_DISTANCE_PORTRAIT = 6.5
+const HUMAN_SHOT_FOV = 40
+const HUMAN_SHOT_FOV_PORTRAIT = 64
+
+// 中区特写（16:9）：机位相对中区中心的固定偏置（略偏右、略高）+ 视场角。
+// 中区始终居中，中心点不随缩放变化；偏置随 SCREEN_SCALE 放大。
+const CONTENT_OFFSET: Point = [0.8, 0.15, 6.45]
+const CONTENT_OFFSET_PORTRAIT: Point = [1.4, 0.35, 6.45]
+const CONTENT_SHOT_FOV = 38
+const CONTENT_SHOT_FOV_PORTRAIT = 70
+
+function contentShot(offset: Point, fov: number): ShotView {
+  return {
+    position: [
+      CENTER_ZONE.x + offset[0] * SCREEN_SCALE,
+      CENTER_ZONE.y + offset[1] * SCREEN_SCALE,
+      CENTER_ZONE.z + offset[2] * SCREEN_SCALE,
+    ],
+    target: [CENTER_ZONE.x, CENTER_ZONE.y, CENTER_ZONE.z],
+    fov,
+  }
+}
+
 const SHOTS: Record<StudioShot, ShotView> = {
   wide: { position: [6, 5.6, 9], target: [0, 2, -3.33], fov: 48 },
-  // 左区特写（4:3，3.75 × 2.81 m）：4.3 m 外、fov 40，整块分区入画。
-  human: zoneShot(LEFT_ZONE, 4.3, 40),
+  human: zoneShot(LEFT_ZONE, HUMAN_SHOT_DISTANCE * SCREEN_SCALE, HUMAN_SHOT_FOV),
   ai: { position: [1.33, 3.05, POSITIONS.host.z + 3.97], target: [0.03, 1.65, POSITIONS.host.z], fov: 34 },
-  // 中区特写（16:9，5.0 × 2.81 m）。
-  content: { position: [0.8, 3.5, -5.2], target: [CENTER_ZONE.x, CENTER_ZONE.y, CENTER_ZONE.z], fov: 38 },
-  // 「人 + 屏」中景：相机降到胸口高度、fov 放大，让交流位上的人与左区同框；
-  // 人站在左区左侧外沿，不挡屏。human / content 仍是纯屏机位（人不在画内）。
-  dialogue: { position: [-4.2, 2.0, -5.2], target: [-5.0, 2.6, -9.8], fov: 50 },
+  content: contentShot(CONTENT_OFFSET, CONTENT_SHOT_FOV),
 }
 
 // 跳舞时的全身取景：AI 主播特写会裁掉腿，舞蹈要看全身。位置相对数字人，y 取绝对高度。
@@ -169,12 +208,9 @@ const DANCE_AI_SHOT_PORTRAIT: ShotView = { position: [0.95, 1.6, 6.3], target: [
 const PORTRAIT_SHOTS: Record<StudioShot, ShotView> = {
   // 竖屏宽度窄：机位收进房间内并略偏右，fov 放大，保证整面三区大屏完整入画。
   wide: { position: [3.0, 6.2, 10.6], target: [1.0, 2.4, -6.0], fov: 64 },
-  // 竖屏宽度窄：退到 6.5 m、fov 64，左区 3.75 m 宽仍完整入画。
-  human: zoneShot(LEFT_ZONE, 6.5, 64),
+  human: zoneShot(LEFT_ZONE, HUMAN_SHOT_DISTANCE_PORTRAIT * SCREEN_SCALE, HUMAN_SHOT_FOV_PORTRAIT),
   ai: { position: [1.53, 3.2, POSITIONS.host.z + 4.83], target: [0.03, 1.65, POSITIONS.host.z], fov: 39 },
-  // 竖屏下中区 5.0 m 宽必须完整入画（fov 相应放大）。
-  content: { position: [1.4, 3.7, -5.2], target: [CENTER_ZONE.x, CENTER_ZONE.y, CENTER_ZONE.z], fov: 70 },
-  dialogue: { position: [-3.6, 2.4, -3.0], target: [-4.9, 2.8, -9.6], fov: 62 },
+  content: contentShot(CONTENT_OFFSET_PORTRAIT, CONTENT_SHOT_FOV_PORTRAIT),
 }
 
 // 灯光颜色预设：主光(key)/轮廓光(rim)/氛围光(ambient)/曝光，覆盖 StudioLight 全部取值。
@@ -722,162 +758,27 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   let lastRenderAt = 0
   const clock = new THREE.Clock()
 
-  // ===== 准备阶段：凭空悬浮的全息对词屏 =====
-  // 3D 层只负责玻璃、边框、扫描线和光；文字/输入放在 DOM 层，按这里返回的矩形贴上来。
-  // 这样既有空间里的全息感，又能直接用原生 input 输入中文、滚动很长的对词记录。
-  const prepGroup = new THREE.Group()
-  prepGroup.visible = false
-  world.add(prepGroup)
-
-  // 显示层只由 DOM 毛玻璃负责；3D 这边只保留玻璃板、外圈光和扫描线。
-  // 之前那张带边框/角标/刻度的贴图会和 DOM 边缘叠加，视觉上像残留，已移除。
-  const prepBody = new THREE.Group()
-  prepGroup.add(prepBody)
-
-  // 真正有厚度的一块玻璃板：厚度是原来的一半（0.04m），前表面仍在 z=0。
-  // 显示内容只在 DOM 层，3D 这边不再叠加带边框/角标的贴图。
-  const prepSlabMaterial = new THREE.MeshPhysicalMaterial({
-    color: '#eaf9ff',
-    metalness: 0,
-    roughness: 0.42,
-    transmission: 0.9,
-    thickness: 0.04,
-    ior: 1.42,
-    clearcoat: 1,
-    clearcoatRoughness: 0.22,
-    iridescence: 0.38,
-    iridescenceIOR: 1.32,
-    iridescenceThicknessRange: [120, 420],
-    attenuationColor: new THREE.Color('#bfeaff'),
-    attenuationDistance: 2.6,
-    transparent: true,
-    opacity: 1,
-    side: THREE.FrontSide,
-  })
-  const prepSlab = new THREE.Mesh(
-    new THREE.BoxGeometry(PREP_SCREEN.width, PREP_SCREEN.height, 0.04),
-    prepSlabMaterial,
-  )
-  prepSlab.position.z = -0.02
-  prepSlab.renderOrder = 10
-  prepSlab.frustumCulled = false
-  prepBody.add(prepSlab)
-
-  const prepScanMaterial = new THREE.MeshBasicMaterial({
-    color: '#9ff6ff',
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    toneMapped: false,
-  })
-  const prepScan = new THREE.Mesh(new THREE.PlaneGeometry(PREP_SCREEN.width, 0.038), prepScanMaterial)
-  prepScan.position.z = 0.01
-  prepScan.renderOrder = 13
-  prepScan.frustumCulled = false
-  prepGroup.add(prepScan)
-
-  // 地面投影光斑：不是灯，只让「悬浮」有个落点。
-  const prepFloorTexture = makeTexture(256, 256, (ctx) => {
-    const g = ctx.createRadialGradient(128, 128, 8, 128, 128, 124)
-    g.addColorStop(0, 'rgba(120, 242, 255, 0.36)')
-    g.addColorStop(0.55, 'rgba(90, 220, 255, 0.10)')
-    g.addColorStop(1, 'rgba(90, 220, 255, 0)')
-    ctx.fillStyle = g
-    ctx.fillRect(0, 0, 256, 256)
-  })
-  const prepFloorMaterial = new THREE.MeshBasicMaterial({
-    map: prepFloorTexture,
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-    toneMapped: false,
-  })
-  const prepFloor = new THREE.Mesh(
-    new THREE.PlaneGeometry(PREP_SCREEN.width * 1.35, PREP_SCREEN.width * 0.9),
-    prepFloorMaterial,
-  )
-  prepFloor.rotation.x = -Math.PI / 2
-  prepFloor.renderOrder = 3
-  world.add(prepFloor)
-
-  const prepLight = new THREE.PointLight('#74eaff', 0, 7, 2)
-  scene.add(prepLight)
-
-  let prepTarget = 0
-  let prepAnim = 0
-
-  function applyPrepLayout() {
-    const pose = portrait ? PREP_SCREEN.portrait : PREP_SCREEN.landscape
-    prepGroup.position.set(...pose.position)
-    prepGroup.scale.setScalar(pose.scale)
-    prepGroup.rotation.set(pose.pitch, pose.yaw, 0)
-    prepLight.position.set(pose.position[0], pose.position[1], pose.position[2])
-    prepFloor.position.set(pose.position[0], ROOM_FLOOR_Y + 0.012, pose.position[2])
-  }
-
-  function applyPrepAnim(elapsed = 0) {
-    const anim = Math.max(0, Math.min(1, prepAnim))
-    prepBody.scale.set(1, Math.max(0.001, anim), 1)
-    prepBody.position.y = (PREP_SCREEN.height / 2) * (1 - anim)
-    prepFloorMaterial.opacity = anim * 0.24
-    prepLight.intensity = anim * 5.2
-    const visible = anim > 0.001 || prepTarget > 0
-    prepGroup.visible = visible
-    prepScan.visible = visible
-    prepFloor.visible = visible
-    prepLight.visible = visible
-    if (prepScan.visible) {
-      prepScanMaterial.opacity = anim < 0.999 ? 0.9 : 0.14 + Math.sin(elapsed * 2.1) * 0.03
-      prepScan.position.y = anim < 0.999
-        ? PREP_SCREEN.height / 2 - PREP_SCREEN.height * anim
-        : -PREP_SCREEN.height / 2 + ((elapsed * 0.16) % 1) * PREP_SCREEN.height
-    }
-  }
+  // ===== 悬浮全息玻璃屏（组件化）：准备对词屏 + 直播对话屏 =====
+  // 3D 层统一由 studio-glass-screen 实现；两块屏互斥显示——
+  // 准备阶段对词（prepScreen）、直播阶段点数字人对话（liveScreen）。
+  const glassDeps = { scene, world, camera, renderer, makeTexture }
+  const prepScreen = mountGlassScreen(glassDeps, GLASS_SCREEN_SPEC, () => portrait)
+  const liveScreen = mountGlassScreen(glassDeps, GLASS_SCREEN_SPEC, () => portrait)
 
   function setPrepScreen(visible: boolean, immediate = false) {
-    prepTarget = visible ? 1 : 0
-    if (visible) {
-      prepGroup.visible = true
-      prepScan.visible = true
-      prepFloor.visible = true
-      prepLight.visible = true
-    }
-    if (immediate) {
-      prepAnim = prepTarget
-      applyPrepAnim(clock.elapsedTime)
-      if (!visible) prepGroup.visible = false
-    }
+    prepScreen.setVisible(visible, immediate)
   }
 
   function getPrepScreenQuad(): PrepScreenQuad | null {
-    if (!prepGroup.visible || prepAnim < 0.001) return null
-    const viewport = renderer.domElement.getBoundingClientRect()
-    if (!viewport.width || !viewport.height) return null
-    camera.updateMatrixWorld()
-    prepGroup.updateMatrixWorld(true)
-    const forward = camera.getWorldDirection(new THREE.Vector3())
-    const center = new THREE.Vector3(0, 0, 0).applyMatrix4(prepGroup.matrixWorld)
-    if (center.clone().sub(camera.position).dot(forward) < 0.2) return null
-    const inverse = camera.matrixWorldInverse
-    const points: Array<{ x: number; y: number }> = []
-    const point = new THREE.Vector3()
-    // 顺序固定 TL / TR / BR / BL；内容层按这四角做透视贴合。
-    for (const [sx, sy] of [[-1, 1], [1, 1], [1, -1], [-1, -1]] as const) {
-      point.set((sx * PREP_SCREEN.width) / 2, (sy * PREP_SCREEN.height) / 2, 0.002)
-      point.applyMatrix4(prepGroup.matrixWorld)
-      const view = point.clone().applyMatrix4(inverse)
-      if (view.z > -0.2) return null
-      point.project(camera)
-      points.push({
-        x: viewport.left + (point.x * 0.5 + 0.5) * viewport.width,
-        y: viewport.top + (-point.y * 0.5 + 0.5) * viewport.height,
-      })
-    }
-    const xs = points.map((p) => p.x)
-    const ys = points.map((p) => p.y)
-    if (Math.max(...xs) - Math.min(...xs) < 24 || Math.max(...ys) - Math.min(...ys) < 24) return null
-    return { points, clip: prepAnim }
+    return prepScreen.getQuad()
+  }
+
+  function setLiveScreen(visible: boolean, immediate = false) {
+    liveScreen.setVisible(visible, immediate)
+  }
+
+  function getLiveScreenQuad(): PrepScreenQuad | null {
+    return liveScreen.getQuad()
   }
 
   function syncCameraMode() {
@@ -1150,6 +1051,21 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     return null
   }
 
+  // 指针是否落在数字人身上：直播阶段点数字人弹出对话屏，走的是这条独立射线，
+  // 不跟 focus 转身逻辑混在一起（点自己不该转身）。
+  const avatarRaycaster = new THREE.Raycaster()
+  const avatarNdc = new THREE.Vector2()
+  function pickAvatar(clientX: number, clientY: number): boolean {
+    const rect = renderer.domElement.getBoundingClientRect()
+    if (!rect.width || !rect.height) return false
+    avatarNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    )
+    avatarRaycaster.setFromCamera(avatarNdc, camera)
+    return avatarRaycaster.intersectObject(avatar.root, true).length > 0
+  }
+
   // 红点永远贴在物件锚点上，不跟鼠标走：鼠标移开物件，红点就跟着消失。
   function showFocusRing(anchor: AvatarPoint | null, alpha: number) {
     const opacity = THREE.MathUtils.clamp(alpha, 0, 1)
@@ -1276,7 +1192,8 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     camera.aspect = width / height
     camera.updateProjectionMatrix()
     if (orientationChanged) setShot(activeShot, false)
-    applyPrepLayout()
+    prepScreen.applyLayout()
+    liveScreen.applyLayout()
   }
 
   const resizeObserver = new ResizeObserver(resize)
@@ -1311,9 +1228,8 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
       material.emissiveIntensity = 1.5 + Math.sin(elapsed * 0.7 + index) * 0.18
     })
     // 屏固定在空间里，不再跟着机位转；收放进度用阻尼，别让 3D 屏和 DOM 内容脱节。
-    const nextPrep = THREE.MathUtils.damp(prepAnim, prepTarget, 9, delta)
-    prepAnim = Math.abs(nextPrep - prepAnim) < 0.0004 ? prepTarget : nextPrep
-    applyPrepAnim(elapsed)
+    prepScreen.update(elapsed, delta)
+    liveScreen.update(elapsed, delta)
     renderer.render(scene, camera)
   }
   animate()
@@ -1330,6 +1246,8 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     clearMedia()
     setHostVideo(null)
     setAppScreen(null)
+    prepScreen.dispose()
+    liveScreen.dispose()
     programTexture?.dispose()
     scene.traverse((item) => {
       if (!(item instanceof THREE.Mesh) && !(item instanceof THREE.Points)) return
@@ -1349,5 +1267,5 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, destroy }
+  return { setShot, getView, applyView, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, destroy }
 }

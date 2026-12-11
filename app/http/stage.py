@@ -1278,6 +1278,36 @@ async def post_performance_ack(request):
     return web.json_response({"ok": True})
 
 
+async def post_motion(request):
+    """MCP / 外部调用方下发动作指令：按工具定义校验后推给 SSE `motion`。
+
+    载荷：{"tool": "avatar_semantic", "arguments": {"name": "bow"}}
+    指令带 source="mcp"，前端不要求它对上「当前回合」—— 外部调用不是 DSH 的回合产物。
+    """
+    from app.turn.motion_tools import call_tool
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        return web.json_response({"ok": False, "error": "请求体必须是对象"}, status=400)
+    result = call_tool(str(data.get("tool") or ""), data.get("arguments"))
+    if not result.get("ok"):
+        return web.json_response({"ok": False, "error": result.get("error") or "非法调用"},
+                                 status=400)
+    cmd = dict(result["command"])
+    try:
+        from show.recorder import current_session
+        cmd["session_id"] = str(current_session().get("id") or "")
+    except Exception:
+        cmd["session_id"] = ""
+    cmd["turn_id"] = int(time.time() * 1000)
+    cmd["issued_at"] = time.time()
+    cmd["source"] = "mcp"
+    await publish("motion", cmd)
+    return web.json_response({"ok": True, "command": cmd})
+
+
 async def post_touch(request):
     # 状态刚被写过，立刻推 —— 不等 watcher 那一轮。
     # （live.py 等外部进程写状态时仍会 POST 到这里）

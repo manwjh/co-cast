@@ -170,8 +170,8 @@ console.log('演播室语义导播（TS 编译后）')
   const calls = []
   const d = createStudioDirector((shot) => calls.push(shot))
   d.phase('live')
-  d.hold('dialogue')
-  check('hold 接管机位且不回调 onChange', d.held === true && d.focus === 'dialogue' && calls.length === 0, calls.join(','))
+  d.hold('content')
+  check('hold 接管机位且不回调 onChange', d.held === true && d.focus === 'content' && calls.length === 0, calls.join(','))
 
   advance(10000)
   d.human()
@@ -179,10 +179,10 @@ console.log('演播室语义导播（TS 编译后）')
   d.content()
   advance(6000)
   d.update(now)
-  check('hold 期间语义导播不抢机位', d.focus === 'dialogue' && calls.length === 0, calls.join(','))
+  check('hold 期间语义导播不抢机位', d.focus === 'content' && calls.length === 0, calls.join(','))
 
   d.phase('prep')
-  check('hold 期间非 live 也不回 wide', d.focus === 'dialogue' && calls.length === 0, calls.join(','))
+  check('hold 期间非 live 也不回 wide', d.focus === 'content' && calls.length === 0, calls.join(','))
 
   d.release()
   check('release 交还机位', d.held === false)
@@ -194,7 +194,7 @@ console.log('演播室语义导播（TS 编译后）')
   d.update(now)
   check('release 后语义导播恢复', d.focus === 'human' && calls.join(',') === 'human', calls.join(','))
 
-  d.hold('dialogue')
+  d.hold('content')
   d.manual('wide')
   check('手动接管清除 hold', d.held === false && d.focus === 'wide' && calls.join(',') === 'human,wide', calls.join(','))
 }

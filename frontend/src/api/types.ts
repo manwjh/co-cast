@@ -247,6 +247,12 @@ export interface MotionEvent {
   turn_id: number
   issued_at: number
   sequence?: PerformanceAction[]
+  /** 指令来源：'mcp' = 外部工具调用（不要求对上当前回合）；缺省 = DSH 动作导演。 */
+  source?: string
+  /** 直接下发一个语义动作（stand / walk / turn / bow / salute）。 */
+  semantic?: string
+  /** 停掉正在跑的表演并交还控制权。 */
+  stop?: boolean
   mood: AvatarMood
   head: AvatarHead
   /** 手臂手势幅度 0~1 */

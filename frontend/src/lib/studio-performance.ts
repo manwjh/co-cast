@@ -1,6 +1,7 @@
 import type { AvatarMotion, AvatarGesture, AvatarGaze, StudioShot } from './studio-types'
 import type { BodyPosition, Obstacle, PerformanceAction, PositionId } from './studio-capabilities'
 import { OBSTACLES, PERFORMANCE_LIMITS, POSITIONS, TARGETS } from './studio-capabilities'
+import { SEMANTICS, isMotionSemantic, poseChainDelay, type MotionSemantic } from './studio-semantics'
 
 export interface PerformanceScene {
   setAvatarTransform: (position: BodyPosition, yaw: number) => void
@@ -9,6 +10,8 @@ export interface PerformanceScene {
   setAvatarGaze: (target: AvatarGaze) => void
   setAvatarLookAt: (position: BodyPosition) => void
   setAvatarMotion: (motion: AvatarMotion | null) => void
+  /** 统一运动系统的语义入口：站 / 走 / 转身 / 弯腰 / 行礼；null 交还控制权。 */
+  setAvatarSemantic: (semantic: MotionSemantic | null) => boolean
   setShot: (shot: StudioShot, animate?: boolean) => void
 }
 
@@ -20,8 +23,8 @@ export interface PerformanceEvent {
   message?: string
 }
 
-const CAMERA_SHOTS: StudioShot[] = ['wide', 'human', 'ai', 'content', 'dialogue']
-const ACTIONS = ['walk_to', 'return_home', 'face', 'gaze', 'gesture', 'emotion', 'wait', 'camera', 'idle']
+const CAMERA_SHOTS: StudioShot[] = ['wide', 'human', 'ai', 'content']
+const ACTIONS = ['walk_to', 'return_home', 'face', 'gaze', 'gesture', 'emotion', 'semantic', 'wait', 'camera', 'idle']
 const GESTURES = ['point', 'wave', 'open', 'neutral']
 const GAZE_TARGETS = ['audience', 'human', 'content', 'camera']
 const MOODS = ['warm', 'neutral', 'serious', 'excited', 'curious', 'empathetic']
@@ -37,6 +40,7 @@ function validateSequence(sequence: PerformanceAction[]) {
     if ((item.action === 'face' || item.action === 'gaze') && !GAZE_TARGETS.includes(item.target || '')) throw new Error('未知朝向目标')
     if (item.action === 'camera' && !CAMERA_SHOTS.includes(item.target as StudioShot)) throw new Error('未知机位')
     if (item.action === 'gesture' && item.name !== undefined && !GESTURES.includes(item.name)) throw new Error('未知手势')
+    if (item.action === 'semantic' && !isMotionSemantic(item.semantic)) throw new Error('未知语义')
     if (item.duration !== undefined && (!Number.isFinite(item.duration) || item.duration <= 0 || item.duration > PERFORMANCE_LIMITS.maxWait)) throw new Error('动作时长非法')
     if (item.mood !== undefined && !MOODS.includes(item.mood)) throw new Error('未知情绪')
     if (item.head !== undefined && !HEADS.includes(item.head)) throw new Error('未知头部动作')
@@ -179,6 +183,7 @@ export function createStudioPerformance(
       status = 'done'
       scene.setAvatarWalk(0)
       scene.setAvatarGesture('neutral')
+      scene.setAvatarSemantic(null)
       report('done')
       return
     }
@@ -239,9 +244,19 @@ export function createStudioPerformance(
       actionDuration = 0.7
       return
     }
+    if (current.action === 'semantic') {
+      // 一次性动作（弯腰 / 行礼）按自己的包络走完；持续语义（站 / 走 / 转身）给个默认时长。
+      const name = current.semantic as MotionSemantic
+      const spec = SEMANTICS[name]
+      scene.setAvatarSemantic(name)
+      actionDuration = current.duration
+        ?? (spec.oneShot ? spec.enter + spec.hold + spec.exit + poseChainDelay(spec.pose) : 2)
+      return
+    }
     if (current.action === 'idle') {
       scene.setAvatarGesture('neutral')
       scene.setAvatarWalk(0)
+      scene.setAvatarSemantic(null)
       actionDuration = 0.2
       return
     }
@@ -249,6 +264,8 @@ export function createStudioPerformance(
   }
 
   function next() {
+    // 语义只在这个动作里有效：做完就交还，免得后面的 walk_to 迈不动腿。
+    if (current?.action === 'semantic') scene.setAvatarSemantic(null)
     index += 1
     begin()
   }
@@ -278,6 +295,7 @@ export function createStudioPerformance(
     clearPath()
     scene.setAvatarWalk(0)
     scene.setAvatarGesture('neutral')
+    scene.setAvatarSemantic(null)
     report('stopped')
   }
 
@@ -292,6 +310,7 @@ export function createStudioPerformance(
     clearPath()
     scene.setAvatarWalk(0)
     scene.setAvatarGesture('neutral')
+    scene.setAvatarSemantic(null)
     transform()
   }
 

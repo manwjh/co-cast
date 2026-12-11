@@ -31,6 +31,7 @@
     "src/lib/studio-performance.ts",
     "src/lib/studio-dance.ts",
     "src/lib/studio-rig.ts",
+    "src/lib/studio-ik.ts",
     "src/lib/studio-semantics.ts",
     "src/lib/studio-ual.ts",
     "src/lib/studio-focus.ts",

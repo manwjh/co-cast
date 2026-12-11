@@ -14,6 +14,7 @@ import json
 import time
 
 from app.turn.core import KIND_ALERT, log
+from app.turn.motion_tools import SEMANTICS
 
 # 字段默认值：DSH 返回缺字段 / 非法 JSON 时的兜底。
 _DEFAULT = {"mood": "neutral", "head": "neutral", "arms": 0.3,
@@ -73,10 +74,10 @@ def _parse_sequence(value) -> list[dict]:
         return []
     positions = {"host", "human"}
     gazes = {"audience", "human", "content", "camera"}
-    cameras = {"wide", "human", "ai", "content", "dialogue"}
+    cameras = {"wide", "human", "ai", "content"}
     gestures = {"point", "wave", "open", "neutral"}
     actions = {"walk_to", "return_home", "face", "gaze", "gesture",
-               "emotion", "wait", "camera", "idle"}
+               "emotion", "semantic", "wait", "camera", "idle"}
     steps = []
     for item in value[:8]:
         if not isinstance(item, dict):
@@ -103,6 +104,14 @@ def _parse_sequence(value) -> list[dict]:
             step["name"] = name if name in gestures else "open"
             if target:
                 step["target"] = target
+        if action == "semantic":
+            # 语义动作：名字不认识就整步丢掉（不猜），时长可选。
+            semantic = str(item.get("semantic") or item.get("name") or "")
+            if semantic not in SEMANTICS:
+                continue
+            step["semantic"] = semantic
+            if item.get("duration") is not None:
+                step["duration"] = _seconds(item.get("duration"), 2.0)
         if action in ("gaze", "gesture", "emotion", "wait"):
             step["duration"] = _seconds(item.get("duration"), 1.0)
         if action == "emotion":
@@ -149,6 +158,10 @@ def _parse(text: str) -> dict | None:
     sequence = _parse_sequence(obj.get("sequence"))
     if sequence:
         cmd["sequence"] = sequence
+    # 顶层语义：导演只想让她「鞠个躬」时不必包一层序列。
+    semantic = str(obj.get("semantic") or "")
+    if semantic in SEMANTICS:
+        cmd["semantic"] = semantic
     return cmd
 
 
