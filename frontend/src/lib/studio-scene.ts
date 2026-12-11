@@ -38,6 +38,9 @@ export type { OutfitVariant, BodyShape, SkinTone } from '@/lib/studio-avatar'
 
 type Point = [number, number, number]
 
+/** 大屏位：main = 正面主大屏，side = 右侧第二块（窗口接入用）。 */
+export type ScreenId = 'main' | 'side'
+
 export interface ShotView {
   position: Point
   target: Point
@@ -73,10 +76,10 @@ export interface StudioSceneHandle {
   pickAvatar: (clientX: number, clientY: number) => boolean
   setMedia: (media: { kind: string; url: string; title: string }) => void
   setHostVideo: (video: HTMLVideoElement | null) => void
-  /** 右区：任意应用窗口（页面已合成成 4:3 画布）；null 回到 Logo。 */
-  setAppScreen: (canvas: HTMLCanvasElement | null) => void
+  /** 应用窗口（4:3 画布）贴到指定屏的右区；null 回到 Logo。screen = main / side。 */
+  setAppScreen: (screen: ScreenId, canvas: HTMLCanvasElement | null) => void
   /** 页面重绘画布后调用，标记纹理需要上传。 */
-  refreshAppScreen: () => void
+  refreshAppScreen: (screen: ScreenId) => void
   setAvatarLevel: (level: number) => void
   setAvatarPhase: (phase: AvatarPhase) => void
   setAvatarGaze: (target: AvatarGaze) => void
@@ -120,15 +123,15 @@ export interface StudioSceneHandle {
 // 房间半径 ROOM_RADIUS 来自 studio-capabilities.ts（与后端能力契约共用同一口径）。
 const ROOM_FLOOR_Y = -0.28
 
-// 环形墙开口：前方（+z，观众/相机侧）去掉 1/3 圆周（120°），剩 240° 墙。
+// 环形墙开口：前方（+z，观众/相机侧）去掉 60°（1/6 圆周），剩 300° 墙。
 // CylinderGeometry 的 theta=0 在 +z（逆时针增大），所以让开口中心对准 +z：
-// 墙从 thetaStart=60° 画到 300°。天花板跟着切同一块楔形，顶部也透出天空。
-const WALL_OPENING_ARC = (120 * Math.PI) / 180
-const WALL_THETA_START = WALL_OPENING_ARC / 2                 // 60°
-const WALL_THETA_LENGTH = Math.PI * 2 - WALL_OPENING_ARC      // 240°
+// 墙从 thetaStart=30° 画到 330°。天花板跟着切同一块楔形，顶部也透出天空。
+const WALL_OPENING_ARC = (60 * Math.PI) / 180
+const WALL_THETA_START = WALL_OPENING_ARC / 2                 // 30°
+const WALL_THETA_LENGTH = Math.PI * 2 - WALL_OPENING_ARC      // 300°
 // 天花板用 CircleGeometry（旋转 x=π/2 后 theta=90° 落在 +z），thetaStart/thetaLength
-// 与墙对齐：150° → 390°（240°），空出 θ∈[30°,150°]（即 +z 前方）。
-const CEILING_THETA_START = (150 * Math.PI) / 180
+// 与墙对齐：120° → 420°（300°），空出 θ∈[60°,120°]（即 +z 前方）。
+const CEILING_THETA_START = (120 * Math.PI) / 180
 const CEILING_THETA_LENGTH = WALL_THETA_LENGTH
 
 function wallPlacement(x: number, inset = 0.35) {
@@ -186,6 +189,23 @@ const STUDIO_LAYOUT = {
     rim: { color: '#eaf4ff', intensity: 1.15, position: [3.33, 5, -2.67] as Point },
     warm: { color: '#fff2e0', intensity: 12, distance: 6, decay: 1.7, position: [-3, 3.5, 1] as Point },
   },
+}
+
+// 右侧第二块大屏：与主大屏同尺寸，居中放在右灯带与墙开口之间（王哥确认）。
+// 角度统一用「相对正后方」的弧角（screenPoint 约定：0=后，+90°=东，180°=前），
+// 灯带与开口边缘各留约 1.3 m 边距。因为右屏越过 +90°（在右前方），不能套
+// wallPlacement（它假设 z 为负），所以位置/朝向直接按圆心角写。
+function sideScreenPlacement() {
+  const strip = wallPlacement(STUDIO_LAYOUT.lightStrips.wallX.right, 0.25)
+  const stripAngle = -strip.rotY // wallPlacement 的 rotY = -asin(x/radius)
+  const openingAngle = Math.PI - WALL_OPENING_ARC / 2
+  const centerAngle = (stripAngle + openingAngle) / 2
+  return {
+    x: Math.sin(centerAngle) * SCREEN_WALL_RADIUS,
+    z: -Math.cos(centerAngle) * SCREEN_WALL_RADIUS,
+    rotY: -centerAngle,
+    arc: centerAngle * SCREEN_WALL_RADIUS,
+  }
 }
 
 // 准备阶段的悬浮对词屏：竖屏一块，悬在大屏右前方。
@@ -629,10 +649,11 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     })
   }
 
-  // ===== 一体化大屏：正面一整块连续弧面，固定三个独立显示分区。
-  // 左 4:3（人物视频）· 中 16:9（主画面）· 右 4:3（预留）。
+  // ===== 一体化大屏：一整块连续弧面，固定三个独立显示分区。
+  // 左 4:3（人物视频）· 中 16:9（主画面）· 右 4:3（应用窗口/预留）。
   // 分区尺寸与位置固定；每个分区有内容就显示内容，否则显示 PerfXLab Logo。
   // 一整块金框背板 + 深色底衬（分区之间露出深色拼接缝）。
+  // 同一套分区结构可挂多块：正面主大屏 + 右侧第二块，都用来接「窗口接入」。
   interface ScreenZone {
     id: ScreenZoneId
     mesh: THREE.Mesh
@@ -641,30 +662,41 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     width: number
   }
 
-  const ledGroup = new THREE.Group()
-  {
-    const p = MAIN_SCREEN_WALL
-    ledGroup.position.set(p.x, SCREEN_CENTER_Y, p.z)
-    ledGroup.rotation.y = p.rotY
-    world.add(ledGroup)
+  interface LedScreen {
+    group: THREE.Group
+    zones: Record<ScreenZoneId, ScreenZone>
+    /** 屏中心沿墙弧长（相对主大屏中心，米）：算各分区世界锚点用。 */
+    baseArc: number
+  }
+
+  function buildLedScreen(x: number, z: number, rotY: number, baseArc: number): LedScreen {
+    const group = new THREE.Group()
+    group.position.set(x, SCREEN_CENTER_Y, z)
+    group.rotation.y = rotY
+    world.add(group)
     const half = SCREEN_WALL_SPAN / 2
-    addMesh(ledGroup, arcPanelGeometry(-half - 0.07, half + 0.07, SCREEN_ZONE_HEIGHT + 0.16, SCREEN_WALL_RADIUS), brass, [0, 0, -0.03], false)
-    addMesh(ledGroup, arcPanelGeometry(-half - 0.02, half + 0.02, SCREEN_ZONE_HEIGHT + 0.04, SCREEN_WALL_RADIUS), new THREE.MeshBasicMaterial({ color: '#0b0b0e', toneMapped: false }), [0, 0, 0], false)
+    addMesh(group, arcPanelGeometry(-half - 0.07, half + 0.07, SCREEN_ZONE_HEIGHT + 0.16, SCREEN_WALL_RADIUS), brass, [0, 0, -0.03], false)
+    addMesh(group, arcPanelGeometry(-half - 0.02, half + 0.02, SCREEN_ZONE_HEIGHT + 0.04, SCREEN_WALL_RADIUS), new THREE.MeshBasicMaterial({ color: '#0b0b0e', toneMapped: false }), [0, 0, 0], false)
+    const makeZone = (id: ScreenZoneId): ScreenZone => {
+      const arc = SCREEN_ZONE_ARC[id]
+      const fallback = makeLogoTexture(Math.round(900 * SCREEN_ZONE_ASPECT[id]), 900)
+      const material = textMaterial(fallback)
+      const mesh = addMesh(group, arcPanelGeometry(arc.start, arc.end, SCREEN_ZONE_HEIGHT, SCREEN_WALL_RADIUS), material, [0, 0, 0.04], false)
+      return { id, mesh, material, fallback, width: SCREEN_ZONE_WIDTH[id] }
+    }
+    return {
+      group,
+      zones: { left: makeZone('left'), center: makeZone('center'), right: makeZone('right') },
+      baseArc,
+    }
   }
 
-  function makeZone(id: ScreenZoneId): ScreenZone {
-    const arc = SCREEN_ZONE_ARC[id]
-    const fallback = makeLogoTexture(Math.round(900 * SCREEN_ZONE_ASPECT[id]), 900)
-    const material = textMaterial(fallback)
-    const mesh = addMesh(ledGroup, arcPanelGeometry(arc.start, arc.end, SCREEN_ZONE_HEIGHT, SCREEN_WALL_RADIUS), material, [0, 0, 0.04], false)
-    return { id, mesh, material, fallback, width: SCREEN_ZONE_WIDTH[id] }
-  }
+  const mainScreen = buildLedScreen(MAIN_SCREEN_WALL.x, MAIN_SCREEN_WALL.z, MAIN_SCREEN_WALL.rotY, 0)
+  const zones = mainScreen.zones
 
-  const zones: Record<ScreenZoneId, ScreenZone> = {
-    left: makeZone('left'),
-    center: makeZone('center'),
-    right: makeZone('right'),
-  }
+  const sideScreenPos = sideScreenPlacement()
+  const sideScreen = buildLedScreen(sideScreenPos.x, sideScreenPos.z, sideScreenPos.rotY, sideScreenPos.arc)
+  const sideZones = sideScreen.zones
 
   // 大屏三个分区各自可聚焦：锚点取分区中心（由弧长算出来的世界坐标，不另写一份）。
   const SCREEN_ZONE_LABEL: Record<ScreenZoneId, string> = {
@@ -677,6 +709,12 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   const SCREEN_ZONE_BODY_CAP: Partial<Record<ScreenZoneId, number>> = {
     center: (130 * Math.PI) / 180,
   }
+  // 右侧第二块屏同样可聚焦；右屏中心在约 100° 方向，中区同样放宽到 130°。
+  const SIDE_ZONE_NAME: Record<ScreenZoneId, string> = { left: '左区', center: '中区', right: '右区' }
+  const sideZoneAnchor = (id: ScreenZoneId): BodyPosition => {
+    const angle = (sideScreen.baseArc + SCREEN_ZONE_ARC[id].center) / SCREEN_WALL_RADIUS
+    return { x: Math.sin(angle) * SCREEN_WALL_RADIUS, y: SCREEN_CENTER_Y, z: -Math.cos(angle) * SCREEN_WALL_RADIUS }
+  }
   for (const id of Object.keys(zones) as ScreenZoneId[]) {
     registerFocus({
       id: `screen.${id}`,
@@ -685,6 +723,15 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
       anchor: { ...SCREEN_ZONE_CENTER[id] },
       bodyCapRad: SCREEN_ZONE_BODY_CAP[id],
     }, [zones[id].mesh])
+  }
+  for (const id of Object.keys(sideZones) as ScreenZoneId[]) {
+    registerFocus({
+      id: `side.${id}`,
+      label: `右屏·${SIDE_ZONE_NAME[id]}`,
+      kind: 'screen',
+      anchor: sideZoneAnchor(id),
+      bodyCapRad: SCREEN_ZONE_BODY_CAP[id],
+    }, [sideZones[id].mesh])
   }
 
   function textureSize(texture: THREE.Texture): { w: number; h: number } {
@@ -955,7 +1002,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   let hostVideoTexture: THREE.VideoTexture | null = null
   let hostVideoElement: HTMLVideoElement | null = null
   let hostVideoCrop: (() => void) | null = null
-  let appScreenTexture: THREE.CanvasTexture | null = null
+  const appScreenTextures: Partial<Record<ScreenId, THREE.CanvasTexture>> = {}
 
   // 中区（主画面）优先级：媒体（图片/视频）> 幻灯标题 > PerfXLab Logo。
   // setProgram / setMedia 都走这里，避免互相覆盖。
@@ -1082,21 +1129,28 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
 
   // 右区：应用窗口。画面由页面在 canvas 上做 4:3 contain 合成，场景只负责贴图；
   // 画布尺寸固定，所以不需要像人物视频那样监听 resize。
-  function setAppScreen(canvas: HTMLCanvasElement | null) {
-    appScreenTexture?.dispose()
-    appScreenTexture = null
-    if (!canvas) {
-      setZoneContent(zones.right, null)
-      return
-    }
-    appScreenTexture = new THREE.CanvasTexture(canvas)
-    appScreenTexture.colorSpace = THREE.SRGBColorSpace
-    appScreenTexture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8)
-    setZoneContent(zones.right, appScreenTexture)
+  // 每块屏都有自己的「右区」窗口位：screen = 'main'（正面大屏）或 'side'（右侧第二块）。
+  function appWindowZone(screen: ScreenId): ScreenZone {
+    return screen === 'side' ? sideZones.right : zones.right
   }
 
-  function refreshAppScreen() {
-    if (appScreenTexture) appScreenTexture.needsUpdate = true
+  function setAppScreen(screen: ScreenId, canvas: HTMLCanvasElement | null) {
+    appScreenTextures[screen]?.dispose()
+    delete appScreenTextures[screen]
+    if (!canvas) {
+      setZoneContent(appWindowZone(screen), null)
+      return
+    }
+    const texture = new THREE.CanvasTexture(canvas)
+    texture.colorSpace = THREE.SRGBColorSpace
+    texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8)
+    appScreenTextures[screen] = texture
+    setZoneContent(appWindowZone(screen), texture)
+  }
+
+  function refreshAppScreen(screen: ScreenId) {
+    const texture = appScreenTextures[screen]
+    if (texture) texture.needsUpdate = true
   }
 
   function setAvatarLevel(value: number) {
@@ -1342,7 +1396,8 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     controls.dispose()
     clearMedia()
     setHostVideo(null)
-    setAppScreen(null)
+    setAppScreen('main', null)
+    setAppScreen('side', null)
     prepScreen.dispose()
     liveScreen.dispose()
     sky.dispose()
