@@ -150,6 +150,37 @@ if (new URLSearchParams(location.search).has('debug')) {
   })
   ;(window as unknown as Record<string, unknown>).__focusPick = (x: number, y: number) =>
     scene?.pickFocus(x, y)?.id ?? null
+  // 走位自检：状态、当前动作、点击目标、机位与相机视角；浏览器脚本据此断言。
+  ;(window as unknown as Record<string, unknown>).__motion = () => ({
+    status: performance?.getState() ?? null,
+    focusWalk: focusWalkTarget?.id ?? null,
+    focusWalkDoneAt,
+    driving: performanceDriving,
+    focusOwned,
+    shot: activeShot.value,
+    pose: scene?.getAvatarPose() ?? null,
+    camera: scene?.getView() ?? null,
+  })
+  ;(window as unknown as Record<string, unknown>).__focusTargets = () =>
+    scene?.getFocusTargets().map((target) => ({
+      id: target.id,
+      anchor: { ...target.anchor },
+      approach: target.approach ? { ...target.approach } : null,
+    })) ?? []
+  ;(window as unknown as Record<string, unknown>).__shotSet = (shot: StudioShot) => {
+    setShot(shot)
+    return activeShot.value
+  }
+  ;(window as unknown as Record<string, unknown>).__focusWalk = (id: string) => {
+    const target = focusTargets.get(id)
+    if (!target) return false
+    startFocusWalk(target)
+    return true
+  }
+  ;(window as unknown as Record<string, unknown>).__cue = (actions: unknown[]) => {
+    performance?.execute(actions as never)
+    return true
+  }
   // 窗口接入的自检：不靠截图判断「按钮亮了但槽位分区没画面」。
   ;(window as unknown as Record<string, unknown>).__appWindow = () => {
     const out: Record<string, unknown> = {}
@@ -363,7 +394,6 @@ const danceStatus = ref<{ name: string; move: string; index: number; total: numb
 const musicVolume = ref(70)
 const music = createStudioMusic()
 let dancePlayer: DancePlayer | null = null
-let dancePreviousShot: StudioShot = 'wide'
 let aiBuffer = ''
 let demoPreviousShot: StudioShot = 'wide'
 let liveLineId = 0
@@ -380,8 +410,7 @@ const director = createStudioDirector((shot) => {
   activeCustomShotId.value = null
   scene?.setShot(shot, transition.value === 'smooth')
 })
-// 自动导播已停用：机位只由人手动切、动作导演序列和排练/舞蹈的保存恢复决定。
-director.setAuto(false)
+// 机位只由人手动切、cue 序列和排练/舞蹈的保存恢复决定；自动导播已删除。
 const motionGate = createMotionGate()
 const activeMotion = ref<MotionEvent | null>(null)
 
@@ -449,9 +478,9 @@ function setShot(shot: StudioShot) {
 }
 
 /**
- * 离开直播回到全景：原先由语义导播的 phase() 负责，自动导播停用后只保留这一条收场规则。
+ * 离开直播回到全景：自动导播已删除，只保留这一条收场规则。
  * 只在真的从 live 离开的那一刻生效 —— 准备/结束阶段的状态刷新、 SSE 重连都不能把
- * 手动选好的机位重置掉；动作导演持锁（held）或正在驱动表演时一律不碰。
+ * 手动选好的机位重置掉；动作序列持锁（held）或正在驱动表演时一律不碰。
  */
 function settleShot(value: string, previous: string) {
   // 断线时 phase 会回落到 demo（signalConnected=false），那不是收场，不能动机位。
@@ -630,6 +659,7 @@ function onPerformanceEvent(event: PerformanceEvent) {
   performanceDriving = !terminal
   if (terminal) director.release()
   if ((event.status === 'done' || event.status === 'failed') && performanceDemoActive.value) stopPerformanceDemo()
+  if (terminal && focusWalkTarget) focusWalkDoneAt = window.performance.now()
   if (!terminal || !performanceContext) return
   const context = performanceContext
   performanceContext = null
@@ -1029,7 +1059,8 @@ function startGaitDemo() {
   performance?.reset()
   setShot('wide')
   performance?.execute([
-    { action: 'walk_to', target: 'human' },
+    { action: 'walk_focus', focus: 'screen.left' },
+    { action: 'camera', target: 'orbit' },
     { action: 'face', target: 'audience' },
     { action: 'gesture', name: 'point', duration: 2 },
   ])
@@ -1045,6 +1076,8 @@ function stopPerformanceDemo() {
 
 // ---------------------------------------------------------------- 暖场舞蹈
 // 音乐时钟是主时钟：每帧把当前拍数喂给播放器，播放器返回这一步该摆的动作。
+// 舞蹈只驱动动作与音乐，不切机位：镜头保持在开跳时的那一档，由操作员或 cue 决定。
+// 唯一的镜头动作是 setDanceFraming：把 ai 特写临时放成全身取景（不改变当前机位）。
 async function startDance(id: string) {
   const routine = DANCE_ROUTINES.find((item) => item.id === id)
   if (!routine || !scene) return
@@ -1053,8 +1086,6 @@ async function startDance(id: string) {
   if (performanceDemoActive.value) stopPerformanceDemo()
   stopDance()
   settingsOpen.value = false
-  dancePreviousShot = activeShot.value
-  activeCustomShotId.value = null
   scene.setAvatarPhase('idle')
   scene.setAvatarMotion(null)
   scene.setDanceFraming(true)
@@ -1063,12 +1094,6 @@ async function startDance(id: string) {
   await music.load({ url: routine.track, bpm: routine.bpm, offset: routine.offset })
   if (!danceActive.value) return
   dancePlayer = createDancePlayer(routine, {
-    setShot: (shot, animate) => {
-      activeShot.value = shot
-      activeCustomShotId.value = null
-      director.hold(shot)
-      scene?.setShot(shot, animate && transition.value === 'smooth')
-    },
     onEvent: (event) => {
       if (event.status === 'done' || event.status === 'stopped') {
         finishDance()
@@ -1089,7 +1114,7 @@ async function startDance(id: string) {
   await music.play()
 }
 
-// 收场：停音乐、收回舞蹈层、把机位和导播模式还给开跳之前的状态。
+// 收场：停音乐、收回舞蹈层、恢复 ai 特写的常规取景；当前机位不动。
 function finishDance() {
   if (!danceActive.value) return
   danceActive.value = false
@@ -1098,10 +1123,6 @@ function finishDance() {
   music.stop()
   scene?.setAvatarDance(null)
   scene?.setDanceFraming(false)
-  director.release()
-  activeShot.value = dancePreviousShot
-  activeCustomShotId.value = null
-  scene?.setShot(dancePreviousShot, transition.value === 'smooth')
   scene?.setAvatarPhase('listening')
 }
 
@@ -1119,8 +1140,9 @@ function applyMusicVolume() {
 // 鼠标下的物件 → 身体朝向 + 视线。物件表和锚点在场景里登记，这里只负责接线与仲裁：
 // 表演 / 排练 / 舞蹈期间让位；机位切换不能盖掉正在进行的聚焦。
 
+// 机位只剩 wide / ai / orbit；视线统一回观众/相机方向，具体人或内容目标由 face 给。
 function shotGaze(): AvatarGaze {
-  return activeShot.value === 'human' ? 'human' : activeShot.value === 'content' ? 'content' : 'camera'
+  return 'camera'
 }
 
 function focusBlocked(): boolean {
@@ -1149,6 +1171,32 @@ function endFocus(snap = true, restoreGaze = true) {
   scene?.showFocusRing(null, 0)
 }
 
+function startFocusWalk(target: FocusTarget) {
+  if (!performance || !scene) return
+  endFocus(false, false)
+  // 先停旧表演（若有），再挂新目标：stop 的 stopped 事件不能把新走位的红点计时提前打开。
+  performance.stop()
+  performanceContext = null
+  focusWalkTarget = target
+  focusWalkDoneAt = 0
+  scene.showFocusRing(target.anchor, 1)
+  // 直播中点击物件 = 一次「去找它」的镜头：切到环视跟拍，人在画面里始终有位置。
+  // 准备阶段不切（悬浮对词屏是按 wide 构图摆的），保持 wide。
+  if (phase.value === 'live' && activeShot.value !== 'orbit') setShot('orbit')
+  performance.execute([
+    { action: 'walk_focus', focus: target.id },
+    // 走到位置后转身面向观众；物件只留红点标记，不让人背对镜头站住。
+    { action: 'face', target: 'audience' },
+  ])
+}
+
+/** 外部动作/阶段切换接管时，只收红点，不动身体（身体归新的表演）。 */
+function clearFocusWalk() {
+  focusWalkTarget = null
+  focusWalkDoneAt = 0
+  scene?.showFocusRing(null, 0)
+}
+
 function onScenePointerDown(event: PointerEvent) {
   focusDown = { x: event.clientX, y: event.clientY, at: window.performance.now() }
 }
@@ -1171,15 +1219,44 @@ function onScenePointerUp(event: PointerEvent) {
     return
   }
   const hit = scene.pickFocus(event.clientX, event.clientY)
-  // 只认点击：点物件开始聚焦，点空白立即收口。
-  focus.focus(hit ? hit.id : null, window.performance.now())
+  if (!hit) {
+    // 点空白：停掉走位，原地站。
+    if (focusWalkTarget) performance?.stop()
+    endFocus()
+    return
+  }
+  // 准备阶段保持中心站立：只转头看，不走过去。
+  if (phase.value !== 'live') {
+    focus.focus(hit.id, window.performance.now())
+    return
+  }
+  // 直播中点物件：走过去 → 面向 → 站住；不再 3.5 s 回正。
+  startFocusWalk(hit)
 }
 
 function updateFocus(now: number, delta: number) {
   if (!scene || !focus) return
   if (focusBlocked()) {
-    if (focusOwned) endFocus(false, false)
+    if (focusOwned || focusWalkTarget) endFocus(false, false)
     else focus.abort()
+    return
+  }
+  if (focusWalkTarget) {
+    const target = focusWalkTarget
+    const running = performance?.getState().status === 'running'
+    if (!running && !focusWalkDoneAt) focusWalkDoneAt = now
+    const holdUntil = focusWalkDoneAt + DEFAULT_FOCUS_SETTINGS.holdMs
+    const alpha = !focusWalkDoneAt
+      ? 1
+      : now < holdUntil
+        ? 1
+        : Math.max(0, 1 - (now - holdUntil) / DEFAULT_FOCUS_SETTINGS.fadeMs)
+    scene.showFocusRing(target.anchor, alpha)
+    if (alpha <= 0) {
+      focusWalkTarget = null
+      focusWalkDoneAt = 0
+      scene.showFocusRing(null, 0)
+    }
     return
   }
   const snapshot = focus.update(now)
@@ -1688,6 +1765,17 @@ watch(phase, (next, previous) => {
     scene?.setShot('wide', transition.value === 'smooth')
     scene?.setAvatarGaze(shotGaze())
   }
+  if (next === 'prep') {
+    // 准备阶段回中心站立：上一场走位留下的位置/队列在这里清掉。
+    // 断线重连（previous === 'demo'）也清位置，只是不重置手动机位。
+    performance?.stop()
+    performance?.reset()
+    clearFocusWalk()
+  }
+  if (next === 'pause' || next === 'end') {
+    performance?.stop()
+    clearFocusWalk()
+  }
   if (next === previous || next !== 'prep') return
   liveCaption.value = ''
   liveLog.value = []
@@ -1757,7 +1845,11 @@ onMounted(async () => {
         director.hold(shot)
         scene?.setShot(shot, animate)
       },
-    }, onPerformanceEvent)
+    }, onPerformanceEvent, undefined, (id) => {
+      const target = focusTargets.get(id)
+      if (!target) return null
+      return { anchor: target.anchor, approach: target.approach ?? focusApproach(target.anchor) }
+    })
     performanceFrame = requestAnimationFrame(performanceLoop)
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) transition.value = 'cut'
     ready.value = true
@@ -1822,10 +1914,26 @@ onMounted(async () => {
     },
     motion: (event) => {
       if (demoActive.value || performanceDemoActive.value || phase.value !== 'live') return
+      if (focusWalkTarget) clearFocusWalk()
       if (event.source === 'mcp') {
         // 外部工具调用：只查时间戳，不占用当前回合的 DSH 名额。
         if (!motionGate.acceptExternal(event)) return
         activeMotion.value = event
+        if (event.mood || event.head || event.smile !== undefined) {
+          scene?.setAvatarMotion({
+            mood: event.mood || 'neutral',
+            head: event.head || 'neutral',
+            arms: event.arms ?? 0.3,
+            smile: event.smile ?? 0.2,
+            brows: event.brows ?? 0.05,
+            reason: event.reason || 'MCP',
+          })
+        }
+        // 外部 cue 也发回执：MCP 的 avatar_status 靠它拿终态。
+        performanceContext = {
+          session_id: event.session_id || '',
+          turn_id: event.turn_id || 0,
+        }
         if (event.stop) {
           performance?.stop()
           return
@@ -1834,9 +1942,14 @@ onMounted(async () => {
           ? event.sequence
           : (event.semantic ? [{ action: 'semantic' as const, semantic: event.semantic }] : [])
         if (steps.length) {
-          performanceContext = null
           performance?.execute(steps)
+        } else {
+          performanceContext = null
         }
+        return
+      }
+      if (event.stop) {
+        performance?.stop()
         return
       }
       if (!motionGate.accept(event)) return

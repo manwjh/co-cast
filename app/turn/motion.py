@@ -11,14 +11,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 
 from app.turn.core import KIND_ALERT, log
+from app.turn.capabilities import ARC_S_LIMIT, CUE_LIMITS
 from app.turn.motion_tools import SEMANTICS
-
-# 字段默认值：DSH 返回缺字段 / 非法 JSON 时的兜底。
-_DEFAULT = {"mood": "neutral", "head": "neutral", "arms": 0.3,
-            "smile": 0.2, "brows": 0.05, "reason": ""}
 
 _MOODS = frozenset({"warm", "neutral", "serious", "excited", "curious", "empathetic"})
 _HEADS = frozenset({"nod", "shake", "tilt", "neutral"})
@@ -36,6 +34,11 @@ def _int(value, default=0) -> int:
         return int(value or default)
     except (TypeError, ValueError):
         return default
+
+
+def status_snapshot() -> dict:
+    """外部 agent / 排练读取最近一次执行终态。只读，不触发任何动作。"""
+    return {"running": _RUNNING, "feedback": dict(_LAST_FEEDBACK)}
 
 
 def record_feedback(payload: dict) -> None:
@@ -69,63 +72,113 @@ def _seconds(value, default=1.0) -> float:
     return max(0.2, min(10.0, v))
 
 
-def _parse_sequence(value) -> list[dict]:
+def _speed(value) -> float | None:
+    """可选的走路速度；非法就当作没给。"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return max(0.6, min(2.0, v))
+
+
+def _cue_emotion(spec: dict) -> dict:
+    """把新 cue 的 emotion / act.emotion 清洗成旧表情字段。"""
+    mood = str(spec.get("mood") or "neutral")
+    head = str(spec.get("head") or "neutral")
+    return {
+        "mood": mood if mood in _MOODS else "neutral",
+        "head": head if head in _HEADS else "neutral",
+        "arms": _num(spec, "arms", 0.3),
+        "smile": _num(spec, "smile", 0.2),
+        "brows": _num(spec, "brows", 0.05),
+    }
+
+
+def normalize_cue(value) -> tuple[list[dict], bool]:
+    """把作者语言 cue 翻成前端执行器的 action 列表。
+
+    返回 (sequence, stop)。这是唯一的翻译点：DSH prompt、MCP avatar_cue、
+    /__motion 都走这里，前端不需要认识 cue 的嵌套结构。
+    """
     if not isinstance(value, list):
-        return []
-    positions = {"host", "human"}
-    gazes = {"audience", "human", "content", "camera"}
-    cameras = {"wide", "ai"}
-    gestures = {"point", "wave", "open", "neutral"}
-    actions = {"walk_to", "return_home", "face", "gaze", "gesture",
-               "emotion", "semantic", "wait", "camera", "idle"}
-    steps = []
-    for item in value[:8]:
+        return [], False
+    steps: list[dict] = []
+    for item in value[:CUE_LIMITS["max_steps"]]:
         if not isinstance(item, dict):
             continue
-        action = str(item.get("action") or "")
-        if action not in actions:
+        if "stop" in item:
+            return steps, True
+        if "wait" in item:
+            spec = item.get("wait") if isinstance(item.get("wait"), dict) else {}
+            steps.append({"action": "wait", "duration": _seconds(spec.get("seconds", 1), 1)})
             continue
-        step = {"action": action}
-        target = str(item.get("target") or "")
-        if action == "walk_to":
-            if target not in positions:
+        if "go" in item:
+            spec = item.get("go") if isinstance(item.get("go"), dict) else {}
+            to = spec.get("to")
+            walk: dict | None = None
+            if to == "center":
+                walk = {"action": "walk_center"}
+            elif isinstance(to, dict) and "arc" in to:
+                try:
+                    amount = max(-ARC_S_LIMIT, min(ARC_S_LIMIT, float(to["arc"])))
+                except (TypeError, ValueError):
+                    continue
+                walk = {"action": "arc_walk", "mode": "absolute", "s": amount}
+            elif isinstance(to, dict) and "along" in to:
+                try:
+                    amount = float(to["along"])
+                except (TypeError, ValueError):
+                    continue
+                amount = max(-CUE_LIMITS["max_move_m"], min(CUE_LIMITS["max_move_m"], amount))
+                walk = {"action": "arc_walk", "mode": "along", "delta": amount}
+            elif isinstance(to, dict) and to.get("focus"):
+                focus = str(to["focus"])
+                if not re.match(r"^[A-Za-z0-9._-]{1,64}$", focus):
+                    continue
+                walk = {"action": "walk_focus", "focus": focus}
+            if not walk:
                 continue
-            step["target"] = target
-        elif action in ("face", "gaze"):
-            if target not in gazes:
+            speed = _speed(spec.get("speed"))
+            if speed is not None:
+                walk["speed"] = speed
+            # 机位先切，走起来才跟得上；朝向等到位后再转。
+            camera = spec.get("camera")
+            if camera in ("wide", "ai", "orbit"):
+                steps.append({"action": "camera", "target": camera})
+            steps.append(walk)
+            face = spec.get("face")
+            if face is None:
+                # 默认：走到位置后转身面向观众，不背对镜头站住。
+                steps.append({"action": "face", "target": "audience"})
+            elif isinstance(face, dict) and face.get("object"):
+                object_id = str(face["object"])
+                if re.match(r"^[A-Za-z0-9._-]{1,64}$", object_id):
+                    steps.append({"action": "face", "target": "object:" + object_id})
+            elif face in ("audience", "camera"):
+                steps.append({"action": "face", "target": face})
+            # face == "keep"：保持行进朝向，不加 face 步
+            continue
+        if "act" in item:
+            spec = item.get("act") if isinstance(item.get("act"), dict) else {}
+            posture = str(spec.get("posture") or spec.get("semantic") or "")
+            if posture in SEMANTICS:
+                steps.append({"action": "semantic", "semantic": posture})
                 continue
-            step["target"] = target
-        elif action == "camera":
-            if target not in cameras:
+            gesture = str(spec.get("gesture") or "")
+            if gesture in ("point", "wave", "open"):
+                step = {"action": "gesture", "name": gesture}
+                if spec.get("duration") is not None:
+                    step["duration"] = _seconds(spec.get("duration"), 1)
+                steps.append(step)
                 continue
-            step["target"] = target
-        if action == "gesture":
-            name = str(item.get("name") or "open")
-            step["name"] = name if name in gestures else "open"
-            if target:
-                step["target"] = target
-        if action == "semantic":
-            # 语义动作：名字不认识就整步丢掉（不猜），时长可选。
-            semantic = str(item.get("semantic") or item.get("name") or "")
-            if semantic not in SEMANTICS:
-                continue
-            step["semantic"] = semantic
-            if item.get("duration") is not None:
-                step["duration"] = _seconds(item.get("duration"), 2.0)
-        if action in ("gaze", "gesture", "emotion", "wait"):
-            step["duration"] = _seconds(item.get("duration"), 1.0)
-        if action == "emotion":
-            mood = str(item.get("mood") or "neutral")
-            head = str(item.get("head") or "neutral")
-            step.update({
-                "mood": mood if mood in _MOODS else "neutral",
-                "head": head if head in _HEADS else "neutral",
-                "arms": _num(item, "arms", 0.3),
-                "smile": _num(item, "smile", 0.2),
-                "brows": _num(item, "brows", 0.05),
-            })
-        steps.append(step)
-    return steps
+            emotion = spec.get("emotion") if isinstance(spec.get("emotion"), dict) else spec
+            if any(k in emotion for k in ("mood", "head", "arms", "smile", "brows")):
+                step = {"action": "emotion", **_cue_emotion(emotion)}
+                if spec.get("duration") is not None:
+                    step["duration"] = _seconds(spec.get("duration"), 1)
+                steps.append(step)
+            continue
+    return steps, False
 
 
 def _parse(text: str) -> dict | None:
@@ -141,8 +194,10 @@ def _parse(text: str) -> dict | None:
         return None
     if not isinstance(obj, dict):
         return None
-    mood = str(obj.get("mood") or "neutral")
-    head = str(obj.get("head") or "neutral")
+    # DSH 只回一个信封：emotion 对象 + cue 列表。
+    emotion_src = obj.get("emotion") if isinstance(obj.get("emotion"), dict) else obj
+    mood = str(emotion_src.get("mood") or "neutral")
+    head = str(emotion_src.get("head") or "neutral")
     if mood not in _MOODS:
         mood = "neutral"
     if head not in _HEADS:
@@ -150,18 +205,17 @@ def _parse(text: str) -> dict | None:
     cmd = {
         "mood": mood,
         "head": head,
-        "arms": _num(obj, "arms", 0.3),
-        "smile": _num(obj, "smile", 0.2),
-        "brows": _num(obj, "brows", 0.05),
+        "arms": _num(emotion_src, "arms", 0.3),
+        "smile": _num(emotion_src, "smile", 0.2),
+        "brows": _num(emotion_src, "brows", 0.05),
         "reason": str(obj.get("reason") or "")[:40],
     }
-    sequence = _parse_sequence(obj.get("sequence"))
-    if sequence:
-        cmd["sequence"] = sequence
-    # 顶层语义：导演只想让她「鞠个躬」时不必包一层序列。
-    semantic = str(obj.get("semantic") or "")
-    if semantic in SEMANTICS:
-        cmd["semantic"] = semantic
+    if isinstance(obj.get("cue"), list):
+        sequence, stop = normalize_cue(obj.get("cue"))
+        if stop:
+            cmd["stop"] = True
+        if sequence:
+            cmd["sequence"] = sequence
     return cmd
 
 

@@ -50,6 +50,21 @@ def _post_motion(tool: str, arguments: dict) -> dict:
         return {"ok": False, "error": "连不上舞台服务（%s）：%s" % (_base_url(), e)}
 
 
+def _get_status() -> dict:
+    """读舞台的执行终态；服务没起来时返回可读错误，不抛。"""
+    req = urllib.request.Request(_base_url() + "/__motion/status")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return json.loads(resp.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return json.loads(e.read().decode("utf-8") or "{}")
+        except Exception:
+            return {"ok": False, "error": "舞台服务返回 %s" % e.code}
+    except Exception as e:
+        return {"ok": False, "error": "连不上舞台服务（%s）：%s" % (_base_url(), e)}
+
+
 def _result(request_id, payload: dict) -> dict:
     return {"jsonrpc": "2.0", "id": request_id, "result": payload}
 
@@ -79,7 +94,8 @@ def handle(message: dict) -> dict | None:
     if method == "tools/call":
         name = str(params.get("name") or "")
         arguments = params.get("arguments") or {}
-        result = _post_motion(name, arguments)
+        # avatar_status 是只读 GET；其余工具都 POST 到 /__motion。
+        result = _get_status() if name == "avatar_status" else _post_motion(name, arguments)
         text = json.dumps(result, ensure_ascii=False)
         return _result(request_id, {
             "content": [{"type": "text", "text": text}],

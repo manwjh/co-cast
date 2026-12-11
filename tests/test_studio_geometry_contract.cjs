@@ -37,7 +37,6 @@ function check(name, ok, detail) {
 const PY = `
 import json
 import app.turn.capabilities as c
-p = c.CAPABILITIES["positions"]
 t = c.CAPABILITIES["targets"]
 def xyz(d):
     return {k: d[k] for k in ("x", "y", "z")}
@@ -51,8 +50,6 @@ out = {
         "wall_radius": c.SCREEN_WALL_RADIUS,
         "wall_span": c._SCREEN_WALL_SPAN,
     },
-    "positions": {"host": xyz(p["host"]), "human": xyz(p["human"])},
-    "station_shots": {"host": p["host"]["shot"], "human": p["human"]["shot"]},
     "targets": {
         "audience": xyz(t["audience"]),
         "camera": xyz(t["camera"]),
@@ -62,10 +59,8 @@ out = {
     "lane": {
         "radius": c.ARC_LANE_RADIUS,
         "s_limit": c.ARC_S_LIMIT,
-        "focus_standoff": c.FOCUS_STANDOFF,
         "center": xyz(c.CAPABILITIES["places"]["center"]),
         "points": {("%g" % s): c.arc_lane_point(s) for s in (0, 5.26, -10.5, 25.98)},
-        "approach": c.focus_approach({"x": t["content"]["x"], "y": t["content"]["y"], "z": t["content"]["z"]}),
     },
 }
 print(json.dumps(out))
@@ -106,31 +101,19 @@ check('screen.zone_gap', close(FE.SCREEN_ZONE_GAP, backend.screen.zone_gap))
 check('screen.wall_radius', close(FE.SCREEN_WALL_RADIUS, backend.screen.wall_radius))
 check('screen.wall_span', close(FE.SCREEN_WALL_SPAN, backend.screen.wall_span), `${FE.SCREEN_WALL_SPAN} vs ${backend.screen.wall_span}`)
 
-// 2 站位
-vec3('positions.host', FE.POSITIONS.host, backend.positions.host)
-vec3('positions.human', FE.POSITIONS.human, backend.positions.human)
-
-// 3 站位 → 配对机位
-check('station_shots.host', JSON.stringify(FE.STATION_SHOTS.host) === JSON.stringify(backend.station_shots.host),
-  `${JSON.stringify(FE.STATION_SHOTS.host)} vs ${JSON.stringify(backend.station_shots.host)}`)
-check('station_shots.human', JSON.stringify(FE.STATION_SHOTS.human) === JSON.stringify(backend.station_shots.human),
-  `${JSON.stringify(FE.STATION_SHOTS.human)} vs ${JSON.stringify(backend.station_shots.human)}`)
-
-// 4 视线目标（human=左区中心，content=中区中心）
+// 2 视线目标（human=左区中心，content=中区中心）
 vec3('targets.audience', FE.TARGETS.audience, backend.targets.audience)
 vec3('targets.camera', FE.TARGETS.camera, backend.targets.camera)
 vec3('targets.human', FE.TARGETS.human, backend.targets.human)
 vec3('targets.content', FE.TARGETS.content, backend.targets.content)
 
-// 5 沿墙走道（新的位置模型）
+// 3 中心 + 沿墙走道
 check('lane.radius', close(FE.ARC_LANE_RADIUS, backend.lane.radius), `${FE.ARC_LANE_RADIUS} vs ${backend.lane.radius}`)
 check('lane.s_limit', close(FE.ARC_S_LIMIT, backend.lane.s_limit), `${FE.ARC_S_LIMIT} vs ${backend.lane.s_limit}`)
-check('lane.focus_standoff', close(FE.FOCUS_STANDOFF, backend.lane.focus_standoff))
 vec3('lane.center', FE.CENTER, backend.lane.center)
 for (const [s, point] of Object.entries(backend.lane.points)) {
   vec3(`lane.point(${s})`, FE.arcPoint(Number(s)), point)
 }
-vec3('lane.approach(content)', FE.focusApproach(FE.TARGETS.content), backend.lane.approach)
 
 console.log('----------------------------------------------')
 console.log(pass + '/' + (pass + fail) + ' 通过')

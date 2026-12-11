@@ -1,6 +1,6 @@
 import type { AvatarMotion, AvatarGesture, AvatarGaze, StudioShot } from './studio-types'
-import type { BodyPosition, Obstacle, PerformanceAction, PositionId } from './studio-capabilities'
-import { ARC_LANE_RADIUS, ARC_S_LIMIT, CUE_LIMITS, OBSTACLES, PERFORMANCE_LIMITS, POSITIONS, TARGETS, arcPoint, arcS, clampArcS } from './studio-capabilities'
+import type { BodyPosition, Obstacle, PerformanceAction } from './studio-capabilities'
+import { ARC_LANE_RADIUS, ARC_S_LIMIT, CENTER, CUE_LIMITS, OBSTACLES, PERFORMANCE_LIMITS, TARGETS, arcPoint, arcS, clampArcS } from './studio-capabilities'
 import { SEMANTICS, isMotionSemantic, poseChainDelay, type MotionSemantic } from './studio-semantics'
 
 export interface PerformanceScene {
@@ -24,7 +24,7 @@ export interface PerformanceEvent {
 }
 
 const CAMERA_SHOTS: StudioShot[] = ['wide', 'ai', 'orbit']
-const ACTIONS = ['walk_to', 'return_home', 'arc_walk', 'walk_focus', 'face', 'gaze', 'gesture', 'emotion', 'semantic', 'wait', 'camera', 'idle']
+const ACTIONS = ['walk_center', 'arc_walk', 'walk_focus', 'face', 'gesture', 'emotion', 'semantic', 'wait', 'camera']
 const GESTURES = ['point', 'wave', 'open', 'neutral']
 const GAZE_TARGETS = ['audience', 'human', 'content', 'camera']
 const MOODS = ['warm', 'neutral', 'serious', 'excited', 'curious', 'empathetic']
@@ -36,7 +36,6 @@ function validateSequence(sequence: PerformanceAction[]) {
   return sequence.slice(0, PERFORMANCE_LIMITS.maxActions).map((item) => {
     if (!item || typeof item !== 'object' || !ACTIONS.includes(item.action)) throw new Error('未知动作')
     if (item.target !== undefined && typeof item.target !== 'string') throw new Error('目标不是字符串')
-    if (item.action === 'walk_to' && !(item.target && Object.prototype.hasOwnProperty.call(POSITIONS, item.target))) throw new Error('未知站位')
     if (item.action === 'arc_walk') {
       if (item.mode !== 'absolute' && item.mode !== 'along') throw new Error('未知走弧模式')
       const value = item.mode === 'absolute' ? item.s : item.delta
@@ -46,7 +45,8 @@ function validateSequence(sequence: PerformanceAction[]) {
     if (item.action === 'walk_focus') {
       if (!item.focus || !/^[A-Za-z0-9._-]{1,64}$/.test(item.focus)) throw new Error('未知物件')
     }
-    if ((item.action === 'face' || item.action === 'gaze') &&
+    if (item.speed !== undefined && (!Number.isFinite(item.speed) || item.speed < 0.6 || item.speed > 2)) throw new Error('走路速度非法')
+    if (item.action === 'face' &&
         !GAZE_TARGETS.includes(item.target || '') && !(item.target || '').startsWith('object:')) throw new Error('未知朝向目标')
     if (item.action === 'camera' && !CAMERA_SHOTS.includes(item.target as StudioShot)) throw new Error('未知机位')
     if (item.action === 'gesture' && item.name !== undefined && !GESTURES.includes(item.name)) throw new Error('未知手势')
@@ -135,10 +135,8 @@ export function createStudioPerformance(
   let index = 0
   let current: PerformanceAction | null = null
   let status: 'idle' | 'running' | 'done' = 'idle'
-  let position: BodyPosition = { ...POSITIONS.host }
+  let position: BodyPosition = { ...CENTER }
   let yaw = 0
-  let walkFrom: BodyPosition = { ...position }
-  let walkTarget: BodyPosition = { ...position }
   let path: BodyPosition[] = []
   let pathStops: number[] = []
   let pathTotal = 0
@@ -228,16 +226,15 @@ export function createStudioPerformance(
     return Math.hypot(a.x - b.x, a.z - b.z) < 1e-4 ? points.slice(1) : points
   }
 
-  function startWalk(target: BodyPosition, points: BodyPosition[]) {
-    walkFrom = { ...position }
-    walkTarget = { ...target }
+  function startWalk(points: BodyPosition[], speed = PERFORMANCE_LIMITS.walkSpeed) {
     path = points
     pathStops = [0]
     for (let i = 1; i < path.length; i += 1) {
       pathStops.push(pathStops[i - 1] + Math.hypot(path[i].x - path[i - 1].x, path[i].z - path[i - 1].z))
     }
     pathTotal = pathStops[pathStops.length - 1]
-    walkDuration = Math.max(0.35, pathTotal / PERFORMANCE_LIMITS.walkSpeed)
+    const pace = Number.isFinite(speed) ? Math.max(0.6, Math.min(2, speed)) : PERFORMANCE_LIMITS.walkSpeed
+    walkDuration = Math.max(0.35, pathTotal / pace)
     walkElapsed = 0
     scene.setAvatarWalk(pathTotal > 0.02 ? 1 : 0)
   }
@@ -254,10 +251,8 @@ export function createStudioPerformance(
       return
     }
     report('step')
-    if (current.action === 'walk_to' || current.action === 'return_home') {
-      const id = (current.action === 'return_home' ? 'host' : current.target) as PositionId
-      const target = { ...POSITIONS[id] }
-      startWalk(target, planPath(position, target, obstacles))
+    if (current.action === 'walk_center') {
+      startWalk(planPath(position, CENTER, obstacles), current.speed)
       return
     }
     if (current.action === 'arc_walk') {
@@ -267,18 +262,18 @@ export function createStudioPerformance(
         const s1 = clampArcS(Number(current.s ?? 0))
         const target = arcPoint(s1)
         // 不在走道上：直线插到目标点（不绕圈）；在走道上：沿弧。
-        startWalk(target, onLane ? dedupeStart([{ ...position }, ...arcPathPoints(s0, s1)]) : [{ ...position }, target])
+        startWalk(onLane ? dedupeStart([{ ...position }, ...arcPathPoints(s0, s1)]) : [{ ...position }, target], current.speed)
       } else {
         const delta = Math.max(-CUE_LIMITS.maxMove, Math.min(CUE_LIMITS.maxMove, Number(current.delta ?? 0)))
         if (onLane) {
           const s1 = clampArcS(s0 + delta)
-          startWalk(arcPoint(s1), dedupeStart([{ ...position }, ...arcPathPoints(s0, s1)]))
+          startWalk(dedupeStart([{ ...position }, ...arcPathPoints(s0, s1)]), current.speed)
         } else {
           // 先到入口（同方位角的走道点），再沿弧走 delta 米。
           const entryS = s0
           const s1 = clampArcS(entryS + delta)
           const arcPoints = arcPathPoints(entryS, s1)
-          startWalk(arcPoint(s1), dedupeStart([{ ...position }, ...arcPoints]))
+          startWalk(dedupeStart([{ ...position }, ...arcPoints]), current.speed)
         }
       }
       return
@@ -291,7 +286,7 @@ export function createStudioPerformance(
         report('failed', '未知物件')
         return
       }
-      startWalk(place.approach, planPath(position, place.approach, obstacles))
+      startWalk(planPath(position, place.approach, obstacles), current.speed)
       return
     }
     if (current.action === 'face') {
@@ -299,12 +294,6 @@ export function createStudioPerformance(
       if (!(current.target || '').startsWith('object:')) scene.setAvatarGaze(gazeFor(current.target))
       lookAt(current.target)
       actionDuration = 0.7
-      return
-    }
-    if (current.action === 'gaze') {
-      scene.setAvatarGaze(gazeFor(current.target))
-      lookAt(current.target)
-      actionDuration = current.duration ?? 0.6
       return
     }
     if (current.action === 'gesture') {
@@ -342,18 +331,11 @@ export function createStudioPerformance(
         ?? (spec.oneShot ? spec.enter + spec.hold + spec.exit + poseChainDelay(spec.pose) : 2)
       return
     }
-    if (current.action === 'idle') {
-      scene.setAvatarGesture('neutral')
-      scene.setAvatarWalk(0)
-      scene.setAvatarSemantic(null)
-      actionDuration = 0.2
-      return
-    }
     actionDuration = 0.2
   }
 
   function next() {
-    // 语义只在这个动作里有效：做完就交还，免得后面的 walk_to 迈不动腿。
+    // 语义只在这个动作里有效：做完就交还，免得后面的走位迈不动腿。
     if (current?.action === 'semantic') scene.setAvatarSemantic(null)
     index += 1
     begin()
@@ -392,10 +374,8 @@ export function createStudioPerformance(
     queue = []
     current = null
     status = 'idle'
-    position = { ...POSITIONS.host }
+    position = { ...CENTER }
     yaw = 0
-    walkFrom = { ...position }
-    walkTarget = { ...position }
     clearPath()
     scene.setAvatarWalk(0)
     scene.setAvatarGesture('neutral')
@@ -405,7 +385,7 @@ export function createStudioPerformance(
 
   function update(delta: number) {
     if (status !== 'running' || !current) return
-    if (current.action === 'walk_to' || current.action === 'return_home' || current.action === 'arc_walk' || current.action === 'walk_focus') {
+    if (current.action === 'walk_center' || current.action === 'arc_walk' || current.action === 'walk_focus') {
       walkElapsed += delta
       const t = Math.min(1, walkElapsed / walkDuration)
       const eased = t * t * (3 - 2 * t)

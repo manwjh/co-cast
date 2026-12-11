@@ -1,6 +1,8 @@
-# 数字人轨迹与舞台驱动（简化设计）
+# 数字人轨迹与舞台驱动（简化设计与落地）
 
-> 状态：设计稿，未实现 · 2026-12-11
+> 状态：S0–S7 已落地并做过无头验证 · 2026-12-11
+> 前端已构建到 `frontend/dist`；后端 `server.py` 需重启一次才能加载新解析器、
+> `/__motion/status` 与新 prompt 已随重启生效（2026-12-11 18:34 重启）。
 > 目标：把现在分散在「语义动作 / 走位序列 / 点击焦点 / 机位导播 / MCP」里的运动能力，
 > 收成 **一条轨迹、一套指令、一个时钟**。
 
@@ -11,7 +13,7 @@
 ## 0. 结论先行
 
 1. **轨迹只有两种基本形**：中心锚点 `center`，和沿墙弧线 `arc(s)`（半径 10 m，`s` 是沿墙米数）。
-   物件不单独建路径，点物件 = 走到它正面的弧线点再站住。
+   物件不单独建路径，点物件 = 走到它正面的弧线点，**转身面向观众站住**。
 2. **三个阶段三种默认**：准备 = 中心站立；直播 = 按 cue 走弧线、环视自动跟；结束 = 停住。
 3. **DSH 只出意图，不出帧**。走多久、什么时候停、相机怎么跟，全部由舞台端算；
    DSH 在一次 cue 里把「走 → 看 → 等 → 说」写清楚，下一轮拿回执。
@@ -27,7 +29,7 @@
 | 动作词表 | 10 种 action + 5 种 semantic | 4 种：`go / act / wait / stop` |
 | 位置 | `host / human` 两个离散站位 | `center` + `arc(s)` + `focus(id)` |
 | 行走 | `walk_to` 直线，`semantic walk` 原地 | `go`：直线 + 弧线 + 站位点 |
-| 点击 | 只转头，3.5 s 回正 | 走过去 → 面向 → 站住 |
+| 点击 | 只转头，3.5 s 回正 | 走过去 → 转身面向观众 → 站住 |
 | 机位 | `orbit` 手动看台 | `orbit` 在走位时自动跟 |
 | 驱动 | DSH / 点击 / MCP 各自一套 | 一个队列，四个生产者 |
 
@@ -95,10 +97,10 @@ s(P) = R · atan2(P.x, -P.z)
 {
   "emotion": { "mood": "warm", "head": "nod", "arms": 0.4, "smile": 0.5, "brows": 0.1 },
   "cue": [
-    { "go":   { "to": { "along": 5 }, "camera": "orbit" } },
+    { "go":   { "to": { "along": 5 }, "camera": "orbit" } },  // 未写 face → 默认 face audience
     { "wait": { "seconds": 1.2 } },
     { "act":  { "posture": "bow" } },
-    { "go":   { "to": { "focus": "art.slow" }, "face": { "object": "art.slow" } } }
+    { "go":   { "to": { "focus": "art.slow" }, "face": "audience" } }
   ],
   "reason": "讲完这一段，走到慢半拍那幅画前收个尾"
 }
@@ -120,9 +122,8 @@ s(P) = R · atan2(P.x, -P.z)
   转身由 `face` 驱动；`act` 只保留一次性姿态（鞠躬、行礼）和手势。
 - `emotion` 是顶层即时表情，不占 cue 步数；`act.emotion` 用于中途变脸。
 - `go` 不写 `camera` 时保持当前机位；不写 `face` 时到位后默认朝观众。
-- 旧的 `sequence`（10 种 action）保留一个 **兼容适配器**，只做
-  `walk_to → go`、`return_home → go center`、`semantic bow → act posture` 的翻译，
-  下个版本删除。
+- 旧的 `sequence`（10 种 action）与 `avatar_semantic / avatar_perform` 已删除；
+  现在只有 `go / act / wait / stop` 这一种作者语言。
 
 ### 2.3 Clock：时钟
 
@@ -164,7 +165,7 @@ DSH / 点击 / 阶段 / MCP
 | `{ "to": "center" }` | 从当前位置直线回中心（弧线外的点直接连线；在走道上则先沿弧走到 `s≈0` 再直线） |
 | `{ "to": { "arc": 6 } }` | 从当前位置**直线**到走道上的 `s=6`；不绕弧，适合「走到某段墙前」 |
 | `{ "to": { "along": 5 } }` | 先到走道入口（中心 → `s≈0`），再沿弧前进 5 m；`along` 带符号，负 = 往左/西 |
-| `{ "to": { "focus": "art.slow" } }` | 从当前位置**直线**走到物件站位点；到位后朝物件站住 |
+| `{ "to": { "focus": "art.slow" } }` | 从当前位置**直线**走到物件站位点；未写 `face` 时到位后转身面向观众 |
 
 `along` 是相对量：从当前 `s` 加 `meters`；如果当前不在走道上，先按「最近入口」上道。
 「中心 → 弧线 → 沿墙 5 米」就是：
@@ -242,28 +243,29 @@ pointerup（位移 < 5px、< 300ms）
   → 查物件表：anchor
   → 算站位点：P = 同一方位角的走道点（墙面物件）；非墙面兜底 anchor - inward * 1.9
   → 算朝向：yaw = atan2(anchor.x - P.x, anchor.z - P.z)
-  → 入队：[ { go: { to: {focus:id}, face:{object:id} } } ]
-  → 人走到 P，转身面向物件，停住（idle）
+  → 入队：[ { go: { to: {focus:id}, face:'audience' } } ]
+  → 人走到 P，转身面向观众，停住（idle）
 ```
 
 规则：
 
 - **点同一个物件**：如果已经在站位 0.4 m 内，只转身，不走。
+- **准备阶段点击**：只转头看（保持中心站立），不走过去；直播阶段才走。
 - **点另一个物件**：从当前位置重新规划（替换当前 cue，见 §7.4）。
 - **点空白 / Esc**：停住当前走位，原地站。
 - **正在 DSH 走位**：点击直接打断并重新规划（操作员优先）。
 - **正在鞠躬 / 行礼**：等它把 0.25 s 的退出段走完再起步（现有语义层的打断出口），不硬切。
 - **排练 / 舞蹈 / demo**：点击让位（保持现有 `focusBlocked()` 的规则）。
-- **机位**：点击走位切 `orbit`（能跟、能看到人走）；当前是 `wide` 则保持 wide，
-  当前是 `ai`（特写看不到走位）则切 `orbit`。不做「走完自动切回特写」——
+- **机位**：直播中点击走位切 `orbit`（能跟、能看到人走）；准备阶段保持 `wide`
+  （悬浮对词屏是按 wide 构图摆的）。不做「走完自动切回特写」——
   操作员自己按机位键；自动切回会和手动导播打架。
-- **红点**：走的过程中红点留在物件上；到位后按现有 3.5 s 淡出。人站住后不再回正，
-  这是和现在「3.5 s 后身体回正」最大的行为变化。
+- **红点**：走的过程中红点留在物件上；到位后按现有 3.5 s 淡出。
+  人转身面向观众站住，不再回到出发前的站姿，也不继续面向物件。
 - **远物件**：从中心到最左挂画约 12.9 m，约 11 s。点一下等 11 s 是否可接受，
   是产品取舍（见 §10）；可选「超过 8 m 只转头不走」或「点两次才走」。
 - **状态提示**：可选在控制台显示「走去 慢半拍 · 约 8 s」；不挡画面。
 
-**站住之后**：语义层回到 `stand`，呼吸/idle 动画继续；`face` 保持面向物件；
+**站住之后**：语义层回到 `stand`，呼吸/idle 动画继续；`face` 保持面向观众；
 下一次 `go` / 点击 / 阶段切换才会离开。
 
 ---
@@ -412,8 +414,8 @@ ping        → {}                                                           ✓
 
 ### 8.5 建议
 
-- 对外主工具收敛成 3 个：`avatar_cue`（新）、`avatar_status`（新）、`avatar_stop`；
-  `avatar_semantic` / `avatar_perform` 只留一个版本的兼容别名，不写进新 prompt。
+- 对外主工具收敛成 3 个：`avatar_cue`、`avatar_status`、`avatar_stop`；
+  `avatar_semantic` / `avatar_perform` 已删除。
 - 服务端缓存最近一次 cue 的 `status/index/position/arc_s`，提供
   `GET /__motion/status`；MCP 的 `avatar_cue` 增加可选 `wait`（轮询到 `done`，超时 60 s）。
   注意 `mcp_server.py` 现在 `urlopen` 超时是 5 s，带 `wait` 后要按等待上限单独调大。
@@ -424,18 +426,47 @@ ping        → {}                                                           ✓
 
 ---
 
+## 8.6 落地状态（同日）
+
+| 切片 | 状态 | 证据 |
+| --- | --- | --- |
+| S0 走道几何 + 前后端契约 | ✅ | `test_studio_geometry_contract.cjs` 36/36（走道 17 项） |
+| S1 `walk_center` / `arc_walk` / `walk_focus` 执行器（含 `go.speed` 0.6–2.0） | ✅ | `test_studio_performance.cjs` 29/29 |
+| S2 弧线走位 + 环视跟拍 | ✅ | 无头 Chrome：沿墙 5 m 终点误差 < 1 cm；环视看向点移动 5.57 m、机位不位移 |
+| S3 点击物件走过去 | ✅ | 无头 Chrome：走到 `art.slow` 站位误差 < 1 mm，面向观众误差 0.018 rad，红点可见 |
+| S4 阶段：prep reset / pause stop | ✅ | 无头 Chrome：切 prep 后回中心 `(0.03, -3.33)` |
+| S5 DSH cue 解析 + prompt | ✅ | `test_motion.py` 12/12；cue 归一化 / 解析 / 反馈有单测 |
+| S6 MCP v2 `avatar_cue` / `avatar_status` + ack | ✅（无阻塞 wait） | mock 舞台全链路；真实舞台重启后 `avatar_status` 已验证（3 个工具） |
+| S7 删除 host/human、旧 10 action、自动导播、旧 human/content 机位 | ✅ | 旧 MCP 工具、`walk_to/return_home/gaze/idle`、`avatar_semantic/avatar_perform` 全部删除；低层语义层保留（stand/bow/salute 仍在用） |
+
+**实现时的两个取舍**：
+
+1. **cue 的翻译点放在后端**：`app/turn/motion.normalize_cue()` 把作者语言翻成
+   `camera → walk → face` 的 action 列表，前端执行器只多认 `arc_walk / walk_focus`，
+   不复制一套嵌套 cue 解析。DSH、MCP、`/__motion` 共用这一个翻译点。
+2. **直播中点击物件一律切 `orbit`**（准备阶段保持 `wide`）。无头截图里 wide 会把
+   走到墙边的人留在画面左缘，切环视后人始终在画面中心；准备阶段不能切，因为
+   悬浮对词屏是按 wide 构图摆的。
+
+**没做的**：MCP 的阻塞 `wait:true`。现在 `avatar_status` 让外部 agent 自己轮询；
+直播不建议阻塞等待，排练需要再加。
+
+复现无头验证：`python3 .vc-test/verify_stage_cue.py`（假后端 + 无头 Chrome，不碰 8765）。
+
+---
+
 ## 9. 实施切片
 
 | 切片 | 内容 | 主要文件 | 验收 |
 | --- | --- | --- | --- |
 | S0 | 几何：走道、`arcPoint/arcS`、物件站位点；前后端同源 | `studio-capabilities.ts` / `app/turn/capabilities.py` | `tests/test_studio_geometry_contract.cjs` 逐字段相等 |
-| S1 | 队列：`go/act/wait/stop` 执行器；旧 sequence 适配器 | `studio-performance.ts`（或新 `studio-cue.ts`） | 新纯逻辑测试：路径、时长、串行、打断 |
+| S1 | 队列：`go/act/wait/stop` 执行器 | `studio-performance.ts`（或新 `studio-cue.ts`） | 新纯逻辑测试：路径、时长、串行、打断 |
 | S2 | 弧线走位 + 步态 + `orbit` 自动跟 | `studio-performance.ts` / `studio-scene.ts` | 中心→走道→5 m；相机全程框住人 |
-| S3 | 点击走位 | `studio-focus.ts` / `StudioApp.vue` | 点挂画→走到→站住→朝画；点空白停 |
+| S3 | 点击走位 | `studio-focus.ts` / `StudioApp.vue` | 点挂画→走到→面向观众站住；点空白停 |
 | S4 | 阶段：`prep` 重置；`live` 默认 center | `StudioApp.vue` / `app/state.py`（若需事件） | 上一场停在墙边，下一场 prep 回中心 |
-| S5 | DSH prompt + 解析 + 能力契约 | `prompts/tasks/director_motion.md` / `app/turn/motion.py` | `test_motion.py` 新 schema；旧 JSON 兼容 |
-| S6 | MCP v2：`avatar_cue/status/stop` + wait + ack | `motion_tools.py` / `motion_server.py` / `stage.py` | 协议测试 + mock 全链路；真实舞台只测校验 |
-| S7 | 清理：删 `host/human` 站位、旧 10 action、`semantic walk/stand/turn` | 多处 | 全量测试 + 人工走一遍 |
+| S5 | DSH prompt + 解析 + 能力契约 | `prompts/tasks/director_motion.md` / `app/turn/motion.py` | `test_motion.py` 新 schema |
+| S6 | MCP v2：`avatar_cue/status/stop` + ack（wait 未做） | `motion_tools.py` / `motion_server.py` / `stage.py` | 协议测试 + mock 全链路；真实舞台只测校验 |
+| S7 | 清理：删 `host/human` 站位、旧 10 action、自动导播、旧 human/content 机位、旧 MCP 工具 | 多处 | 全量测试 + 无头走位验证 |
 
 工作量粗估：S0–S2 是主体（2–3 天），S3–S4 1 天，S5–S6 1–2 天，S7 半天。
 **先做 S0–S3 就能看到「中心 → 弧线 → 点物件走过去」的效果**，S5 以后才接 DSH/MCP。

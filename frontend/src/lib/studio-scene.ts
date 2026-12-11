@@ -3,11 +3,10 @@ import CameraControls from 'camera-controls'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { mountStudioAvatar, type AvatarPhase, type AvatarGaze, type AvatarGesture, type AvatarMotion, type MotionSemantic, type OutfitVariant, type BodyShape, type SkinTone } from '@/lib/studio-avatar'
 import {
-  POSITIONS,
+  CENTER,
   ROOM_RADIUS,
   focusApproach,
   SCREEN_CENTER_Y,
-  SCREEN_SCALE,
   SCREEN_WALL_RADIUS,
   SCREEN_WALL_SPAN,
   SCREEN_ZONE_ARC,
@@ -298,50 +297,6 @@ const GLASS_SCREEN_SPEC: GlassScreenSpec = {
   },
 }
 
-// 机位里的分区坐标：左区（人物视频，4:3）与中区（主画面，16:9）的中心。
-const LEFT_ZONE = SCREEN_ZONE_CENTER.left
-const CENTER_ZONE = SCREEN_ZONE_CENTER.center
-
-// 纯屏机位：相机落在分区法线上（指向房间中心），距离按「整块分区完整入画」定。
-function zoneShot(zone: BodyPosition, distance: number, fov: number): ShotView {
-  const length = Math.hypot(zone.x, zone.z) || 1
-  return {
-    position: [zone.x - (zone.x / length) * distance, zone.y, zone.z - (zone.z / length) * distance],
-    target: [zone.x, zone.y, zone.z],
-    fov,
-  }
-}
-
-// ===== 机位构图参数 =====
-// 纯屏机位（human / content）随 SCREEN_SCALE 后退以保证「整块分区完整入画」，
-// 这里的距离都是 SCREEN_SCALE=1.0 时的基准值，实际使用再乘 SCREEN_SCALE。
-// wide / ai 是绝对构图坐标（取景主体是房间整体 / 数字人），不随大屏缩放。
-
-// 左区特写（4:3）：横 / 竖屏下的取景距离与视场角。
-const HUMAN_SHOT_DISTANCE = 4.3
-const HUMAN_SHOT_DISTANCE_PORTRAIT = 6.5
-const HUMAN_SHOT_FOV = 40
-const HUMAN_SHOT_FOV_PORTRAIT = 64
-
-// 中区特写（16:9）：机位相对中区中心的固定偏置（略偏右、略高）+ 视场角。
-// 中区始终居中，中心点不随缩放变化；偏置随 SCREEN_SCALE 放大。
-const CONTENT_OFFSET: Point = [0.8, 0.15, 6.45]
-const CONTENT_OFFSET_PORTRAIT: Point = [1.4, 0.35, 6.45]
-const CONTENT_SHOT_FOV = 38
-const CONTENT_SHOT_FOV_PORTRAIT = 70
-
-function contentShot(offset: Point, fov: number): ShotView {
-  return {
-    position: [
-      CENTER_ZONE.x + offset[0] * SCREEN_SCALE,
-      CENTER_ZONE.y + offset[1] * SCREEN_SCALE,
-      CENTER_ZONE.z + offset[2] * SCREEN_SCALE,
-    ],
-    target: [CENTER_ZONE.x, CENTER_ZONE.y, CENTER_ZONE.z],
-    fov,
-  }
-}
-
 // 环视机位：站在中轴观众点、高度对齐大屏中心，原地旋转（机位不位移）。
 // z 沿用 TARGETS.camera 的观众点，和大屏中心线是同一条轴线。
 const ORBIT_POSITION: Point = [TARGETS.camera.x, SCREEN_CENTER_Y, TARGETS.camera.z]
@@ -352,15 +307,17 @@ const ORBIT_FOV = 50
 const ORBIT_FOV_PORTRAIT = 60
 const ORBIT_PITCH_LIMIT = 0.55
 
-// human / content 两档已从控制台撤下：不进机位条、机位标记和动作导演契约。
-// 定义保留，供旧语义导播的机位表继续引用；正常直播不会切到。
+// 主播特写对准的高度（相对数字人脚下，米）：脸的位置。相机比这再高 0.1 m 左右，基本平视。
+const AI_TARGET_HEIGHT = 2.65
+
+// 机位只有三档：空间全局 / 主播特写 / 环视跟拍。
 const SHOTS: Record<StudioShot, ShotView> = {
   // 空间全局：站位往中轴收、往后拉到观众席边缘，42° 收紧取景。
   // 三区大屏整幅入画、主播约 1/4 画高居中，左右挂画各留一点，避免大片空地。
   wide: { position: [2.2, 5.6, 11.2], target: [-0.9, 2.4, -4.8], fov: 42 },
-  human: zoneShot(LEFT_ZONE, HUMAN_SHOT_DISTANCE * SCREEN_SCALE, HUMAN_SHOT_FOV),
-  ai: { position: [1.33, 3.05, POSITIONS.host.z + 3.97], target: [0.03, 1.65, POSITIONS.host.z], fov: 34 },
-  content: contentShot(CONTENT_OFFSET, CONTENT_SHOT_FOV),
+  // 主播特写：机位压到眼睛高度（相机 2.52、盯 2.42，俯角不到 2°），近景收在脸和上半身。
+  // 原来 3.05 m 是「站在她头顶往下拍」，俯角 21°，画面下沿全是地板——已下调。
+  ai: { position: [1.05, 2.52, CENTER.z + 3.2], target: [0.03, 2.42, CENTER.z], fov: 33 },
   orbit: { position: ORBIT_POSITION, target: ORBIT_TARGET, fov: ORBIT_FOV },
 }
 
@@ -371,9 +328,8 @@ const DANCE_AI_SHOT_PORTRAIT: ShotView = { position: [0.95, 1.6, 6.3], target: [
 const PORTRAIT_SHOTS: Record<StudioShot, ShotView> = {
   // 竖屏宽度窄：机位收进房间内并略偏右，fov 放大，保证整面三区大屏完整入画。
   wide: { position: [3.0, 6.2, 10.6], target: [1.0, 2.4, -6.0], fov: 64 },
-  human: zoneShot(LEFT_ZONE, HUMAN_SHOT_DISTANCE_PORTRAIT * SCREEN_SCALE, HUMAN_SHOT_FOV_PORTRAIT),
-  ai: { position: [1.53, 3.2, POSITIONS.host.z + 4.83], target: [0.03, 1.65, POSITIONS.host.z], fov: 39 },
-  content: contentShot(CONTENT_OFFSET_PORTRAIT, CONTENT_SHOT_FOV_PORTRAIT),
+  // 竖屏同样压到眼睛高度，只是退远一点、视场放大，别把人裁得只剩一张脸。
+  ai: { position: [1.15, 2.56, CENTER.z + 3.6], target: [0.03, 2.38, CENTER.z], fov: 42 },
   orbit: { position: ORBIT_POSITION, target: ORBIT_TARGET, fov: ORBIT_FOV_PORTRAIT },
 }
 
@@ -1108,7 +1064,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     }
   }
 
-  const avatar = mountStudioAvatar(new THREE.Vector3(POSITIONS.host.x, POSITIONS.host.y, POSITIONS.host.z))
+  const avatar = mountStudioAvatar(new THREE.Vector3(CENTER.x, CENTER.y, CENTER.z))
   world.add(avatar.root)
   const avatarFollowPosition = avatar.root.position.clone()
   const followDelta = new THREE.Vector3()
@@ -1194,8 +1150,8 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   } | null = null
   const DEFAULT_MIN_POLAR = Math.PI * 0.16
   const DEFAULT_MAX_POLAR = Math.PI * 0.48
-  // AI 机位盯的高度：平时是胸口，跳舞时降到腰腿之间好让全身入画。
-  let aiTargetHeight = 1.65
+  // AI 机位盯的高度：平时盯脸（见 AI_TARGET_HEIGHT），跳舞时降到腰腿之间好让全身入画。
+  let aiTargetHeight = AI_TARGET_HEIGHT
   let alive = true
   let frame = 0
   let lastRenderAt = 0
@@ -1459,9 +1415,9 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     }
     if (shot === 'ai') {
       if (danceFraming) definition = portrait ? DANCE_AI_SHOT_PORTRAIT : DANCE_AI_SHOT
-      aiTargetHeight = danceFraming ? definition.target[1] : 1.65
-      const dx = avatar.root.position.x - POSITIONS.host.x
-      const dz = avatar.root.position.z - POSITIONS.host.z
+      aiTargetHeight = danceFraming ? definition.target[1] : AI_TARGET_HEIGHT
+      const dx = avatar.root.position.x - CENTER.x
+      const dz = avatar.root.position.z - CENTER.z
       definition = {
         ...definition,
         position: [definition.position[0] + dx, definition.position[1], definition.position[2] + dz],

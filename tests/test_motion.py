@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
-"""动作导演（app/turn/motion.py）纯逻辑回归：解析、反馈清洗、事件载荷。
+"""动作导演（app/turn/motion.py）纯逻辑回归：cue 归一化、解析、反馈、事件载荷。
 
     python3 tests/test_motion.py
 
-不依赖 pytest：CI 与门禁都按脚本跑（用 pytest fixture 时单独跑会
-ModuleNotFoundError，audit 还会把没人调用的顶层用例判成死函数）。
+不依赖 pytest：CI 与门禁都按脚本跑。
 """
 
 import asyncio
@@ -21,78 +20,108 @@ from app.turn import motion_tools
 from show import director
 
 
-class MotionParseTest(unittest.TestCase):
-    def test_parse_sanitizes_fields(self):
-        raw = '```json\n{"mood":"excited","head":"nod","arms":2.5,"smile":-1,' \
-              '"brows":0.4,"reason":"接住情绪"}\n```'
-        cmd = motion._parse(raw)
-        self.assertEqual(cmd, {
-            "mood": "excited", "head": "nod", "arms": 1.0,
-            "smile": 0.0, "brows": 0.4, "reason": "接住情绪",
-        })
+class MotionCueTest(unittest.TestCase):
+    def test_normalize_cue_order_and_mapping(self):
+        sequence, stop = motion.normalize_cue([
+            {"go": {"to": {"along": 5}, "camera": "orbit", "face": "audience"}},
+            {"wait": {"seconds": 1.2}},
+            {"act": {"posture": "salute"}},
+        ])
+        self.assertFalse(stop)
+        self.assertEqual(sequence[0], {"action": "camera", "target": "orbit"})
+        self.assertEqual(sequence[1], {"action": "arc_walk", "mode": "along", "delta": 5.0})
+        self.assertEqual(sequence[2], {"action": "face", "target": "audience"})
+        self.assertEqual(sequence[3], {"action": "wait", "duration": 1.2})
+        self.assertEqual(sequence[4], {"action": "semantic", "semantic": "salute"})
+
+    def test_normalize_cue_center_and_speed(self):
+        sequence, _ = motion.normalize_cue([
+            {"go": {"to": "center", "speed": 1.5}},
+        ])
+        self.assertEqual(sequence, [
+            {"action": "walk_center", "speed": 1.5},
+            {"action": "face", "target": "audience"},
+        ])
+
+    def test_normalize_cue_clamps_and_rejects(self):
+        sequence, _ = motion.normalize_cue([
+            {"go": {"to": {"along": 99}}},
+            {"go": {"to": {"arc": 999}}},
+            {"go": {"to": {"focus": "bad id!"}}},
+            {"act": {"posture": "dance"}},
+        ])
+        self.assertEqual(sequence[0]["delta"], 10.0)
+        self.assertLessEqual(abs(sequence[2]["s"]), 26.0)
+        self.assertEqual(len(sequence), 4)
+        self.assertEqual(sequence[1], {"action": "face", "target": "audience"})
+
+    def test_normalize_cue_stop(self):
+        sequence, stop = motion.normalize_cue([{"go": {"to": "center"}}, {"stop": {}}])
+        self.assertTrue(stop)
+        self.assertEqual(sequence, [
+            {"action": "walk_center"},
+            {"action": "face", "target": "audience"},
+        ])
+
+    def test_parse_new_envelope(self):
+        cmd = motion._parse(
+            '{"emotion":{"mood":"warm","head":"nod","arms":0.6},'
+            '"cue":[{"go":{"to":{"along":-3},"camera":"orbit"}}],"reason":"走过去"}')
+        self.assertEqual(cmd["mood"], "warm")
+        self.assertEqual(cmd["head"], "nod")
+        self.assertEqual(cmd["arms"], 0.6)
+        self.assertEqual(cmd["sequence"][0], {"action": "camera", "target": "orbit"})
+        self.assertEqual(cmd["sequence"][1]["action"], "arc_walk")
+        self.assertEqual(cmd["sequence"][1]["delta"], -3.0)
+
+    def test_parse_sanitizes_emotion(self):
+        cmd = motion._parse('```json\n{"emotion":{"mood":"unknown","head":"unknown",'
+                            '"arms":2.5,"smile":-1,"brows":0.4},"cue":[]}\n```')
+        self.assertEqual(cmd["mood"], "neutral")
+        self.assertEqual(cmd["head"], "neutral")
+        self.assertEqual(cmd["arms"], 1.0)
+        self.assertEqual(cmd["smile"], 0.0)
+        self.assertEqual(cmd["brows"], 0.4)
+        self.assertNotIn("sequence", cmd)
         self.assertIsNone(motion._parse("not json"))
-        self.assertEqual(
-            motion._parse('{"mood":"unknown","head":"unknown"}')["mood"], "neutral")
 
-    def test_parse_nested_sequence_and_filters(self):
-        raw = '{"mood":"curious","head":"tilt","arms":0.4,"smile":0.2,"brows":0.7,"sequence":[' \
-              '{"action":"walk_to","target":"human"},' \
-              '{"action":"gesture","name":"point","target":"content","duration":2.5},' \
-              '{"action":"walk_to","target":"moon"},' \
-              '{"action":"dance"}]}'
-        cmd = motion._parse(raw)
-        self.assertIsNotNone(cmd)
-        self.assertEqual(len(cmd["sequence"]), 2)
-        self.assertEqual(cmd["sequence"][0],
-                         {"action": "walk_to", "target": "human"})
-        self.assertEqual(cmd["sequence"][1]["name"], "point")
-        self.assertEqual(cmd["sequence"][1]["duration"], 2.5)
+    def test_parse_new_stop(self):
+        cmd = motion._parse('{"cue":[{"stop":{}}]}')
+        self.assertTrue(cmd["stop"])
 
-
-class MotionSemanticTest(unittest.TestCase):
-    def test_parse_accepts_top_level_semantic(self):
-        cmd = motion._parse('{"mood":"warm","semantic":"bow"}')
-        self.assertEqual(cmd["semantic"], "bow")
-        self.assertNotIn("semantic", motion._parse('{"mood":"warm","semantic":"dance"}'))
-
-    def test_sequence_keeps_semantic_step(self):
-        cmd = motion._parse('{"sequence":['
-                             '{"action":"semantic","semantic":"salute","duration":3},'
-                             '{"action":"semantic","semantic":"dance"},'
-                             '{"action":"walk_to","target":"human"}]}')
-        self.assertEqual(cmd["sequence"][0],
-                         {"action": "semantic", "semantic": "salute", "duration": 3.0})
-        self.assertEqual(len(cmd["sequence"]), 2)
+    def test_cue_tool(self):
+        result = motion_tools.call_tool("avatar_cue", {"cue": [
+            {"go": {"to": {"along": 3}}}, {"act": {"posture": "bow"}}]})
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["command"]["sequence"][0]["action"], "arc_walk")
+        self.assertFalse(motion_tools.call_tool("avatar_cue", {"cue": []})["ok"])
+        self.assertFalse(motion_tools.call_tool("avatar_cue", {"cue": [{"go": {}}]})["ok"])
 
 
 class MotionToolsTest(unittest.TestCase):
     def test_tool_definitions(self):
         tools = motion_tools.list_tools()
         self.assertEqual([t["name"] for t in tools],
-                         ["avatar_semantic", "avatar_perform", "avatar_stop"])
+                         ["avatar_cue", "avatar_status", "avatar_stop"])
         for tool in tools:
             self.assertTrue(tool["description"])
             self.assertEqual(tool["inputSchema"]["type"], "object")
-        self.assertEqual(motion_tools.list_tools()[0]["inputSchema"]
-                         ["properties"]["name"]["enum"], list(motion_tools.SEMANTICS))
+        cue = tools[0]["inputSchema"]["properties"]["cue"]
+        self.assertEqual(cue["maxItems"], 8)
+        self.assertIn("go", cue["items"]["properties"])
 
-    def test_call_tool_validates(self):
-        ok = motion_tools.call_tool("avatar_semantic", {"name": "bow"})
+    def test_call_tool(self):
+        ok = motion_tools.call_tool("avatar_cue", {"cue": [{"go": {"to": "center"}}]})
         self.assertTrue(ok["ok"])
-        self.assertEqual(ok["command"], {"semantic": "bow"})
-        self.assertFalse(motion_tools.call_tool("avatar_semantic", {"name": "dance"})["ok"])
-        self.assertFalse(motion_tools.call_tool("avatar_semantic", None)["ok"])
-        self.assertFalse(motion_tools.call_tool("nope", {})["ok"])
-        self.assertEqual(motion_tools.call_tool("avatar_stop", {})["command"], {"stop": True})
-
-    def test_perform_filters_sequence(self):
-        result = motion_tools.call_tool("avatar_perform", {"sequence": [
-            {"action": "semantic", "semantic": "salute"},
-            {"action": "semantic", "semantic": "dance"},
-            {"action": "walk_to", "target": "human"},
+        self.assertEqual(ok["command"], {"sequence": [
+            {"action": "walk_center"},
+            {"action": "face", "target": "audience"},
         ]})
-        self.assertTrue(result["ok"])
-        self.assertEqual(len(result["command"]["sequence"]), 2)
+        self.assertTrue(motion_tools.call_tool("avatar_stop", {})["ok"])
+        self.assertFalse(motion_tools.call_tool("avatar_status", {})["ok"])
+        self.assertFalse(motion_tools.call_tool("nope", {})["ok"])
+        # 旧工具已删除：不能悄悄走回旧路径。
+        self.assertFalse(motion_tools.call_tool("avatar_semantic", {"name": "bow"})["ok"])
         self.assertFalse(motion_tools.call_tool("avatar_perform", {"sequence": []})["ok"])
 
 
@@ -100,7 +129,7 @@ class MotionFeedbackTest(unittest.TestCase):
     def test_feedback_is_sanitized(self):
         motion.record_feedback({
             "session_id": "0016", "turn_id": 7, "status": "done",
-            "action": "walk_to", "index": 2, "position": {"x": 2.05},
+            "action": "walk_focus", "index": 2, "position": {"x": 2.05},
             "reason": "ok",
         })
         self.assertEqual(motion._LAST_FEEDBACK["session_id"], "0016")
@@ -112,7 +141,7 @@ class MotionFeedbackTest(unittest.TestCase):
 class MotionEmitTest(unittest.TestCase):
     def test_emit_carries_session_turn_and_issue_time(self):
         async def fake_motion(_said, _ai, _feedback=None):
-            return '{"mood":"curious","head":"tilt","arms":0.4,"smile":0.2,"brows":0.7}'
+            return '{"emotion":{"mood":"curious","head":"tilt","arms":0.4,"smile":0.2,"brows":0.7},"cue":[]}'
 
         sent = {}
 

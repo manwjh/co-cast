@@ -1,65 +1,81 @@
 # -*- coding: utf-8 -*-
-"""统一运动系统的 MCP 定义面：把语义动作与表演序列暴露成工具。
+"""统一运动系统的 MCP 定义面：把舞台 cue 暴露成工具。
 
 工具定义是数据（name / description / inputSchema），任何 MCP 客户端直接读；
 call_tool 只做校验、返回要下发给前端的指令，不碰 IO —— 真正的下发在
 app/http/stage.py 的 /__motion（进程内总线）与 mcp/motion_server.py（stdio 服务）。
 
-语义名与前端 studio-semantics.ts 的 MotionSemantic 一一对应：
-站 / 走 / 转身 / 弯腰 / 行礼。弯腰与行礼是一次性动作，播完自动回到上一个语义。
+只有三个工具：avatar_cue / avatar_status / avatar_stop。旧的分步语义动作
+（avatar_semantic）与自由表演序列（avatar_perform）已删除，作者语言只剩
+go / act / wait / stop。
 """
 
 from __future__ import annotations
 
 SEMANTICS = ("stand", "walk", "turn", "bow", "salute")
 
-ACTIONS = ("walk_to", "return_home", "face", "gaze", "gesture", "emotion",
-           "semantic", "wait", "camera", "idle")
-
 TOOLS = [
     {
-        "name": "avatar_semantic",
-        "description": "让数字人做一个语义动作：stand 站立 / walk 行走 / turn 转身 / "
-                       "bow 弯腰 / salute 行礼。弯腰与行礼播完自动回到站立。",
+        "name": "avatar_cue",
+        "description": "下发一段舞台 cue：go（center / arc(s) / along(米) / focus(id)）、act（鞠躬/行礼/手势/表情）、wait、stop。",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "enum": list(SEMANTICS),
-                         "description": "语义名"},
-            },
-            "required": ["name"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "avatar_perform",
-        "description": "下发一段表演序列：走位 / 朝向 / 视线 / 手势 / 情绪 / 语义 / 等待 / 机位。",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "sequence": {
+                "emotion": {
+                    "type": "object",
+                    "properties": {
+                        "mood": {"type": "string"},
+                        "head": {"type": "string"},
+                        "arms": {"type": "number"},
+                        "smile": {"type": "number"},
+                        "brows": {"type": "number"},
+                    },
+                },
+                "cue": {
                     "type": "array",
                     "maxItems": 8,
                     "items": {
                         "type": "object",
                         "properties": {
-                            "action": {"type": "string", "enum": list(ACTIONS)},
-                            "target": {"type": "string"},
-                            "name": {"type": "string"},
-                            "semantic": {"type": "string", "enum": list(SEMANTICS)},
-                            "duration": {"type": "number"},
-                            "mood": {"type": "string"},
-                            "head": {"type": "string"},
-                            "arms": {"type": "number"},
-                            "smile": {"type": "number"},
-                            "brows": {"type": "number"},
+                            "go": {
+                                "type": "object",
+                                "properties": {
+                                    "to": {
+                                        "oneOf": [
+                                            {"type": "string", "enum": ["center"]},
+                                            {"type": "object", "properties": {"arc": {"type": "number"}}},
+                                            {"type": "object", "properties": {"along": {"type": "number"}}},
+                                            {"type": "object", "properties": {"focus": {"type": "string"}}},
+                                        ],
+                                    },
+                                    "face": {},
+                                    "camera": {"type": "string", "enum": ["wide", "ai", "orbit", "keep"]},
+                                    "speed": {"type": "number"},
+                                },
+                            },
+                            "act": {
+                                "type": "object",
+                                "properties": {
+                                    "posture": {"type": "string", "enum": ["bow", "salute"]},
+                                    "gesture": {"type": "string", "enum": ["point", "wave", "open"]},
+                                    "emotion": {"type": "object"},
+                                    "duration": {"type": "number"},
+                                },
+                            },
+                            "wait": {"type": "object", "properties": {"seconds": {"type": "number"}}},
+                            "stop": {"type": "object"},
                         },
-                        "required": ["action"],
                     },
                 },
             },
-            "required": ["sequence"],
+            "required": ["cue"],
+            "additionalProperties": False,
         },
+    },
+    {
+        "name": "avatar_status",
+        "description": "读最近一次动作执行的终态（位置 / 状态 / 步骤），用于外部 agent 或排练等待。",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
         "name": "avatar_stop",
@@ -88,17 +104,20 @@ def call_tool(name: str, arguments: dict | None) -> dict:
     """
     if not isinstance(arguments, dict):
         arguments = {}
-    if name == "avatar_semantic":
-        semantic = str(arguments.get("name") or "")
-        if semantic not in SEMANTICS:
-            return _fail("未知语义：%s（可选：%s）" % (semantic, " / ".join(SEMANTICS)))
-        return {"ok": True, "command": {"semantic": semantic}, "error": ""}
-    if name == "avatar_perform":
-        from app.turn.motion import _parse_sequence
-        sequence = _parse_sequence(arguments.get("sequence"))
-        if not sequence:
-            return _fail("序列里没有一个合法动作")
-        return {"ok": True, "command": {"sequence": sequence}, "error": ""}
+    if name == "avatar_cue":
+        from app.turn.motion import normalize_cue
+        sequence, stop = normalize_cue(arguments.get("cue"))
+        if not sequence and not stop:
+            return _fail("cue 里没有一个可执行步骤")
+        command: dict = {"sequence": sequence}
+        if stop:
+            command["stop"] = True
+        emotion = arguments.get("emotion")
+        if isinstance(emotion, dict):
+            command.update({k: emotion[k] for k in ("mood", "head", "arms", "smile", "brows") if k in emotion})
+        return {"ok": True, "command": command, "error": ""}
+    if name == "avatar_status":
+        return _fail("avatar_status 走 GET /__motion/status，不通过 /__motion 下发")
     if name == "avatar_stop":
         return {"ok": True, "command": {"stop": True}, "error": ""}
     return _fail("未知工具：%s" % name)

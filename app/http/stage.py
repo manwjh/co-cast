@@ -1371,10 +1371,16 @@ async def post_performance_ack(request):
     return web.json_response({"ok": True})
 
 
+async def get_motion_status(request):
+    """外部 agent / MCP 读最近一次执行终态：走没走完、停在哪。"""
+    from app.turn.motion import status_snapshot
+    return web.json_response({"ok": True, **status_snapshot()})
+
+
 async def post_motion(request):
     """MCP / 外部调用方下发动作指令：按工具定义校验后推给 SSE `motion`。
 
-    载荷：{"tool": "avatar_semantic", "arguments": {"name": "bow"}}
+    载荷：{"tool": "avatar_cue", "arguments": {"cue": [{"act": {"posture": "bow"}}]}}
     指令带 source="mcp"，前端不要求它对上「当前回合」—— 外部调用不是 DSH 的回合产物。
     """
     from app.turn.motion_tools import call_tool

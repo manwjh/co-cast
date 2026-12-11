@@ -60,8 +60,11 @@ jobs:
           python tests/test_rtc_config.py
           python tests/test_studio_route.py
           python tests/test_motion.py
+          python tests/test_stage_lane.py
           python tests/test_peaks.py
           python tests/test_prompts.py
+          python tests/test_persona_binding.py
+          python tests/test_persona_apply.py
           python tests/test_research.py
           python tests/test_knowledge.py
           python tests/test_hotwords.py

@@ -14,8 +14,8 @@
  *   1 两段编排各约 30 秒，动作都在词汇表内、都有中文名
  *   2 动作数学：拍点下沉最深、强度 0 归零、所有拍上都是有限数
  *   3 拍点归属：danceStepAt 的边界
- *   4 播放器：跨步切机位、事件顺序、播完自动结束、stop 后不推进
- *   5 机位只在人看得见的 wide / ai 之间切（跳舞时不走位）
+ *   4 播放器：事件顺序、播完自动结束、stop 后不推进
+ *   5 暖场舞蹈不碰机位：编排里没有机位字段，播放器不接收切镜头回调
  */
 const path = require('path')
 
@@ -56,10 +56,7 @@ console.log('暖场舞蹈（TS 编译后）')
     check(routine.id + ' 动作都在词汇表内', routine.steps.every((step) => DANCE_MOVES.includes(step.move)))
     check(routine.id + ' 每个动作都有中文名',
       routine.steps.every((step) => typeof DANCE_MOVE_LABELS[step.move] === 'string' && DANCE_MOVE_LABELS[step.move]))
-    const cameras = routine.steps.map((step) => step.camera).filter(Boolean)
-    check(routine.id + ' 机位只在 wide / ai',
-      cameras.length > 0 && cameras.every((shot) => shot === 'wide' || shot === 'ai'), cameras.join(','))
-    check(routine.id + ' 第一步就定机位', !!routine.steps[0].camera)
+    check(routine.id + ' 不切机位', routine.steps.every((step) => !('camera' in step)))
   }
   const fast = DANCE_ROUTINES[0]
   const slow = DANCE_ROUTINES[1]
@@ -105,17 +102,14 @@ console.log('暖场舞蹈（TS 编译后）')
 {
   const routine = DANCE_ROUTINES[0]
   const total = routineBeats(routine)
-  const shots = []
   const events = []
   const player = createDancePlayer(routine, {
-    setShot: (shot) => shots.push(shot),
     onEvent: (event) => events.push(event.status),
   })
   player.start()
   let last = null
   for (let beat = 0; beat < total - 0.01; beat += 0.25) last = player.update(beat)
   check('推进中一直有动作', !!last && typeof last.move === 'string' && last.beat >= 0)
-  check('跨步切了机位', shots.length >= 2, shots.join(','))
   const done = player.update(total)
   check('播完返回 null 并报 done', done === null && events[events.length - 1] === 'done' && !player.active, events.join(','))
   check('事件顺序 started → step… → done', events[0] === 'started' && events.includes('step'))

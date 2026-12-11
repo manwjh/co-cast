@@ -1150,8 +1150,15 @@ const micSignalLabel = computed(() => {
   return '正常'
 })
 const agcStateLabel = computed(() => {
-  const db = audioHealth.enhance?.agc_db
-  if (S.agc === false) return 'AGC 关'
+  const want = S.agc !== false
+  const e = audioHealth.enhance
+  if (!want) return 'AGC 关'
+  // 还没流（准备/暂停/舞台页没连）：只能显示「打算开」，没有实际增益可读。
+  if (S.phase !== 'live' || !audioHealth.clients) return 'AGC 开'
+  // 前处理链没接（AUDIO_ENHANCE=off 或建链失败）：AGC 根本没在跑，别谎报开。
+  if (!e) return 'AGC 未接入（前处理关）'
+  if (e.agc_on === false) return 'AGC 待同步'
+  const db = e.agc_db
   return db == null ? 'AGC 开' : 'AGC 开 · ' + (db > 0 ? '+' : '') + db + 'dB'
 })
 const audioModeLabel = computed(() => {
@@ -1656,7 +1663,9 @@ onUnmounted(() => {
     </div>
     <div class="media-hint">16k · 丢帧 {{ audioHealth.gaps }} · 数字静音 {{ Math.round(audioHealth.zeroRatio * 100) }}%</div>
 
-    <button id="agc" class="ph tog" :class="{ on: S.agc !== false }" @click="setStage({ agc: S.agc === false }, S.agc === false ? '自动增益开' : '自动增益关')">
+    <button id="agc" class="ph tog" :class="{ on: S.agc !== false }" :aria-pressed="S.agc !== false ? 'true' : 'false'"
+            title="服务端 AGC：只在人声段抬增益，目标 -20 dBFS，最多 +30 dB；浏览器自带 AGC 固定关闭。开关落 state.json，半秒内生效。"
+            @click="setStage({ agc: S.agc === false }, S.agc === false ? '自动增益开' : '自动增益关')">
       自动增益 <small>{{ agcStateLabel }}</small>
     </button>
     <div class="audio-note">{{ frontLine }}</div>

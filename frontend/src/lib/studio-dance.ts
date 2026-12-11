@@ -6,7 +6,7 @@
 //   大腿 +X = 往前抬；小腿 +X = 伸膝，屈膝要写 −X；脚 +X = 勾脚，绷脚要写 −X；
 //   头 x = 低头、y = 转头、z = 侧倾；脊柱 y = 扭转、z = 侧倾。
 //   （轴向以 studio-rig.ts 的 RIG_CONTRACT 为准，加载模型时会实测校验。）
-import type { AvatarDance, DanceMove, StudioShot } from './studio-types'
+import type { AvatarDance, DanceMove } from './studio-types'
 
 export interface DancePose {
   hipsX: number
@@ -277,8 +277,6 @@ export interface DanceStep {
   /** 这一步占几拍。 */
   beats: number
   intensity?: number
-  /** 进入这一步时切到的机位（不填就保持当前机位）。 */
-  camera?: StudioShot
 }
 
 export interface DanceRoutine {
@@ -302,14 +300,14 @@ export const DANCE_ROUTINES: DanceRoutine[] = [
     offset: 0,
     track: '/music/warmup-fast.mp3',
     steps: [
-      { move: 'bounce', beats: 8, camera: 'ai' },
+      { move: 'bounce', beats: 8 },
       { move: 'step', beats: 8 },
-      { move: 'clap', beats: 8, camera: 'wide' },
-      { move: 'sway', beats: 8, camera: 'ai' },
-      { move: 'wave', beats: 8, camera: 'wide' },
-      { move: 'twist', beats: 8, camera: 'ai' },
+      { move: 'clap', beats: 8 },
+      { move: 'sway', beats: 8 },
+      { move: 'wave', beats: 8 },
+      { move: 'twist', beats: 8 },
       { move: 'point', beats: 8 },
-      { move: 'bounce', beats: 4, camera: 'wide' },
+      { move: 'bounce', beats: 4 },
       { move: 'pose', beats: 4 },
     ],
   },
@@ -321,12 +319,12 @@ export const DANCE_ROUTINES: DanceRoutine[] = [
     offset: 0,
     track: '/music/warmup-slow.mp3',
     steps: [
-      { move: 'slow_sway', beats: 8, camera: 'ai' },
-      { move: 'flow', beats: 8, camera: 'wide' },
-      { move: 'slow_sway', beats: 8, camera: 'ai' },
+      { move: 'slow_sway', beats: 8 },
       { move: 'flow', beats: 8 },
-      { move: 'slow_sway', beats: 8, camera: 'wide' },
-      { move: 'flow', beats: 4, camera: 'ai' },
+      { move: 'slow_sway', beats: 8 },
+      { move: 'flow', beats: 8 },
+      { move: 'slow_sway', beats: 8 },
+      { move: 'flow', beats: 4 },
       { move: 'pose', beats: 4 },
     ],
   },
@@ -355,13 +353,12 @@ export interface DanceEvent {
 }
 
 export interface DanceHooks {
-  setShot?: (shot: StudioShot, animate?: boolean) => void
   onEvent?: (event: DanceEvent) => void
 }
 
 /**
  * 按拍推进一段编排：每帧喂当前拍数，返回这一帧该摆的舞蹈状态；
- * 跨步时按需切机位并报事件。播完整段（beat ≥ 总拍数）自动结束。
+ * 跨步时报事件。播完整段（beat ≥ 总拍数）自动结束。
  */
 export function createDancePlayer(routine: DanceRoutine, hooks: DanceHooks = {}) {
   const total = routine.steps.length
@@ -390,7 +387,6 @@ export function createDancePlayer(routine: DanceRoutine, hooks: DanceHooks = {})
       const found = danceStepAt(routine, Math.max(0, beat))
       if (found.index !== index) {
         index = found.index
-        if (found.step.camera) hooks.setShot?.(found.step.camera, true)
         emit('step', index, found.step)
       }
       return { move: found.step.move, beat, intensity: found.step.intensity ?? 1 }

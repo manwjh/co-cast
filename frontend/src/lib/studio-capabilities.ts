@@ -1,9 +1,7 @@
-import type { AvatarHead, AvatarMood, AvatarGesture, StudioShot } from '@/lib/studio-types'
+import type { AvatarHead, AvatarMood, AvatarGesture } from '@/lib/studio-types'
 
-export type PositionId = 'host' | 'human'
-export type GazeTarget = 'audience' | 'human' | 'content' | 'camera'
 export type GestureName = AvatarGesture
-export type PerformanceActionName = 'walk_to' | 'return_home' | 'arc_walk' | 'walk_focus' | 'face' | 'gaze' | 'gesture' | 'emotion' | 'semantic' | 'wait' | 'camera' | 'idle'
+export type PerformanceActionName = 'walk_center' | 'arc_walk' | 'walk_focus' | 'face' | 'gesture' | 'emotion' | 'semantic' | 'wait' | 'camera'
 
 export interface PerformanceAction {
   action: PerformanceActionName
@@ -17,6 +15,8 @@ export interface PerformanceAction {
   delta?: number
   /** walk_focus：物件 id；到点后自动面向锚点。 */
   focus?: string
+  /** 走路速度（m/s），不填用 PERFORMANCE_LIMITS.walkSpeed。 */
+  speed?: number
   duration?: number
   mood?: AvatarMood
   head?: AvatarHead
@@ -91,32 +91,8 @@ export const SCREEN_ZONE_CENTER: Record<ScreenZoneId, BodyPosition> = {
   right: screenPoint(SCREEN_ZONE_ARC.right.center),
 }
 
-// 站位：每个站位都落在「配对机位」的画内，并且不挡主体。
-//   host    主持位，wide / ai 机位
-//   human   真人交流位，站在左区（人物视频）左侧外沿，不遮挡分区画面
-// 真人交流位随大屏一起走：左区左沿沿墙弧长再往左 0.9 m、离墙 1.3 m。
-// 角度按墙半径归一化，站位落在「离墙 1.3 m」的同心圆上。
-const HUMAN_STAND_GAP_ARC = 0.9
-const HUMAN_STAND_WALL_INSET = 1.3
-const humanStandArc = -SCREEN_WALL_SPAN / 2 - HUMAN_STAND_GAP_ARC
-const humanStandAngle = humanStandArc / SCREEN_WALL_RADIUS
-const humanStandRadius = SCREEN_WALL_RADIUS - HUMAN_STAND_WALL_INSET
-
-export const POSITIONS: Record<PositionId, BodyPosition> = {
-  host: { x: 0.03, y: -0.23, z: -3.33 },
-  human: {
-    x: Math.sin(humanStandAngle) * humanStandRadius,
-    y: -0.23,
-    z: -Math.cos(humanStandAngle) * humanStandRadius,
-  },
-}
-
-// 站位 → 到位后该用的机位。动作导演按这张表配对，
-// 避免「人已经走出画面，却还在对着画外的东西做指向手势」。
-export const STATION_SHOTS: Record<PositionId, StudioShot[]> = {
-  host: ['wide', 'ai'],
-  human: ['wide'],
-}
+// 中心/主持位：准备阶段站立、开场收场。不再有 host/human 离散站位。
+export const CENTER: BodyPosition = { x: 0.03, y: -0.23, z: -3.33 }
 
 export const PERFORMANCE_LIMITS = {
   walkSpeed: 1.25,
@@ -134,11 +110,8 @@ export const ARC_S_LIMIT = ARC_LANE_RADIUS * (Math.PI - WALL_OPENING_ARC / 2) - 
 export const FOCUS_STANDOFF = 1.9
 export const CUE_LIMITS = { maxSteps: 8, maxMove: 10, maxWait: 10 }
 
-/** 中心/主持位：准备阶段站立、开场收场。 */
-export const CENTER: BodyPosition = { ...POSITIONS.host }
-
 /** 沿墙弧长（米）→ 走道世界坐标。 */
-export function arcPoint(s: number, y = POSITIONS.host.y): BodyPosition {
+export function arcPoint(s: number, y = CENTER.y): BodyPosition {
   const angle = s / ARC_LANE_RADIUS
   return { x: Math.sin(angle) * ARC_LANE_RADIUS, y, z: -Math.cos(angle) * ARC_LANE_RADIUS }
 }
@@ -155,11 +128,11 @@ export function clampArcS(s: number): number {
 /** 点物件时站到哪：墙面物件 = 同方位角的走道点；其他物件沿半径向内退 1.9 m。 */
 export function focusApproach(anchor: BodyPosition): BodyPosition {
   const radius = Math.hypot(anchor.x, anchor.z)
-  if (radius >= ARC_LANE_RADIUS) return arcPoint(arcS(anchor), POSITIONS.host.y)
+  if (radius >= ARC_LANE_RADIUS) return arcPoint(arcS(anchor), CENTER.y)
   const inward = radius < 1e-6 ? { x: 0, z: 1 } : { x: -anchor.x / radius, z: -anchor.z / radius }
   return {
     x: anchor.x + inward.x * FOCUS_STANDOFF,
-    y: POSITIONS.host.y,
+    y: CENTER.y,
     z: anchor.z + inward.z * FOCUS_STANDOFF,
   }
 }
@@ -175,20 +148,19 @@ export const TARGETS: Record<string, BodyPosition> = {
 }
 
 export const DEMO_SEQUENCE: PerformanceAction[] = [
-  { action: 'walk_to', target: 'host' },
+  { action: 'walk_center' },
   { action: 'camera', target: 'wide' },
   { action: 'face', target: 'audience' },
   { action: 'gesture', name: 'wave', duration: 2.4 },
-  { action: 'gaze', target: 'human', duration: 1.4 },
   { action: 'emotion', mood: 'warm', head: 'nod', arms: 0.35, smile: 0.45, brows: 0.1 },
   { action: 'wait', duration: 1.2 },
-  { action: 'walk_to', target: 'human' },
-  { action: 'camera', target: 'wide' },
-  { action: 'face', target: 'human' },
+  { action: 'walk_focus', focus: 'screen.left' },
+  { action: 'camera', target: 'orbit' },
+  { action: 'face', target: 'audience' },
   { action: 'gesture', name: 'open', duration: 2.2 },
-  { action: 'walk_to', target: 'host' },
+  { action: 'walk_center' },
   { action: 'camera', target: 'wide' },
   { action: 'face', target: 'audience' },
   { action: 'gesture', name: 'wave', duration: 2.2 },
-  { action: 'idle' },
+  { action: 'wait', duration: 0.5 },
 ]
