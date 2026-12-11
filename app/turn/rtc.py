@@ -1322,6 +1322,10 @@ async def translate_loop(ws, sess, emit, R):
                         # 没转写的时候，不认识的引擎事件是唯一的线索。
                         log("引擎事件（未识别）：%s", ev, kind=KIND_SESSION, warn=True)
                     if name == EV_TEXT:
+                        # 识别健康度是两条 lane 共用的一个钟：聆听模式下麦克风
+                        # 只进这条，talk lane 收不到 ASR；不在这里记，/__health
+                        # 的 last_asr_age 会在整场聆听里一直涨。
+                        ACT["last_asr"] = time.monotonic()
                         await _emit_asr(emit, ev.get("text", ""), False,
                                         _attribution_now())
                     elif name == EV_FINISH_TEXT:

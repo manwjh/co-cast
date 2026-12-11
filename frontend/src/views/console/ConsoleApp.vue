@@ -109,6 +109,84 @@ const VOICE_IDS = ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer']
 // 那种麦一半帧是零，人得能一眼看见、一手换掉。
 const micDevs = ref<string[]>([])
 const micDevNow = ref('')
+
+// 音频健康：慢信号走 /__health（2 秒），快信号走 SSE levels（100ms）。
+// 两边分开记：电平回答「设备有没有出声」，识别龄回答「引擎听没听见」——
+// 前者坏了后者必然也坏，反过来却未必（静音门吞帧、虚拟声卡只送零）。
+const audioHealth = reactive({
+  want: '',
+  device: '',
+  virtual: false,
+  lowLevel: false,
+  hint: '',
+  zeroRatio: 0,
+  gaps: 0,
+  frames: 0,
+  dbfsNow: null as number | null,
+  dbfsMedian: null as number | null,
+  vadRequested: '',
+  vadActual: '',
+  vadHop: null as number | null,
+  enhance: null as any,
+  noiseGate: null as any,
+  caps: null as any,
+  language: '',
+  lastAsrAge: null as number | null,
+  listenReady: false,
+  clients: 0,
+  healthAt: 0,
+})
+const micLevel = reactive({
+  recv: null as number | null,
+  raw: null as number | null,
+  out: null as number | null,
+  peak: null as number | null,
+  gate: null as number | null,
+  ngate: null as number | null,
+  at: 0,
+})
+let micPeakAt = 0
+let micWaitUntil = 0            // 刚换设备：给两秒再判「没信号」，别一换就报红
+const lastAsr = reactive({ text: '', final: false, at: 0 })
+const clockAt = ref(Date.now())
+
+// 每台设备上一次听到的电平：只有它被打开时才采得到，所以是「上次」不是「实时」。
+// 下拉里带上这个，才能避免反复选到同一台没声音的设备。
+const DEVICE_LEVEL_KEY = 'console.micLevels.v1'
+const deviceLevels = reactive<Record<string, number>>(readDeviceLevels())
+let deviceLevelsDirty = false
+let deviceLevelsSavedAt = 0
+
+function readDeviceLevels(): Record<string, number> {
+  try {
+    const d = JSON.parse(localStorage.getItem(DEVICE_LEVEL_KEY) || '{}')
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return {}
+    const out: Record<string, number> = {}
+    for (const [k, v] of Object.entries(d)) {
+      if (typeof v === 'number' && Number.isFinite(v)) out[k] = v
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function flushDeviceLevels() {
+  if (!deviceLevelsDirty) return
+  const now = Date.now()
+  if (now - deviceLevelsSavedAt < 10000) return
+  // 只留最近见过的 20 台，别让换过的耳机把 localStorage 撑成垃圾桶。
+  const keys = Object.keys(deviceLevels)
+  for (const k of keys.slice(0, Math.max(0, keys.length - 20))) delete deviceLevels[k]
+  try {
+    localStorage.setItem(DEVICE_LEVEL_KEY, JSON.stringify(deviceLevels))
+  } catch {
+    /* 隐私模式下 localStorage 会抛；记不住不影响本次操作 */
+  }
+  deviceLevelsDirty = false
+  deviceLevelsSavedAt = now
+}
+
 let prepLast = 0
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 let prepTimer: ReturnType<typeof setInterval> | null = null
@@ -614,12 +692,8 @@ async function workMode(w: string) {
   loadStage()
 }
 
-async function toggleSubtitle() {
-  const on = !S.subtitle_ext
-  S.subtitle_ext = on
-  await post('/__subtitle', { on })
-  toast(on ? '字幕：含外部音源' : '字幕：仅对话')
-}
+// 字幕开关已下线：subtitle_ext 只被写进 state/session，全仓库没有消费者；
+// 舞台字幕一直由 ASR 事件驱动。等「字幕到底控制什么」定义清楚再放回来。
 
 // ---------------------------------------------------------------- 音色（人设卡）
 // 试听用「卡里的」音色/语速，不碰本场：听完再决定存不存。
@@ -880,11 +954,39 @@ async function loadRtcCfg() {
     // 以导演台点的那台为准（want 落 state.json）；device 只是舞台页当前
     // 实际开着的，刷新中/还没重开时会短暂落后于 want。
     micDevNow.value = m.want || m.device || ''
+    // 采集/前处理/识别的慢信号。电平本身另有 SSE，不用等这 2 秒。
+    audioHealth.want = m.want || ''
+    audioHealth.device = m.device || ''
+    audioHealth.virtual = !!m.virtual
+    audioHealth.lowLevel = !!m.low_level
+    audioHealth.hint = m.hint || ''
+    audioHealth.zeroRatio = Number(m.zero_ratio || 0)
+    audioHealth.gaps = Number(m.gaps || 0)
+    audioHealth.frames = Number(m.frames || 0)
+    audioHealth.dbfsNow = typeof m.dbfs_now === 'number' ? m.dbfs_now : null
+    audioHealth.dbfsMedian = typeof m.dbfs_median === 'number' ? m.dbfs_median : null
+    const vad = h.vad || {}
+    audioHealth.vadRequested = vad.requested || ''
+    audioHealth.vadActual = vad.actual || ''
+    audioHealth.vadHop = typeof vad.hop_ms === 'number' ? vad.hop_ms : null
+    audioHealth.enhance = h.enhance || null
+    audioHealth.noiseGate = h.noise_gate || null
+    audioHealth.caps = h.client_caps || null
+    audioHealth.language = (h.config && h.config.language) || ''
+    audioHealth.lastAsrAge = typeof h.last_asr_age === 'number' ? h.last_asr_age : null
+    audioHealth.listenReady = !!(h.lanes && h.lanes.listen && h.lanes.listen.ready)
+    audioHealth.clients = Number(h.clients || 0)
+    audioHealth.healthAt = Date.now()
+    clockAt.value = Date.now()
+    flushDeviceLevels()
   } catch (e) {
     rtcCfg.value = null
     rtcStream.value = false
     rtcStreamAge.value = null
     healthLoaded.value = false
+    audioHealth.clients = 0
+    audioHealth.listenReady = false
+    audioHealth.healthAt = 0
     healthError.value = '读不到 /__health'
     rtcCfgError.value = '读不到 /__health'
   }
@@ -942,6 +1044,12 @@ async function onPickMic(e: Event) {
     const d = await r.json().catch(() => ({}))
     if (r.ok && d.ok) {
       micDevNow.value = label
+      // 新设备要等它重开麦才有帧：这两秒内别急着报「没信号」。
+      micWaitUntil = Date.now() + 2500
+      micLevel.recv = null
+      micLevel.peak = null
+      micPeakAt = 0
+      flushDeviceLevels()
       toast('换音源：' + label)
     } else {
       toast('没换成：' + (d.why || '服务没应'))
@@ -980,6 +1088,151 @@ const nowStrip = computed(() => {
 const phaseLive = computed(() => S.phase === 'live')
 const talkOn = computed(() => S.phase === 'live' && S.studio === 'talk')
 const listenOn = computed(() => S.phase === 'live' && S.studio === 'listen')
+
+// ---------------------------------------------------------------- 音频 · 采集与识别
+// 这一块只放「现场能动的」和「现场必须看见的」：
+// 音源、电平、AGC 是能动的；前处理/VAD/识别语言是 env 级，只显示状态，不给假开关。
+
+function shortDev(label: string): string {
+  return String(label || '').replace(/[“”"]/g, '').replace(/的麦克风$/, '')
+}
+
+function micOptionLabel(label: string): string {
+  const name = shortDev(label)
+  if (label === micDevNow.value) return '✓ ' + name
+  const last = deviceLevels[label]
+  if (last == null) return name
+  return name + (last <= -70 ? ' · 上次静音' : ' · 上次 ' + Math.round(last) + 'dB')
+}
+
+const micSampling = computed(() => clockAt.value < micWaitUntil)
+const micDb = computed(() => {
+  // 实时电平优先，但不认过期值：SSE 断了以后 recv 会停在最后一帧。
+  if (micLevel.recv != null && clockAt.value - micLevel.at < 3000) return micLevel.recv
+  return audioHealth.dbfsNow ?? audioHealth.dbfsMedian
+})
+const micPct = computed(() => {
+  if (micSampling.value || micDb.value == null || S.phase !== 'live') return 0
+  return Math.max(0, Math.min(100, ((micDb.value + 60) / 60) * 100))
+})
+const micPeakPct = computed(() => {
+  const p = micLevel.peak
+  if (micSampling.value || p == null || p <= -60) return null
+  return Math.max(0, Math.min(100, ((p + 60) / 60) * 100))
+})
+const micDbLabel = computed(() => {
+  if (micSampling.value) return '采样中…'
+  const db = micDb.value
+  if (db == null) return '— dBFS'
+  if (db <= -70) return '静音'
+  return Math.round(db) + ' dBFS'
+})
+const micHasSignal = computed(() => {
+  if (S.phase !== 'live' || micSampling.value) return false
+  const db = micDb.value
+  return db != null && db > -55
+})
+const micLowNow = computed(() => micHasSignal.value && !!audioHealth.lowLevel)
+const micStateLabel = computed(() => {
+  if (S.phase === 'prep') return '未开播'
+  if (S.phase === 'pause') return '已暂停'
+  if (S.phase === 'end') return '已结束'
+  if (!audioHealth.clients) return '舞台页未连'
+  if (micSampling.value) return '采样中…'
+  if (!micHasSignal.value) return '无信号'
+  return micLowNow.value ? '电平偏低' : '有信号'
+})
+const micSignalLabel = computed(() => {
+  if (S.phase !== 'live') return '不收音频'
+  if (micSampling.value) return '等电平…'
+  if (!micHasSignal.value) return audioHealth.frames ? '设备在送帧，但没有人声' : '没有收到帧'
+  if (micLowNow.value) return '偏低于 ASR 阈值'
+  return '正常'
+})
+const agcStateLabel = computed(() => {
+  const db = audioHealth.enhance?.agc_db
+  if (S.agc === false) return 'AGC 关'
+  return db == null ? 'AGC 开' : 'AGC 开 · ' + (db > 0 ? '+' : '') + db + 'dB'
+})
+const audioModeLabel = computed(() => {
+  if (S.phase === 'prep') return '准备中 · 麦未开'
+  if (S.phase === 'pause') return '已暂停 · 不收音频'
+  if (S.phase === 'end') return '已结束'
+  if (!audioHealth.clients) return '舞台页未连'
+  if (S.studio === 'listen') {
+    return S.translate
+      ? '聆听中 · 翻译 ' + (S.translateDir === 'zh2en' ? '中→英' : '英→中')
+      : '聆听中 · 只记'
+  }
+  return '对话中 · 转写给半拍听'
+})
+// 识别龄优先用本页收到的 ASR 事件算：聆听模式下 last_asr 只有重启后的后端
+// 才记账（老进程只在 talk lane 记）。SSE 一到，这里就是准的。
+const asrAge = computed(() => {
+  if (lastAsr.at) {
+    const s = Math.max(0, (clockAt.value - lastAsr.at) / 1000)
+    if (s < 6 * 3600) return s
+  }
+  return audioHealth.lastAsrAge
+})
+const asrAgeLabel = computed(() => {
+  const s = asrAge.value
+  if (s == null) return '还没识别'
+  if (s < 1) return '刚识别'
+  if (s < 60) return Math.round(s) + ' 秒前'
+  return Math.floor(s / 60) + ' 分钟前'
+})
+const lastAsrLine = computed(() => {
+  const text = lastAsr.text.replace(/\s+/g, ' ').trim()
+  if (!text) return '等待下一句…'
+  const cut = text.length > 30 ? text.slice(0, 30) + '…' : text
+  return (lastAsr.final ? '' : '识别中… ') + '「' + cut + '」'
+})
+const asrTimeLine = computed(() => (
+  asrAge.value == null ? '还没有识别记录' : '最近识别 ' + asrAgeLabel.value
+))
+const frontLine = computed(() => {
+  const e = audioHealth.enhance
+  const ng = audioHealth.noiseGate
+  const caps = audioHealth.caps || {}
+  const bits: string[] = []
+  if (e || ng) bits.push(e ? '谱减 开' : '谱减 关')
+  if (ng && ng.threshold_db != null) bits.push('静音门 ' + ng.threshold_db + 'dB')
+  if (audioHealth.vadActual) {
+    bits.push('VAD ' + audioHealth.vadActual + (audioHealth.vadHop ? ' ' + audioHealth.vadHop + 'ms' : ''))
+  }
+  if (caps.ns != null) bits.push('NS ' + (caps.ns ? '开' : '关'))
+  if (caps.aec != null) bits.push('AEC ' + (caps.aec ? '开' : '关'))
+  return bits.length ? bits.join(' · ') : '前处理状态未接入（舞台页没连上）'
+})
+const audioWarnings = computed(() => {
+  const out: { tone: 'warn' | 'bad'; text: string }[] = []
+  if (micSampling.value) return out
+  if (audioHealth.want && audioHealth.device && audioHealth.want !== audioHealth.device) {
+    out.push({ tone: 'warn', text: '已选 ' + shortDev(audioHealth.want) + '，舞台页实际开着 ' + shortDev(audioHealth.device) })
+  }
+  if (audioHealth.virtual) {
+    out.push({ tone: 'warn', text: '虚拟声卡：没被喂数据时会整段静音' })
+  }
+  if (S.phase === 'live' && audioHealth.clients && audioHealth.frames === 0) {
+    out.push({ tone: 'bad', text: '没收到音频帧：舞台页的麦克风可能没开' })
+  }
+  if (audioHealth.zeroRatio >= 0.35) {
+    out.push({ tone: 'bad', text: Math.round(audioHealth.zeroRatio * 100) + '% 是数字静音：换一台麦' })
+  }
+  if (audioHealth.lowLevel) {
+    const asrOk = asrAge.value != null && asrAge.value < 120
+    out.push({ tone: asrOk ? 'warn' : 'bad', text: audioHealth.hint || '电平偏低，ASR 可能判不出人声' })
+  }
+  if (audioHealth.vadRequested && audioHealth.vadActual && audioHealth.vadRequested !== audioHealth.vadActual) {
+    out.push({ tone: 'warn', text: 'VAD 从 ' + audioHealth.vadRequested + ' 降级为 ' + audioHealth.vadActual })
+  }
+  if (S.phase === 'live' && asrAge.value != null && asrAge.value > 60) {
+    out.push({ tone: 'warn', text: Math.round(asrAge.value) + ' 秒没有识别到：检查音源/静音门' })
+  }
+  return out.slice(0, 3)
+})
+
 
 // ---------------------------------------------------------------- 布局拖动
 const LAYOUT_KEY = 'console.layout.v1'
@@ -1111,6 +1364,42 @@ onMounted(() => {
       if (d && d.name === 'hold' && d.state === 'off') S.hold = false
     },
     prep: () => loadPrep(),
+    // 电平：100ms 一帧，只取几个数字。wave 峰值增量不往 Vue 里塞，
+    // 导演台只要一根电平条，波形留给观测台。
+    levels: (l) => {
+      const now = Date.now()
+      micLevel.recv = typeof l.recv === 'number' ? l.recv : null
+      micLevel.raw = typeof l.raw === 'number' ? l.raw : null
+      micLevel.out = typeof l.out === 'number' ? l.out : null
+      micLevel.gate = typeof l.gate === 'number' ? l.gate : null
+      micLevel.ngate = typeof l.ngate === 'number' ? l.ngate : null
+      micLevel.at = now
+      clockAt.value = now
+      if (micLevel.recv != null) {
+        if (micLevel.peak == null || micLevel.recv >= micLevel.peak || now - micPeakAt > 2000) {
+          micLevel.peak = micLevel.recv
+          micPeakAt = now
+        }
+        const dev = audioHealth.device || micDevNow.value
+        if (dev) {
+          deviceLevels[dev] = micLevel.recv
+          deviceLevelsDirty = true
+        }
+      }
+    },
+    // 舞台页换了设备：下拉得跟着走，否则会显示成「导演台选的和实际不一致」。
+    micDevice: (m) => {
+      if (m && m.label) micDevNow.value = m.label
+    },
+    // 最近一句识别：partial 和 final 都收，final 覆盖 partial。
+    asr: (e) => {
+      const text = String(e.text || '').trim()
+      if (!text) return
+      lastAsr.text = text
+      lastAsr.final = !!e.final
+      lastAsr.at = Date.now()
+      clockAt.value = lastAsr.at
+    },
     busy: (b) => {
       busy.value = !!b.on
       if (b.on && b.text) busyText.value = b.text
@@ -1342,28 +1631,46 @@ onUnmounted(() => {
     <div class="media-hint">静音只关她的回答，不关你的麦克风；ASR 和记录照常。</div>
   </div>
 
-  <div class="block" id="listenBlock" data-block-id="listen" data-order="4">
-    <div class="sec-h"><span>聆听</span></div>
-    <div class="grid2">
-      <button id="translate" class="ph tog" :class="{ on: S.translate }" :disabled="!listenOn" @click="setStage({ translate: !S.translate }, S.translate ? '翻译关' : '翻译开')">翻译</button>
-      <button id="sub" class="ph tog" :class="{ on: S.subtitle_ext }" @click="toggleSubtitle">字幕</button>
+  <!-- 音频：采集 + 识别。聆听/收音两块合到这里；能动的只有音源、AGC、翻译。 -->
+  <div class="block" id="audioBlock" data-block-id="audio" data-order="4">
+    <div class="sec-h"><span>音频 · 采集与识别</span><span>{{ audioModeLabel }}</span></div>
+
+    <div class="audio-h"><span>采集</span><span>{{ micStateLabel }}</span></div>
+    <select class="voice-id mic-sel" :value="micDevNow" aria-label="输入音源" @change="onPickMic">
+      <option v-if="!micDevs.length" :value="micDevNow">{{ micDevNow ? shortDev(micDevNow) : '舞台页还没报设备' }}</option>
+      <option v-else-if="micDevNow && !micDevs.includes(micDevNow)" :value="micDevNow">{{ shortDev(micDevNow) }}（当前）</option>
+      <option v-for="d in micDevs" :key="d" :value="d">{{ micOptionLabel(d) }}</option>
+    </select>
+
+    <div class="mic-meter" :class="{ quiet: !micHasSignal, low: micLowNow }" role="img" :aria-label="'麦克风电平 ' + micDbLabel">
+      <i :style="{ width: micPct + '%' }"></i>
+      <b v-if="micPeakPct != null" :style="{ left: micPeakPct + '%' }"></b>
     </div>
+    <div class="mic-read">
+      <span class="mic-db">{{ micDbLabel }}</span>
+      <span class="mic-signal">{{ micSignalLabel }}</span>
+    </div>
+
+    <div v-if="audioWarnings.length" class="audio-warn">
+      <p v-for="w in audioWarnings" :key="w.text" :class="w.tone">{{ w.text }}</p>
+    </div>
+    <div class="media-hint">16k · 丢帧 {{ audioHealth.gaps }} · 数字静音 {{ Math.round(audioHealth.zeroRatio * 100) }}%</div>
+
+    <button id="agc" class="ph tog" :class="{ on: S.agc !== false }" @click="setStage({ agc: S.agc === false }, S.agc === false ? '自动增益开' : '自动增益关')">
+      自动增益 <small>{{ agcStateLabel }}</small>
+    </button>
+    <div class="audio-note">{{ frontLine }}</div>
+
+    <div class="audio-h"><span>识别</span><span>{{ listenOn ? (audioHealth.listenReady ? '通道在线' : '通道未连') : '对话只转写' }}</span></div>
+    <button id="translate" class="ph tog" :class="{ on: S.translate }" :disabled="!listenOn" @click="setStage({ translate: !S.translate }, S.translate ? '翻译关' : '翻译开')">
+      翻译 <small>仅聆听模式</small>
+    </button>
     <div class="grid2" id="dirRow">
       <button class="ph" :class="{ on: S.translateDir === 'en2zh' }" :disabled="S.studio !== 'listen' || !S.translate" @click="setStage({ translateDir: 'en2zh' }, '翻译：英 → 中')">英 → 中</button>
       <button class="ph" :class="{ on: S.translateDir === 'zh2en' }" :disabled="S.studio !== 'listen' || !S.translate" @click="setStage({ translateDir: 'zh2en' }, '翻译：中 → 英')">中 → 英</button>
     </div>
-  </div>
-
-  <div class="block" id="micBlock" data-block-id="voice" data-order="5">
-    <div class="sec-h"><span>收音 · 麦克风</span><span>{{ S.agc === false ? 'AGC 关' : 'AGC 开' }}</span></div>
-    <div class="voice-row"><span>音源</span><span class="mic-now">{{ micDevNow || '—' }}</span></div>
-    <select class="voice-id mic-sel" :value="micDevNow" aria-label="输入音源" @change="onPickMic">
-      <option v-if="!micDevs.length" :value="micDevNow">{{ micDevNow || '舞台页还没报设备' }}</option>
-      <option v-else-if="micDevNow && !micDevs.includes(micDevNow)" :value="micDevNow">{{ micDevNow }}</option>
-      <option v-for="d in micDevs" :key="d" :value="d">{{ d }}</option>
-    </select>
-    <button id="agc" class="ph tog" :class="{ on: S.agc !== false }" @click="setStage({ agc: S.agc === false }, S.agc === false ? '自动增益开' : '自动增益关')">自动增益 <small>AGC · 服务端放大说话音量</small></button>
-    <div class="media-hint">音源和增益是现场操作，改完立即生效。音色/语速在「人设」卡里，跟着人走。</div>
+    <div class="asr-now" :class="{ partial: !!lastAsr.text && !lastAsr.final }">{{ lastAsrLine }}</div>
+    <div class="audio-note">{{ asrTimeLine }} · 语言 {{ audioHealth.language || '—' }}（服务端配置，重启生效）</div>
   </div>
 
   </div>
@@ -1714,7 +2021,7 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
 }
 /* 实时操控块（对话/聆听）用冷色竖条，与顶部 /rtc 卡呼应；流程与配置保持暖色默认 */
 [data-block-id='talk'] .sec-h::before,
-[data-block-id='listen'] .sec-h::before {
+[data-block-id='audio'] .sec-h::before {
   background: var(--cool);
   box-shadow: 0 0 6px rgba(63, 224, 255, 0.5);
 }
@@ -1984,6 +2291,113 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
 }
 .mic-sel {
   margin: 0 0 8px;
+}
+/* 音频块：采集段标题 + 一根电平条。电平条是 100ms 刷新的纯展示，不承载交互。 */
+.audio-h {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 0 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+}
+.audio-h + .voice-id {
+  margin-top: 4px;
+}
+.audio-h > span + span {
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0;
+  text-align: right;
+}
+.mic-meter {
+  position: relative;
+  height: 9px;
+  margin: 2px 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel-3);
+  overflow: hidden;
+}
+.mic-meter i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #2fbf71, #4ade80);
+  transition: width 0.08s linear;
+}
+.mic-meter.quiet i {
+  background: var(--dim);
+  opacity: 0.3;
+}
+.mic-meter.low i {
+  background: linear-gradient(90deg, #d99a3a, #f0b34a);
+}
+.mic-meter b {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 100%;
+  margin-left: -1px;
+  background: rgba(232, 223, 208, 0.75);
+}
+.mic-read {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.mic-db {
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.mic-signal {
+  color: var(--dim);
+  font-size: 11.5px;
+}
+.audio-warn {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 2px 0 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.audio-warn p {
+  margin: 0;
+}
+.audio-warn .warn {
+  color: #f0b34a;
+}
+.audio-warn .bad {
+  color: #ff8579;
+}
+.audio-note {
+  color: var(--dim);
+  font-size: 11px;
+  line-height: 1.5;
+  letter-spacing: 0.01em;
+}
+.asr-now {
+  min-height: 17px;
+  margin: 2px 0 0;
+  color: var(--text, var(--ink));
+  font-size: 12px;
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asr-now.partial {
+  color: var(--dim);
+  font-style: italic;
 }
 #rate {
   width: 100%;

@@ -5,6 +5,7 @@ import { mountStudioAvatar, type AvatarPhase, type AvatarGaze, type AvatarGestur
 import {
   POSITIONS,
   ROOM_RADIUS,
+  focusApproach,
   SCREEN_CENTER_Y,
   SCREEN_SCALE,
   SCREEN_WALL_RADIUS,
@@ -444,9 +445,12 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   const focusById = new Map<string, FocusTarget>()
 
   function registerFocus(target: FocusTarget, objects: THREE.Object3D[]) {
-    focusTargets.push(target)
-    focusById.set(target.id, target)
-    for (const object of objects) object.userData.focusId = target.id
+    // 点击后站到哪：墙面物件取同方位角的走道点，其他物件沿半径向内退。
+    // 在这里补一次，物件表和走位共用同一份几何，不在 StudioApp 里另算。
+    const placed: FocusTarget = { ...target, approach: target.approach ?? focusApproach(target.anchor) }
+    focusTargets.push(placed)
+    focusById.set(placed.id, placed)
+    for (const object of objects) object.userData.focusId = placed.id
   }
 
   const standard = (color: string, roughness = 0.65, metalness = 0.08) =>
@@ -1177,6 +1181,10 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   // 环视机位：机位钉在中轴观众点，拖动只改 yaw / pitch，不位移。
   let orbitYaw = 0
   let orbitPitch = 0
+  // 环视自动跟拍：人在走时把镜头对过去；手动拖拽后暂停 2 秒再恢复。
+  let orbitLastMoveAt = 0
+  let orbitManualUntil = 0
+  const orbitLastPos = new THREE.Vector3()
   let orbitDrag: {
     id: number
     startX: number
@@ -1441,9 +1449,13 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     activeShot = shot
     let definition: ShotView = (portrait ? PORTRAIT_SHOTS : SHOTS)[shot]
     if (shot === 'orbit') {
-      // 每次切回环视都从正前方开始；转过之后点一下当前机位也能复位。
-      orbitYaw = 0
-      orbitPitch = 0
+      // 切到环视时直接对准数字人当前方位，不要先归零再甩过去。
+      const bearing = orbitBearing()
+      orbitYaw = bearing.yaw
+      orbitPitch = bearing.pitch
+      orbitLastPos.copy(avatar.root.position)
+      const point = orbitTarget()
+      definition = { ...definition, target: [point.x, point.y, point.z] }
     }
     if (shot === 'ai') {
       if (danceFraming) definition = portrait ? DANCE_AI_SHOT_PORTRAIT : DANCE_AI_SHOT
@@ -1747,6 +1759,18 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     window.removeEventListener('pointercancel', onOrbitPointerUp)
   }
 
+  /** 当前数字人在环视机位里的方位（yaw/pitch），跟拍和切机位初值共用。 */
+  function orbitBearing(): { yaw: number; pitch: number } {
+    const dx = avatar.root.position.x - ORBIT_POSITION[0]
+    const dz = avatar.root.position.z - ORBIT_POSITION[2]
+    const dy = avatar.root.position.y + 1.25 - ORBIT_POSITION[1]
+    const horizontal = Math.hypot(dx, dz)
+    return {
+      yaw: Math.atan2(dx, -dz),
+      pitch: Math.max(-ORBIT_PITCH_LIMIT, Math.min(ORBIT_PITCH_LIMIT, Math.atan2(dy, horizontal))),
+    }
+  }
+
   function orbitTarget(): THREE.Vector3 {
     // yaw=0 看向大屏；拖动只改视角方向，机位钉死在 ORBIT_POSITION。
     const cosPitch = Math.cos(orbitPitch)
@@ -1766,6 +1790,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     if (event.button !== 0 || wideDrag || orbitDrag) return
     if (customViewActive || viewTransitioning) return
     if (activeShot === 'orbit') {
+      orbitManualUntil = performance.now() + 2000
       orbitDrag = {
         id: event.pointerId,
         startX: event.clientX,
@@ -1805,6 +1830,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
 
   function onOrbitPointerUp(event: PointerEvent) {
     if (!orbitDrag || event.pointerId !== orbitDrag.id) return
+    orbitManualUntil = performance.now() + 2000
     cancelOrbitDrag()
   }
 
@@ -1902,6 +1928,22 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     const delta = Math.min(clock.getDelta(), 0.05)
     const elapsed = clock.elapsedTime
     controls.update(delta)
+    if (activeShot === 'orbit' && !customViewActive && !viewTransitioning && !orbitDrag) {
+      const moved = avatar.root.position.distanceToSquared(orbitLastPos) > 1e-6
+      if (moved) {
+        orbitLastMoveAt = now
+        orbitLastPos.copy(avatar.root.position)
+      }
+      // 走位期间跟人；停住 1.5 s 后保持最后朝向，不自己乱扫。
+      if (now - orbitLastMoveAt < 1500 && now >= orbitManualUntil) {
+        const bearing = orbitBearing()
+        const factor = 1 - Math.exp(-2.5 * delta)
+        const deltaYaw = Math.atan2(Math.sin(bearing.yaw - orbitYaw), Math.cos(bearing.yaw - orbitYaw))
+        orbitYaw += deltaYaw * factor
+        orbitPitch += (bearing.pitch - orbitPitch) * factor
+        applyOrbitLook(false)
+      }
+    }
     if (activeShot === 'ai') {
       followDelta.subVectors(avatar.root.position, avatarFollowPosition)
       if (followDelta.lengthSq() > 1e-8) {

@@ -59,6 +59,14 @@ out = {
         "human": xyz(t["human"]),
         "content": xyz(t["content"]),
     },
+    "lane": {
+        "radius": c.ARC_LANE_RADIUS,
+        "s_limit": c.ARC_S_LIMIT,
+        "focus_standoff": c.FOCUS_STANDOFF,
+        "center": xyz(c.CAPABILITIES["places"]["center"]),
+        "points": {("%g" % s): c.arc_lane_point(s) for s in (0, 5.26, -10.5, 25.98)},
+        "approach": c.focus_approach({"x": t["content"]["x"], "y": t["content"]["y"], "z": t["content"]["z"]}),
+    },
 }
 print(json.dumps(out))
 `
@@ -113,6 +121,16 @@ vec3('targets.audience', FE.TARGETS.audience, backend.targets.audience)
 vec3('targets.camera', FE.TARGETS.camera, backend.targets.camera)
 vec3('targets.human', FE.TARGETS.human, backend.targets.human)
 vec3('targets.content', FE.TARGETS.content, backend.targets.content)
+
+// 5 沿墙走道（新的位置模型）
+check('lane.radius', close(FE.ARC_LANE_RADIUS, backend.lane.radius), `${FE.ARC_LANE_RADIUS} vs ${backend.lane.radius}`)
+check('lane.s_limit', close(FE.ARC_S_LIMIT, backend.lane.s_limit), `${FE.ARC_S_LIMIT} vs ${backend.lane.s_limit}`)
+check('lane.focus_standoff', close(FE.FOCUS_STANDOFF, backend.lane.focus_standoff))
+vec3('lane.center', FE.CENTER, backend.lane.center)
+for (const [s, point] of Object.entries(backend.lane.points)) {
+  vec3(`lane.point(${s})`, FE.arcPoint(Number(s)), point)
+}
+vec3('lane.approach(content)', FE.focusApproach(FE.TARGETS.content), backend.lane.approach)
 
 console.log('----------------------------------------------')
 console.log(pass + '/' + (pass + fail) + ' 通过')

@@ -24,6 +24,8 @@ export interface FocusTarget {
   kind: FocusKind
   /** 物件在世界里的聚焦点（大屏是分区中心，挂画是画心，灯带是灯带中心）。 */
   anchor: AvatarPoint
+  /** 点击后站到哪（世界坐标）。不填时由锚点推：墙面物件取同方位角的走道点。 */
+  approach?: AvatarPoint
   /** 覆盖全局身体转角上限（弧度）；不填用 settings.bodyCapRad。 */
   bodyCapRad?: number
   /** 该物件建议的机位。当前只是数据，供导演/后续编排读取。 */

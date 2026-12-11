@@ -15,7 +15,7 @@ import { createStudioDirector } from '@/lib/studio-director'
 import { createMotionGate } from '@/lib/studio-motion'
 import AvatarDemoPanel from '@/views/studio/AvatarDemoPanel.vue'
 import { createStudioPerformance, type PerformanceEvent } from '@/lib/studio-performance'
-import { DEMO_SEQUENCE } from '@/lib/studio-capabilities'
+import { DEMO_SEQUENCE, focusApproach } from '@/lib/studio-capabilities'
 import { DANCE_MOVE_LABELS, DANCE_ROUTINES, createDancePlayer, type DancePlayer } from '@/lib/studio-dance'
 import { createStudioMusic } from '@/lib/studio-music'
 import { createWindowCapture, type WindowCaptureHandle } from '@/lib/studio-window-source'
@@ -352,6 +352,9 @@ let focusTurnTarget = 0
 let focusTurnFrame: { phase: string; rate: number; progress: number; active: boolean } | null = null
 let focusAimId: string | null = null
 let focusTurn: StudioTurnController | null = null
+// 点击物件后的走位：走位由 performance 执行，焦点控制器只负责红点计时。
+let focusWalkTarget: FocusTarget | null = null
+let focusWalkDoneAt = 0
 let stopControlStart: (() => void) | null = null
 const performanceStatus = ref<PerformanceEvent | null>(null)
 const danceRoutines = DANCE_ROUTINES
@@ -1121,11 +1124,15 @@ function shotGaze(): AvatarGaze {
 }
 
 function focusBlocked(): boolean {
-  return !scene || !focus || demoActive.value || performanceDemoActive.value || danceActive.value ||
-    performanceDriving || performance?.getState().status === 'running'
+  if (!scene || !focus || demoActive.value || performanceDemoActive.value || danceActive.value) return true
+  // 走位/等待可以被点击打断；鞠躬/行礼/手势等一次性动作用 canInterrupt 挡住。
+  const state = performance?.getState()
+  return state?.status === 'running' && !performance?.canInterrupt()
 }
 
 function endFocus(snap = true, restoreGaze = true) {
+  focusWalkTarget = null
+  focusWalkDoneAt = 0
   focus?.abort()
   // 表演/舞蹈接管时不要回写站姿或视线：下一帧就有别的动作在写，回写会盖掉它。
   if (snap && focusOwned && scene) {

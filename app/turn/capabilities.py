@@ -61,6 +61,54 @@ def _obstacles() -> list[dict]:
     return []
 
 
+# ===== 沿墙走道（新的位置模型）=====
+# 半径 10 m：离大屏墙面 1.65 m、离挂画 1.9 m。s = 0 在正后方大屏中心，
+# +s = 画面右侧/东侧，单位米；开口两侧各留 0.2 m 余量。
+# 与 frontend/src/lib/studio-capabilities.ts 的 ARC_LANE_RADIUS / ARC_S_LIMIT 对齐。
+ARC_LANE_RADIUS = 10.0
+WALL_OPENING_ARC = math.radians(60)
+ARC_S_LIMIT = ARC_LANE_RADIUS * (math.pi - WALL_OPENING_ARC / 2) - 0.2
+FOCUS_STANDOFF = 1.9
+CUE_LIMITS = {"max_steps": 8, "max_move_m": 10, "max_wait_s": 10}
+
+
+def arc_lane_point(s: float, y: float = -0.23) -> dict:
+    """沿墙弧长（米）→ 走道世界坐标，与前端 arcPoint 对齐。"""
+    angle = s / ARC_LANE_RADIUS
+    return {
+        "x": math.sin(angle) * ARC_LANE_RADIUS,
+        "y": y,
+        "z": -math.cos(angle) * ARC_LANE_RADIUS,
+    }
+
+
+def arc_s(point: dict) -> float:
+    """世界坐标 → 走道弧长（只取方位角，半径归一化到走道）。"""
+    return ARC_LANE_RADIUS * math.atan2(float(point.get("x", 0.0)), -float(point.get("z", 0.0)))
+
+
+def clamp_arc_s(s: float) -> float:
+    return max(-ARC_S_LIMIT, min(ARC_S_LIMIT, s))
+
+
+def focus_approach(anchor: dict) -> dict:
+    """点物件时站到哪：墙面物件 = 同方位角走道点；其他沿半径向内退 1.9 m。"""
+    x = float(anchor.get("x", 0.0))
+    z = float(anchor.get("z", 0.0))
+    radius = math.hypot(x, z)
+    if radius >= ARC_LANE_RADIUS:
+        return arc_lane_point(arc_s({"x": x, "z": z}), -0.23)
+    if radius < 1e-6:
+        inward = {"x": 0.0, "z": 1.0}
+    else:
+        inward = {"x": -x / radius, "z": -z / radius}
+    return {
+        "x": x + inward["x"] * FOCUS_STANDOFF,
+        "y": -0.23,
+        "z": z + inward["z"] * FOCUS_STANDOFF,
+    }
+
+
 CAPABILITIES = {
     # shot = 站位到位后允许用的机位。人只有站在配对机位的画内，指向手势才成立。
     # 正面墙是一整块弧面大屏，固定三个显示分区（左 4:3 人物视频 / 中 16:9 主画面 / 右 4:3 应用窗口）。
@@ -75,10 +123,36 @@ CAPABILITIES = {
         "human": _left_center(),
         "content": {"x": 0, "y": SCREEN_CENTER_Y, "z": -SCREEN_WALL_RADIUS},
     },
+    # ===== 新的作者语言：位置 + 4 种 cue =====
+    # center = 主持位；arc(s) = 沿墙走道（s 米，+s 画面右侧）；
+    # focus(id) 只给点击/外部客户端，DSH 不依赖它。
+    "places": {
+        "center": {"x": 0.03, "y": -0.23, "z": -3.33, "role": "中心/主持位"},
+        "arc": {
+            "radius_m": ARC_LANE_RADIUS,
+            "s_range": [-round(ARC_S_LIMIT, 2), round(ARC_S_LIMIT, 2)],
+            "positive": "画面右侧/东侧",
+            "note": "s=0 在正后方大屏中心；s 是沿走道米数",
+        },
+        "focus": {"approach": "墙面物件取同方位角走道点；点击是端侧行为，不进 DSH 主路径"},
+    },
+    "cues": {
+        "go": {
+            "to": "center / {arc: s} / {along: 米} / {focus: id}",
+            "face": "audience / camera / {object: id}（可选，默认 audience）",
+            "camera": "wide / ai / orbit / keep（可选，默认 keep）",
+            "speed": "可选 1.0~1.5 m/s",
+        },
+        "act": {"posture": "bow / salute", "gesture": "point / wave / open", "emotion": "可选"},
+        "wait": {"seconds": "0.2~10"},
+        "stop": {},
+    },
     "actions": {
         "walk_to": {"target": "host / human"},
         "return_home": {},
-        "face": {"target": "audience / human / content / camera"},
+        "arc_walk": {"mode": "absolute / along", "s": "米", "delta": "米"},
+        "walk_focus": {"focus": "物件 id"},
+        "face": {"target": "audience / human / content / camera / object:<id>"},
         "gaze": {"target": "human / content / camera", "duration": "0.2~10 秒"},
         "gesture": {"name": "point / wave / open / neutral", "target": "可选内容目标", "duration": "0.2~10 秒"},
         "emotion": {"mood": "warm / neutral / serious / excited / curious / empathetic",

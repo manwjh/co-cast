@@ -66,7 +66,7 @@ def main():
     _vue = Path(ROOT, "frontend", "src", "views", "console", "ConsoleApp.vue")
     _vue_src = _vue.read_text(encoding="utf-8") if _vue.is_file() else ""
     for btn in ("新开一场", "暂停", "结束", "聆听", "对话", "说完了",
-                "收音", "试听", "存到这张卡", "字幕",
+                "音频", "采集", "识别", "翻译", "试听", "存到这张卡",
                 "AI 只看不说", "静音半拍", "放开半拍", "导演", "自动增益", "删除",
                 "人设", "音色", "形象", "复制", "用这套开新场"):
         (ok if btn in _vue_src else bad)("按钮存在：%s" % btn)
