@@ -1010,6 +1010,27 @@ export function mountStudioAvatar(
   }
 
   /**
+   * 重建基础动作：three.js 对绑定失败的轨道是静默跳过的，而动作在模型/片段就绪顺序
+   * 不同的情况下可能绑不上（实测约一半的启动里 idle 的手骨轨道没有生效，骨骼被
+   * primeClipBones 永久冻在 bind）。这里在所有片段都注册完之后统一重建一次，
+   * 强制重新解析绑定；重建前后权重与循环方式保持不变。
+   */
+  function rebindBaseClips() {
+    if (!model) return
+    // 只重置动作不够：three.js 把"骨骼名 → 绑定"缓存在 mixer 上，绑定失败也会缓存，
+    // 换掉整个 mixer 才能保证所有轨道重新解析一次。
+    const entries = [...baseClips.entries()].map(([name, e]) => ({
+      name, clip: e.action.getClip(), weight: e.weight, loop: e.loop,
+    }))
+    if (mixer) { mixer.stopAllAction(); mixer.uncacheRoot(model) }
+    mixer = new THREE.AnimationMixer(model)
+    baseClips.clear()
+    for (const e of entries) registerBaseClip(e.name, e.clip, e.weight, e.loop)
+    idleAction = baseClips.get('idle')?.action ?? null
+  }
+
+
+  /**
    * 交叉淡入到某个基础片段（duration 秒）并停在上面；传 'auto' 则淡回「idle ↔ walk 自动混合」。
    * 不认识的片段名返回 false。
    */
@@ -1242,6 +1263,7 @@ export function mountStudioAvatar(
     startIdle()
     setupWalkClip()
     await loadUalClips()
+    rebindBaseClips()
     if (pendingBodyShape !== 'standard') applyBodyShape(pendingBodyShape)
     if (pendingSkinTone !== 'natural') applySkinTone(pendingSkinTone)
     if (pendingOutfit !== 'classic') applyOutfit(pendingOutfit)
@@ -2389,6 +2411,30 @@ export function mountStudioAvatar(
       acceptance: () => valuesOf(ACCEPTANCE),
       /** 骨骼所有权审计：当前各覆盖层的声明与预算溢出。 */
       layers: () => ownershipAudit(),
+      /** 片段层的内部状态：排查"某根骨被冻在 bind"用。 */
+      clipDebug: (name = 'RightHand') => {
+        const bone = boneObjects.get(name)
+        const out = clipOut.get(name)
+        return {
+          bone: bone ? [bone.quaternion.x, bone.quaternion.y, bone.quaternion.z, bone.quaternion.w] : null,
+          clipOut: out ? [out.x, out.y, out.z, out.w] : null,
+          inClipBones: clipBones.has(name),
+          base: (() => { const b = bindQuats.get(name); return b ? [b.x, b.y, b.z, b.w] : null })(),
+          actions: [...baseClips.entries()].map(([key, entry]) => ({
+            key,
+            weight: entry.weight,
+            effective: entry.action.getEffectiveWeight(),
+            running: entry.action.isRunning(),
+            time: Number(entry.action.time.toFixed(3)),
+          })),
+          mixerTime: mixer ? Number(mixer.time.toFixed(3)) : null,
+          clipsEnabled,
+          // 排查用：同名骨骼数量 > 1 说明场景里还留着上一具数字人，
+          // getObjectByName 与 mixer 绑定的可能不是同一个对象。
+          handCount: (() => { let n = 0; root.traverse((o) => { if (o.name === name) n += 1 }); return n })(),
+          modelCount: root.children.length,
+        }
+      },
       /** 身体状态机：模式、体态细分、动作名、基础片段。 */
       mode: () => ({
         mode: bodyMachine.mode,

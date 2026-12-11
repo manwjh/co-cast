@@ -389,6 +389,38 @@ idle/listening/thinking/speaking/interrupted → idle/listen/think/speak/listen
 `standFactor` 的 smoothstep 仍然是连续混合——状态机给的是"谁能写"，不是"写多少"。
 把权重也塞进状态机就等于取消交叉淡化，动作进出会变成硬切。这是 §2.4 说的"状态机 + 少量混合"。
 
+### 6.9.6.2 一个被层栈暴露出来的既有 bug：手骨轨道约一半启动不绑定
+
+并入层栈之后，golden 快照在 `RightHand` / `LeftHand` 上出现**二峰**：一半的启动里
+手骨停在 bind，另一半是 idle 片段给的站姿值。逐层排查的结果：
+
+1. 不是场景里有重复骨骼（`hands=1 models=1`，四连跑确认）；
+2. 不是探针动作引起的（空前缀同样二峰，12 次二分确认）；
+3. 重建基础动作（`uncacheClip` + `clipAction`）**不能修好**——three.js 把
+   "骨骼名 → 绑定"按 root 缓存在 mixer 上，`uncacheClip` 不清这个缓存；
+4. 换一个全新的 mixer 重建全部基础动作 → **6/6 稳定**。
+
+根因是 three.js 对绑定失败的轨道**静默跳过**：动作注册得早、绑定缓存里留下失败记录之后，
+这条轨道就永远不生效。而 `primeClipBones` 每帧把骨骼摆回 `clipOut`，于是骨骼永久冻在 bind。
+
+为什么以前没人发现：旧实现不写这两根骨头，它们停在 bind 也看不出异常；
+层栈的 `writePose` 把"没人拥有"的骨骼也写回，才让这个隐藏状态变成可见状态。
+
+修法：全部片段注册完之后 `rebindBaseClips()`——丢掉旧 mixer，换新的，重新注册一遍。
+不是给手骨打补丁，是把"绑定缓存可能带毒"这件事一次性清掉。
+
+### 6.9.6.3 golden 姿态快照
+
+`tests/fixtures/anim_golden.json` 保存 6 个状态（stand / listen / think / bow / salute / point）
+逐骨四元数的均值，`tests/test_anim_golden.py` 用同一套驱动重采并比对，判据分两层：
+
+- 逐骨均值 ≤ 1.0°（实测 0.12–0.51°）；
+- 逐骨最大 ≤ 5.0°（等于同构建两次运行的噪声底 4.87°，超过就不是噪声）。
+
+与重构前实现（ccf4b4f）的对照测量也记在 fixture 里：6 个状态的最大差 2.84°，
+小于噪声底——**手骨除外**，那是上面那个既有 bug。所以基准最终采自修复后的实现，
+并在 `equivalence_vs_ccf4b4f` 字段里说明为什么不能用旧实现当基准。
+
 ### 6.9.7 明确不做
 
 - 不在 `fillBodyDeltas` 里加 `if (useStack)` 开关——要么走层栈，要么不走。
