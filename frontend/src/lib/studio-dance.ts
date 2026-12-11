@@ -61,7 +61,7 @@ export function zeroDancePose(): DancePose {
 export const DANCE_POSE_KEYS = Object.keys(zeroDancePose()) as (keyof DancePose)[]
 
 export const DANCE_MOVES: DanceMove[] = [
-  'bounce', 'sway', 'clap', 'wave', 'step', 'point', 'twist', 'flow', 'slow_sway', 'pose',
+  'bounce', 'sway', 'clap', 'wave', 'step', 'point', 'twist', 'pose',
 ]
 
 const TAU = Math.PI * 2
@@ -106,8 +106,6 @@ export function dancePose(move: DanceMove, beat: number, intensity = 1): DancePo
   const phase = beat - Math.floor(beat)
   const down = 0.5 + 0.5 * Math.cos(TAU * phase)
   const side = Math.cos(Math.PI * beat)
-  const bar = Math.cos((Math.PI * beat) / 2)
-  const barSin = Math.sin((Math.PI * beat) / 2)
 
   switch (move) {
     case 'bounce': {
@@ -233,38 +231,6 @@ export function dancePose(move: DanceMove, beat: number, intensity = 1): DancePo
       squat(pose, 0.18 * k * down)
       break
     }
-    case 'flow': {
-      // 手臂流动（慢）：双臂四拍一个来回地画弧。
-      pose.leftArmZ = (0.95 + 0.6 * barSin) * k
-      pose.leftArmX = -0.45 * k * bar
-      pose.leftForeZ = (0.55 + 0.35 * bar) * k
-      pose.rightArmZ = -(0.95 - 0.6 * barSin) * k
-      pose.rightArmX = 0.45 * k * bar
-      pose.rightForeZ = -(0.55 - 0.35 * bar) * k
-      pose.spineZ = 0.1 * k * barSin
-      pose.spineY = 0.14 * k * bar
-      pose.headZ = 0.08 * k * barSin
-      pose.hipsX = 0.05 * k * barSin
-      squat(pose, 0.1 * k * (0.5 + 0.5 * bar))
-      break
-    }
-    case 'slow_sway': {
-      // 慢摇：重心四拍一个来回，每拍轻微屈膝。
-      const soft = 0.5 + 0.5 * Math.cos(Math.PI * beat)
-      pose.hipsX = 0.09 * k * bar
-      pose.hipsRotZ = 0.07 * k * bar
-      pose.spineZ = -0.15 * k * bar
-      pose.spineY = 0.14 * k * bar
-      pose.headZ = 0.1 * k * bar
-      pose.leftArmX = -0.55 * k * (bar > 0 ? hold(bar) : 0)
-      pose.rightArmX = -0.55 * k * (bar < 0 ? hold(bar) : 0)
-      pose.leftArmZ = 0.25 * k
-      pose.rightArmZ = -0.25 * k
-      pose.leftForeZ = 0.5 * k
-      pose.rightForeZ = -0.5 * k
-      squat(pose, 0.12 * k * soft)
-      break
-    }
     case 'pose': {
       // 定格：右手高举，左手叉腰，重心偏右。
       // 实测：armX −2.2 + armZ −0.4 时右手在 2.73 m、偏体侧 0.7 m；左手叉腰。
@@ -321,23 +287,6 @@ export const DANCE_ROUTINES: DanceRoutine[] = [
       { move: 'twist', beats: 8 },
       { move: 'point', beats: 8 },
       { move: 'bounce', beats: 4 },
-      { move: 'pose', beats: 4 },
-    ],
-  },
-  {
-    id: 'warmup-slow',
-    name: '暖场 · 优雅慢摇',
-    hint: '96 BPM · 约 30 秒 · 慢摇 / 手臂流动',
-    bpm: 96,
-    offset: 0,
-    track: '/music/warmup-slow.mp3',
-    steps: [
-      { move: 'slow_sway', beats: 8 },
-      { move: 'flow', beats: 8 },
-      { move: 'slow_sway', beats: 8 },
-      { move: 'flow', beats: 8 },
-      { move: 'slow_sway', beats: 8 },
-      { move: 'flow', beats: 4 },
       { move: 'pose', beats: 4 },
     ],
   },
@@ -422,7 +371,5 @@ export const DANCE_MOVE_LABELS: Record<DanceMove, string> = {
   step: '踏步',
   point: '指向',
   twist: '扭腰',
-  flow: '手臂流动',
-  slow_sway: '慢摇',
   pose: '定格',
 }

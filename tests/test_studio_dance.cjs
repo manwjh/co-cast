@@ -1,5 +1,5 @@
 /**
- * 暖场舞蹈（studio-dance.ts）纯逻辑单测：动作数学、两段编排、按拍推进。
+ * 暖场舞蹈（studio-dance.ts）纯逻辑单测：动作数学、编排、按拍推进。
  *
  * 生产模块在 frontend/src/lib/studio-dance.ts，只有 import type（编译后零运行时依赖），
  * 所以这里先把 TS 编译成 CommonJS，再用真实代码跑断言。
@@ -11,7 +11,7 @@
  *   node ../tests/test_studio_dance.cjs
  *
  * 守五组不变量：
- *   1 两段编排各约 30 秒，动作都在词汇表内、都有中文名
+ *   1 编排约 30 秒，动作都在词汇表内、都有中文名
  *   2 动作数学：拍点下沉最深、强度 0 归零、所有拍上都是有限数
  *   3 拍点归属：danceStepAt 的边界
  *   4 播放器：事件顺序、播完自动结束、stop 后不推进
@@ -48,7 +48,7 @@ console.log('暖场舞蹈（TS 编译后）')
 
 // ---- 1 编排 ----
 {
-  check('两段编排', DANCE_ROUTINES.length === 2, String(DANCE_ROUTINES.length))
+  check('一段编排', DANCE_ROUTINES.length === 1, String(DANCE_ROUTINES.length))
   for (const routine of DANCE_ROUTINES) {
     const beats = routineBeats(routine)
     const seconds = (beats * 60) / routine.bpm
@@ -58,9 +58,7 @@ console.log('暖场舞蹈（TS 编译后）')
       routine.steps.every((step) => typeof DANCE_MOVE_LABELS[step.move] === 'string' && DANCE_MOVE_LABELS[step.move]))
     check(routine.id + ' 不切机位', routine.steps.every((step) => !('camera' in step)))
   }
-  const fast = DANCE_ROUTINES[0]
-  const slow = DANCE_ROUTINES[1]
-  check('一快一慢', fast.bpm > slow.bpm, fast.bpm + ' / ' + slow.bpm)
+  check('曲目是 128 BPM 的暖场', DANCE_ROUTINES[0].bpm === 128, String(DANCE_ROUTINES[0].bpm))
 }
 
 // ---- 2 动作数学 ----

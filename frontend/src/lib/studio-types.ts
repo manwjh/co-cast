@@ -37,7 +37,7 @@ export const AVATAR_GAZE_LIMITS = {
 
 // 暖场舞蹈：动作名 + 节拍相位。节拍由 BGM 时钟给出（beat 是连续值，1 = 一拍）。
 // 动作本身在 studio-dance.ts 里按 beat 算出一组骨骼偏移，数字人只负责叠加。
-export type DanceMove = 'bounce' | 'sway' | 'clap' | 'wave' | 'step' | 'point' | 'twist' | 'flow' | 'slow_sway' | 'pose'
+export type DanceMove = 'bounce' | 'sway' | 'clap' | 'wave' | 'step' | 'point' | 'twist' | 'pose'
 export interface AvatarDance {
   move: DanceMove
   beat: number

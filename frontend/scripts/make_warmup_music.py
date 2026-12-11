@@ -158,82 +158,9 @@ def make_fast():
     return track.master(0.1), bpm
 
 
-def make_slow():
-    bpm, bars = 96, 12
-    beat = 60 / bpm
-    track = Track(bars * 4 * beat)  # 30.0 s
-    chords = [(48, 52, 55), (43, 47, 50), (45, 48, 52), (41, 45, 48)]  # C G Am F
-    for bar in range(bars):
-        notes = chords[bar % 4]
-        t0 = bar * 4 * beat
-        last = bar == bars - 1
-        for midi in notes:
-            pad = lowpass(tone(hz(midi), 4 * beat, "saw", 0.45, 0.6), 900)
-            track.add(pad, t0, 0.075)
-        bass = tone(hz(notes[0] - 12), 4 * beat, "triangle", 0.05, 0.5)
-        track.add(bass, t0, 0.26)
-        for b in range(4):
-            tb = t0 + b * beat
-            if b in (0, 2) and not (last and b == 2):
-                track.add(kick(0.3, 1.1), tb, 0.45)
-            if b in (1, 3) and not last:
-                track.add(highpass(snare(0.12), 2500), tb, 0.16)
-            if not last:
-                for k in range(2):
-                    track.add(hat(0.04, 0.01), tb + k * beat / 2, 0.07)
-    bells = [
-        [72, None, 76, None, 79, None, 76, None],
-        [74, None, 79, None, 83, None, 79, None],
-        [72, None, 76, None, 81, None, 76, None],
-        [69, None, 72, None, 77, None, 72, None],
-        [76, None, 79, None, 84, None, 79, None],
-        [74, None, 79, None, 83, None, 79, 74],
-        [72, None, 76, None, 81, None, 76, None],
-        [69, None, 72, 74, 77, None, 72, None],
-    ]
-    for i, notes in enumerate(bells):
-        bar = 2 + i
-        melody(track, notes, bar * 4 * beat, beat / 2, bell, 0.16)
-    end = (bars - 1) * 4 * beat
-    for midi in chords[0]:
-        track.add(bell(hz(midi + 12), 2.2), end, 0.14)
-    return track.master(1.2), bpm
-
-
-def write_wav(path, mono):
-    pcm = (np.clip(mono, -1, 1) * 32767).astype("<i2")
-    stereo = np.repeat(pcm[:, None], 2, axis=1)
-    with wave.open(str(path), "wb") as w:
-        w.setnchannels(2)
-        w.setsampwidth(2)
-        w.setframerate(SR)
-        w.writeframes(stereo.tobytes())
-
-
-def read_wav(path):
-    with wave.open(str(path), "rb") as w:
-        raw = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
-        return raw.reshape(-1, w.getnchannels())[:, 0].astype(np.float64) / 32768.0
-
-
-def encode_and_measure(wav_path, mp3_path, source):
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav_path),
-                    "-codec:a", "libmp3lame", "-b:a", "128k", str(mp3_path)], check=True)
-    decoded_path = wav_path.with_suffix(".decoded.wav")
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp3_path),
-                    "-ac", "1", "-ar", str(SR), str(decoded_path)], check=True)
-    decoded = read_wav(decoded_path)
-    decoded_path.unlink()
-    n = min(len(source), len(decoded), SR)
-    size = 1 << int(np.ceil(np.log2(2 * n)))
-    corr = np.fft.irfft(np.fft.rfft(decoded[:n], size) * np.conj(np.fft.rfft(source[:n], size)), size)
-    lag = int(np.argmax(corr[: int(0.25 * SR)]))
-    return lag / SR, len(decoded) / SR
-
-
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    for name, maker in (("warmup-fast", make_fast), ("warmup-slow", make_slow)):
+    for name, maker in (("warmup-fast", make_fast),):
         audio, bpm = maker()
         wav_path = OUT / (name + ".wav")
         mp3_path = OUT / (name + ".mp3")
