@@ -47,6 +47,12 @@ export interface ShotView {
   fov: number
 }
 
+/** 机位标记（检查布置用）：名称 + 视角。 */
+export interface CameraGuideSpec {
+  label: string
+  view: ShotView
+}
+
 export interface WallBackdropSnapshot {
   url: string | null
   mode: WallBackdropMode | null
@@ -62,6 +68,16 @@ export interface StudioSceneHandle {
   getView: () => ShotView
   /** 应用一个任意视角（自定义机位），等价于 setShot 但不走内置机位表。 */
   applyView: (view: ShotView, animate?: boolean) => void
+  /** 机位标记：显示 / 隐藏内置四机位与自定义机位的相机位置、朝向和目标点（检查布置用）。 */
+  setCameraGuides: (on: boolean, custom?: CameraGuideSpec[]) => void
+  /** 自检：画了几台机位标记、其中几台可见（相机自己所在的那台会隐藏）。 */
+  getCameraGuides: () => {
+    on: boolean
+    total: number
+    visible: number
+    labels: string[]
+    entries: Array<{ label: string; visible: boolean }>
+  }
   setLight: (mode: StudioLight) => void
   setProgram: (title: string, subtitle: string) => void
   /** 准备阶段的悬浮对词屏：显示 / 收起（带全息收放动画）。 */
@@ -962,6 +978,112 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     return { position: [position.x, position.y, position.z], target: [target.x, target.y, target.z], fov: camera.fov }
   }
 
+  // ===== 机位标记：检查布置用 =====
+  // 每个机位画一台朝向 target 的小相机、一条指向 target 的线、target 上的小圆点，头顶挂名称牌。
+  // 相机自己所在的机位不画 —— 标记就在镜头里，会糊住画面（每帧按距离隐藏）。
+  const GUIDE_COLOR = '#0a84ff'
+  const GUIDE_CUSTOM_COLOR = '#ff9f0a'
+  let cameraGuides: THREE.Group | null = null
+  let cameraGuideEntries: Array<{ group: THREE.Group; position: THREE.Vector3; label: string }> = []
+  let cameraGuidesCustom: CameraGuideSpec[] = []
+
+  function disposeCameraGuides() {
+    if (!cameraGuides) return
+    scene.remove(cameraGuides)
+    cameraGuides.traverse((item) => {
+      // Sprite 用的是模块级共享几何体，不能 dispose；网格和线是自己的。
+      if (item instanceof THREE.Mesh || item instanceof THREE.Line) item.geometry.dispose()
+      const material = (item as THREE.Mesh).material
+      const materials = Array.isArray(material) ? material : material ? [material] : []
+      for (const one of materials) {
+        const map = (one as THREE.MeshBasicMaterial).map
+        if (map) map.dispose()
+        one.dispose()
+      }
+    })
+    cameraGuides = null
+    cameraGuideEntries = []
+  }
+
+  function guideLabelSprite(label: string, color: string) {
+    const texture = makeTexture(512, 128, (ctx) => {
+      ctx.clearRect(0, 0, 512, 128)
+      ctx.fillStyle = 'rgba(10, 12, 17, 0.88)'
+      ctx.fillRect(6, 6, 500, 116)
+      ctx.strokeStyle = color
+      ctx.lineWidth = 6
+      ctx.strokeRect(6, 6, 500, 116)
+      ctx.fillStyle = '#ffffff'
+      ctx.font = '600 42px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(label, 256, 66)
+    })
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false, toneMapped: false }))
+    sprite.scale.set(1.7, 0.425, 1)
+    sprite.renderOrder = 999
+    return sprite
+  }
+
+  function buildCameraGuides() {
+    disposeCameraGuides()
+    const table = portrait ? PORTRAIT_SHOTS : SHOTS
+    const specs: Array<{ label: string; view: ShotView; color: string }> = [
+      { label: 'CAM 01 空间全局', view: table.wide, color: GUIDE_COLOR },
+      { label: 'CAM 02 人类特写', view: table.human, color: GUIDE_COLOR },
+      { label: 'CAM 03 AI 主播特写', view: table.ai, color: GUIDE_COLOR },
+      { label: 'CAM 04 Slide 特写', view: table.content, color: GUIDE_COLOR },
+      ...cameraGuidesCustom.map((item) => ({ label: item.label, view: item.view, color: GUIDE_CUSTOM_COLOR })),
+    ]
+    const root = new THREE.Group()
+    root.name = 'camera-guides'
+    for (const spec of specs) {
+      const position = new THREE.Vector3(...spec.view.position)
+      const target = new THREE.Vector3(...spec.view.target)
+      const entry = new THREE.Group()
+      // lookAt 让 +Z 指向 target（Object3D 的约定；相机/灯光才反过来）。
+      const rig = new THREE.Group()
+      rig.position.copy(position)
+      rig.lookAt(target)
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.22, 0.46), new THREE.MeshBasicMaterial({ color: spec.color, toneMapped: false }))
+      body.position.z = -0.1
+      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.18, 20), new THREE.MeshBasicMaterial({ color: '#11141c', toneMapped: false }))
+      lens.rotation.x = Math.PI / 2
+      lens.position.z = 0.2
+      rig.add(body, lens)
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([position, target]), new THREE.LineBasicMaterial({ color: spec.color, toneMapped: false }))
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.07, 16, 12), new THREE.MeshBasicMaterial({ color: spec.color, toneMapped: false }))
+      dot.position.copy(target)
+      const label = guideLabelSprite(spec.label, spec.color)
+      label.position.copy(position)
+      label.position.y += 0.42
+      entry.add(rig, line, dot, label)
+      root.add(entry)
+      cameraGuideEntries.push({ group: entry, position, label: spec.label })
+    }
+    scene.add(root)
+    cameraGuides = root
+  }
+
+  function setCameraGuides(on: boolean, custom: CameraGuideSpec[] = []) {
+    cameraGuidesCustom = custom
+    if (!on) {
+      disposeCameraGuides()
+      return
+    }
+    buildCameraGuides()
+  }
+
+  function getCameraGuides() {
+    return {
+      on: !!cameraGuides,
+      total: cameraGuideEntries.length,
+      visible: cameraGuideEntries.filter((entry) => entry.group.visible).length,
+      labels: cameraGuideEntries.map((entry) => entry.label),
+      entries: cameraGuideEntries.map((entry) => ({ label: entry.label, visible: entry.group.visible })),
+    }
+  }
+
   function setShot(shot: StudioShot, animate = true) {
     activeShot = shot
     let definition: ShotView = (portrait ? PORTRAIT_SHOTS : SHOTS)[shot]
@@ -1342,6 +1464,8 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     camera.aspect = width / height
     camera.updateProjectionMatrix()
     if (orientationChanged) setShot(activeShot, false)
+    // 横竖屏用的是两套机位表，标记要跟着重建。
+    if (cameraGuides) buildCameraGuides()
     prepScreen.applyLayout()
     liveScreen.applyLayout()
   }
@@ -1381,6 +1505,12 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     prepScreen.update(elapsed, delta)
     liveScreen.update(elapsed, delta)
     sky.update(elapsed, delta)
+    // 相机自己所在的机位不画：标记就在镜头里，会糊住画面。
+    if (cameraGuides) {
+      for (const entry of cameraGuideEntries) {
+        entry.group.visible = camera.position.distanceTo(entry.position) > 0.6
+      }
+    }
     renderer.render(scene, camera)
   }
   animate()
@@ -1391,6 +1521,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     alive = false
     cancelAnimationFrame(frame)
     cancelWideDrag()
+    disposeCameraGuides()
     renderer.domElement.removeEventListener('pointerdown', onWidePointerDown)
     resizeObserver.disconnect()
     controls.dispose()
@@ -1420,5 +1551,5 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setSky: sky.setSky, getSky: sky.getSky, destroy }
+  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setSky: sky.setSky, getSky: sky.getSky, destroy }
 }

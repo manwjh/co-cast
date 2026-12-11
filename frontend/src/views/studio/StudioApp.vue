@@ -104,6 +104,11 @@ if (new URLSearchParams(location.search).has('debug')) {
     started: !!dancePlayer,
     move: danceStatus.value?.move ?? '',
   })
+  // 机位标记的自检钩子：读画了几台、几台可见，不靠肉眼看截图。
+  ;(window as unknown as Record<string, unknown>).__guides = () => ({
+    on: cameraGuidesOn.value,
+    ...(scene?.getCameraGuides() ?? { total: 0, visible: 0, labels: [] }),
+  })
   // 指针焦点的自检钩子：扫描屏幕找物件、读状态，不靠肉眼看截图。
   ;(window as unknown as Record<string, unknown>).__focus = () => ({
     phase: focus?.state().phase ?? 'idle',
@@ -153,6 +158,8 @@ const hostVideoEl = ref<HTMLVideoElement | null>(null)
 const activeShot = ref<StudioShot>('wide')
 const customShots = ref<CustomShot[]>(loadCustomShots())
 const activeCustomShotId = ref<string | null>(null)
+// 机位标记：把各机位的相机位置画进场景，检查布置用（设置里开关）。
+const cameraGuidesOn = ref(false)
 interface ShotNameDialog { mode: 'create' | 'rename'; id?: string; name: string }
 const shotNameDialog = ref<ShotNameDialog | null>(null)
 const shotNameInput = ref('')
@@ -228,7 +235,11 @@ let liveStick = true
 let liveAutoAt = 0
 const hostVideoOn = ref(false)
 const hostVideoBusy = ref(false)
-const appWindowVideoEls = reactive<Record<ScreenId, HTMLVideoElement | null>>({ main: null, side: null })
+const appWindowVideoElMain = ref<HTMLVideoElement | null>(null)
+const appWindowVideoElSide = ref<HTMLVideoElement | null>(null)
+function appWindowVideoEl(slot: ScreenId): HTMLVideoElement | null {
+  return slot === 'side' ? appWindowVideoElSide.value : appWindowVideoElMain.value
+}
 const appWindowOn = reactive<Record<ScreenId, boolean>>({ main: false, side: false })
 const appWindowBusy = reactive<Record<ScreenId, boolean>>({ main: false, side: false })
 const appWindowLabel = reactive<Record<ScreenId, string>>({ main: '', side: '' })
@@ -358,6 +369,19 @@ function settleShot(value: string, previous: string) {
   if (performanceDriving || director.held) return
   if (director.focus === 'wide') return
   director.manual('wide')
+}
+
+/** 机位标记：内置四机位 + 自定义机位一起画进场景。 */
+function applyCameraGuides() {
+  scene?.setCameraGuides(cameraGuidesOn.value, customShots.value.map((shot, index) => ({
+    label: `C${String(index + 1).padStart(2, '0')} ${shot.name}`,
+    view: shot.view,
+  })))
+}
+
+function toggleCameraGuides() {
+  cameraGuidesOn.value = !cameraGuidesOn.value
+  applyCameraGuides()
 }
 
 function persistCustomShots() {
@@ -1254,7 +1278,7 @@ async function startAppWindow(slot: ScreenId) {
     notify('演播室尚未就绪')
     return
   }
-  const videoEl = appWindowVideoEls[slot]
+  const videoEl = appWindowVideoEl(slot)
   if (!videoEl) {
     notify('视频组件尚未就绪')
     return
@@ -1383,6 +1407,9 @@ watch(() => store.state?.title, () => void refreshSessionMeta())
 watch(activeShot, () => {
   // 表演进行中视线由 face / gaze 动作决定、指针聚焦期间由焦点接管；机位切换不能盖掉它们。
   if (!performanceDriving && !focusOwned) scene?.setAvatarGaze(shotGaze())
+})
+watch(customShots, () => {
+  if (cameraGuidesOn.value) applyCameraGuides()
 })
 watch(() => store.state?.media, () => {
   syncMedia()
@@ -1887,7 +1914,9 @@ onUnmounted(() => {
         </section>
         <section class="settings-grid">
           <button type="button" @click="transition = transition === 'smooth' ? 'cut' : 'smooth'"><span>转场</span><b>{{ transition === 'smooth' ? '平滑移动' : '直接硬切' }}</b></button>
+          <button type="button" @click="toggleCameraGuides"><span>机位标记</span><b>{{ cameraGuidesOn ? '显示中' : '已隐藏' }}</b></button>
         </section>
+        <p v-if="cameraGuidesOn" class="settings-note">切到「空间全局」机位后拖动画面，可以环视检查各机位的位置与朝向；当前机位自己的标记会自动隐藏。</p>
         <section v-if="activeMotion" class="motion-status">
           <h3>动作导演 · TURN {{ activeMotion.turn_id }}</h3>
           <div class="motion-summary">
@@ -1970,8 +1999,8 @@ onUnmounted(() => {
       <button type="button" @click="stopDance">停止舞蹈</button>
     </aside>
     <video ref="hostVideoEl" class="host-video-source" autoplay muted playsinline></video>
-    <video ref="appWindowVideoEls.main" class="host-video-source" autoplay muted playsinline></video>
-    <video ref="appWindowVideoEls.side" class="host-video-source" autoplay muted playsinline></video>
+    <video ref="appWindowVideoElMain" class="host-video-source" autoplay muted playsinline></video>
+    <video ref="appWindowVideoElSide" class="host-video-source" autoplay muted playsinline></video>
     <div v-if="toast" class="studio-toast" role="status">{{ toast }}</div>
     <button v-if="cleanMode" class="restore-ui" type="button" @click="cleanMode = false">显示导播界面 <kbd>H</kbd></button>
     <div v-if="!ready && !error" class="scene-loading"><span class="loading-mark"></span><p>正在布置未来演播空间</p><em>LOCAL AVATAR + REAL-TIME 3D</em></div>
