@@ -198,8 +198,8 @@ const STUDIO_LAYOUT = {
   floor: { size: 40, color: '#dedee3', roughness: 0.9, metalness: 0.04 },
   // 地面贴字：两行等大的字直接落在地板上（无底板），位于主持位前方的空地。
   floorText: {
-    size: [5.6, 1.75] as [number, number],   // 宽 × 高（米）
-    position: [0, 0.9] as [number, number],  // x, z 落点；y 抬高 lift 避免与地板共面闪烁
+    size: [16.8, 5.25] as [number, number],  // 宽 × 高（米），3 倍字号等比放大
+    position: [0, -1.5] as [number, number], // x, z 落点；y 抬高 lift 避免与地板共面闪烁
     lift: 0.012,
     lines: ['Hello World', 'Hello humans'],
   },
@@ -495,8 +495,8 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   // 地面贴字贴图：只有字，没有底板。两行字直接落在地板上，用深色 + 轻微投影
   // 保证在浅灰地面上依然读得清。画布顶部对应世界 -z（屏幕方向），所以从观众侧（+z）看是正的。
   function makeFloorTextTexture(lines: readonly string[]): THREE.Texture {
-    const W = 2240
-    const H = 700
+    const W = 6720
+    const H = 2100
     const line1 = (lines[0] ?? '').trim()
     const line2 = (lines[1] ?? '').trim()
     return makeTexture(W, H, (ctx) => {
@@ -505,17 +505,17 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
       ctx.textBaseline = 'alphabetic'
       // 轻微投影：让字从浅灰地板上浮起来一点。
       ctx.shadowColor = 'rgba(0, 0, 0, 0.28)'
-      ctx.shadowBlur = 10
-      ctx.shadowOffsetY = 4
+      ctx.shadowBlur = 30
+      ctx.shadowOffsetY = 12
 
       // 两行一样大，用颜色区分：主行深蓝灰、副行品牌蓝。
-      const font = '600 150px -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", sans-serif'
+      const font = '600 450px -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", sans-serif'
       ctx.font = font
       ctx.fillStyle = '#243240'
-      ctx.fillText(line1, W / 2, 340)
+      ctx.fillText(line1, W / 2, 1020)
 
       ctx.fillStyle = '#0a84ff'
-      ctx.fillText(line2, W / 2, 540)
+      ctx.fillText(line2, W / 2, 1620)
 
       // 关掉阴影，避免影响后续绘制（这里没有后续，但保持干净）。
       ctx.shadowColor = 'transparent'
