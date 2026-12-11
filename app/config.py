@@ -332,6 +332,27 @@ class Config:
     def sessions_dir(self) -> Path:
         return Path(os.environ.get("LIVE_SESSIONS_DIR") or (ROOT / "sessions"))
 
+    # ---- 天空（开口处天气/时间联动，见 app/http/sky.py）----
+    @property
+    def sky_lat(self) -> float:
+        """天空默认位置纬度（北纬正）。"""
+        return _float("LIVE_SKY_LAT", 22.54)
+
+    @property
+    def sky_lon(self) -> float:
+        """天空默认位置经度（东经正）。"""
+        return _float("LIVE_SKY_LON", 114.06)
+
+    @property
+    def sky_name(self) -> str:
+        """天空默认位置的显示名。"""
+        return os.environ.get("LIVE_SKY_NAME", "深圳")
+
+    @property
+    def sky_ttl(self) -> float:
+        """天气缓存秒数：别每次页面刷新都打外网。"""
+        return _float("LIVE_SKY_TTL", 600.0)
+
     # ---- 替身 ----
     @property
     def mock_api_key(self) -> str:

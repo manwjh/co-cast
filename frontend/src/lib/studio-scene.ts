@@ -29,6 +29,7 @@ import {
 import type { StudioLight, StudioShot, AvatarPoint, AvatarDance } from '@/lib/studio-types'
 import type { FocusTarget } from '@/lib/studio-focus'
 import { mountGlassScreen, type GlassScreenQuad, type GlassScreenSpec } from '@/lib/studio-glass-screen'
+import { mountStudioSky, type SkyData } from '@/lib/studio-sky'
 
 CameraControls.install({ THREE })
 
@@ -108,6 +109,9 @@ export interface StudioSceneHandle {
   /** 只水平旋转贴图，不重新加载图片（滑杆用）。 */
   setWallYaw: (yaw: number) => void
   getWallBackdrop: () => WallBackdropSnapshot
+  /** 开口处天空：按 /__sky 的「时间+天气」驱动太阳/云。 */
+  setSky: (data: SkyData) => void
+  getSky: () => SkyData | null
   /** 相机拖拽开始：返回取消订阅。用于把拖拽和点击区分开。 */
   onControlStart: (listener: () => void) => () => void
   destroy: () => void
@@ -115,6 +119,17 @@ export interface StudioSceneHandle {
 
 // 房间半径 ROOM_RADIUS 来自 studio-capabilities.ts（与后端能力契约共用同一口径）。
 const ROOM_FLOOR_Y = -0.28
+
+// 环形墙开口：前方（+z，观众/相机侧）去掉 1/3 圆周（120°），剩 240° 墙。
+// CylinderGeometry 的 theta=0 在 +z（逆时针增大），所以让开口中心对准 +z：
+// 墙从 thetaStart=60° 画到 300°。天花板跟着切同一块楔形，顶部也透出天空。
+const WALL_OPENING_ARC = (120 * Math.PI) / 180
+const WALL_THETA_START = WALL_OPENING_ARC / 2                 // 60°
+const WALL_THETA_LENGTH = Math.PI * 2 - WALL_OPENING_ARC      // 240°
+// 天花板用 CircleGeometry（旋转 x=π/2 后 theta=90° 落在 +z），thetaStart/thetaLength
+// 与墙对齐：150° → 390°（240°），空出 θ∈[30°,150°]（即 +z 前方）。
+const CEILING_THETA_START = (150 * Math.PI) / 180
+const CEILING_THETA_LENGTH = WALL_THETA_LENGTH
 
 function wallPlacement(x: number, inset = 0.35) {
   const radius = ROOM_RADIUS - inset
@@ -279,8 +294,10 @@ export const LIGHT_PRESETS: Record<StudioLight, LightPreset> = {
 
 export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   const scene = new THREE.Scene()
-  scene.background = new THREE.Color('#e9e9ee')
+  scene.background = null
   scene.fog = null
+  // 开口处天空：默认晴天兜底，/__sky 数据回来后按时间+天气驱动。
+  const sky = mountStudioSky(scene)
 
   const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100)
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' })
@@ -453,7 +470,10 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     side: THREE.DoubleSide,
   })
   const roomWall = new THREE.Mesh(
-    new THREE.CylinderGeometry(ROOM_RADIUS, ROOM_RADIUS, WALL_HEIGHT, 128, 1, true),
+    new THREE.CylinderGeometry(
+      ROOM_RADIUS, ROOM_RADIUS, WALL_HEIGHT, 128, 1, true,
+      WALL_THETA_START, WALL_THETA_LENGTH,
+    ),
     wallMaterial,
   )
   roomWall.position.y = WALL_BASE_Y + WALL_HEIGHT / 2
@@ -554,7 +574,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   }
 
   const ceiling = new THREE.Mesh(
-    new THREE.CircleGeometry(ROOM_RADIUS, 128),
+    new THREE.CircleGeometry(ROOM_RADIUS, 128, CEILING_THETA_START, CEILING_THETA_LENGTH),
     new THREE.MeshStandardMaterial({ color: STUDIO_LAYOUT.ceiling.color, roughness: 0.95, metalness: 0.02 }),
   )
   ceiling.rotation.x = Math.PI / 2
@@ -1306,6 +1326,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     // 屏固定在空间里，不再跟着机位转；收放进度用阻尼，别让 3D 屏和 DOM 内容脱节。
     prepScreen.update(elapsed, delta)
     liveScreen.update(elapsed, delta)
+    sky.update(elapsed, delta)
     renderer.render(scene, camera)
   }
   animate()
@@ -1324,6 +1345,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     setAppScreen(null)
     prepScreen.dispose()
     liveScreen.dispose()
+    sky.dispose()
     programTexture?.dispose()
     scene.traverse((item) => {
       if (!(item instanceof THREE.Mesh) && !(item instanceof THREE.Points)) return
@@ -1343,5 +1365,5 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, destroy }
+  return { setShot, getView, applyView, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setSky: sky.setSky, getSky: sky.getSky, destroy }
 }

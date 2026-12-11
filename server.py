@@ -25,6 +25,7 @@ from app.config import cfg
 from app.singleton import acquire as _acquire_singleton
 from app.http.hotwords import get_hotwords, post_hotwords
 from app.http.rtc_config import get_rtc_config, post_rtc_config
+from app.http.sky import get_sky
 from app.http.stage import (
     MEDIA_MAX, console_page, delete_persona, events, get_cards, get_meta,
     get_jobs, get_personas, get_prep, get_sessions, get_state, get_summary,
@@ -122,6 +123,9 @@ def make_app():
     app.router.add_post("/__touch", post_touch)
     app.router.add_get("/__events", events)
     app.router.add_get("/__tail", tail_log)
+
+    # 天空状态（开口处天气/时间联动，见 app/http/sky.py）
+    app.router.add_get("/__sky", get_sky)
 
     # 静态文件兜底（优先 frontend/dist，回退仓库根）
     app.router.add_get("/{name:.*}", static_file)

@@ -132,6 +132,21 @@ if (new URLSearchParams(location.search).has('debug')) {
   ;(window as unknown as Record<string, unknown>).__wallSet = (id: string) => selectWall(id)
   // 镜头轴心自检：拖动前后读相机位置/看向点。
   ;(window as unknown as Record<string, unknown>).__cameraView = () => scene?.getView() ?? null
+  // 天空自检：读 /__sky 数据是否到达场景（太阳/云量/天气）。
+  ;(window as unknown as Record<string, unknown>).__sky = () => scene?.getSky() ?? null
+  // 调试：直接注入一份天空数据（测试不同天气码的渲染效果）。
+  ;(window as unknown as Record<string, unknown>).__setSky = (code: number, cloud: number, elev?: number, az?: number) => {
+    scene?.setSky({
+      ok: true,
+      location: { lat: 22.54, lon: 114.06, name: '深圳', timezone: 'Asia/Shanghai' },
+      time: { elevation: elev ?? 42, azimuth: az ?? 160, daylight: (elev ?? 42) > -0.8, iso: '', source: 'debug' },
+      weather: { code, label: 'debug', cloudCover: cloud, tempC: null },
+    })
+  }
+  // 直接摆机位看向开口（+z 前方）：验证墙开口 + 天空。传 position/target/fov。
+  ;(window as unknown as Record<string, unknown>).__look = (pos: number[], tgt: number[], fov: number) => {
+    scene?.applyView({ position: [pos[0], pos[1], pos[2]], target: [tgt[0], tgt[1], tgt[2]], fov }, false)
+  }
 }
 const sceneEl = ref<HTMLElement | null>(null)
 const hostVideoEl = ref<HTMLVideoElement | null>(null)
@@ -223,6 +238,7 @@ let hostStream: MediaStream | null = null
 let windowCapture: WindowCaptureHandle | null = null
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let directorTimer: ReturnType<typeof setInterval> | null = null
+let skyTimer: ReturnType<typeof setInterval> | null = null
 let idleTimer: ReturnType<typeof setTimeout> | null = null
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 let avatarTimer: ReturnType<typeof setTimeout> | null = null
@@ -1151,6 +1167,19 @@ function onWallUpload(event: Event) {
   persistWallChoice()
 }
 
+// 天空：拉 /__sky（位置由后端固定，默认深圳），喂给场景。
+// 天气带缓存，刷新间隔大于缓存 TTL 即可；不做浏览器定位。
+async function fetchSky() {
+  try {
+    const res = await fetch('/__sky', { cache: 'no-store' })
+    if (!res.ok) return
+    const data = await res.json() as import('@/lib/studio-sky').SkyData
+    scene?.setSky(data)
+  } catch {
+    // 拉不到就保持默认晴天，不打断页面。
+  }
+}
+
 // 中区（主画面）现在显示什么：媒体 > 标题卡 > PerfXLab Logo。
 const centerZoneLabel = computed(() => {
   const media = store.state?.media
@@ -1438,6 +1467,7 @@ onMounted(async () => {
     scene.setAvatarBodyShape(bodyShape.value)
     scene.setAvatarSkinTone(skinTone.value)
     applyWallChoice()
+    void fetchSky()
     // 适配器：表演的机位切换必须同步到导播读数（activeShot）并让语义导播让位，
     // 否则读数会停在旧机位、语义导播还会在表演中途抢镜。
     performance = createStudioPerformance({
@@ -1571,6 +1601,8 @@ onMounted(async () => {
     elapsed.value += 1
     clockTick.value += 1
   }, 1000)
+  // 天气 10 分钟一刷（/__sky 后端缓存 LIVE_SKY_TTL 秒），太阳随本地时间推进。
+  skyTimer = setInterval(() => { void fetchSky() }, 600000)
   directorTimer = setInterval(() => director.update(window.performance.now()), 250)
   window.addEventListener('keydown', onKeydown)
 })
@@ -1590,7 +1622,7 @@ onUnmounted(() => {
   voice.client.stop()
   cancelAnimationFrame(performanceFrame)
   scene?.destroy()
-  for (const timer of [clockTimer, directorTimer]) {
+  for (const timer of [clockTimer, directorTimer, skyTimer]) {
     if (timer) clearInterval(timer)
   }
   for (const timer of [idleTimer, toastTimer, avatarTimer, prepCloseTimer, liveCloseTimer]) {
