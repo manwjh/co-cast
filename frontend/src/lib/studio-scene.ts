@@ -14,6 +14,7 @@ import {
   SCREEN_ZONE_CENTER,
   SCREEN_ZONE_HEIGHT,
   SCREEN_ZONE_WIDTH,
+  TARGETS,
   type BodyPosition,
   type ScreenZoneId,
 } from '@/lib/studio-capabilities'
@@ -65,13 +66,21 @@ export interface WallBackdropSnapshot {
   offset: { x: number; y: number } | null
 }
 
+/** 单幅画框的只读快照（供外部做「拖拽换图」的持久化与恢复）。 */
+export interface WallArtSnapshot {
+  id: string
+  label: string
+  /** 当前宽高比（宽/高）；换图后随图片比例更新。 */
+  aspect: number
+}
+
 export interface StudioSceneHandle {
   setShot: (shot: StudioShot, animate?: boolean) => void
   /** 读取当前相机视角（position / target / fov），用于「保存自定义机位」。 */
   getView: () => ShotView
   /** 应用一个任意视角（自定义机位），等价于 setShot 但不走内置机位表。 */
   applyView: (view: ShotView, animate?: boolean) => void
-  /** 机位标记：显示 / 隐藏内置四机位与自定义机位的相机位置、朝向和目标点（检查布置用）。 */
+  /** 机位标记：显示 / 隐藏内置机位与自定义机位的相机位置、朝向和目标点（检查布置用）。 */
   setCameraGuides: (on: boolean, custom?: CameraGuideSpec[]) => void
   /** 自检：画了几台机位标记、其中几台可见（相机自己所在的那台会隐藏）。 */
   getCameraGuides: () => {
@@ -131,6 +140,12 @@ export interface StudioSceneHandle {
   /** 只水平旋转贴图，不重新加载图片（滑杆用）。 */
   setWallYaw: (yaw: number) => void
   getWallBackdrop: () => WallBackdropSnapshot
+  /** 更换某幅画框的画心：传 DataURL，按图片比例重算画框宽度（中心沿弧长不动）。 */
+  setWallArtImage: (id: string, dataUrl: string) => void
+  /** 画框清单（只读）：id / 名字 / 当前宽高比。外部用它持久化 + 恢复已换图。 */
+  getWallArt: () => WallArtSnapshot[]
+  /** 拖拽悬停高亮：命中画框时点亮其边框；null / false 全部熄灭。 */
+  setWallArtHighlight: (id: string | null, on: boolean) => void
   /** 开口处天空：按 /__sky 的「时间+天气」驱动太阳/云。 */
   setSky: (data: SkyData) => void
   getSky: () => SkyData | null
@@ -158,6 +173,20 @@ function wallPlacement(x: number, inset = 0.35) {
   return { x, z: -Math.sqrt(radius * radius - x * x), rotY: -Math.asin(x / radius), radius }
 }
 
+// 沿环形墙按「弧长 + 内缩量」定位（全角度版）。
+// wallPlacement 用弦坐标 x，只适用于后墙半圆（z < 0）；画框要铺到左墙前侧（z > 0），
+// 弦坐标会折返，所以这里直接用弧长 arc 解角度：正弧长 = 东侧，负弧长 = 西侧（左墙）。
+function arcPlacement(arc: number, inset = 0.1) {
+  const radius = ROOM_RADIUS - inset
+  const angle = arc / radius
+  return {
+    x: Math.sin(angle) * radius,
+    z: -Math.cos(angle) * radius,
+    rotY: -angle,
+    radius,
+  }
+}
+
 const MAIN_SCREEN_WALL = wallPlacement(0)
 
 // ===== 演播室环境布局：房间/墙/天花板/灯带/挂画/粒子/灯光 的几何与外观。
@@ -183,9 +212,20 @@ const STUDIO_LAYOUT = {
     height: 2.1,
     hangY: 3.65,
     light: { color: '#fff1dc', intensity: 55, distance: 10, angle: 0.5, penumbra: 0.9, decay: 1.2, y: 6.2, forward: 1.4 },
+    // 布局：沿环形墙按「弧长」等间距。arcStart = 第一幅（最靠大屏侧）中心弧长，
+    // spacing = 每幅的弧长步进。负弧长 = 西侧/左墙；越负越靠西（往左前方绕），
+    // 所以左墙「往大屏反方向铺」是弧长递减（spacing 取负）。
+    // 宽画框居中、窄画框贴两端，避免横幅越过开口边缘悬空。
+    arcStart: -12.5,
+    spacing: -3.6,
+    // 每幅规格：aspect = 宽/高（宽 = height × aspect）；src 为 null 时显示 AWAITING 占位。
     items: [
-      { url: '/wall-art/zuo-ge-su-ren.jpg', x: -10.33, aspect: 690 / 1497, id: 'art.portrait', label: '左墙挂画·人物' },
-      { url: '/wall-art/wall-art-02.webp', x: -11.29, aspect: 1371 / 3057, id: 'art.ink', label: '外圈挂画·水墨' },
+      { id: 'art.portrait', label: '做個俗人', aspect: 690 / 1497, src: '/wall-art/zuo-ge-su-ren.jpg' },
+      { id: 'art.slow', label: '慢半拍', aspect: 0.46, src: null },
+      { id: 'art.wide', label: '横幅挂画', aspect: 1.4, src: null },
+      { id: 'art.square', label: '方形挂画', aspect: 1.0, src: null },
+      { id: 'art.plain', label: '說人話', aspect: 0.46, src: null },
+      { id: 'art.ink', label: '水墨', aspect: 1371 / 3057, src: '/wall-art/wall-art-02.webp' },
     ],
   },
   particles: {
@@ -292,11 +332,26 @@ function contentShot(offset: Point, fov: number): ShotView {
   }
 }
 
+// 环视机位：站在中轴观众点、高度对齐大屏中心，原地旋转（机位不位移）。
+// z 沿用 TARGETS.camera 的观众点，和大屏中心线是同一条轴线。
+const ORBIT_POSITION: Point = [TARGETS.camera.x, SCREEN_CENTER_Y, TARGETS.camera.z]
+const ORBIT_TARGET: Point = [ORBIT_POSITION[0], SCREEN_CENTER_Y, -SCREEN_WALL_RADIUS]
+const ORBIT_LOOK_DISTANCE = ORBIT_POSITION[2] - ORBIT_TARGET[2]
+const ORBIT_FOV = 50
+// 竖屏更窄，环视不追求整面大屏入画，只把中心区留在画面里。
+const ORBIT_FOV_PORTRAIT = 60
+const ORBIT_PITCH_LIMIT = 0.55
+
+// human / content 两档已从控制台撤下：不进机位条、机位标记和动作导演契约。
+// 定义保留，供旧语义导播的机位表继续引用；正常直播不会切到。
 const SHOTS: Record<StudioShot, ShotView> = {
-  wide: { position: [6, 5.6, 9], target: [0, 2, -3.33], fov: 48 },
+  // 空间全局：站位往中轴收、往后拉到观众席边缘，42° 收紧取景。
+  // 三区大屏整幅入画、主播约 1/4 画高居中，左右挂画各留一点，避免大片空地。
+  wide: { position: [2.2, 5.6, 11.2], target: [-0.9, 2.4, -4.8], fov: 42 },
   human: zoneShot(LEFT_ZONE, HUMAN_SHOT_DISTANCE * SCREEN_SCALE, HUMAN_SHOT_FOV),
   ai: { position: [1.33, 3.05, POSITIONS.host.z + 3.97], target: [0.03, 1.65, POSITIONS.host.z], fov: 34 },
   content: contentShot(CONTENT_OFFSET, CONTENT_SHOT_FOV),
+  orbit: { position: ORBIT_POSITION, target: ORBIT_TARGET, fov: ORBIT_FOV },
 }
 
 // 跳舞时的全身取景：AI 主播特写会裁掉腿，舞蹈要看全身。位置相对数字人，y 取绝对高度。
@@ -309,6 +364,7 @@ const PORTRAIT_SHOTS: Record<StudioShot, ShotView> = {
   human: zoneShot(LEFT_ZONE, HUMAN_SHOT_DISTANCE_PORTRAIT * SCREEN_SCALE, HUMAN_SHOT_FOV_PORTRAIT),
   ai: { position: [1.53, 3.2, POSITIONS.host.z + 4.83], target: [0.03, 1.65, POSITIONS.host.z], fov: 39 },
   content: contentShot(CONTENT_OFFSET_PORTRAIT, CONTENT_SHOT_FOV_PORTRAIT),
+  orbit: { position: ORBIT_POSITION, target: ORBIT_TARGET, fov: ORBIT_FOV_PORTRAIT },
 }
 
 // 灯光颜色预设：主光(key)/轮廓光(rim)/氛围光(ambient)/曝光，覆盖 StudioLight 全部取值。
@@ -801,26 +857,111 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     }, [strip])
   }
 
-  // 文字画：两幅一组，挂在左侧灯带（x=-9.2）之外的外圈墙上。
-  // 弧形墙按弧长定间距：x 是弦坐标，不是直线距离，所以第二幅的 x 由角度递推。
+  // 墙面挂画：挂在左侧灯带（x=-9.2）之外的外圈墙上，沿弧长等间距铺 6 幅。
+  // 每幅 = 深胡桃木框 + 米白卡纸 + 画心（MeshBasic 不被环境光洗灰）+ 一盏射灯。
+  // 画心「宽 = 高 × aspect」：默认图按各自比例，占位（src 为 null）显示 AWAITING，
+  // 拖拽换图时按新图比例重算宽度，画框中心沿弧长不动。
   const wallArtFrame = standard('#221a14', 0.55, 0.1)
   const wallArtMat = standard('#ece4d3', 0.92, 0.02)
   const WALL_ART_HEIGHT = STUDIO_LAYOUT.wallArt.height
-  function addWallArt(url: string, x: number, aspect: number, focus: { id: string; label: string }) {
-    const texture = new THREE.TextureLoader().load(url)
+
+  interface WallArtRuntime {
+    id: string
+    label: string
+    group: THREE.Group
+    frame: THREE.Mesh
+    mat: THREE.Mesh
+    art: THREE.Mesh
+    material: THREE.MeshBasicMaterial
+    light: THREE.SpotLight
+    highlight: THREE.LineSegments
+    aspect: number
+    /** 用户拖拽换过图：换图后默认图异步加载回来也不能覆盖。 */
+    customized: boolean
+  }
+  const wallArtEntries: WallArtRuntime[] = []
+  const wallArtById = new Map<string, WallArtRuntime>()
+
+  // AWAITING 占位画心：米白宣纸底 + 墨色字，比例跟画框一致，换图前也有东西看。
+  function makeAwaitingTexture(aspect: number): THREE.Texture {
+    const height = 1024
+    const width = Math.max(1, Math.round(height * aspect))
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('Canvas 2D is unavailable')
+    const bg = ctx.createLinearGradient(0, 0, width, height)
+    bg.addColorStop(0, '#f0ead9')
+    bg.addColorStop(0.5, '#e9e1cf')
+    bg.addColorStop(1, '#e3dac6')
+    ctx.fillStyle = bg
+    ctx.fillRect(0, 0, width, height)
+    const inset = Math.max(3, Math.round(height * 0.02))
+    ctx.strokeStyle = '#c9bda4'
+    ctx.lineWidth = Math.max(1, Math.round(height * 0.004))
+    ctx.strokeRect(inset, inset, width - inset * 2, height - inset * 2)
+    ctx.fillStyle = '#3a332a'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    const fontSize = Math.min(height * 0.1, (width * 0.86) / 8)
+    ctx.font = `600 ${fontSize}px Georgia, "STKaiti", "KaiTi", serif`
+    ctx.fillText('AWAITING', width / 2, height / 2)
+    const texture = new THREE.CanvasTexture(canvas)
     texture.colorSpace = THREE.SRGBColorSpace
     texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8)
-    // 画面用 Basic：纸白和墨色保持原样，不被环境光洗灰；墙上的光斑负责“被照亮”。
-    const material = new THREE.MeshBasicMaterial({ map: texture, toneMapped: false })
-    const p = wallPlacement(x, 0.1)
+    return texture
+  }
+
+  // 用 Image 加载（要读 naturalWidth/naturalHeight 算比例）。
+  function loadArtTexture(url: string, done: (texture: THREE.Texture, aspect: number) => void) {
+    const img = new Image()
+    img.onload = () => {
+      const texture = new THREE.Texture(img)
+      texture.colorSpace = THREE.SRGBColorSpace
+      texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8)
+      texture.needsUpdate = true
+      done(texture, img.naturalWidth / Math.max(1, img.naturalHeight))
+    }
+    img.src = url
+  }
+
+  function resizeWallArt(entry: WallArtRuntime, aspect: number) {
+    const width = WALL_ART_HEIGHT * aspect
+    entry.aspect = aspect
+    entry.frame.geometry.dispose()
+    entry.frame.geometry = new THREE.BoxGeometry(width + 0.18, WALL_ART_HEIGHT + 0.18, 0.06)
+    entry.mat.geometry.dispose()
+    entry.mat.geometry = new THREE.PlaneGeometry(width + 0.04, WALL_ART_HEIGHT + 0.04)
+    entry.art.geometry.dispose()
+    entry.art.geometry = new THREE.PlaneGeometry(width, WALL_ART_HEIGHT)
+    entry.highlight.geometry.dispose()
+    entry.highlight.geometry = new THREE.EdgesGeometry(new THREE.BoxGeometry(width + 0.18, WALL_ART_HEIGHT + 0.18, 0.06))
+  }
+
+  function createWallArt(spec: { id: string; label: string; aspect: number; src: string | null }, arc: number) {
+    const p = arcPlacement(arc, 0.1)
+    const width = WALL_ART_HEIGHT * spec.aspect
     const group = new THREE.Group()
     group.position.set(p.x, STUDIO_LAYOUT.wallArt.hangY, p.z)
     group.rotation.y = p.rotY
     world.add(group)
-    const width = WALL_ART_HEIGHT * aspect
-    addBox(group, [width + 0.18, WALL_ART_HEIGHT + 0.18, 0.06], [0, 0, 0], wallArtFrame)
-    addMesh(group, new THREE.PlaneGeometry(width + 0.04, WALL_ART_HEIGHT + 0.04), wallArtMat, [0, 0, 0.026], false)
-    addMesh(group, new THREE.PlaneGeometry(width, WALL_ART_HEIGHT), material, [0, 0, 0.032], false)
+
+    const material = new THREE.MeshBasicMaterial({ toneMapped: false })
+    const frame = addBox(group, [width + 0.18, WALL_ART_HEIGHT + 0.18, 0.06], [0, 0, 0], wallArtFrame)
+    const mat = addMesh(group, new THREE.PlaneGeometry(width + 0.04, WALL_ART_HEIGHT + 0.04), wallArtMat, [0, 0, 0.026], false)
+    const art = addMesh(group, new THREE.PlaneGeometry(width, WALL_ART_HEIGHT), material, [0, 0, 0.032], false)
+
+    // 拖拽悬停高亮边框：暖黄描边，默认熄灭；不参与射线（不挡画心命中）。
+    const highlight = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(width + 0.18, WALL_ART_HEIGHT + 0.18, 0.06)),
+      new THREE.LineBasicMaterial({ color: '#ffb84d', transparent: true, opacity: 0 }),
+    )
+    highlight.position.set(0, 0, 0.035)
+    highlight.visible = false
+    highlight.raycast = () => {}
+    group.add(highlight)
+
     const artLight = new THREE.SpotLight(
       STUDIO_LAYOUT.wallArt.light.color,
       STUDIO_LAYOUT.wallArt.light.intensity,
@@ -832,15 +973,61 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     artLight.position.set(p.x, STUDIO_LAYOUT.wallArt.light.y, p.z + STUDIO_LAYOUT.wallArt.light.forward)
     artLight.target.position.set(p.x, STUDIO_LAYOUT.wallArt.hangY, p.z)
     scene.add(artLight, artLight.target)
+
+    const entry: WallArtRuntime = {
+      id: spec.id, label: spec.label, group, frame, mat, art, material, light: artLight, highlight,
+      aspect: spec.aspect, customized: false,
+    }
+    wallArtEntries.push(entry)
+    wallArtById.set(spec.id, entry)
+
+    if (spec.src) {
+      loadArtTexture(spec.src, (texture, aspect) => {
+        if (entry.customized) { texture.dispose(); return }
+        if (Math.abs(aspect - entry.aspect) > 0.001) resizeWallArt(entry, aspect)
+        entry.material.map = texture
+        entry.material.needsUpdate = true
+      })
+    } else {
+      entry.material.map = makeAwaitingTexture(spec.aspect)
+      entry.material.needsUpdate = true
+    }
+
     registerFocus({
-      id: focus.id,
-      label: focus.label,
+      id: spec.id,
+      label: spec.label,
       kind: 'art',
       anchor: { x: p.x, y: STUDIO_LAYOUT.wallArt.hangY, z: p.z },
     }, [group])
   }
-  for (const item of STUDIO_LAYOUT.wallArt.items) {
-    addWallArt(item.url, item.x, item.aspect, { id: item.id, label: item.label })
+
+  STUDIO_LAYOUT.wallArt.items.forEach((item, index) => {
+    createWallArt(item, STUDIO_LAYOUT.wallArt.arcStart + index * STUDIO_LAYOUT.wallArt.spacing)
+  })
+
+  function setWallArtImage(id: string, dataUrl: string) {
+    const entry = wallArtById.get(id)
+    if (!entry) return
+    loadArtTexture(dataUrl, (texture, aspect) => {
+      if (Math.abs(aspect - entry.aspect) > 0.001) resizeWallArt(entry, aspect)
+      const old = entry.material.map
+      entry.material.map = texture
+      entry.material.needsUpdate = true
+      entry.customized = true
+      if (old && old !== texture) old.dispose()
+    })
+  }
+
+  function getWallArt(): WallArtSnapshot[] {
+    return wallArtEntries.map((e) => ({ id: e.id, label: e.label, aspect: e.aspect }))
+  }
+
+  function setWallArtHighlight(id: string | null, on: boolean) {
+    for (const entry of wallArtEntries) {
+      const active = on && entry.id === id
+      entry.highlight.visible = active
+      ;(entry.highlight.material as THREE.LineBasicMaterial).opacity = active ? 0.95 : 0
+    }
   }
 
   const avatar = mountStudioAvatar(new THREE.Vector3(POSITIONS.host.x, POSITIONS.host.y, POSITIONS.host.z))
@@ -913,6 +1100,18 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     t0: THREE.Vector3
     right: THREE.Vector3
   } | null = null
+  // 环视机位：机位钉在中轴观众点，拖动只改 yaw / pitch，不位移。
+  let orbitYaw = 0
+  let orbitPitch = 0
+  let orbitDrag: {
+    id: number
+    startX: number
+    startY: number
+    yaw: number
+    pitch: number
+  } | null = null
+  const DEFAULT_MIN_POLAR = Math.PI * 0.16
+  const DEFAULT_MAX_POLAR = Math.PI * 0.48
   // AI 机位盯的高度：平时是胸口，跳舞时降到腰腿之间好让全身入画。
   let aiTargetHeight = 1.65
   let alive = true
@@ -943,15 +1142,36 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     return liveScreen.getQuad()
   }
 
+  function isOrbitView() {
+    return activeShot === 'orbit' && !customViewActive
+  }
+
+  function restorePolarLimits() {
+    controls.minPolarAngle = DEFAULT_MIN_POLAR
+    controls.maxPolarAngle = DEFAULT_MAX_POLAR
+  }
+
   function syncCameraMode() {
-    // wide 左键交给自定义轴心旋转；特写/自定义机位仍交给 CameraControls 绕被摄对象转。
+    // wide / 环视的左键交给自定义旋转；特写/自定义机位仍交给 CameraControls 绕被摄对象转。
     const wide = activeShot === 'wide' && !customViewActive
-    controls.mouseButtons.left = wide ? CameraControls.ACTION.NONE : CameraControls.ACTION.ROTATE
-    controls.touches.one = wide ? CameraControls.ACTION.NONE : CameraControls.ACTION.TOUCH_ROTATE
+    const orbit = isOrbitView()
+    controls.mouseButtons.left = wide || orbit ? CameraControls.ACTION.NONE : CameraControls.ACTION.ROTATE
+    controls.mouseButtons.right = orbit ? CameraControls.ACTION.NONE : CameraControls.ACTION.TRUCK
+    controls.mouseButtons.middle = orbit ? CameraControls.ACTION.NONE : CameraControls.ACTION.DOLLY
+    controls.mouseButtons.wheel = orbit ? CameraControls.ACTION.NONE : CameraControls.ACTION.DOLLY
+    controls.touches.one = wide || orbit ? CameraControls.ACTION.NONE : CameraControls.ACTION.TOUCH_ROTATE
+    controls.touches.two = orbit ? CameraControls.ACTION.NONE : CameraControls.ACTION.TOUCH_DOLLY_TRUCK
+    controls.touches.three = orbit ? CameraControls.ACTION.NONE : CameraControls.ACTION.TOUCH_TRUCK
+    // 环视机位与 target 等高，极角到 90°，先放开限制；离开环视的过渡结束后再收回。
+    if (orbit) {
+      controls.minPolarAngle = 0.02
+      controls.maxPolarAngle = Math.PI - 0.02
+    }
   }
 
   function applyViewInternal(view: ShotView, animate = true, custom = false) {
     cancelWideDrag()
+    cancelOrbitDrag()
     customViewActive = custom
     syncCameraMode()
     targetFov = view.fov
@@ -964,10 +1184,13 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     const promise = controls.normalizeRotations().setLookAt(...view.position, ...view.target, animate)
     if (animate) {
       void promise.then(() => {
-        if (token === viewToken) viewTransitioning = false
+        if (token !== viewToken) return
+        viewTransitioning = false
+        if (!isOrbitView()) restorePolarLimits()
       })
     } else {
       viewTransitioning = false
+      if (!isOrbitView()) restorePolarLimits()
     }
   }
 
@@ -1082,9 +1305,8 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     const table = portrait ? PORTRAIT_SHOTS : SHOTS
     const specs: Array<{ label: string; view: ShotView; color: string }> = [
       { label: 'CAM 01 空间全局', view: table.wide, color: GUIDE_COLOR },
-      { label: 'CAM 02 人类特写', view: table.human, color: GUIDE_COLOR },
-      { label: 'CAM 03 AI 主播特写', view: table.ai, color: GUIDE_COLOR },
-      { label: 'CAM 04 Slide 特写', view: table.content, color: GUIDE_COLOR },
+      { label: 'CAM 02 AI 主播特写', view: table.ai, color: GUIDE_COLOR },
+      { label: 'CAM 03 环视', view: table.orbit, color: GUIDE_COLOR },
       ...cameraGuidesCustom.map((item) => ({ label: item.label, view: item.view, color: GUIDE_CUSTOM_COLOR })),
     ]
     const root = new THREE.Group()
@@ -1144,6 +1366,11 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   function setShot(shot: StudioShot, animate = true) {
     activeShot = shot
     let definition: ShotView = (portrait ? PORTRAIT_SHOTS : SHOTS)[shot]
+    if (shot === 'orbit') {
+      // 每次切回环视都从正前方开始；转过之后点一下当前机位也能复位。
+      orbitYaw = 0
+      orbitPitch = 0
+    }
     if (shot === 'ai') {
       if (danceFraming) definition = portrait ? DANCE_AI_SHOT_PORTRAIT : DANCE_AI_SHOT
       aiTargetHeight = danceFraming ? definition.target[1] : 1.65
@@ -1438,9 +1665,46 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     window.removeEventListener('pointercancel', onWidePointerUp)
   }
 
-  function onWidePointerDown(event: PointerEvent) {
-    if (event.button !== 0 || wideDrag) return
-    if (activeShot !== 'wide' || customViewActive || viewTransitioning) return
+  function cancelOrbitDrag() {
+    if (!orbitDrag) return
+    orbitDrag = null
+    window.removeEventListener('pointermove', onOrbitPointerMove)
+    window.removeEventListener('pointerup', onOrbitPointerUp)
+    window.removeEventListener('pointercancel', onOrbitPointerUp)
+  }
+
+  function orbitTarget(): THREE.Vector3 {
+    // yaw=0 看向大屏；拖动只改视角方向，机位钉死在 ORBIT_POSITION。
+    const cosPitch = Math.cos(orbitPitch)
+    return new THREE.Vector3(
+      ORBIT_POSITION[0] + Math.sin(orbitYaw) * cosPitch * ORBIT_LOOK_DISTANCE,
+      ORBIT_POSITION[1] + Math.sin(orbitPitch) * ORBIT_LOOK_DISTANCE,
+      ORBIT_POSITION[2] - Math.cos(orbitYaw) * cosPitch * ORBIT_LOOK_DISTANCE,
+    )
+  }
+
+  function applyOrbitLook(animate = false) {
+    const target = orbitTarget()
+    controls.setLookAt(ORBIT_POSITION[0], ORBIT_POSITION[1], ORBIT_POSITION[2], target.x, target.y, target.z, animate)
+  }
+
+  function onCameraPointerDown(event: PointerEvent) {
+    if (event.button !== 0 || wideDrag || orbitDrag) return
+    if (customViewActive || viewTransitioning) return
+    if (activeShot === 'orbit') {
+      orbitDrag = {
+        id: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        yaw: orbitYaw,
+        pitch: orbitPitch,
+      }
+      window.addEventListener('pointermove', onOrbitPointerMove, { passive: false })
+      window.addEventListener('pointerup', onOrbitPointerUp)
+      window.addEventListener('pointercancel', onOrbitPointerUp)
+      return
+    }
+    if (activeShot !== 'wide') return
     const p0 = controls.getPosition(new THREE.Vector3())
     const t0 = controls.getTarget(new THREE.Vector3())
     const direction = t0.clone().sub(p0).normalize()
@@ -1450,6 +1714,24 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     window.addEventListener('pointermove', onWidePointerMove, { passive: false })
     window.addEventListener('pointerup', onWidePointerUp)
     window.addEventListener('pointercancel', onWidePointerUp)
+  }
+
+  function onOrbitPointerMove(event: PointerEvent) {
+    if (!orbitDrag || event.pointerId !== orbitDrag.id) return
+    event.preventDefault()
+    const height = renderer.domElement.clientHeight || 1
+    // 抓画面：向右拖看左边，向下拖抬头；yaw 不设限可以转满一圈，pitch 夹在 ±31°。
+    orbitYaw = orbitDrag.yaw - ((event.clientX - orbitDrag.startX) / height) * Math.PI * 1.6
+    orbitPitch = Math.max(
+      -ORBIT_PITCH_LIMIT,
+      Math.min(ORBIT_PITCH_LIMIT, orbitDrag.pitch + ((event.clientY - orbitDrag.startY) / height) * Math.PI * 0.8),
+    )
+    applyOrbitLook(false)
+  }
+
+  function onOrbitPointerUp(event: PointerEvent) {
+    if (!orbitDrag || event.pointerId !== orbitDrag.id) return
+    cancelOrbitDrag()
   }
 
   function onWidePointerMove(event: PointerEvent) {
@@ -1536,7 +1818,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   resizeObserver.observe(container)
   resize()
   setShot('wide', false)
-  renderer.domElement.addEventListener('pointerdown', onWidePointerDown)
+  renderer.domElement.addEventListener('pointerdown', onCameraPointerDown)
 
   function animate(now = 0) {
     if (!alive) return
@@ -1583,8 +1865,9 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     alive = false
     cancelAnimationFrame(frame)
     cancelWideDrag()
+    cancelOrbitDrag()
     disposeCameraGuides()
-    renderer.domElement.removeEventListener('pointerdown', onWidePointerDown)
+    renderer.domElement.removeEventListener('pointerdown', onCameraPointerDown)
     resizeObserver.disconnect()
     controls.dispose()
     clearMedia()
@@ -1612,5 +1895,5 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setSky: sky.setSky, getSky: sky.getSky, destroy }
+  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, destroy }
 }

@@ -6,6 +6,8 @@ const SHOT_PRIORITY: Record<StudioShot, number> = {
   human: 1,
   ai: 2,
   content: 3,
+  // 环视只由导播手动切换，语义导播不会请求它；占位只为补全机位表。
+  orbit: 0,
 }
 
 export function createStudioDirector(onChange: (shot: StudioShot) => void) {

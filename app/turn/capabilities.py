@@ -85,7 +85,7 @@ CAPABILITIES = {
                     "head": "nod / shake / tilt / neutral", "arms": "0~1", "smile": "0~1", "brows": "0~1"},
         "semantic": {"name": "stand / walk / turn / bow / salute", "duration": "可选 0.2~10 秒"},
         "wait": {"duration": "0.2~10 秒"},
-        "camera": {"target": "wide / human / ai / content"},
+        "camera": {"target": "wide / ai"},
         "idle": {},
     },
     "constraints": {
@@ -95,7 +95,7 @@ CAPABILITIES = {
         "obstacles": _obstacles(),
         "rules": [
             "站位与机位必须配对：walk_to 之后紧跟一个 camera，target 取该站位的 shot",
-            "指向手势的 target 必须是当前机位画内的主体（human 机位 → 左区，content 机位 → 中区）",
+            "指向手势的 target 必须是当前机位画内的主体（wide 看全屏，ai 只拍主播）",
             "先 gaze 看向目标，再 walk_to 走过去",
             "到达后先 face audience，再做讲解手势",
             "不要连续重复同一动作",

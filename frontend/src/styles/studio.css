@@ -552,6 +552,38 @@ a:focus-visible {
   content: '';
 }
 
+/* 环视机位预览：中轴上的相机 + 一圈可旋转的轨道。 */
+.preview-orbit .preview-person,
+.preview-orbit .preview-plinth {
+  display: none;
+}
+
+.preview-orbit .preview-wall {
+  opacity: 0.35;
+}
+
+.preview-orbit::before {
+  position: absolute;
+  top: 11px;
+  left: 18px;
+  width: 24px;
+  height: 24px;
+  border: 1px dashed var(--studio-accent);
+  border-radius: 50%;
+  content: '';
+}
+
+.preview-orbit::after {
+  position: absolute;
+  top: 21px;
+  left: 28px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--studio-accent);
+  content: '';
+}
+
 .shot-copy {
   display: flex;
   min-width: 0;
@@ -611,6 +643,56 @@ a:focus-visible {
 .shot-edit:hover {
   color: var(--studio-accent);
   background: rgba(10, 132, 255, 0.1);
+}
+
+/* 自定义机位：主按钮 + 卡片右下角的「改名 / 删除」操作，避免把按钮套进按钮。 */
+.shot-slot {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.shot-actions {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  z-index: 2;
+  display: flex;
+  gap: 1px;
+  opacity: 0.55;
+  transition: opacity 0.15s ease;
+}
+
+.shot-slot:hover .shot-actions,
+.shot-slot.active .shot-actions,
+.shot-slot:focus-within .shot-actions {
+  opacity: 1;
+}
+
+.shot-button.custom .shot-copy small {
+  display: none;
+}
+
+.shot-actions .shot-edit {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  font-size: 10px;
+}
+
+.shot-delete {
+  color: var(--studio-faint);
+}
+
+.shot-delete.armed {
+  width: auto;
+  padding: 0 3px;
+  color: #c0392b;
+  background: rgba(192, 57, 43, 0.1);
+}
+
+.shot-delete.armed:hover {
+  color: #c0392b;
+  background: rgba(192, 57, 43, 0.18);
 }
 
 .dock-readout b {

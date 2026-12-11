@@ -42,6 +42,11 @@ STUDIOS = ("talk", "listen")
 FLOORS = ("auto", "human")
 TRANSLATE_DIRS = ("en2zh", "zh2en")
 
+# 3D 主播形象。三个维度都是 id 而不是自由文本：舞台只认自己那几套预设。
+# 跟音色一样属于「人设卡」的属性，但落在这里 —— 舞台页只读场次状态。
+AVATAR_KEYS = ("body", "skin", "outfit")
+DEFAULT_AVATAR = {"body": "standard", "skin": "natural", "outfit": "studio"}
+
 DEFAULT = {
     "rev": 0,
     "phase": "prep",
@@ -66,6 +71,9 @@ DEFAULT = {
     # 声音：音色 ID（空 = 服务默认）+ 语速
     "voice": "",
     "rate": 1.0,
+    # 3D 主播形象：体型 / 肤色 / 服装（id 与 frontend/src/lib/avatar-presets.ts 对齐）。
+    # 和音色一样属于「人设卡」，但落在这里：舞台页只认场次状态，不读预设文件。
+    "avatar": dict(DEFAULT_AVATAR),
     # 上行软件 AGC。真正的处理在 app/audio/enhance.py：
     # VAD 先判原始信号，再 AGC，底噪不会被放大成「有人在说话」。
     "agc": True,
@@ -107,6 +115,25 @@ def clean_media(m) -> dict:
         "sound": bool(cur.get("sound")),
         "mute_ai": bool(cur.get("mute_ai", True)),
     }
+
+
+def clean_avatar(a) -> dict:
+    """校验并归一化 3D 主播形象。缺的维度补默认值，非法字符拒收。
+
+    这是 avatar 的唯一入口：HTTP / CLI / 人设绑定都走这里。
+    不白名单具体 id（那会把前后端版本绑死），只挡字符形状：
+    舞台拿到不认识的 id 会安静回落，不会把场景弄坏。
+    """
+    cur = dict(a or {})
+    out = dict(DEFAULT_AVATAR)
+    for k in AVATAR_KEYS:
+        v = str(cur.get(k) or "").strip()
+        if not v:
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", v):
+            raise ValueError("形象参数不合法：%s" % k)
+        out[k] = v
+    return out
 
 
 def _ensure() -> None:

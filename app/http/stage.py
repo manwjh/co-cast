@@ -25,7 +25,8 @@ from aiohttp import web
 from app.bus import SUBSCRIBERS, publish
 from app.config import cfg
 from app.director.orchestrate import dispatch
-from app.state import FLOORS, PHASES, SCENES, STUDIOS, TRANSLATE_DIRS, clean_media
+from app.state import (DEFAULT_AVATAR, FLOORS, PHASES, SCENES, STUDIOS,
+                       TRANSLATE_DIRS, clean_avatar, clean_media)
 from app.turn.core import ACT, HERE, KIND_ALERT, KIND_SESSION, current_phase, log
 from app.turn.rtc import reset_context, yield_floor
 
@@ -126,7 +127,7 @@ def _snapshot() -> dict:
         # 都以 show.state 为真源，这里统一覆盖，重启也不丢。
         for k in ("phase", "muted", "work", "title", "subtitle", "scene",
                   "studio", "translate", "translateDir", "subtitle_ext", "floor",
-                  "voice", "rate", "agc", "micDevice",
+                  "voice", "rate", "agc", "micDevice", "avatar",
                   "media", "rundown", "rundownIndex", "live_at"):
             if k in ss:
                 body[k] = ss[k]
@@ -236,6 +237,7 @@ async def get_state(request):
             "agc": bool(ss.get("agc", True)),
             # 导演台点名的音源：舞台页刷新后先按它开麦，别被自动挑法换掉。
             "micDevice": ss.get("micDevice") or "",
+            "avatar": ss.get("avatar") or dict(DEFAULT_AVATAR),
             "muted": ss["muted"],
             "work": ss["work"],
             "title": ss["title"],
@@ -291,6 +293,13 @@ async def post_state(request):
             media = clean_media(body_state["media"])
         except ValueError as e:
             return web.json_response({"ok": False, "why": str(e)}, status=400)
+    avatar = None
+    if "avatar" in body_state:
+        try:
+            avatar = clean_avatar(body_state["avatar"])
+        except ValueError as e:
+            return web.json_response({"ok": False, "why": str(e)}, status=400)
+        body_state["avatar"] = avatar
     try:
         if phase:
             _st.set_phase(phase, scene)
@@ -313,6 +322,8 @@ async def post_state(request):
             persist["translateDir"] = tdir
         if media is not None:
             persist["media"] = media
+        if avatar is not None:
+            persist["avatar"] = avatar
         if "rundown" in body_state:
             persist["rundown"] = list(body_state["rundown"] or [])
         if "rundownIndex" in body_state:
@@ -396,6 +407,9 @@ async def post_stage(request):
         if "media" in data:
             s["media"] = clean_media(data.get("media"))
             persist["media"] = s["media"]
+        if "avatar" in data:
+            s["avatar"] = clean_avatar(data.get("avatar"))
+            persist["avatar"] = s["avatar"]
         for k in ("camVisible", "aiVisible", "mirror", "guides"):
             if k in data:
                 s[k] = bool(data[k])
@@ -422,6 +436,24 @@ async def post_stage(request):
         except Exception:
             pass
     return web.json_response({"ok": True, "state": s, "rev": STATE["rev"]})
+
+
+def _apply_persona_binding(persona: str) -> dict:
+    """把这张人设卡绑定的音色/语速/形象落到本场状态。
+
+    整张覆盖，不做「有就改、没有就留着」：留旧值等于老耿的声音跟着小闹
+    上场，这种错位比没声音更难查。换场 / 换人设 / 重开都走这里。
+    """
+    from app import state as _st
+    from show.compose import persona_binding
+    b = persona_binding(persona)
+    patch = {
+        "voice": b.get("voice", ""),
+        "rate": float(b.get("rate", 1.0)),
+        "avatar": {**DEFAULT_AVATAR, **(b.get("avatar") or {})},
+    }
+    _st.update(**patch)
+    return patch
 
 
 async def post_newshow(request):
@@ -478,6 +510,10 @@ async def post_newshow(request):
                rundown=[], rundownIndex=-1, live_at=0.0,
                studio="talk", translate=True, floor="auto",
                title=title, subtitle=subtitle, media=clean_media({}))
+    try:
+        _apply_persona_binding(persona)
+    except Exception as e:
+        log("人设卡绑定落盘失败：%s" % e, kind=KIND_ALERT, warn=True)
     try:
         from show import view as _view, cues as _cues
         _view.reset()
@@ -555,6 +591,12 @@ async def post_identity(request):
     except Exception as e:
         # 页面上的标题照常生效；落盘失败只影响重启后的恢复，但必须留痕。
         log("标题落盘失败：%s", e, kind=KIND_ALERT, warn=True)
+    # 人设一换，音色/形象跟着换。准备阶段引擎还没起，音色下一场开播就会用上。
+    if persona is not None:
+        try:
+            _apply_persona_binding(persona)
+        except Exception as e:
+            log("人设卡绑定落盘失败：%s" % e, kind=KIND_ALERT, warn=True)
     STATE["state"].update({"title": title, "subtitle": subtitle})
     STATE["rev"] += 1
     STATE["ts"] = time.time()
@@ -635,6 +677,10 @@ async def post_restart(request):
     except Exception as e:
         return web.json_response({"ok": False, "why": "重开失败：%s" % e}, status=500)
 
+    try:
+        _apply_persona_binding(persona)
+    except Exception as e:
+        log("人设卡绑定落盘失败：%s" % e, kind=KIND_ALERT, warn=True)
     try:
         from show.logging_setup import clear as _clear_log
         _clear_log("agentic-rtc")
@@ -883,7 +929,11 @@ async def get_personas(request):
 
 
 async def post_persona(request):
-    """保存/新建一个人设预设。{id, content}。"""
+    """保存/新建一个人设预设。{id, content, voice?, rate?, avatar?}
+
+    正文和绑定一起提交：导演台一张卡存一次，不拆成两个请求 —— 拆了就会出现
+    「正文存了、音色没存」的半张卡。没带绑定字段 = 只改正文，不动旧绑定。
+    """
     from show.compose import save_persona
     try:
         data = await request.json()
@@ -891,8 +941,11 @@ async def post_persona(request):
         data = {}
     pid = (data.get("id") or "").strip()
     content = data.get("content") or ""
+    binding = None
+    if any(k in data for k in ("voice", "rate", "avatar")):
+        binding = {k: data[k] for k in ("voice", "rate", "avatar") if k in data}
     try:
-        pid = save_persona(pid, content)
+        pid = save_persona(pid, content, binding)
     except ValueError as e:
         return web.json_response({"ok": False, "why": str(e)}, status=400)
     return web.json_response({"ok": True, "id": pid})
@@ -1159,7 +1212,7 @@ async def post_voice_preview(request):
         data = await request.json()
     except Exception:
         data = {}
-    text = (data.get("text") or "").strip()[:120] or "你好，我是半拍。今天想和你聊点有意思的。"
+    text = (data.get("text") or "").strip()[:120] or "你好，我是这场直播的 AI 主播。今天想和你聊点有意思的。"
     voice = str(data.get("voice") or "").strip()[:64]
     try:
         wav = await preview_voice(text, voice)

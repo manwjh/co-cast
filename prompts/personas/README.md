@@ -30,3 +30,23 @@
 1. `show/compose.py` 的 `_persona_path()` 决定读哪个文件：空 / `banpai` → `prompts/roles/persona.md`，其余 → `prompts/personas/<id>.md`。
 2. 场次 `meta.json` 的 `persona` 字段由 `show/recorder.py` 的 `start_session` / `set_identity` 落盘；本场 prompt 由 `current_roles()` 按它拼装。
 3. 导演台「新的一场」的 AI 主播下拉、人设编辑器都走 `/__personas` 端点。
+
+## 音色 / 形象绑定（`_bindings.json`）
+
+一张人设卡 = 正文（`.md`）+ 机器字段（音色 / 语速 / 体型 / 肤色 / 服装）。
+后者存在 `prompts/personas/_bindings.json`，按人设 id 索引，例如：
+
+```json
+{
+  "laogeng": {
+    "voice": "onyx",
+    "rate": 1.0,
+    "avatar": { "body": "tall", "skin": "tan", "outfit": "formal" }
+  }
+}
+```
+
+- 这个文件是**本机配置**（`.gitignore` 已忽略），新建的人设/调过的音色不随仓库走。
+- 换场、换人设、重开时整张卡覆盖：没有绑定就回到服务默认，不会把上一个主播的声音带过去。
+- 正文里的「建议 voice_id」只作为提示（`voice_hint`），不会自动套用 —— 老预设那行有「中低慢」「shimmer 或 nova」这种自然语言，当 id 用会把引擎带坏。导演台会给出「套用」按钮。
+- 「半拍」的绑定也存这里，键是 `banpai`（对应 `roles/persona.md`）。

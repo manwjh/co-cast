@@ -3,6 +3,14 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { connectSse } from '@/api/sse'
 import type { StageState } from '@/api/types'
+import {
+  AVATAR_BODIES,
+  AVATAR_OUTFITS,
+  AVATAR_SKINS,
+  DEFAULT_AVATAR_LOOK,
+  normalizeAvatarLook,
+  type AvatarLook,
+} from '@/lib/avatar-presets'
 
 const S = reactive<Partial<StageState>>({
   scene: '',
@@ -52,6 +60,13 @@ function histTurns(m: any): number {
 function histProblems(m: any): string[] {
   return Array.isArray(m && m.problems) ? m.problems : []
 }
+/** 这场用的哪位主播：老的场次没有 persona 字段，就空着。 */
+function histPersona(m: any): string {
+  const id = String((m && m.persona) || '').trim()
+  if (!id) return ''
+  const p = personaById(id)
+  return p ? p.name : id
+}
 const statusText = ref('')
 // 收播过程卡：和舞台页同一份 SSE busy 事件，导演台也得看得见「到哪一步了」。
 const busy = ref(false)
@@ -78,8 +93,17 @@ const personaSel = ref('')
 const personaEditId = ref('')
 const personaEditText = ref('')
 const personaNewId = ref('')
-const voiceId = ref('')
-const rateVal = ref(1)
+// 人设卡的声音/形象草稿：只在「保存」时落到预设文件。
+// 注意和 S.voice / S.rate / S.avatar（本场正在用的）分开 —— 编辑一张卡不等于
+// 立刻改台子，只有这张卡正是本场在用的那张时才顺带推给舞台。
+const personaDraft = reactive({
+  voice: '',
+  rate: 1,
+  avatar: { ...DEFAULT_AVATAR_LOOK } as AvatarLook,
+})
+// 音色下拉目前只有这几套（供应商给的 6 个基础声线）。输入框仍允许手填：
+// 换供应商时新 id 不用改前端也能试。
+const VOICE_IDS = ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer']
 // 音源：当前用的是哪个输入 + 本机能选哪些。文件名/标签都在服务端 /__health 里，
 // 这里只负责显示和「换」。自动挑法会挑到无线接力麦（iPhone/AirPods），
 // 那种麦一半帧是零，人得能一眼看见、一手换掉。
@@ -128,12 +152,6 @@ async function post(path: string, body: unknown): Promise<any> {
 function applyState(s: Partial<StageState>) {
   if (!s) return
   Object.assign(S, s)
-  if (document.activeElement !== document.getElementById('voiceId')) {
-    voiceId.value = s.voice || ''
-  }
-  if (document.activeElement !== document.getElementById('rate')) {
-    rateVal.value = Number(s.rate || 1) || 1
-  }
 }
 
 async function loadStage() {
@@ -401,6 +419,23 @@ function personaById(id: string) {
   return personaList.value.find((p) => p.id === id)
 }
 
+/** 场次里空的 persona 就是默认「半拍」。比较「这张卡是不是本场在用的」时得算上。 */
+const currentPersonaId = computed(() => personaCur.value || 'banpai')
+function isCurrentPersona(id: string) {
+  return !!id && id === currentPersonaId.value
+}
+
+/** 把人设正文 + 声音/形象一起灌进编辑器。 */
+function syncPersonaDraft(id: string) {
+  const p = personaById(id)
+  if (!p) return
+  personaEditId.value = id
+  personaEditText.value = p.content || ''
+  personaDraft.voice = p.voice || ''
+  personaDraft.rate = Number(p.rate || 1) || 1
+  Object.assign(personaDraft.avatar, normalizeAvatarLook(p.avatar))
+}
+
 async function loadPersonas() {
   try {
     const r = await fetch('/__personas', { cache: 'no-store' })
@@ -408,13 +443,13 @@ async function loadPersonas() {
     personaList.value = d.personas || []
     personaCur.value = d.current || ''
     if (!personaSel.value) personaSel.value = d.current || ''
-    // 没在编辑时，让编辑器跟着「当前场次」的人设走
-    if (!personaEditId.value || !personaById(personaEditId.value)) {
-      const p = personaList.value.find((x) => x.id === (d.current || ''))
-      if (p) {
-        personaEditId.value = p.id
-        personaEditText.value = p.content || ''
-      }
+    // 没在编辑时，让编辑器跟着「当前场次」的人设走；
+    // 正在编辑且没脏时也刷新（别的页面可能改了同一张卡），脏了就留着人的输入。
+    const keep = personaEditId.value && personaById(personaEditId.value)
+    if (!keep) {
+      syncPersonaDraft(currentPersonaId.value || (personaList.value[0] || {}).id || '')
+    } else if (!personaDirty.value) {
+      syncPersonaDraft(personaEditId.value)
     }
   } catch {
     /* ignore */
@@ -422,10 +457,9 @@ async function loadPersonas() {
 }
 
 function editPersona(id: string) {
-  const p = personaById(id)
-  if (!p) return
-  personaEditId.value = id
-  personaEditText.value = p.content || ''
+  if (!id || id === personaEditId.value) return
+  if (personaDirty.value) toast('上一张卡有没保存的改动，已放下（先保存才留得住）')
+  syncPersonaDraft(id)
 }
 
 function newPersona() {
@@ -437,26 +471,78 @@ function newPersona() {
   personaNewId.value = ''
   personaEditId.value = id
   personaEditText.value = '# ' + id + ' · 新人设\n\n> 第二人称、命令式；既是人物设定，也是 system prompt。\n\n---\n\n你叫**' + id + '**。\n\n你是这场直播里王哥的搭档。你和王哥共用同一个房间、同一支麦克风、同一个声场。\n\n## 你是什么\n\n你是 AI。你不装。\n\n## 性格\n\n（写 3-5 条）\n\n## 怎么说话\n\n（语言风格，具体到句式）\n\n## 你不做什么\n\n## 声音\n\n（音色 / 语速）\n\n## 一句话自我介绍\n\n> 我是' + id + '。\n\n## 和主持人的关系\n\n## 语气红线\n\n- 不许质问、埋怨、阴阳怪气。\n- 不许用「嗯」「哦」「啊」「行」「好」作为整句回答。\n'
+  personaDraft.voice = ''
+  personaDraft.rate = 1
+  Object.assign(personaDraft.avatar, DEFAULT_AVATAR_LOOK)
+}
+
+function personaCardBody(id: string) {
+  return {
+    id,
+    content: personaEditText.value,
+    voice: personaDraft.voice.trim(),
+    rate: Number(personaDraft.rate) || 1,
+    avatar: { ...personaDraft.avatar },
+  }
 }
 
 async function savePersona() {
   const id = personaEditId.value.trim()
-  const content = personaEditText.value
   if (!id) {
     toast('人设 id 不能为空')
     return
   }
-  if (!content.trim()) {
+  if (!personaEditText.value.trim()) {
     toast('内容不能为空')
     return
   }
-  const r = await post('/__personas', { id, content })
-  if (r && r.ok) {
-    toast('人设已存：' + r.id)
-    await loadPersonas()
-  } else {
+  const body = personaCardBody(id)
+  const r = await post('/__personas', body)
+  if (!r || !r.ok) {
     toast('没存上：' + ((r && r.why) || '服务没应'))
+    return
   }
+  // 这张卡就是本场在用的：语速/形象立即生效，音色等下一次建会话（下一场）。
+  // 别的卡只存文件，不碰正在播的台子。
+  if (isCurrentPersona(id)) {
+    const live = await post('/__stage', {
+      voice: body.voice,
+      rate: body.rate,
+      avatar: body.avatar,
+    })
+    if (live && live.ok) loadStage()
+  }
+  toast('人设已存：' + r.id + (isCurrentPersona(id) ? ' · 语速/形象已用于本场，音色下一场' : ' · 下次用这张卡时生效'))
+  await loadPersonas()
+  // 以落盘版为准：正文尾部的空行被服务端 strip 过，不重新灌一次会一直显示「未保存」。
+  syncPersonaDraft(id)
+}
+
+/** 复制一张卡：先落盘一份（否则下拉里看不见），再把人切过去，改完记得再保存。 */
+async function duplicatePersona() {
+  const src = editingPersona.value
+  if (!src) {
+    toast('先选一张要复制的人设')
+    return
+  }
+  const used = new Set(personaList.value.map((p) => p.id))
+  let n = 2
+  let id = src.id + '-copy'
+  while (used.has(id)) id = src.id + '-copy-' + n++
+  const r = await post('/__personas', {
+    id,
+    content: src.content || '',
+    voice: src.voice || '',
+    rate: Number(src.rate || 1),
+    avatar: normalizeAvatarLook(src.avatar),
+  })
+  if (!r || !r.ok) {
+    toast('复制失败：' + ((r && r.why) || '服务没应'))
+    return
+  }
+  await loadPersonas()
+  syncPersonaDraft(id)
+  toast('已复制为 ' + id + ' · 改完内容再点保存')
 }
 
 async function removePersona() {
@@ -535,28 +621,19 @@ async function toggleSubtitle() {
   toast(on ? '字幕：含外部音源' : '字幕：仅对话')
 }
 
-// ---------------------------------------------------------------- 声音
-async function voiceApply() {
-  const voice = voiceId.value.trim()
-  const rate = Number(rateVal.value) || 1
-  const r = await post('/__stage', { voice, rate })
-  if (r && r.ok) {
-    toast('声音已存：音色下一场生效，语速立即')
-    loadStage()
-  } else {
-    toast('没存上：' + ((r && r.why) || '服务没应'))
-  }
-}
-
+// ---------------------------------------------------------------- 音色（人设卡）
+// 试听用「卡里的」音色/语速，不碰本场：听完再决定存不存。
+// 默认念这张卡自己的自我介绍，否则选谁都听着像同一个人。
 async function voiceTry() {
-  const voice = voiceId.value.trim()
-  const rate = Number(rateVal.value) || 1
+  const voice = personaDraft.voice.trim()
+  const rate = Number(personaDraft.rate) || 1
+  const text = String(editingPersona.value?.intro || '').trim()
   let actx: AudioContext | null = null
   try {
     const r = await fetch('/__voice/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ voice, rate }),
+      body: JSON.stringify({ voice, rate, text }),
     })
     if (!r.ok) {
       const d = await r.json().catch(() => ({}))
@@ -595,7 +672,6 @@ async function voiceTry() {
 const phaseLabel = computed(() => ({ prep: '准备', live: '直播', pause: '暂停', end: '结束' } as Record<string, string>)[S.phase || ''] || S.phase || '')
 const studioLabel = computed(() => ({ listen: '聆听', talk: '对话' } as Record<string, string>)[S.studio || ''] || '')
 const floorLabel = computed(() => ({ auto: '自动', human: '人' } as Record<string, string>)[S.floor || ''] || '')
-const voiceNow = computed(() => (S.voice || '服务默认') + ' · ' + Number(S.rate || 1).toFixed(2) + 'x')
 
 const rtcCfg = ref<any>(null)
 const rtcCfgError = ref('')
@@ -714,10 +790,64 @@ const rtcProtocol = computed(() => rtcCfg.value && rtcCfg.value.version
   : '协议待握手')
 
 const personaCurLabel = computed(() => {
-  const p = personaList.value.find((x) => x.id === personaCur.value)
+  const p = personaList.value.find((x) => x.id === currentPersonaId.value)
   return p ? `${p.name} · ${p.tag}` : '默认'
 })
 const editingPersona = computed(() => personaList.value.find((x) => x.id === personaEditId.value))
+const personaDirty = computed(() => {
+  if (!personaEditId.value) return false
+  const p = editingPersona.value
+  // 新建还没落盘：编辑器里有一张列表里没有的卡，一定算未保存。
+  if (!p) return true
+  return personaEditText.value !== (p.content || '')
+    || personaDraft.voice !== (p.voice || '')
+    || Math.abs(Number(personaDraft.rate) - Number(p.rate || 1)) > 1e-6
+    || JSON.stringify(personaDraft.avatar) !== JSON.stringify(normalizeAvatarLook(p.avatar))
+})
+const draftRateLabel = computed(() => Number(personaDraft.rate || 1).toFixed(2) + 'x')
+/** 本场正在用的声音；和卡里的草稿分开显示，避免「改了卡以为台上也变了」。 */
+const liveVoiceLabel = computed(() => (S.voice || '服务默认') + ' · ' + Number(S.rate || 1).toFixed(2) + 'x')
+/** 正文里写了「建议 voice_id」而且能对上已知音色时，给一键套用。 */
+const voiceHintSuggest = computed(() => {
+  const hint = String(editingPersona.value?.voice_hint || '').trim()
+  if (!hint) return ''
+  const first = hint.split(/[\s或/、,，]+/).filter(Boolean)[0] || ''
+  const id = VOICE_IDS.find((v) => v === first.toLowerCase())
+  return id && id !== personaDraft.voice ? id : ''
+})
+function useVoiceHint() {
+  if (voiceHintSuggest.value) personaDraft.voice = voiceHintSuggest.value
+}
+const pickedPersona = computed(() => {
+  const id = personaSel.value || 'banpai'
+  return personaList.value.find((x) => x.id === id)
+})
+const pickedPersonaHint = computed(() => {
+  const p = pickedPersona.value
+  if (!p) return ''
+  const look = normalizeAvatarLook(p.avatar)
+  const outfit = AVATAR_OUTFITS.find((o) => o.id === look.outfit)?.name || look.outfit
+  return '音色 ' + (p.voice || '服务默认') + ' · 形象 ' + outfit
+})
+
+/** 用当前编辑的这张卡开新场：脏就先存，保证「用的就是看到的」。 */
+async function openNewWithPersona() {
+  const id = personaEditId.value
+  if (!id) {
+    toast('先在卡里选一个人设')
+    return
+  }
+  if (S.phase === 'live' || S.phase === 'pause') {
+    toast('正在直播/暂停：先结束这一场再开新场')
+    return
+  }
+  if (personaDirty.value) {
+    await savePersona()
+    if (personaDirty.value) return      // 没存上就别往下走
+  }
+  personaSel.value = id === 'banpai' ? '' : id
+  openNew()
+}
 
 async function loadRtcConnection() {
   try {
@@ -1075,6 +1205,7 @@ onUnmounted(() => {
           <option v-for="p in personaList" :key="p.id" :value="p.id">{{ p.name }} · {{ p.tag }}</option>
         </select>
       </label>
+      <div v-if="pickedPersonaHint" class="ns-hint">{{ pickedPersonaHint }}</div>
       <label class="ns-check">
         <input type="checkbox" v-model="newPrepFirst" />
         先进准备，跟导演对完词再开播
@@ -1223,31 +1354,16 @@ onUnmounted(() => {
     </div>
   </div>
 
-  <div class="block" id="voiceBlock" data-block-id="voice" data-order="5">
-    <div class="sec-h"><span>声音</span><span id="voiceNow">{{ voiceNow }}</span></div>
+  <div class="block" id="micBlock" data-block-id="voice" data-order="5">
+    <div class="sec-h"><span>收音 · 麦克风</span><span>{{ S.agc === false ? 'AGC 关' : 'AGC 开' }}</span></div>
     <div class="voice-row"><span>音源</span><span class="mic-now">{{ micDevNow || '—' }}</span></div>
     <select class="voice-id mic-sel" :value="micDevNow" aria-label="输入音源" @change="onPickMic">
       <option v-if="!micDevs.length" :value="micDevNow">{{ micDevNow || '舞台页还没报设备' }}</option>
       <option v-else-if="micDevNow && !micDevs.includes(micDevNow)" :value="micDevNow">{{ micDevNow }}</option>
       <option v-for="d in micDevs" :key="d" :value="d">{{ d }}</option>
     </select>
-    <input v-model="voiceId" id="voiceId" class="voice-id" list="voiceList" autocomplete="off" aria-label="音色 ID" placeholder="音色 ID（留空 = 服务默认）" />
-    <datalist id="voiceList">
-      <option value="alloy"></option>
-      <option value="echo"></option>
-      <option value="fable"></option>
-      <option value="onyx"></option>
-      <option value="nova"></option>
-      <option value="shimmer"></option>
-    </datalist>
-    <div class="voice-row"><span>语速</span><span id="rateNow">{{ rateVal.toFixed(2) }}</span></div>
-    <input v-model.number="rateVal" id="rate" type="range" min="0.75" max="1.4" step="0.05" aria-label="语速" />
     <button id="agc" class="ph tog" :class="{ on: S.agc !== false }" @click="setStage({ agc: S.agc === false }, S.agc === false ? '自动增益开' : '自动增益关')">自动增益 <small>AGC · 服务端放大说话音量</small></button>
-    <div class="grid2">
-      <button id="voiceTry" class="ph" @click="voiceTry">试听</button>
-      <button id="voiceApply" class="ph" @click="voiceApply">应用</button>
-    </div>
-    <div class="media-hint">试听立即；音色下一场生效（本场不换声，免得清掉上下文）；语速是播放速度，音高会略变。</div>
+    <div class="media-hint">音源和增益是现场操作，改完立即生效。音色/语速在「人设」卡里，跟着人走。</div>
   </div>
 
   </div>
@@ -1289,6 +1405,7 @@ onUnmounted(() => {
           <button class="h-del" :class="{ armed: delArm === m.id }" type="button" :disabled="m.id === histCur" :title="m.id === histCur ? '当前场不能删：先开新一场' : '删掉这一场，不可恢复'" aria-label="删除这一场" @click.stop="dropSession(m)">{{ delArm === m.id ? '再按确认' : '删除' }}</button>
         </div>
         <div class="h-meta">
+          <span v-if="histPersona(m)" class="h-persona">{{ histPersona(m) }}</span>
           <span v-if="histWhen(m)">{{ histWhen(m) }}</span>
           <span>{{ histTurns(m) ? histTurns(m) + ' 轮' : '还没有对白' }}</span>
           <span v-if="histProblems(m).length" class="h-warn" :title="histProblems(m).join('；')">缺 {{ histProblems(m).length }} 项</span>
@@ -1300,23 +1417,77 @@ onUnmounted(() => {
 
   <div class="block" id="personaBlock" data-block-id="persona" data-order="8">
     <div class="sec-h"><span>人设 · AI 主播</span><span>{{ personaCurLabel }}</span></div>
-    <select v-model="personaEditId" class="persona-sel" aria-label="编辑哪个人设" @change="editPersona(($event.target as HTMLSelectElement).value)">
+    <select :value="personaEditId" class="persona-sel" aria-label="编辑哪个人设" @change="editPersona(($event.target as HTMLSelectElement).value)">
       <option value="" disabled>选择要编辑的人设</option>
+      <option v-if="personaEditId && !editingPersona" :value="personaEditId">（新建）{{ personaEditId }} · 未保存</option>
       <option v-for="p in personaList" :key="p.id" :value="p.id">{{ p.name }} · {{ p.tag }}</option>
     </select>
-    <div v-if="personaEditId" class="media-hint">
-      id：{{ personaEditId }} · {{ personaEditText.length }} 字<template v-if="editingPersona && editingPersona.voice"> · 建议音色 {{ editingPersona.voice }}</template>
+    <div v-if="personaEditId" class="persona-meta">
+      <span>id：{{ personaEditId }} · {{ personaEditText.length }} 字</span>
+      <b v-if="isCurrentPersona(personaEditId)" class="persona-tag">本场</b>
+      <b v-if="personaDirty" class="persona-tag warn">未保存</b>
     </div>
-    <textarea v-model="personaEditText" class="persona-ta" spellcheck="false" aria-label="人设内容"></textarea>
-    <div class="grid2">
-      <button class="ph" @click="savePersona">保存</button>
-      <button class="ph" @click="newPersona">新建</button>
+
+    <!-- ① 人物：正文就是 system prompt，保存进 prompts/personas/<id>.md -->
+    <div class="persona-sec">
+      <div class="persona-sec-h"><span>① 人物</span><span class="persona-sub">提示词 / 新建 / 复制</span></div>
+      <textarea v-model="personaEditText" class="persona-ta" spellcheck="false" aria-label="人设内容"></textarea>
+      <div class="grid2">
+        <button class="ph" @click="savePersona">保存</button>
+        <button class="ph" @click="newPersona">新建</button>
+      </div>
+      <div class="persona-new-row">
+        <input v-model="personaNewId" placeholder="新人设 id（英文/数字/下划线）" aria-label="新人设 id" />
+        <button class="ph" @click="duplicatePersona" :disabled="!personaEditId">复制</button>
+        <button class="ph" @click="removePersona" :disabled="!!(editingPersona && editingPersona.builtin)">删除</button>
+      </div>
     </div>
-    <div class="persona-new-row">
-      <input v-model="personaNewId" placeholder="新人设 id（英文/数字/下划线）" aria-label="新人设 id" />
-      <button class="ph" @click="removePersona" :disabled="!!(editingPersona && editingPersona.builtin)">删除</button>
+
+    <!-- ② 音色：跟人走，不再是台子级的全局设置 -->
+    <div class="persona-sec">
+      <div class="persona-sec-h"><span>② 音色</span><span class="persona-sub">本场 {{ liveVoiceLabel }}</span></div>
+      <input v-model="personaDraft.voice" class="voice-id" list="voiceList" autocomplete="off" aria-label="音色 ID" placeholder="音色 ID（留空 = 服务默认）" />
+      <datalist id="voiceList">
+        <option v-for="v in VOICE_IDS" :key="v" :value="v"></option>
+      </datalist>
+      <div v-if="voiceHintSuggest" class="persona-hint">
+        正文建议 <b>{{ voiceHintSuggest }}</b>
+        <button class="ph mini" @click="useVoiceHint">套用</button>
+      </div>
+      <div class="voice-row"><span>语速</span><span>{{ draftRateLabel }}</span></div>
+      <input v-model.number="personaDraft.rate" id="rate" type="range" min="0.75" max="1.4" step="0.05" aria-label="语速" />
+      <div class="grid2">
+        <button class="ph" @click="voiceTry">试听这句</button>
+        <button class="ph" @click="savePersona">存到这张卡</button>
+      </div>
+      <div class="media-hint">试听念这张卡自己的自我介绍；保存后音色下一场生效，语速立即。本场在用：{{ liveVoiceLabel }}。</div>
     </div>
-    <div class="media-hint">人设在「新的一场」里选、下一场生效；本场中途改人设需重开才换。保存只改预设文件，不动正在播的那场。</div>
+
+    <!-- ③ 形象：现在驱动 3D 主播；以后接数字人模型时换的是 model，不是贴图 -->
+    <div class="persona-sec">
+      <div class="persona-sec-h"><span>③ 形象</span><a class="persona-link" href="/studio" target="_blank" rel="noopener">去舞台看 ↗</a></div>
+      <div class="look-grid">
+        <label>体型
+          <select v-model="personaDraft.avatar.body" aria-label="体型">
+            <option v-for="o in AVATAR_BODIES" :key="o.id" :value="o.id">{{ o.name }}</option>
+          </select>
+        </label>
+        <label>肤色
+          <select v-model="personaDraft.avatar.skin" aria-label="肤色">
+            <option v-for="o in AVATAR_SKINS" :key="o.id" :value="o.id">{{ o.name }}</option>
+          </select>
+        </label>
+        <label>服装
+          <select v-model="personaDraft.avatar.outfit" aria-label="服装">
+            <option v-for="o in AVATAR_OUTFITS" :key="o.id" :value="o.id">{{ o.name }}</option>
+          </select>
+        </label>
+      </div>
+      <div class="media-hint">和 3D 数字人共用同一份参数；保存后本场立即生效（舞台页得连着）。</div>
+    </div>
+
+    <button class="ph persona-open" @click="openNewWithPersona">用这套开新场</button>
+    <div class="media-hint">人设在「新的一场」里选、下一场生效；本场中途换人需重开。保存只改预设，不重写正在播的那轮对话。</div>
   </div>
 
   </div>
@@ -1606,6 +1777,103 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   flex: 0 0 auto;
   padding: 6px 10px;
   font-size: 12.5px;
+}
+/* 一张人设卡拆三段：人物 / 音色 / 形象。段间用细线分开，不再各占一块。 */
+.persona-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.persona-sec-h {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+}
+.persona-sub {
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0;
+  text-align: right;
+}
+.persona-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -2px 0 2px;
+  color: var(--dim);
+  font-size: 11.5px;
+}
+.persona-tag {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--cool);
+  border: 1px solid rgba(63, 224, 255, 0.35);
+  border-radius: 6px;
+  padding: 1px 5px;
+}
+.persona-tag.warn {
+  color: #f0b34a;
+  border-color: rgba(240, 179, 74, 0.4);
+}
+.persona-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dim);
+  font-size: 11.5px;
+}
+.persona-hint b {
+  color: var(--ink);
+  font-weight: 500;
+}
+.persona-hint .ph.mini {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  font-size: 11px;
+}
+.look-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.look-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--dim);
+  font-size: 11px;
+}
+.look-grid select {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 12px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line-hi);
+  border-radius: 8px;
+  padding: 5px 6px;
+}
+.persona-link {
+  color: var(--cool);
+  font-size: 11px;
+  text-decoration: none;
+}
+.persona-open {
+  margin-top: 4px;
+}
+.ns-hint {
+  margin: -4px 0 4px;
+  color: var(--dim);
+  font-size: 11.5px;
 }
 .rtc-form {
   display: flex;
@@ -2054,6 +2322,9 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
 }
 .h-warn {
   color: #f0b34a;
+}
+.h-persona {
+  color: var(--cool);
 }
 .h .body {
   margin-top: 2px;

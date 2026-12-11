@@ -22,6 +22,13 @@ export interface MediaState {
   mute_ai: boolean // 主画面是主角时 AI 只看不说
 }
 
+/** 3D 主播形象。id 与 lib/avatar-presets.ts、舞台页的预设一一对应。 */
+export interface AvatarState {
+  body: string
+  skin: string
+  outfit: string
+}
+
 export interface StageState {
   rev: number
   phase: string // app/state.py 的 PHASES：prep / live / pause / end
@@ -38,6 +45,8 @@ export interface StageState {
   voice: string
   rate: number
   agc: boolean
+  /** 3D 主播形象（人设卡上的体型/肤色/服装）。旧快照可能没有。 */
+  avatar?: AvatarState
   /** 导演台点名的音源（设备 label，空 = 没点名，由舞台页自动挑）。 */
   micDevice?: string
   media: MediaState

@@ -36,9 +36,8 @@ import { DEFAULT_TURN_SETTINGS, createStudioTurn, type StudioTurnController } fr
 
 const shots: { id: StudioShot; number: string; name: string; english: string }[] = [
   { id: 'wide', number: '01', name: '空间全局', english: 'THE SPACE' },
-  { id: 'human', number: '02', name: '人类特写', english: 'HUMAN SIGNAL' },
-  { id: 'ai', number: '03', name: 'AI 主播特写', english: 'AI PRESENTER' },
-  { id: 'content', number: '04', name: 'Slide 特写', english: 'THE CONTENT' },
+  { id: 'ai', number: '02', name: 'AI 主播特写', english: 'AI PRESENTER' },
+  { id: 'orbit', number: '03', name: '环视', english: 'LOOK AROUND' },
 ]
 const lightModes: { id: StudioLight; name: string; color: string }[] =
   (Object.keys(LIGHT_PRESETS) as StudioLight[]).map((id) => ({
@@ -77,6 +76,19 @@ interface CustomShot {
 }
 
 const CUSTOM_SHOTS_KEY = 'studio.customShots'
+const MAX_CUSTOM_SHOTS = 32
+
+function isFiniteVec3(value: unknown): value is [number, number, number] {
+  return Array.isArray(value) && value.length === 3 &&
+    value.every((n) => typeof n === 'number' && Number.isFinite(n))
+}
+
+/** 存盘/读盘共用的视角校验：坏数据不能把相机带到 NaN 或离谱的焦段。 */
+function isShotView(value: unknown): value is ShotView {
+  const view = value as ShotView | null
+  return !!view && isFiniteVec3(view.position) && isFiniteVec3(view.target) &&
+    typeof view.fov === 'number' && Number.isFinite(view.fov) && view.fov >= 5 && view.fov <= 150
+}
 
 function loadCustomShots(): CustomShot[] {
   try {
@@ -84,10 +96,17 @@ function loadCustomShots(): CustomShot[] {
     if (!raw) return []
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) return []
-    return parsed.filter((s): s is CustomShot =>
-      !!s && typeof (s as CustomShot).id === 'string' && typeof (s as CustomShot).name === 'string' &&
-      Array.isArray((s as CustomShot).view?.position) && Array.isArray((s as CustomShot).view?.target) &&
-      typeof (s as CustomShot).view?.fov === 'number')
+    const seen = new Set<string>()
+    const shots: CustomShot[] = []
+    for (const item of parsed) {
+      const shot = item as Partial<CustomShot> | null
+      const name = typeof shot?.name === 'string' ? shot.name.trim() : ''
+      if (!shot || typeof shot.id !== 'string' || !shot.id || !name || seen.has(shot.id) || !isShotView(shot.view)) continue
+      seen.add(shot.id)
+      shots.push({ id: shot.id, name: name.slice(0, 24), view: shot.view })
+      if (shots.length >= MAX_CUSTOM_SHOTS) break
+    }
+    return shots
   } catch {
     return []
   }
@@ -109,6 +128,13 @@ if (new URLSearchParams(location.search).has('debug')) {
   ;(window as unknown as Record<string, unknown>).__guides = () => ({
     on: cameraGuidesOn.value,
     ...(scene?.getCameraGuides() ?? { total: 0, visible: 0, labels: [] }),
+  })
+  // 机位状态自检：内置选中项、自定义选中项、自定义清单与删除上膛状态。
+  ;(window as unknown as Record<string, unknown>).__shots = () => ({
+    active: activeShot.value,
+    custom: activeCustomShotId.value,
+    armed: deleteArmedId.value,
+    list: customShots.value.map((shot) => ({ id: shot.id, name: shot.name })),
   })
   // 指针焦点的自检钩子：扫描屏幕找物件、读状态，不靠肉眼看截图。
   ;(window as unknown as Record<string, unknown>).__focus = () => ({
@@ -139,6 +165,11 @@ if (new URLSearchParams(location.search).has('debug')) {
     scene: scene?.getWallBackdrop() ?? null,
   })
   ;(window as unknown as Record<string, unknown>).__wallSet = (id: string) => selectWall(id)
+  // 挂画自检：读画框清单（id/名字/宽高比），并支持程序化换图验证。
+  ;(window as unknown as Record<string, unknown>).__wallArt = () => scene?.getWallArt() ?? []
+  ;(window as unknown as Record<string, unknown>).__wallArtSet = (id: string, dataUrl: string) => scene?.setWallArtImage(id, dataUrl)
+  ;(window as unknown as Record<string, unknown>).__artPos = () =>
+    scene?.getFocusTargets().filter((t) => t.kind === 'art').map((t) => ({ id: t.id, x: +t.anchor.x.toFixed(2), z: +t.anchor.z.toFixed(2) })) ?? []
   // 镜头轴心自检：拖动前后读相机位置/看向点。
   ;(window as unknown as Record<string, unknown>).__cameraView = () => scene?.getView() ?? null
   // 天空自检：读 /__sky 数据是否到达场景（太阳/云量/天气）。
@@ -162,6 +193,9 @@ const hostVideoEl = ref<HTMLVideoElement | null>(null)
 const activeShot = ref<StudioShot>('wide')
 const customShots = ref<CustomShot[]>(loadCustomShots())
 const activeCustomShotId = ref<string | null>(null)
+// 删除自定义机位是两段式：第一次点只是「上膛」，3 秒内再点才真删，避免直播里误触。
+const deleteArmedId = ref<string | null>(null)
+let deleteArmTimer: ReturnType<typeof setTimeout> | null = null
 // 机位标记：把各机位的相机位置画进场景，检查布置用（设置里开关）。
 const cameraGuidesOn = ref(false)
 interface ShotNameDialog { mode: 'create' | 'rename'; id?: string; name: string }
@@ -192,6 +226,24 @@ const wallYaw = ref(wallChoice.yaw)
 const wallCustomName = ref('')
 const wallUploadEl = ref<HTMLInputElement | null>(null)
 let wallObjectUrl: string | null = null
+// 墙面挂画：拖拽本地图片替换画框画心；换过的图以 DataURL 落 localStorage（刷新保留）。
+const WALL_ART_KEY = 'studio.wallArt'
+const wallArtImages: Record<string, string> = (() => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(WALL_ART_KEY) || '{}')
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, string> : {}
+  } catch {
+    return {}
+  }
+})()
+
+function persistWallArtImages() {
+  try {
+    localStorage.setItem(WALL_ART_KEY, JSON.stringify(wallArtImages))
+  } catch {
+    // 图片太大超出 localStorage 配额时静默失败，不影响当前会话里的显示。
+  }
+}
 const outfitMode = ref<OutfitVariant>('studio')
 const bodyShape = ref<BodyShape>('standard')
 const skinTone = ref<SkinTone>('natural')
@@ -337,9 +389,14 @@ const readout = computed(() => {
   const custom = activeCustomShot.value
   if (custom) {
     const index = customShots.value.findIndex((s) => s.id === custom.id) + 1
-    return { number: 'C' + String(index).padStart(2, '0'), name: custom.name, english: 'CUSTOM ANGLE' }
+    return {
+      number: 'C' + String(index).padStart(2, '0'),
+      name: custom.name,
+      english: 'CUSTOM ANGLE',
+      total: Math.max(1, customShots.value.length),
+    }
   }
-  return currentShot.value
+  return { ...currentShot.value, total: shots.length }
 })
 const phase = computed(() => signalConnected.value ? store.state?.phase || 'prep' : 'demo')
 const phaseLabel = computed(() => {
@@ -384,6 +441,7 @@ function pushLiveLine(speaker: string, text: string) {
 
 function setShot(shot: StudioShot) {
   activeCustomShotId.value = null
+  clearDeleteArm()
   director.manual(shot)
 }
 
@@ -400,7 +458,7 @@ function settleShot(value: string, previous: string) {
   director.manual('wide')
 }
 
-/** 机位标记：内置四机位 + 自定义机位一起画进场景。 */
+/** 机位标记：内置机位 + 自定义机位一起画进场景。 */
 function applyCameraGuides() {
   scene?.setCameraGuides(cameraGuidesOn.value, customShots.value.map((shot, index) => ({
     label: `C${String(index + 1).padStart(2, '0')} ${shot.name}`,
@@ -413,15 +471,47 @@ function toggleCameraGuides() {
   applyCameraGuides()
 }
 
-function persistCustomShots() {
+function persistCustomShots(): boolean {
   try {
     localStorage.setItem(CUSTOM_SHOTS_KEY, JSON.stringify(customShots.value))
-  } catch {}
+    return true
+  } catch {
+    notify('机位没存上：本地存储不可用')
+    return false
+  }
+}
+
+function newCustomShotId(): string {
+  const uuid = typeof globalThis.crypto?.randomUUID === 'function' ? globalThis.crypto.randomUUID() : ''
+  return 'custom-' + (uuid || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`)
+}
+
+function clearDeleteArm() {
+  deleteArmedId.value = null
+  if (deleteArmTimer) {
+    clearTimeout(deleteArmTimer)
+    deleteArmTimer = null
+  }
+}
+
+// 两段式删除：第一次点只上膛，3 秒内再点才真删。
+function requestDeleteShot(id: string) {
+  if (deleteArmedId.value === id) {
+    deleteCustomShot(id)
+    return
+  }
+  deleteArmedId.value = id
+  if (deleteArmTimer) clearTimeout(deleteArmTimer)
+  deleteArmTimer = setTimeout(() => {
+    deleteArmedId.value = null
+    deleteArmTimer = null
+  }, 3000)
 }
 
 // 新增机位：先弹命名框，确定后再抓取当前视角存档。
 function openCreateShot() {
   if (!scene) return
+  clearDeleteArm()
   shotNameDialog.value = { mode: 'create', name: `自定义视角 ${customShots.value.length + 1}` }
   shotNameInput.value = shotNameDialog.value.name
   void nextTick(() => {
@@ -434,6 +524,7 @@ function openCreateShot() {
 function openRenameShot(id: string) {
   const shot = customShots.value.find((s) => s.id === id)
   if (!shot) return
+  clearDeleteArm()
   shotNameDialog.value = { mode: 'rename', id, name: shot.name }
   shotNameInput.value = shot.name
   void nextTick(() => {
@@ -449,20 +540,27 @@ function updateShotView(id: string) {
   const view = scene.getView()
   customShots.value = customShots.value.map((s) => (s.id === id ? { ...s, view } : s))
   persistCustomShots()
+  clearDeleteArm()
   notify(`已用当前视角更新机位「${shot.name}」`)
 }
 
 function confirmShotName() {
   const dialog = shotNameDialog.value
   if (!dialog) return
-  const name = shotNameInput.value.trim() || dialog.name
+  const name = (shotNameInput.value.trim() || dialog.name).slice(0, 24)
   if (dialog.mode === 'create') {
     if (!scene) return
+    if (customShots.value.length >= MAX_CUSTOM_SHOTS) {
+      notify(`最多保存 ${MAX_CUSTOM_SHOTS} 个自定义机位`)
+      shotNameDialog.value = null
+      return
+    }
     const view = scene.getView()
-    const id = 'custom-' + Date.now().toString(36)
+    const id = newCustomShotId()
     customShots.value = [...customShots.value, { id, name, view }]
     persistCustomShots()
     activeCustomShotId.value = id
+    clearDeleteArm()
     notify(`已保存机位「${name}」`)
   } else if (dialog.id) {
     customShots.value = customShots.value.map((s) => (s.id === dialog.id ? { ...s, name } : s))
@@ -480,14 +578,25 @@ function applyCustomShot(id: string) {
   const shot = customShots.value.find((s) => s.id === id)
   if (!shot || !scene) return
   activeCustomShotId.value = id
+  clearDeleteArm()
   scene.applyView(shot.view, transition.value === 'smooth')
   settingsOpen.value = false
 }
 
 function deleteCustomShot(id: string) {
+  const shot = customShots.value.find((s) => s.id === id)
+  if (!shot) return
+  const wasActive = activeCustomShotId.value === id
+  const fallback = activeShot.value
   customShots.value = customShots.value.filter((s) => s.id !== id)
-  if (activeCustomShotId.value === id) activeCustomShotId.value = null
+  clearDeleteArm()
   persistCustomShots()
+  if (wasActive) {
+    // 删掉的只是自定义视角：镜头要回落到删除前选中的内置机位，不能停在已删除的构图上。
+    activeCustomShotId.value = null
+    setShot(fallback)
+  }
+  notify(`已删除机位「${shot.name}」`)
 }
 
 function startDemo() {
@@ -506,6 +615,7 @@ function stopDemo() {
   scene?.setAvatarLevel(0)
   scene?.setAvatarPhase('listening')
   activeShot.value = demoPreviousShot
+  activeCustomShotId.value = null
   scene?.setShot(demoPreviousShot, transition.value === 'smooth')
   scene?.setAvatarGaze(shotGaze())
 }
@@ -890,6 +1000,7 @@ watch([() => liveLog.value.length], () => {
 
 function restoreDemoState() {
   activeShot.value = demoPreviousShot
+  activeCustomShotId.value = null
   scene?.setShot(demoPreviousShot, transition.value === 'smooth')
   scene?.setAvatarGaze(shotGaze())
 }
@@ -940,6 +1051,7 @@ async function startDance(id: string) {
   stopDance()
   settingsOpen.value = false
   dancePreviousShot = activeShot.value
+  activeCustomShotId.value = null
   scene.setAvatarPhase('idle')
   scene.setAvatarMotion(null)
   scene.setDanceFraming(true)
@@ -985,6 +1097,7 @@ function finishDance() {
   scene?.setDanceFraming(false)
   director.release()
   activeShot.value = dancePreviousShot
+  activeCustomShotId.value = null
   scene?.setShot(dancePreviousShot, transition.value === 'smooth')
   scene?.setAvatarPhase('listening')
 }
@@ -1205,6 +1318,57 @@ function onWallUpload(event: Event) {
   persistWallChoice()
 }
 
+// 拖拽换图：把文件压成 DataURL（localStorage 有配额，最长边压到 1400px）。
+function compressImage(file: File, maxDim = 1400): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    const objectUrl = URL.createObjectURL(file)
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl)
+      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight))
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale))
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale))
+      const ctx = canvas.getContext('2d')
+      if (!ctx) { reject(new Error('Canvas 2D is unavailable')); return }
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+      resolve(canvas.toDataURL('image/jpeg', 0.88))
+    }
+    img.onerror = () => { URL.revokeObjectURL(objectUrl); reject(new Error('图片读取失败')) }
+    img.src = objectUrl
+  })
+}
+
+function onWallArtDragOver(event: DragEvent) {
+  const types = event.dataTransfer?.types
+  if (!scene || !types || !Array.from(types).includes('Files')) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = 'copy'
+  const hit = scene.pickFocus(event.clientX, event.clientY)
+  scene.setWallArtHighlight(hit?.kind === 'art' ? hit.id : null, true)
+}
+
+function onWallArtDragLeave() {
+  scene?.setWallArtHighlight(null, false)
+}
+
+async function onWallArtDrop(event: DragEvent) {
+  event.preventDefault()
+  scene?.setWallArtHighlight(null, false)
+  const file = event.dataTransfer?.files?.[0]
+  if (!file || !file.type.startsWith('image/')) return
+  const hit = scene?.pickFocus(event.clientX, event.clientY)
+  if (!hit || hit.kind !== 'art') return
+  try {
+    const dataUrl = await compressImage(file)
+    scene?.setWallArtImage(hit.id, dataUrl)
+    wallArtImages[hit.id] = dataUrl
+    persistWallArtImages()
+  } catch {
+    // 图片读取失败静默忽略。
+  }
+}
+
 // 天空：拉 /__sky（位置由后端固定，默认深圳），喂给场景。
 // 天气带缓存，刷新间隔大于缓存 TTL 即可；不做浏览器定位。
 async function fetchSky() {
@@ -1236,16 +1400,19 @@ function windowSlotLabel(slot: WindowSlot) {
 function setOutfit(variant: OutfitVariant) {
   outfitMode.value = variant
   scene?.setAvatarOutfit(variant)
+  pushAvatar()
 }
 
 function setBodyShape(shape: BodyShape) {
   bodyShape.value = shape
   scene?.setAvatarBodyShape(shape)
+  pushAvatar()
 }
 
 function setSkinTone(tone: SkinTone) {
   skinTone.value = tone
   scene?.setAvatarSkinTone(tone)
+  pushAvatar()
 }
 
 function stopHostVideo() {
@@ -1418,7 +1585,7 @@ function onKeydown(event: KeyboardEvent) {
     void startLive()
     return
   }
-  if ((event.target as HTMLElement).closest('input, textarea, select')) return
+  if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select')) return
   // 准备阶段机位是 wide 构图：数字键切走会让悬浮屏跑出画面，先不给切。
   if (phase.value !== 'prep') {
     const shot = shots[Number(event.key) - 1]
@@ -1444,6 +1611,61 @@ watch(customShots, () => {
 watch(() => store.state?.media, () => {
   syncMedia()
 }, { deep: true })
+
+// ---------------------------------------------------------------- 形象同步
+// 形象参数以场次状态为准：导演台人设卡改了体型/肤色/服装，这里立刻跟上；
+// 舞台自己改了也写回去，刷新后不至于又变回预设。
+// 只比「三个 id 拼出来的 key」，不比对象引用 —— SSE 每帧都是新对象，
+// 直接 watch 对象会在任何状态变更时重贴一遍贴图。
+const AVATAR_OUTFIT_IDS = new Set<string>(outfits.map((x) => x.id))
+const AVATAR_BODY_IDS = new Set<string>(bodyShapes.map((x) => x.id))
+const AVATAR_SKIN_IDS = new Set<string>(skinTones.map((x) => x.id))
+let avatarAppliedKey = ''
+let avatarLocalAt = 0
+
+function avatarKey(a?: { body?: string; skin?: string; outfit?: string }) {
+  return a ? [a.body || '', a.skin || '', a.outfit || ''].join('|') : ''
+}
+
+/** 只贴确实变了的维度：换肤色不该把服装也重刷一遍。 */
+function applyAvatarLook(a?: { body?: string; skin?: string; outfit?: string }) {
+  if (!a) return
+  if (a.outfit && AVATAR_OUTFIT_IDS.has(a.outfit) && a.outfit !== outfitMode.value) {
+    outfitMode.value = a.outfit as OutfitVariant
+    scene?.setAvatarOutfit(outfitMode.value)
+  }
+  if (a.body && AVATAR_BODY_IDS.has(a.body) && a.body !== bodyShape.value) {
+    bodyShape.value = a.body as BodyShape
+    scene?.setAvatarBodyShape(bodyShape.value)
+  }
+  if (a.skin && AVATAR_SKIN_IDS.has(a.skin) && a.skin !== skinTone.value) {
+    skinTone.value = a.skin as SkinTone
+    scene?.setAvatarSkinTone(skinTone.value)
+  }
+}
+
+/** 本页改的形象写回服务端：回声明媚（next 状态里会带回来），先记 key 再发。 */
+function pushAvatar() {
+  const look = { body: bodyShape.value, skin: skinTone.value, outfit: outfitMode.value }
+  avatarAppliedKey = avatarKey(look)
+  avatarLocalAt = Date.now()
+  void fetch('/__stage', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ avatar: look }),
+  }).catch(() => {
+    /* 服务没应不影响本页：刷新后会回到上一次成功落盘的样子 */
+  })
+}
+
+watch(() => store.state?.avatar, (a) => {
+  const key = avatarKey(a)
+  if (!key || key === avatarAppliedKey) return
+  // 刚在本页点过：等自己的回声，别被上一帧的旧快照打回去（连点两下时尤其明显）。
+  if (Date.now() - avatarLocalAt < 800) return
+  avatarAppliedKey = key
+  applyAvatarLook(a)
+}, { immediate: true })
 watch(phase, (next, previous) => {
   settleShot(next, previous)
   if (next === 'live') {
@@ -1501,10 +1723,17 @@ onMounted(async () => {
     focusSurface = sceneEl.value
     focusSurface.addEventListener('pointerdown', onScenePointerDown)
     focusSurface.addEventListener('pointerup', onScenePointerUp)
+    focusSurface.addEventListener('dragover', onWallArtDragOver)
+    focusSurface.addEventListener('dragleave', onWallArtDragLeave)
+    focusSurface.addEventListener('drop', onWallArtDrop)
     scene.setAvatarOutfit(outfitMode.value)
     scene.setAvatarBodyShape(bodyShape.value)
     scene.setAvatarSkinTone(skinTone.value)
     applyWallChoice()
+    // 恢复已拖拽换过的画框（DataURL 直接喂回场景，刷新后保留）。
+    for (const [id, dataUrl] of Object.entries(wallArtImages)) {
+      scene.setWallArtImage(id, dataUrl)
+    }
     void fetchSky()
     // 适配器：表演的机位切换必须同步到导播读数（activeShot）。
     performance = createStudioPerformance({
@@ -1517,6 +1746,7 @@ onMounted(async () => {
       setAvatarSemantic: (semantic) => scene?.setAvatarSemantic(semantic) ?? false,
       setShot: (shot, animate) => {
         activeShot.value = shot
+        activeCustomShotId.value = null
         director.hold(shot)
         scene?.setShot(shot, animate)
       },
@@ -1657,7 +1887,7 @@ onUnmounted(() => {
   for (const timer of [clockTimer, skyTimer]) {
     if (timer) clearInterval(timer)
   }
-  for (const timer of [toastTimer, avatarTimer, prepCloseTimer, liveCloseTimer]) {
+  for (const timer of [toastTimer, avatarTimer, prepCloseTimer, liveCloseTimer, deleteArmTimer]) {
     if (timer) clearTimeout(timer)
   }
   window.removeEventListener('keydown', onKeydown)
@@ -1830,7 +2060,7 @@ onUnmounted(() => {
 
     <aside class="shot-readout interface-layer" aria-live="polite">
       <span class="readout-label">NOW SHOWING</span>
-      <div class="readout-number">{{ readout.number }}<small>/ {{ String(shots.length).padStart(2, '0') }}</small></div>
+      <div class="readout-number">{{ readout.number }}<small>/ {{ String(readout.total).padStart(2, '0') }}</small></div>
       <h2>{{ readout.name }}</h2>
       <p>{{ readout.english }}</p>
       <div class="readout-line"><i></i><span>PROGRAM</span></div>
@@ -1860,20 +2090,25 @@ onUnmounted(() => {
       </div>
 
       <div class="shot-list" role="group" aria-label="选择演播室机位">
-        <button v-for="shot in shots" :key="shot.id" class="shot-button" :class="{ active: activeShot === shot.id }" type="button" :aria-pressed="activeShot === shot.id" @click="setShot(shot.id)">
+        <button v-for="shot in shots" :key="shot.id" class="shot-button" :class="{ active: activeShot === shot.id && !activeCustomShotId }" type="button" :aria-pressed="activeShot === shot.id && !activeCustomShotId" @click="setShot(shot.id)">
           <span class="shot-preview" :class="`preview-${shot.id}`" aria-hidden="true">
             <i class="preview-wall"></i><i class="preview-person one"></i><i class="preview-person two"></i><i class="preview-plinth"></i><em>{{ shot.number }}</em>
           </span>
           <span class="shot-copy"><b>{{ shot.name }}</b><small>CAM {{ shot.number }}</small></span>
           <kbd>{{ Number(shot.number) }}</kbd>
         </button>
-        <button v-for="(shot, i) in customShots" :key="shot.id" class="shot-button custom" :class="{ active: activeCustomShotId === shot.id }" type="button" :aria-pressed="activeCustomShotId === shot.id" @click="applyCustomShot(shot.id)">
-          <span class="shot-preview preview-custom" aria-hidden="true">
-            <i class="preview-wall"></i><em>{{ 'C' + String(i + 1).padStart(2, '0') }}</em>
-          </span>
-          <span class="shot-copy"><b>{{ shot.name }}</b><small>CUSTOM</small></span>
-          <button class="shot-edit" type="button" :aria-label="`重命名机位 ${shot.name}`" @click.stop="openRenameShot(shot.id)">✎</button>
-        </button>
+        <div v-for="(shot, i) in customShots" :key="shot.id" class="shot-slot custom" :class="{ active: activeCustomShotId === shot.id }">
+          <button class="shot-button custom" :class="{ active: activeCustomShotId === shot.id }" type="button" :aria-pressed="activeCustomShotId === shot.id" @click="applyCustomShot(shot.id)">
+            <span class="shot-preview preview-custom" aria-hidden="true">
+              <i class="preview-wall"></i><em>{{ 'C' + String(i + 1).padStart(2, '0') }}</em>
+            </span>
+            <span class="shot-copy"><b>{{ shot.name }}</b><small>CUSTOM</small></span>
+          </button>
+          <div class="shot-actions">
+            <button class="shot-edit" type="button" :aria-label="`重命名机位 ${shot.name}`" title="改名" @click.stop="openRenameShot(shot.id)">✎</button>
+            <button class="shot-edit shot-delete" :class="{ armed: deleteArmedId === shot.id }" type="button" :aria-label="deleteArmedId === shot.id ? `再点一次删除机位 ${shot.name}` : `删除机位 ${shot.name}`" :title="deleteArmedId === shot.id ? '再点一次确认删除' : '删除机位'" @click.stop="requestDeleteShot(shot.id)">{{ deleteArmedId === shot.id ? '确认' : '删' }}</button>
+          </div>
+        </div>
       </div>
 
       <div class="dock-foot">
@@ -1881,8 +2116,9 @@ onUnmounted(() => {
         <div v-if="activeCustomShot" class="custom-shot-ops">
           <button type="button" @click="openRenameShot(activeCustomShot.id)">改名</button>
           <button type="button" @click="updateShotView(activeCustomShot.id)">更新视角</button>
-          <button type="button" class="danger" @click="deleteCustomShot(activeCustomShot.id)">删除</button>
+          <button type="button" class="danger" @click="requestDeleteShot(activeCustomShot.id)">{{ deleteArmedId === activeCustomShot.id ? '确认删除' : '删除' }}</button>
         </div>
+        <span v-else-if="activeShot === 'orbit'" class="dock-hint">拖动画面旋转环视 · 再点「环视」回正前方</span>
         <span v-else class="dock-hint">左右滑动查看更多机位</span>
         <span class="render-status"><i></i>{{ signalConnected ? 'LOCAL 3D · LINKED' : 'LOCAL 3D · DEMO' }}</span>
       </div>
@@ -1988,6 +2224,7 @@ onUnmounted(() => {
         </section>
         <section>
           <h3>主播形象</h3>
+          <p class="settings-note">形象跟人设卡走：这里改了会同步到场次状态；导演台保存那张卡时，以卡上的形象为准。</p>
           <h4 class="sub-head">身体</h4>
           <div class="secondary-shots outfit-grid">
             <button v-for="item in bodyShapes" :key="item.id" type="button" :class="{ active: bodyShape === item.id }" @click="setBodyShape(item.id)">

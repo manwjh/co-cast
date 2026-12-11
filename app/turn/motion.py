@@ -74,7 +74,7 @@ def _parse_sequence(value) -> list[dict]:
         return []
     positions = {"host", "human"}
     gazes = {"audience", "human", "content", "camera"}
-    cameras = {"wide", "human", "ai", "content"}
+    cameras = {"wide", "ai"}
     gestures = {"point", "wave", "open", "neutral"}
     actions = {"walk_to", "return_home", "face", "gaze", "gesture",
                "emotion", "semantic", "wait", "camera", "idle"}

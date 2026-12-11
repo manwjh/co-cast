@@ -23,7 +23,7 @@ export interface PerformanceEvent {
   message?: string
 }
 
-const CAMERA_SHOTS: StudioShot[] = ['wide', 'human', 'ai', 'content']
+const CAMERA_SHOTS: StudioShot[] = ['wide', 'ai']
 const ACTIONS = ['walk_to', 'return_home', 'face', 'gaze', 'gesture', 'emotion', 'semantic', 'wait', 'camera', 'idle']
 const GESTURES = ['point', 'wave', 'open', 'neutral']
 const GAZE_TARGETS = ['audience', 'human', 'content', 'camera']
