@@ -26,6 +26,7 @@ EXEMPT = {
     "test_console": "真开浏览器点控制台按钮",
     "test_browser_audio": "Chrome 假麦克风 → 真实舞台页，需浏览器",
     "test_clock_live_real": "接真 /rtc 网关，需真实 token（直播中共用会 busy）",
+    "test_anim_acceptance": "真开 Chrome 量骨骼姿态与脚滑，需沙箱服务 + 浏览器",
 }
 
 fails: list[str] = []

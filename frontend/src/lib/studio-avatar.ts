@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js'
-import { AVATAR_GAZE_LIMITS, type AvatarMood, type AvatarGesture, type AvatarGaze, type AvatarPoint, type AvatarMotion, type AvatarDance } from '@/lib/studio-types'
+import { AVATAR_GAZE_LIMITS, type AvatarMood, type AvatarGesture, type AvatarGaze, type AvatarPoint, type AvatarMotion, type AvatarDance, type AvatarPhase } from '@/lib/studio-types'
 import { DANCE_POSE_KEYS, dancePose, zeroDancePose, type DancePose } from '@/lib/studio-dance'
 import {
   IDENTITY_QUAT,
@@ -20,8 +20,17 @@ import {
 } from '@/lib/studio-rig'
 import { createHeadFollow } from '@/lib/studio-head'
 import { parseUalClips, ualClipTimes, type UalClipData } from '@/lib/studio-ual'
+import { checkAvatarParts, describeContractIssues } from '@/lib/avatar-contract'
+import {
+  DEFAULT_FOOT_LOCK, createFoot, updateFootLock,
+  type FootState, type FootTarget,
+} from '@/lib/anim/footlock'
+import { vec } from '@/lib/anim/vec'
+import { ACCEPTANCE, TURN, valuesOf } from '@/lib/anim/tuning'
+import { calibrateTracks } from '@/lib/anim/clipcal'
+import { findOwnerOverflow, type OwnerClaim } from '@/lib/anim/layers'
 import { SEMANTICS, createSemanticRunner, isMotionSemantic, type MotionSemantic, type SemanticFrame, type SemanticPose } from '@/lib/studio-semantics'
-import { MAX_STRETCH, solveLegReach, swingToward } from '@/lib/studio-ik'
+import { solveLegReach, swingToward } from '@/lib/studio-ik'
 
 /** 模型自身单位 → 场景单位的缩放（模型骨骼位移是米，场景里放大到真人比例）。 */
 const AVATAR_SCALE = 1.67
@@ -29,10 +38,8 @@ const AVATAR_SCALE = 1.67
 /** 模型未加载时的眼睛高度（相对 root），只用于第一帧的俯仰估算。 */
 const EYE_HEIGHT_FALLBACK = 1.55
 
-export type { AvatarHead, AvatarMood, AvatarGesture, AvatarGaze, AvatarMotion } from '@/lib/studio-types'
+export type { AvatarHead, AvatarMood, AvatarGesture, AvatarGaze, AvatarMotion, AvatarPhase } from '@/lib/studio-types'
 export type { MotionSemantic } from '@/lib/studio-semantics'
-
-export type AvatarPhase = 'idle' | 'listening' | 'thinking' | 'speaking' | 'interrupted'
 
 /** 服装变体：程序化换色/图案，不改模型几何。 */
 export type OutfitVariant = 'studio' | 'classic' | 'jk' | 'scholar' | 'casual' | 'formal' | 'sport'
@@ -238,7 +245,13 @@ const POSES: Record<AvatarPhase, PoseState> = {
 
 const POSE_KEYS = Object.keys(POSES.idle) as (keyof PoseState)[]
 
-export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
+/** 默认模型：换形象的槽位在 avatar-presets 的 AVATAR_MODELS，这里只收最终地址。 */
+const DEFAULT_MODEL_URL = '/avatars/brunette.glb'
+
+export function mountStudioAvatar(
+  position: THREE.Vector3,
+  modelUrl: string = DEFAULT_MODEL_URL,
+): StudioAvatarHandle {
   const angleDelta = (target: number, current: number) => Math.atan2(Math.sin(target - current), Math.cos(target - current))
   const root = new THREE.Group()
   root.position.copy(position)
@@ -252,6 +265,9 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   let level = 0
   let shownLevel = 0
   let phase: AvatarPhase = 'listening'
+  // 标定 / 验收时把体态或电平钉住，忽略外部（SSE）覆盖。
+  let pinnedPhase: AvatarPhase | null = null
+  let pinnedLevel: number | null = null
   let gaze: AvatarGaze = 'camera'
   let gazePoint: AvatarPoint | null = null
   let gazeYaw = 0
@@ -417,6 +433,9 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   let rightLeg: THREE.Object3D | null = null
   let leftFoot: THREE.Object3D | null = null
   let rightFoot: THREE.Object3D | null = null
+  // 趾骨：足锁锁的是趾（脚掌前缘），不是整只脚。模型没有趾骨时退回脚踝。
+  let leftToe: THREE.Object3D | null = null
+  let rightToe: THREE.Object3D | null = null
   let spine0: THREE.Object3D | null = null
   let leftShoulder: THREE.Object3D | null = null
   let rightShoulder: THREE.Object3D | null = null
@@ -998,6 +1017,11 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     idleAction = registerBaseClip('idle', clip, 1)
   }
 
+  // 站姿（RIG_STAND_POSE）要先采到，才能做"片段→站姿"标定。
+  // FBX 比 GLB 小得多，通常会先加载完，所以这里要等一下就绪信号。
+  let standReady = false
+  let pendingWalk: { clip: THREE.AnimationClip; stride: number } | null = null
+
   function setupWalkClip() {
     if (!model) return
     void walkClipPromise.then((fbx) => {
@@ -1033,18 +1057,49 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
           values[i + 2] = baseZ
         }
       }
-      // mixer 在动作第一次 play 时快照「原始状态」：先把骨骼还原到 bind，
-      // 否则程序化层已经写进去的偏移会被当成原始值，权重 0 时会被叠加两次。
-      walkCycleSpeed = clip.duration > 0 ? Math.max(strideDistance * AVATAR_SCALE, 0.6) / clip.duration : 1.2
-      walkAction = registerBaseClip('walk', clip, 0)
-      walkAction?.setEffectiveTimeScale(THREE.MathUtils.clamp(0.8 / walkCycleSpeed, 0.4, 1.6))
+      pendingWalk = { clip, stride: strideDistance }
+      registerWalkIfReady()
+    })
+  }
+
+  /** 站姿与片段都就绪时，做标定并注册成基础片段。 */
+  function registerWalkIfReady() {
+    if (!standReady || !pendingWalk || walkAction) return
+    const { clip, stride } = pendingWalk
+    pendingWalk = null
+    calibrateClipToStand(clip)
+    // mixer 在动作第一次 play 时快照「原始状态」：先把骨骼还原到 bind，
+    // 否则程序化层已经写进去的偏移会被当成原始值，权重 0 时会被叠加两次。
+    walkCycleSpeed = clip.duration > 0 ? Math.max(stride * AVATAR_SCALE, 0.6) / clip.duration : 1.2
+    walkAction = registerBaseClip('walk', clip, 0)
+    walkAction?.setEffectiveTimeScale(THREE.MathUtils.clamp(0.8 / walkCycleSpeed, 0.4, 1.6))
+  }
+
+  // 只对上半身做标定：腿/髋的平均姿态本来就该接近站姿，强拉会改掉步态。
+  const CLIP_STAND_BONES = new Set([
+    'Spine', 'Spine1', 'Spine2', 'Neck', 'Head',
+    'LeftShoulder', 'RightShoulder', 'LeftArm', 'RightArm',
+    'LeftForeArm', 'RightForeArm', 'LeftHand', 'RightHand',
+  ])
+
+  /** 片段 → 站姿标定：把片段的平均姿态对齐到 RIG_STAND_POSE（数学在 anim/clipcal.ts）。 */
+  function calibrateClipToStand(clip: THREE.AnimationClip) {
+    calibrateTracks(clip.tracks as unknown as { name: string; values: ArrayLike<number> }[], (bone) => {
+      if (!CLIP_STAND_BONES.has(bone)) return null
+      const bind = bindQuats.get(bone)
+      if (!bind) return null
+      const stand = standDeltas.get(bone) || IDENTITY_QUAT
+      return {
+        bind: { x: bind.x, y: bind.y, z: bind.z, w: bind.w },
+        stand: { x: stand.x, y: stand.y, z: stand.z, w: stand.w },
+      }
     })
   }
 
   // -------------------------------------------------------------------------
   // 加载模型。
   // -------------------------------------------------------------------------
-  const ready = new GLTFLoader().loadAsync('/avatars/brunette.glb').then(async (gltf) => {
+  const ready = new GLTFLoader().loadAsync(modelUrl).then(async (gltf) => {
     model = gltf.scene
     model.scale.setScalar(AVATAR_SCALE)
     model.rotation.y = -0.08
@@ -1064,6 +1119,14 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       }
     })
     polishMaterials()
+
+    // 接入契约：换模型时先看骨架和表情齐不齐。不合格不阻止加载（人还在），
+    // 但必须留下可读清单——否则只会表现为「骨骼不动 / 嘴不动」。
+    const bones = new Set<string>()
+    gltf.scene.traverse((item) => { if (item instanceof THREE.Bone) bones.add(item.name) })
+    const report = checkAvatarParts(bones, new Set(morphIndices.keys()))
+    if (!report.ok) console.warn('[avatar] 模型不满足接入契约：' + describeContractIssues(report))
+
     head = root.getObjectByName('Head') || null
     neck = root.getObjectByName('Neck') || null
     spine = root.getObjectByName('Spine2') || null
@@ -1079,6 +1142,8 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     rightLeg = root.getObjectByName('RightLeg') || null
     leftFoot = root.getObjectByName('LeftFoot') || null
     rightFoot = root.getObjectByName('RightFoot') || null
+    leftToe = root.getObjectByName('LeftToeBase') || null
+    rightToe = root.getObjectByName('RightToeBase') || null
     spine0 = root.getObjectByName('Spine') || null
     leftShoulder = root.getObjectByName('LeftShoulder') || null
     rightShoulder = root.getObjectByName('RightShoulder') || null
@@ -1105,6 +1170,8 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     captureBind()
     collectLayers()
     captureStandPose()
+    standReady = true
+    registerWalkIfReady()
     captureBindFeet()
     measureRig()
     startIdle()
@@ -1121,10 +1188,12 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   })
 
   function setLevel(value: number) {
+    if (pinnedLevel !== null) return
     level = THREE.MathUtils.clamp(value, 0, 1)
   }
 
   function setPhase(value: AvatarPhase) {
+    if (pinnedPhase) return
     if (value === phase) return
     phase = value
     poseFrom = { ...pose }
@@ -1171,7 +1240,7 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
    * 权重 1 时结果只由语义姿态决定，与基础片段写了什么无关。
    * 髋骨后移配重按父空间换算；腿按实测腿长倾斜，脚留在原地。
    */
-  function applySemanticPose(pose: SemanticPose, weight: number | ((bone: string) => number)) {
+  function applySemanticPose(pose: SemanticPose, weight: number | ((bone: string) => number), delta = 0) {
     const weightOf = typeof weight === 'function' ? weight : () => weight
     const toward = (bone: THREE.Object3D | null, x: number, y: number, z: number) => {
       if (!bone) return
@@ -1200,19 +1269,16 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     const scale = hips.parent.getWorldScale(semanticVecA).x || 1
     semanticVecB.set(0, 0, -1).applyQuaternion(semanticQuatA).applyQuaternion(semanticQuatB)
     hips.position.addScaledVector(semanticVecB, back / scale)
-    // 髋骨挪完，脚不能跟着走：IK 把脚踝拉回站姿时记下的落点。
-    plantFeet(weightOf('Hips'))
+    // 髋骨挪完，脚不能跟着走：交给统一的足锁（和舞蹈同一条路径）。
+    // 足锁用满权重，不跟姿态混合权重走——否则包络进入段只做一半修正，
+    // 脚会跟着髋滑一小段（实测 ~7cm）。接触由作者声明为 1（语义动作是站着做的）。
+    applyFootLock(delta, 1, 1, 1)
   }
 
-  // —— IK 落脚：髋骨被挪动（弯腰配重 / 语义叠加）时，把脚踝拉回站姿落点、脚掌放平。 ——
-  // 之前是「按腿长估一个倾角」近似：髋后移 13 cm 时脚仍会漂 2~3 cm，膝盖朝向也不对。
-  const footPlants = new Map<THREE.Object3D, THREE.Vector3>()
-  /** 落脚时连脚掌朝向一起记（root 局部）：只恢复位置的话脚尖会跟着转 1~2 cm。 */
-  const footPlantQuats = new Map<THREE.Object3D, THREE.Quaternion>()
+  // —— IK 解腿：足锁把"脚该在哪"算出来后，由这里把两条腿解到位。 ——
   const ikHip = new THREE.Vector3()
   const ikKnee = new THREE.Vector3()
   const ikAnkle = new THREE.Vector3()
-  const ikTarget = new THREE.Vector3()
   const ikGoal = new THREE.Vector3()
   const ikCurrent = new THREE.Vector3()
   const ikDesired = new THREE.Vector3()
@@ -1223,25 +1289,6 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   const ikModelQuat = new THREE.Quaternion()
   /** 上一帧 IK 有没有够不着的目标（调试 / 探针读）。 */
   let ikClamped = false
-
-  /** 记下两只脚踝当前的位置与朝向（root 局部）：之后 IK 就往这里拉。 */
-  function captureFootPlants() {
-    if (!leftFoot || !rightFoot) return
-    root.updateWorldMatrix(true, true)
-    root.getWorldQuaternion(ikModelQuat)
-    const rootInverse = ikModelQuat.clone().invert()
-    for (const foot of [leftFoot, rightFoot]) {
-      foot.getWorldPosition(ikAnkle)
-      const local = root.worldToLocal(ikAnkle.clone())
-      const stored = footPlants.get(foot)
-      if (stored) stored.copy(local)
-      else footPlants.set(foot, local)
-      const localQuat = rootInverse.clone().multiply(foot.getWorldQuaternion(ikWorld))
-      const storedQuat = footPlantQuats.get(foot)
-      if (storedQuat) storedQuat.copy(localQuat)
-      else footPlantQuats.set(foot, localQuat)
-    }
-  }
 
   /** 用最小旋转把「骨骼 → 子骨」的方向对准世界方向 dir（原有扭转保持不变）。 */
   function aimBone(bone: THREE.Object3D, child: THREE.Object3D, dir: THREE.Vector3) {
@@ -1288,58 +1335,6 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     aimBone(leg, foot, ikDesired.normalize())
   }
 
-  /** 把脚拉回站姿落点并放平；level 0..1 是语义叠加层的权重（过渡时脚不会跳）。 */
-  function plantFeet(level: number) {
-    if (level <= 0.002 || !root) return
-    root.updateWorldMatrix(true, true)
-    ikClamped = false
-    const legs: [THREE.Object3D | null, THREE.Object3D | null, THREE.Object3D | null][] = [
-      [leftUpLeg, leftLeg, leftFoot],
-      [rightUpLeg, rightLeg, rightFoot],
-    ]
-    // 髋骨挪开后腿可能够不着落点：先把髋骨放低一点（真人弯腰时膝盖会微屈），而不是让脚漂走。
-    let drop = 0
-    for (const [upLeg, leg, foot] of legs) {
-      const plant = foot ? footPlants.get(foot) : null
-      if (!upLeg || !leg || !foot || !plant) continue
-      upLeg.getWorldPosition(ikHip)
-      leg.getWorldPosition(ikKnee)
-      foot.getWorldPosition(ikAnkle)
-      // 留 0.1% 余量：正好降到「刚好够得着」时浮点误差会让求解器判成够不着。
-      const max = (ikHip.distanceTo(ikKnee) + ikKnee.distanceTo(ikAnkle)) * MAX_STRETCH * 0.999
-      ikTarget.copy(plant)
-      root.localToWorld(ikTarget)
-      const horizontal = Math.hypot(ikTarget.x - ikHip.x, ikTarget.z - ikHip.z)
-      if (horizontal >= max) continue
-      const maxVertical = Math.sqrt(max * max - horizontal * horizontal)
-      const vertical = ikHip.y - ikTarget.y
-      if (vertical > maxVertical) drop = Math.max(drop, vertical - maxVertical)
-    }
-    if (drop > 0 && hips) {
-      settleOffset.set(0, -drop * level, 0)
-      hips.position.add(worldToHipsLocal(settleOffset))
-      root.updateWorldMatrix(true, true)
-    }
-    for (const [upLeg, leg, foot] of legs) {
-      const plant = foot ? footPlants.get(foot) : null
-      if (!upLeg || !leg || !foot || !plant) continue
-      ikTarget.copy(plant)
-      root.localToWorld(ikTarget)
-      foot.getWorldPosition(ikAnkle)
-      ikTarget.lerpVectors(ikAnkle, ikTarget, level)
-      solveLeg(upLeg, leg, foot, ikTarget)
-    }
-    // 脚掌回到落脚时记下的朝向（站姿的脚掌朝向，不是 bind 的）。
-    root.getWorldQuaternion(rootWorldQuat)
-    for (const foot of [leftFoot, rightFoot]) {
-      const planted = foot ? footPlantQuats.get(foot) : null
-      if (!foot?.parent || !planted) continue
-      foot.parent.getWorldQuaternion(parentWorldQuat)
-      desiredQuat.copy(rootWorldQuat).multiply(planted)
-      foot.quaternion.slerp(parentWorldQuat.invert().multiply(desiredQuat), level)
-    }
-  }
-
   function setGesture(value: AvatarGesture) {
     avatarGesture = value
   }
@@ -1357,7 +1352,107 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
    * 舞蹈层：接管它管的骨骼 —— 基线先按 level 收敛回 bind，再叠舞蹈偏移（相对 bind）。
    * 同一组偏移因此在站立 / 行走 / 任意常规层状态下结果完全一样（契约见 studio-rig.ts）。
    */
-  function applyDancePose(pose: DancePose, level: number) {
+  // —— 足锁（舞蹈层）——
+  // 舞蹈的髋部会左右移、转胯；脚是髋的子节点，髋动脚必动，于是"站着的脚在地上蹭"。
+  // 这里把支撑脚的水平位置钉在世界坐标里，靠膝髋吸收髋部的位移。
+  // 三条约定：锁趾不锁跟、锚点存世界坐标、锁定用逐脚权重 + 惯性化（不硬切）。
+  let leftLock: FootState | null = null
+  let rightLock: FootState | null = null
+  const lockConfig = { ...DEFAULT_FOOT_LOCK }
+  const lockToeWorld = new THREE.Vector3()
+  const lockAnkleWorld = new THREE.Vector3()
+  const lockGoal = new THREE.Vector3()
+  const lockTarget = new THREE.Vector3()
+  const leftTarget: FootTarget = { toe: vec(), weight: 0, planted: false }
+  const rightTarget: FootTarget = { toe: vec(), weight: 0, planted: false }
+
+  function stepFootLock(
+    side: 'left' | 'right',
+    foot: THREE.Object3D | null,
+    toe: THREE.Object3D | null,
+    state: FootState | null,
+    out: FootTarget,
+    delta: number,
+    contactHint: number,
+  ): FootState | null {
+    const toeBone = toe || foot
+    if (!toeBone) return state
+    toeBone.getWorldPosition(lockToeWorld)
+    const input = vec(lockToeWorld.x, lockToeWorld.y, lockToeWorld.z)
+    const current = state || createFoot(side, lockConfig, input)
+    updateFootLock(current, input, delta, lockConfig, out, contactHint)
+    return current
+  }
+
+  function applyOneFoot(
+    upLeg: THREE.Object3D | null,
+    leg: THREE.Object3D | null,
+    foot: THREE.Object3D | null,
+    toe: THREE.Object3D | null,
+    state: FootState | null,
+    target: FootTarget,
+    level: number,
+  ) {
+    if (!state || !foot) return
+    const weight = state.weight * level
+    if (weight <= 0.002) return
+    const toeBone = toe || foot
+    if (toeBone) toeBone.getWorldPosition(lockToeWorld)
+    foot.getWorldPosition(lockAnkleWorld)
+    // 锁定的是趾；IK 解的是踝。用当前姿态里"趾→踝"的相对位置把目标换算回去，
+    // 这样脚掌朝向不被动，脚跟仍有自由度。
+    lockGoal.set(
+      target.toe.x + (lockAnkleWorld.x - lockToeWorld.x),
+      target.toe.y + (lockAnkleWorld.y - lockToeWorld.y),
+      target.toe.z + (lockAnkleWorld.z - lockToeWorld.z),
+    )
+    lockTarget.lerpVectors(lockAnkleWorld, lockGoal, weight)
+    solveLeg(upLeg, leg, foot, lockTarget)
+  }
+
+  function applyFootLock(delta: number, level: number, supportLeft = 1, supportRight = 1) {
+    if (level <= 0.002 || footRestY === null) {
+      leftLock = null
+      rightLock = null
+      return
+    }
+    lockConfig.groundY = toeRestY ?? footRestY
+    leftLock = stepFootLock('left', leftFoot, leftToe, leftLock, leftTarget, delta, supportLeft)
+    rightLock = stepFootLock('right', rightFoot, rightToe, rightLock, rightTarget, delta, supportRight)
+    // 注意：不要对双脚权重做归一。两条腿各自解自己的锚点，互不竞争；
+    // 归一成 0.5/0.5 只会让每只脚只做一半修正（实测鞠躬滑 13cm→6.9cm 就是这个原因）。
+    // "两脚同时满权重会撕髋"那类问题属于骨盆补偿，不属于逐腿 IK。
+    applyOneFoot(leftUpLeg, leftLeg, leftFoot, leftToe, leftLock, leftTarget, level)
+    applyOneFoot(rightUpLeg, rightLeg, rightFoot, rightToe, rightLock, rightTarget, level)
+  }
+
+  /** 舞蹈层显式拥有的骨骼（与 applyDancePose 里的 own(...) 一一对应）。 */
+  const DANCE_OWNED_BONES = [
+    'Hips', 'Spine', 'Spine1', 'Neck', 'Head',
+    'LeftShoulder', 'RightShoulder', 'LeftHand', 'RightHand',
+    'LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm',
+    'LeftUpLeg', 'LeftLeg', 'LeftFoot', 'RightUpLeg', 'RightLeg', 'RightFoot',
+  ]
+
+  /**
+   * 骨骼所有权审计：把当前生效的覆盖层摊成"谁写了哪些骨、权重多少"，
+   * 检查是否有骨骼的覆盖预算超过 1。这是 layers.ts 在运行期唯一的使用点，
+   * 也是"多写入者"从口头约束变成可测指标的地方。
+   */
+  function ownershipAudit() {
+    const claims: OwnerClaim[] = []
+    if (semanticFrame.pose) {
+      claims.push({
+        name: 'semantic',
+        bones: Object.keys(semanticFrame.pose.bones),
+        weight: 1 - danceLevel,
+      })
+    }
+    claims.push({ name: 'dance', bones: DANCE_OWNED_BONES, weight: danceLevel })
+    return { claims, overflow: findOwnerOverflow(claims) }
+  }
+
+  function applyDancePose(pose: DancePose, level: number, delta = 0) {
     const own = (bone: THREE.Object3D | null, x: number, y: number, z: number) => {
       if (!bone) return
       const bind = bindQuats.get(bone.name)
@@ -1400,6 +1495,9 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     own(rightLeg, pose.rightLegX, 0, 0)
     own(rightFoot, pose.rightFootX, 0, 0)
     settleFeet(level)
+    // 足锁在垂直校正之后跑：先定高度，再锁水平。
+    // 接触由动作编排声明（supportLeft/Right），不靠趾速推断。
+    applyFootLock(delta, level, pose.supportLeft, pose.supportRight)
   }
 
   const footProbe = new THREE.Vector3()
@@ -1411,6 +1509,21 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   let footRestY: number | null = null
   /** 脚踝离站姿高度不超过这么多，就算踩在地上（米）。 */
   const PLANT_TOLERANCE = 0.04
+  /**
+   * 站姿时趾骨的世界高度。足锁锁的是趾，所以判定"贴不贴地"必须用趾的高度，
+   * 拿踝的高度当基准会让整只脚被高估几厘米——抬脚时误判成还在地上，锁住不放。
+   */
+  let toeRestY: number | null = null
+
+  function lowestToeY(): number | null {
+    const a = leftToe || leftFoot
+    const b = rightToe || rightFoot
+    if (!a || !b) return null
+    a.getWorldPosition(footProbe)
+    const left = footProbe.y
+    b.getWorldPosition(footProbe)
+    return Math.min(left, footProbe.y)
+  }
 
   /** 两只脚踝里较低那只的世界高度（读的是本帧已经写完的骨骼）。 */
   function lowestFootY(): number | null {
@@ -1540,243 +1653,29 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   // -------------------------------------------------------------------------
   // 每帧：协调呼吸 / 眨眼 / 表情 / 头部 / 手势 / 身体。
   // -------------------------------------------------------------------------
-  function update(elapsed: number, delta: number) {
-    lastElapsed = elapsed
-    const poseT = THREE.MathUtils.clamp((elapsed - poseStarted) / poseDuration, 0, 1)
-    const poseEase = poseT * poseT * (3 - 2 * poseT)
-    for (const key of POSE_KEYS) {
-      pose[key] = THREE.MathUtils.lerp(poseFrom[key], poseTarget[key], poseEase)
-    }
-    // 根节点转速：转身时上身比胯慢半拍，并朝转身方向侧倾；没有这根曲线，转身就是转盘。
-    const rootYaw = root.rotation.y
-    if (lastRootYaw === null) lastRootYaw = rootYaw
-    const rawTurnRate = delta > 1e-4 ? angleDelta(rootYaw, lastRootYaw) / delta : 0
-    lastRootYaw = rootYaw
-    turnRateShown = THREE.MathUtils.damp(turnRateShown, THREE.MathUtils.clamp(rawTurnRate, -8, 8), 14, delta)
-    const turnLag = THREE.MathUtils.clamp(-turnRateShown * 0.05, -0.18, 0.18)
-    const turnLean = THREE.MathUtils.clamp(-turnRateShown * 0.035, -0.14, 0.14)
+  /** 身体层：头 / 颈 / 脊柱 / 髋 / 腿 / 手臂与手势。 */
+  interface BodyCtx {
+    delta: number
+    speaking: boolean
+    idleWeight: number
+    standFactor: number
+    turnLag: number
+    turnLean: number
+    mArms: number
+    mNod: number
+    mShake: number
+    mTilt: number
+  }
 
-    let gazeTarget = gaze === 'human' ? -0.16 : gaze === 'content' ? 0.14 : 0
-    let gazePitchTarget = 0
-    if (gazePoint) {
-      const dx = gazePoint.x - root.position.x
-      const dz = gazePoint.z - root.position.z
-      const worldYaw = Math.atan2(dx, dz)
-      gazeTarget = THREE.MathUtils.clamp(angleDelta(worldYaw, root.rotation.y), -AVATAR_GAZE_LIMITS.yaw, AVATAR_GAZE_LIMITS.yaw)
-      // 眼睛的高度取头骨世界坐标（模型没加载时用固定估值），再按水平距离算俯仰。
-      const eyeY = head ? head.getWorldPosition(eyeWorld).y : root.position.y + EYE_HEIGHT_FALLBACK
-      const flat = Math.hypot(dx, dz)
-      gazePitchTarget = THREE.MathUtils.clamp(
-        Math.atan2(gazePoint.y - eyeY, Math.max(flat, 0.25)),
-        -AVATAR_GAZE_LIMITS.pitch,
-        AVATAR_GAZE_LIMITS.pitch,
-      )
-    }
-    gazeYaw = THREE.MathUtils.damp(gazeYaw, gazeTarget, 3.5, delta)
-    gazePitch = THREE.MathUtils.damp(gazePitch, gazePitchTarget, 3.5, delta)
-    if (semanticPin) {
-      const spec = SEMANTICS[semanticPin]
-      semanticFrame = {
-        name: semanticPin,
-        requested: semanticPin,
-        base: spec.base,
-        walk: 0,
-        weight: 1,
-        weights: {},
-        pose: spec.pose,
-        heading: spec.heading,
-        active: true,
-        done: false,
-      }
-      walkAmount = 0
-    } else {
-      // 语义执行器每帧都推进：交还控制权后，已经在播的一次性动作仍要把退出段走完，
-      // 否则叠加层会停在最后一帧上（姿势被冻在弯腰里）。
-      semanticFrame = semantic.update(delta)
-      if (semanticEngaged) {
-        walkAmount = semanticFrame.walk
-        if (semanticFrame.base !== semanticBase) {
-          semanticBase = semanticFrame.base
-          setBase(semanticBase, 0.4)
-        }
-      }
-    }
-    walkShown = THREE.MathUtils.damp(walkShown, walkAmount, 8, delta)
-    walkCycle += delta * (3 + walkShown * 3)
-    if (!model) return
-    // 动画片段先跑（idle 与 walk 按权重交叉淡入），程序化层再在动画结果上叠加。
-    const walkWeight = walkAction ? THREE.MathUtils.smoothstep(walkShown, 0, 1) : 0
-    const idleWeight = 1 - walkWeight
-    // 基础层权重：淡入中按进度走；淡完停在 setBase 指定的片段上；auto 时 idle ↔ walk 按走路量混合。
-    const autoWeight = (key: string) => (key === 'idle' ? idleWeight : key === 'walk' ? walkWeight : 0)
-    if (baseFade) {
-      baseFade.t = Math.min(1, baseFade.t + delta / baseFade.duration)
-      const ease = baseFade.t * baseFade.t * (3 - 2 * baseFade.t)
-      for (const [key, entry] of baseClips) {
-        const target = baseFade.to === 'auto' ? autoWeight(key) : (key === baseFade.to ? 1 : 0)
-        entry.weight = THREE.MathUtils.lerp(baseFade.from.get(key) ?? 0, target, ease)
-        entry.action.setEffectiveWeight(entry.weight)
-      }
-      if (baseFade.t >= 1) baseFade = null
-    } else if (baseAuto) {
-      const idle = baseClips.get('idle')
-      const walk = baseClips.get('walk')
-      if (idle) { idle.weight = idleWeight; idle.action.setEffectiveWeight(idleWeight) }
-      if (walk) { walk.weight = walkWeight; walk.action.setEffectiveWeight(walkWeight) }
-    }
-    // 步频跟着实际移动速度走，脚才不打滑；站着不动时退回固定步速。
-    const moved = Math.hypot(root.position.x - lastRootX, root.position.z - lastRootZ)
-    lastRootX = root.position.x
-    lastRootZ = root.position.z
-    walkGroundSpeed = THREE.MathUtils.damp(walkGroundSpeed, delta > 1e-4 ? Math.min(moved / delta, 4) : 0, 6, delta)
-    if (walkAction) {
-      const speed = walkGroundSpeed > 0.05 ? walkGroundSpeed : 0.8
-      walkAction.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / walkCycleSpeed, 0.4, 1.8))
-    }
-    if (clipsEnabled) {
-      primeClipBones()
-      mixer?.update(delta)
-      captureClipBones()
-    } else {
-      restoreBind()
-    }
-    refreshBases()
-    shownLevel = THREE.MathUtils.damp(shownLevel, level, 12, delta)
-    const speaking = phase === 'speaking'
-    const energy = speaking ? shownLevel : 0
-
-    // —— 自主状态机：无 DSH motion 且非说话时，随机切换情绪。 ——
-    if (!motion && !speaking) {
-      if (elapsed >= autoHoldUntil) {
-        const cur = MOOD_ORDER.indexOf(autoMood)
-        const next = MOOD_ORDER[(cur + 1 + Math.floor(Math.random() * (MOOD_ORDER.length - 1))) % MOOD_ORDER.length]
-        autoMood = next
-        const prof = MOODS[next]
-        autoHoldUntil = elapsed + prof.holdMin + Math.random() * (prof.holdMax - prof.holdMin)
-      }
-      // 平滑逼近目标情绪 profile。
-      const prof = MOODS[autoMood]
-      for (const key of Object.keys(moodValue) as (keyof MoodBlend)[]) {
-        moodValue[key] = THREE.MathUtils.damp(moodValue[key], prof[key], 2.2, delta)
-      }
-    }
-
-    // —— 语义动作（DSH）衰减。 ——
-    let mSmile = 0
-    let mBrows = 0
-    let mArms = 0
-    let mNod = 0
-    let mShake = 0
-    let mTilt = 0
-    if (motion) {
-      if (motionAt < 0) motionAt = elapsed
-      const k = Math.max(0, 1 - (elapsed - motionAt) / MOTION_LIFE)
-      if (k <= 0) {
-        motion = null
-        motionAt = -1
-      } else {
-        mSmile = motion.smile * k
-        mBrows = motion.brows * k
-        mArms = motion.arms * k
-        if (motion.head === 'nod') mNod = k
-        else if (motion.head === 'shake') mShake = k
-        else if (motion.head === 'tilt') mTilt = k
-      }
-    }
-
-    // —— 嘴型 viseme（说话）。 ——
-    const vowel = Math.floor(elapsed * 7) % 4
-    VOWELS.forEach((name, index) => {
-      const modulation = 0.7 + Math.sin(elapsed * 15 + index) * 0.18
-      morph(name, index === vowel ? energy * modulation : energy * 0.08)
-    })
-    morph('mouthOpen', energy * 0.32)
-
-    // —— 表情（优先级：DSH motion > phase > 自主情绪）。 ——
-    let smile = 0
-    let browInnerUp = 0
-    let browOuterUp = 0
-    let eyeWide = 0
-    let eyeSquint = 0
-    if (motion) {
-      const profile = MOTION_MOOD_PROFILES[motion.mood] || MOTION_MOOD_PROFILES.neutral
-      smile = mSmile * 0.55 + profile.smile * 0.45
-      browInnerUp = mBrows * 0.65 + profile.browInnerUp * 0.35
-      browOuterUp = profile.browOuterUp
-      eyeWide = profile.eyeWide
-      eyeSquint = profile.eyeSquint
-    } else if (phase === 'thinking') {
-      smile = 0.02
-      browInnerUp = 0.24
-      browOuterUp = 0.0
-      eyeWide = 0.0
-      eyeSquint = 0.08
-    } else if (phase === 'interrupted') {
-      smile = 0.0
-      browInnerUp = 0.3
-      browOuterUp = 0.2
-      eyeWide = 0.2
-    } else if (phase === 'speaking') {
-      smile = 0.14
-      browInnerUp = 0.06
-      eyeWide = 0.06
-    } else {
-      // idle / listening：用自主情绪 profile。
-      smile = moodValue.smile
-      browInnerUp = moodValue.browInnerUp
-      browOuterUp = moodValue.browOuterUp
-      eyeWide = moodValue.eyeWide
-      eyeSquint = moodValue.eyeSquint
-    }
-    if (danceLevel > 0.01) {
-      smile = Math.max(smile, 0.5 * danceLevel)
-      eyeWide = Math.max(eyeWide, 0.06 * danceLevel)
-    }
-    morph('mouthSmileLeft', smile)
-    morph('mouthSmileRight', smile)
-    morph('mouthSmile', smile * 0.5)
-    morph('browInnerUp', browInnerUp)
-    morph('browOuterUpLeft', browOuterUp)
-    morph('browOuterUpRight', browOuterUp)
-    morph('eyeWideLeft', eyeWide)
-    morph('eyeWideRight', eyeWide)
-    morph('eyeSquintLeft', eyeSquint)
-    morph('eyeSquintRight', eyeSquint)
-    morph('cheekSquintLeft', smile * 0.55)
-    morph('cheekSquintRight', smile * 0.55)
-
-    // —— 眨眼 + 偶尔单眼眨眼（wink）。 ——
-    if (elapsed >= nextBlink) {
-      blinkStarted = elapsed
-      nextBlink = elapsed + 2.2 + Math.random() * 3.2
-    }
-    const blinkProgress = blinkStarted < 0 ? 1 : (elapsed - blinkStarted) / 0.16
-    const blink = blinkProgress < 1 ? Math.sin(blinkProgress * Math.PI) : 0
-    if (elapsed >= nextWink && !speaking) {
-      winkStarted = elapsed
-      winkSide = Math.random() < 0.5 ? 'left' : 'right'
-      nextWink = elapsed + 9 + Math.random() * 12
-    }
-    const winkProgress = winkStarted < 0 ? 1 : (elapsed - winkStarted) / 0.22
-    const wink = winkProgress < 1 ? Math.sin(winkProgress * Math.PI) : 0
-    morph('eyeBlinkLeft', Math.max(blink, winkSide === 'left' ? wink : 0))
-    morph('eyeBlinkRight', Math.max(blink, winkSide === 'right' ? wink : 0))
-    const eyeTurn = gazeYaw * AVATAR_GAZE_LIMITS.eyeYawShare
-    morph('eyeLookOutLeft', eyeTurn < 0 ? -eyeTurn : 0)
-    morph('eyeLookInRight', eyeTurn < 0 ? -eyeTurn : 0)
-    morph('eyeLookInLeft', eyeTurn > 0 ? eyeTurn : 0)
-    morph('eyeLookOutRight', eyeTurn > 0 ? eyeTurn : 0)
-    // 俯仰：头骨先抬/低一部分，剩下的交给眼球（GLB 有 eyeLookUp/Down 四组 morph）。
-    const eyePitch = THREE.MathUtils.clamp(gazePitch * 0.6, -0.5, 0.5)
-    morph('eyeLookUpLeft', Math.max(0, eyePitch))
-    morph('eyeLookUpRight', Math.max(0, eyePitch))
-    morph('eyeLookDownLeft', Math.max(0, -eyePitch))
-    morph('eyeLookDownRight', Math.max(0, -eyePitch))
-
+  function applyBodyBones(ctx: BodyCtx) {
+    const {
+      delta, speaking, idleWeight, standFactor, turnLag, turnLean,
+      mArms, mNod, mShake, mTilt,
+    } = ctx
     // —— 头部姿态。 ——
     if (head && baseHead) {
-      const listenNod = phase === 'listening' ? Math.pow((1 + Math.sin(elapsed * 0.6)) / 2, 4) * 0.018 : 0
-      // 待机点头的频率由情绪给（0~1.6 rad/s）；用相位累加而不是 sin(elapsed × 频率)：
+      const listenNod = phase === 'listening' ? Math.pow((1 + Math.sin(lastElapsed * 0.6)) / 2, 4) * 0.018 : 0
+      // 待机点头的频率由情绪给（0~1.6 rad/s）；用相位累加而不是 sin(lastElapsed × 频率)：
       // 后者在情绪切换、频率渐变的那一秒会把相位整段改写，头会在原地高频抖动。
       if (!motion && !speaking) autoNodPhase += delta * Math.max(0, moodValue.nodRate)
       const autoNod = (!motion && !speaking) ? Math.sin(autoNodPhase) * 0.008 : 0
@@ -1784,15 +1683,15 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       breathNodPhase += delta * (speaking ? 0.82 : 0.4)
       const nod = Math.sin(breathNodPhase) * (speaking ? 0.013 : 0.006)
         + listenNod + autoNod
-        + (mNod > 0 ? Math.sin(elapsed * 3.2) * 0.05 * mNod : 0)
-      const tilt = pose.headTilt
+        + (mNod > 0 ? Math.sin(lastElapsed * 3.2) * 0.05 * mNod : 0)
+      const tilt = pose.headTilt * standFactor
         + (!motion && !speaking ? moodValue.headTilt : 0)
         + (mTilt > 0 ? 0.1 * mTilt : 0)
         + (motion ? MOTION_MOOD_PROFILES[motion.mood].headTilt : 0)
         + turnLean * 0.35
-      const turn = gazeYaw + pose.headYaw
+      const turn = gazeYaw + pose.headYaw * standFactor
         + (!motion && !speaking ? moodValue.headTurnBias : 0)
-        + (mShake > 0 ? Math.sin(elapsed * 4.5) * 0.07 * mShake : 0)
+        + (mShake > 0 ? Math.sin(lastElapsed * 4.5) * 0.07 * mShake : 0)
       const pitch = -gazePitch * AVATAR_GAZE_LIMITS.headPitchShare
       // 先夹取目标，再让实际头角跟过去：动作/情绪切换只会在 0.2~0.4s 内转到位，
       // 不会像以前那样一帧甩 5~9°（观感上就是「头猛抖一下」）。
@@ -1832,31 +1731,31 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       }
     }
     if (neck && baseNeck) {
-      euler.set(0, Math.sin(elapsed * 0.4) * 0.01, 0)
+      euler.set(0, Math.sin(lastElapsed * 0.4) * 0.01, 0)
       target.setFromEuler(euler)
       neck.quaternion.copy(baseNeck).multiply(target)
     }
 
     // —— 身体 / 重心 / 呼吸。 ——
     if (spine && baseSpine) {
-      const breathe = Math.sin(elapsed * 1.1) * 0.006
-      const sway = Math.sin(elapsed * 0.3) * 0.006
+      const breathe = Math.sin(lastElapsed * 1.1) * 0.006
+      const sway = Math.sin(lastElapsed * 0.3) * 0.006
       euler.set(
-        Math.sin(elapsed * 0.85) * 0.008 + breathe,
-        sway + turnLag,
-        Math.sin(elapsed * 0.4) * 0.006 + turnLean,
+        Math.sin(lastElapsed * 0.85) * 0.008 + breathe,
+        sway + turnLag * standFactor,
+        Math.sin(lastElapsed * 0.4) * 0.006 + turnLean * standFactor,
       )
       target.setFromEuler(euler)
       spine.quaternion.copy(baseSpine).multiply(target)
     }
     if (spine1 && baseSpine1) {
-      euler.set(Math.sin(elapsed * 0.85) * 0.005, turnLag * 0.35, turnLean * 0.4)
+      euler.set(Math.sin(lastElapsed * 0.85) * 0.005, turnLag * 0.35 * standFactor, turnLean * 0.4 * standFactor)
       target.setFromEuler(euler)
       spine1.quaternion.copy(baseSpine1).multiply(target)
     }
     if (hips && baseHips && baseHipsPosition) {
       // 重心摆动交给 idle 动画；这里只在动画没驱动髋部时用 bind 位置。
-      const weight = Math.sin(elapsed * 0.42) * idleWeight
+      const weight = Math.sin(lastElapsed * 0.42) * idleWeight
       // 髋部位置每帧由 primeClipBones 摆回动画输出（见 update 开头），这里只在动画结果上叠加。
       // walkAction 未就绪时 mixer 不驱动髋部位置、primeClipBones 也无输出可回摆：
       // 必须先回到 bind 再叠加，否则 y 的 += 会逐帧累积，髋部一路飘上天。
@@ -1916,12 +1815,12 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     const gestureAmp = (motion
       ? mArms * (0.08 + MOTION_MOOD_PROFILES[motion.mood].gesture * 0.2)
       : speaking ? 0.14 + shownLevel * 0.14 : 0.05) * (1 - danceLevel)
-    if (elapsed >= nextGesture) {
-      gestureStarted = elapsed
+    if (lastElapsed >= nextGesture) {
+      gestureStarted = lastElapsed
       gestureIndex += 1
-      nextGesture = elapsed + (speaking ? 2.4 + Math.random() * 2.5 : 5 + Math.random() * 4)
+      nextGesture = lastElapsed + (speaking ? 2.4 + Math.random() * 2.5 : 5 + Math.random() * 4)
     }
-    const gestureProgress = (elapsed - gestureStarted) / 1.8
+    const gestureProgress = (lastElapsed - gestureStarted) / 1.8
     const gestureEnvelope = gestureProgress <= 0 || gestureProgress >= 1
       ? 0
       : gestureProgress < 0.22
@@ -1971,7 +1870,7 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     for (const key of GESTURE_KEYS) {
       gestureWeights[key] = THREE.MathUtils.damp(gestureWeights[key], avatarGesture === key ? 1 : 0, 10, delta)
     }
-    const waveSwing = Math.sin(elapsed * 6) * 0.22
+    const waveSwing = Math.sin(lastElapsed * 6) * 0.22
     // 指向目标：上臂前抬，前臂屈起
     applyActionDelta(rightArm, 0.1, 0, -0.55, gestureWeights.point)
     applyActionDelta(rightForeArm, 0.1, 0, -0.75, gestureWeights.point)
@@ -1982,17 +1881,291 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     applyActionDelta(leftForeArm, -0.12, 0, 0.45, gestureWeights.open)
     applyActionDelta(rightForeArm, -0.12, 0, -0.45, gestureWeights.open)
 
+  }
+
+  interface FaceCtx {
+    delta: number
+    speaking: boolean
+    energy: number
+  }
+
+  /**
+   * 表情层：自主情绪轮换、口型、情绪表情、眨眼。只写 morph 通道，不碰骨骼。
+   * 返回值是身体层要用的几个"表情派生的手势幅度"。
+   */
+  function applyFace(ctx: FaceCtx) {
+    const { delta, speaking, energy } = ctx
+    // —— 自主状态机：无 DSH motion 且非说话时，随机切换情绪。 ——
+    if (!motion && !speaking) {
+      if (lastElapsed >= autoHoldUntil) {
+        const cur = MOOD_ORDER.indexOf(autoMood)
+        const next = MOOD_ORDER[(cur + 1 + Math.floor(Math.random() * (MOOD_ORDER.length - 1))) % MOOD_ORDER.length]
+        autoMood = next
+        const prof = MOODS[next]
+        autoHoldUntil = lastElapsed + prof.holdMin + Math.random() * (prof.holdMax - prof.holdMin)
+      }
+      // 平滑逼近目标情绪 profile。
+      const prof = MOODS[autoMood]
+      for (const key of Object.keys(moodValue) as (keyof MoodBlend)[]) {
+        moodValue[key] = THREE.MathUtils.damp(moodValue[key], prof[key], 2.2, delta)
+      }
+    }
+
+    // —— 语义动作（DSH）衰减。 ——
+    let mSmile = 0
+    let mBrows = 0
+    let mArms = 0
+    let mNod = 0
+    let mShake = 0
+    let mTilt = 0
+    if (motion) {
+      if (motionAt < 0) motionAt = lastElapsed
+      const k = Math.max(0, 1 - (lastElapsed - motionAt) / MOTION_LIFE)
+      if (k <= 0) {
+        motion = null
+        motionAt = -1
+      } else {
+        mSmile = motion.smile * k
+        mBrows = motion.brows * k
+        mArms = motion.arms * k
+        if (motion.head === 'nod') mNod = k
+        else if (motion.head === 'shake') mShake = k
+        else if (motion.head === 'tilt') mTilt = k
+      }
+    }
+
+    // —— 嘴型 viseme（说话）。 ——
+    const vowel = Math.floor(lastElapsed * 7) % 4
+    VOWELS.forEach((name, index) => {
+      const modulation = 0.7 + Math.sin(lastElapsed * 15 + index) * 0.18
+      morph(name, index === vowel ? energy * modulation : energy * 0.08)
+    })
+    morph('mouthOpen', energy * 0.32)
+
+    // —— 表情（优先级：DSH motion > phase > 自主情绪）。 ——
+    let smile = 0
+    let browInnerUp = 0
+    let browOuterUp = 0
+    let eyeWide = 0
+    let eyeSquint = 0
+    if (motion) {
+      const profile = MOTION_MOOD_PROFILES[motion.mood] || MOTION_MOOD_PROFILES.neutral
+      smile = mSmile * 0.55 + profile.smile * 0.45
+      browInnerUp = mBrows * 0.65 + profile.browInnerUp * 0.35
+      browOuterUp = profile.browOuterUp
+      eyeWide = profile.eyeWide
+      eyeSquint = profile.eyeSquint
+    } else if (phase === 'thinking') {
+      smile = 0.02
+      browInnerUp = 0.24
+      browOuterUp = 0.0
+      eyeWide = 0.0
+      eyeSquint = 0.08
+    } else if (phase === 'interrupted') {
+      smile = 0.0
+      browInnerUp = 0.3
+      browOuterUp = 0.2
+      eyeWide = 0.2
+    } else if (phase === 'speaking') {
+      smile = 0.14
+      browInnerUp = 0.06
+      eyeWide = 0.06
+    } else {
+      // idle / listening：用自主情绪 profile。
+      smile = moodValue.smile
+      browInnerUp = moodValue.browInnerUp
+      browOuterUp = moodValue.browOuterUp
+      eyeWide = moodValue.eyeWide
+      eyeSquint = moodValue.eyeSquint
+    }
+    if (danceLevel > 0.01) {
+      smile = Math.max(smile, 0.5 * danceLevel)
+      eyeWide = Math.max(eyeWide, 0.06 * danceLevel)
+    }
+    morph('mouthSmileLeft', smile)
+    morph('mouthSmileRight', smile)
+    morph('mouthSmile', smile * 0.5)
+    morph('browInnerUp', browInnerUp)
+    morph('browOuterUpLeft', browOuterUp)
+    morph('browOuterUpRight', browOuterUp)
+    morph('eyeWideLeft', eyeWide)
+    morph('eyeWideRight', eyeWide)
+    morph('eyeSquintLeft', eyeSquint)
+    morph('eyeSquintRight', eyeSquint)
+    morph('cheekSquintLeft', smile * 0.55)
+    morph('cheekSquintRight', smile * 0.55)
+
+    // —— 眨眼 + 偶尔单眼眨眼（wink）。 ——
+    if (lastElapsed >= nextBlink) {
+      blinkStarted = lastElapsed
+      nextBlink = lastElapsed + 2.2 + Math.random() * 3.2
+    }
+    const blinkProgress = blinkStarted < 0 ? 1 : (lastElapsed - blinkStarted) / 0.16
+    const blink = blinkProgress < 1 ? Math.sin(blinkProgress * Math.PI) : 0
+    if (lastElapsed >= nextWink && !speaking) {
+      winkStarted = lastElapsed
+      winkSide = Math.random() < 0.5 ? 'left' : 'right'
+      nextWink = lastElapsed + 9 + Math.random() * 12
+    }
+    const winkProgress = winkStarted < 0 ? 1 : (lastElapsed - winkStarted) / 0.22
+    const wink = winkProgress < 1 ? Math.sin(winkProgress * Math.PI) : 0
+    morph('eyeBlinkLeft', Math.max(blink, winkSide === 'left' ? wink : 0))
+    morph('eyeBlinkRight', Math.max(blink, winkSide === 'right' ? wink : 0))
+    const eyeTurn = gazeYaw * AVATAR_GAZE_LIMITS.eyeYawShare
+    morph('eyeLookOutLeft', eyeTurn < 0 ? -eyeTurn : 0)
+    morph('eyeLookInRight', eyeTurn < 0 ? -eyeTurn : 0)
+    morph('eyeLookInLeft', eyeTurn > 0 ? eyeTurn : 0)
+    morph('eyeLookOutRight', eyeTurn > 0 ? eyeTurn : 0)
+    // 俯仰：头骨先抬/低一部分，剩下的交给眼球（GLB 有 eyeLookUp/Down 四组 morph）。
+    const eyePitch = THREE.MathUtils.clamp(gazePitch * 0.6, -0.5, 0.5)
+    morph('eyeLookUpLeft', Math.max(0, eyePitch))
+    morph('eyeLookUpRight', Math.max(0, eyePitch))
+    morph('eyeLookDownLeft', Math.max(0, -eyePitch))
+    morph('eyeLookDownRight', Math.max(0, -eyePitch))
+
+    return { mArms, mNod, mShake, mTilt }
+  }
+
+  /**
+   * 基础层：片段权重混合（idle ↔ walk，或 setBase 指定的片段）+ 时间同步。
+   * 返回走路权重，供身体层判断"站着多少成分"。
+   */
+  function updateBaseLayer(delta: number) {
+    // 动画片段先跑（idle 与 walk 按权重交叉淡入），程序化层再在动画结果上叠加。
+    const walkWeight = walkAction ? THREE.MathUtils.smoothstep(walkShown, 0, 1) : 0
+    const idleWeight = 1 - walkWeight
+    // 基础层权重：淡入中按进度走；淡完停在 setBase 指定的片段上；auto 时 idle ↔ walk 按走路量混合。
+    const autoWeight = (key: string) => (key === 'idle' ? idleWeight : key === 'walk' ? walkWeight : 0)
+    if (baseFade) {
+      baseFade.t = Math.min(1, baseFade.t + delta / baseFade.duration)
+      const ease = baseFade.t * baseFade.t * (3 - 2 * baseFade.t)
+      for (const [key, entry] of baseClips) {
+        const target = baseFade.to === 'auto' ? autoWeight(key) : (key === baseFade.to ? 1 : 0)
+        entry.weight = THREE.MathUtils.lerp(baseFade.from.get(key) ?? 0, target, ease)
+        entry.action.setEffectiveWeight(entry.weight)
+      }
+      if (baseFade.t >= 1) baseFade = null
+    } else if (baseAuto) {
+      const idle = baseClips.get('idle')
+      const walk = baseClips.get('walk')
+      if (idle) { idle.weight = idleWeight; idle.action.setEffectiveWeight(idleWeight) }
+      if (walk) { walk.weight = walkWeight; walk.action.setEffectiveWeight(walkWeight) }
+    }
+    // 步频跟着实际移动速度走，脚才不打滑；站着不动时退回固定步速。
+    const moved = Math.hypot(root.position.x - lastRootX, root.position.z - lastRootZ)
+    lastRootX = root.position.x
+    lastRootZ = root.position.z
+    walkGroundSpeed = THREE.MathUtils.damp(walkGroundSpeed, delta > 1e-4 ? Math.min(moved / delta, 4) : 0, 6, delta)
+    if (walkAction) {
+      const speed = walkGroundSpeed > 0.05 ? walkGroundSpeed : 0.8
+      walkAction.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / walkCycleSpeed, 0.4, 1.8))
+    }
+    if (clipsEnabled) {
+      primeClipBones()
+      mixer?.update(delta)
+      captureClipBones()
+    } else {
+      restoreBind()
+    }
+    refreshBases()
+    return { idleWeight, walkWeight }
+  }
+
+  function update(elapsed: number, delta: number) {
+    lastElapsed = elapsed
+    const poseT = THREE.MathUtils.clamp((elapsed - poseStarted) / poseDuration, 0, 1)
+    const poseEase = poseT * poseT * (3 - 2 * poseT)
+    for (const key of POSE_KEYS) {
+      pose[key] = THREE.MathUtils.lerp(poseFrom[key], poseTarget[key], poseEase)
+    }
+    // 根节点转速：转身时上身比胯慢半拍，并朝转身方向侧倾；没有这根曲线，转身就是转盘。
+    const rootYaw = root.rotation.y
+    if (lastRootYaw === null) lastRootYaw = rootYaw
+    const rawTurnRate = delta > 1e-4 ? angleDelta(rootYaw, lastRootYaw) / delta : 0
+    lastRootYaw = rootYaw
+    turnRateShown = THREE.MathUtils.damp(turnRateShown, THREE.MathUtils.clamp(rawTurnRate, -8, 8), 14, delta)
+    const turnLag = THREE.MathUtils.clamp(
+      -turnRateShown * TURN.lagPerRate.value, -TURN.maxLag.value, TURN.maxLag.value)
+    const turnLean = THREE.MathUtils.clamp(
+      -turnRateShown * TURN.leanPerRate.value, -TURN.maxLean.value, TURN.maxLean.value)
+
+    let gazeTarget = gaze === 'human' ? -0.16 : gaze === 'content' ? 0.14 : 0
+    let gazePitchTarget = 0
+    if (gazePoint) {
+      const dx = gazePoint.x - root.position.x
+      const dz = gazePoint.z - root.position.z
+      const worldYaw = Math.atan2(dx, dz)
+      gazeTarget = THREE.MathUtils.clamp(angleDelta(worldYaw, root.rotation.y), -AVATAR_GAZE_LIMITS.yaw, AVATAR_GAZE_LIMITS.yaw)
+      // 眼睛的高度取头骨世界坐标（模型没加载时用固定估值），再按水平距离算俯仰。
+      const eyeY = head ? head.getWorldPosition(eyeWorld).y : root.position.y + EYE_HEIGHT_FALLBACK
+      const flat = Math.hypot(dx, dz)
+      gazePitchTarget = THREE.MathUtils.clamp(
+        Math.atan2(gazePoint.y - eyeY, Math.max(flat, 0.25)),
+        -AVATAR_GAZE_LIMITS.pitch,
+        AVATAR_GAZE_LIMITS.pitch,
+      )
+    }
+    gazeYaw = THREE.MathUtils.damp(gazeYaw, gazeTarget, 3.5, delta)
+    gazePitch = THREE.MathUtils.damp(gazePitch, gazePitchTarget, 3.5, delta)
+    if (semanticPin) {
+      const spec = SEMANTICS[semanticPin]
+      semanticFrame = {
+        name: semanticPin,
+        requested: semanticPin,
+        base: spec.base,
+        walk: 0,
+        weight: 1,
+        weights: {},
+        pose: spec.pose,
+        heading: spec.heading,
+        active: true,
+        done: false,
+      }
+      walkAmount = 0
+    } else {
+      // 语义执行器每帧都推进：交还控制权后，已经在播的一次性动作仍要把退出段走完，
+      // 否则叠加层会停在最后一帧上（姿势被冻在弯腰里）。
+      semanticFrame = semantic.update(delta)
+      if (semanticEngaged) {
+        walkAmount = semanticFrame.walk
+        if (semanticFrame.base !== semanticBase) {
+          semanticBase = semanticFrame.base
+          setBase(semanticBase, 0.4)
+        }
+      }
+    }
+    walkShown = THREE.MathUtils.damp(walkShown, walkAmount, 8, delta)
+    walkCycle += delta * (3 + walkShown * 3)
+    // 站立成分：1 = 站着，0 = 在走。手写的躯干侧倾/扭转只服务于「站立转身」，
+    // 叠在走路片段上会把脊柱一直压歪（尤其走弧线时 turnRate 持续非零）。
+    // 走路时上半身全权交给片段，这是本次修「走路身体弯曲」的开关。
+    const standFactor = 1 - THREE.MathUtils.smoothstep(walkShown, 0, 1)
+    if (!model) return
+    const base = updateBaseLayer(delta)
+    const idleWeight = base.idleWeight
+
+    shownLevel = THREE.MathUtils.damp(shownLevel, level, 12, delta)
+    const speaking = phase === 'speaking'
+    const energy = speaking ? shownLevel : 0
+
+        const face = applyFace({ delta, speaking, energy })
+    applyBodyBones({
+      delta, speaking, idleWeight, standFactor, turnLag, turnLean,
+      mArms: face.mArms, mNod: face.mNod, mShake: face.mShake, mTilt: face.mTilt,
+    })
+
+
     // —— 语义叠加层：弯腰 / 行礼。权重来自语义层的包络（每根骨骼按链式延迟错开），舞蹈接管时让位。 ——
     // 不再额外做一层阻尼：包络本身已经是平滑曲线，再加阻尼只会让末端骨骼拖得更久。
     const semanticShare = 1 - danceLevel
     semanticWeight = semanticFrame.weight * semanticShare
     if (semanticWeight > 0.002 && semanticFrame.pose) {
-      applySemanticPose(semanticFrame.pose, (bone) => (semanticFrame.weights[bone] ?? semanticFrame.weight) * semanticShare)
+      applySemanticPose(semanticFrame.pose, (bone) => (semanticFrame.weights[bone] ?? semanticFrame.weight) * semanticShare, delta)
     }
 
     // —— 手指手势（说话时随能量张合；非说话时按情绪 profile）。 ——
     const handPose: HandPose = motion
-      ? (mArms > 0.5 ? 'open' : 'relax')
+      ? (face.mArms > 0.5 ? 'open' : 'relax')
       : speaking
         ? (energy > 0.4 ? 'open' : 'relax')
         : (phase === 'thinking' ? 'grasp' : (MOODS[autoMood]?.handPose || 'relax'))
@@ -2023,11 +2196,12 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       }
     }
     // 站姿时记下脚踝高度，舞蹈层的落脚校正以它为基准。
-    if (!dance && !danceShown) footRestY = lowestFootY()
-    // 站着、没在走、也没有语义姿态时，记下脚踝落点：之后的 IK 落脚以它为目标。
-    if (semanticWeight <= 0.002 && !semanticFrame.active && walkShown < 0.02 && !dance && !danceShown) captureFootPlants()
+    if (!dance && !danceShown) {
+      footRestY = lowestFootY()
+      toeRestY = lowestToeY()
+    }
     if (debugPose) applyDancePose(debugPose, 1)
-    else if (danceShown) applyDancePose(danceNow, danceLevel)
+    else if (danceShown) applyDancePose(danceNow, danceLevel, delta)
   }
 
   // 调试出口（仅 ?debug）：读动画权重与骨骼世界坐标，验证姿态时不必靠截图猜。
@@ -2068,6 +2242,74 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
         return !!mixer
       },
       setGesture: (value: AvatarGesture) => setGesture(value),
+      /** 定点设表情指令（情绪/头部/手臂/微笑/眉）。 */
+      setMotion: (value: AvatarMotion | null) => setMotion(value),
+      /** 姿态验收阈值（唯一真源在 anim/tuning.ts 的 ACCEPTANCE 表）。 */
+      acceptance: () => valuesOf(ACCEPTANCE),
+      /** 骨骼所有权审计：当前各覆盖层的声明与预算溢出。 */
+      layers: () => ownershipAudit(),
+      /** 立刻触发一次眨眼（眨眼是随机定时的，验收需要确定性入口）。 */
+      forceBlink: () => { blinkStarted = lastElapsed },
+      /** 模型实际带的 morph 通道名（排查"通道缺失"用）。 */
+      morphs: () => [...morphIndices.keys()].sort(),
+      /** 表情通道的当前权重（morph 输出），表情层验收用。 */
+      face: () => {
+        const read = (name: string) => {
+          const list = morphIndices.get(name)
+          if (!list || !list.length) return 0
+          const entry = list[0]
+          const influences = entry.mesh.morphTargetInfluences
+          return influences ? influences[entry.index] ?? 0 : 0
+        }
+        return {
+          blinkL: read('eyeBlinkLeft'),
+          blinkR: read('eyeBlinkRight'),
+          smileL: read('mouthSmileLeft'),
+          smile: read('mouthSmile'),
+          brow: read('browInnerUp'),
+          aa: read('viseme_aa'),
+          ee: read('viseme_E'),
+          oh: read('viseme_O'),
+          ou: read('viseme_U'),
+        }
+      },
+      /** 舞蹈足锁当前状态（探针用：确认它真的在跑）。 */
+      footLock: () => ({
+        toeRestY,
+        footRestY,
+        level: danceLevel,
+        shown: danceShown,
+        hasToe: { left: !!leftToe, right: !!rightToe },
+        left: leftLock ? {
+          state: leftLock.state, weight: leftLock.weight, contact: leftLock.contact,
+          speed: Math.hypot(leftLock.inputVelocity.x, leftLock.inputVelocity.z),
+          height: leftLock.lastInput.y - (toeRestY ?? 0),
+          anchor: [leftLock.anchor.x, leftLock.anchor.y, leftLock.anchor.z],
+          out: [leftLock.inertial.position.x, leftLock.inertial.position.y, leftLock.inertial.position.z],
+        } : null,
+        right: rightLock ? {
+          state: rightLock.state, weight: rightLock.weight,
+          anchor: [rightLock.anchor.x, rightLock.anchor.y, rightLock.anchor.z],
+          out: [rightLock.inertial.position.x, rightLock.inertial.position.y, rightLock.inertial.position.z],
+        } : null,
+      }),
+      /** 定点设走路量（0=站，1=走）：配合 setBase 对比不同走路片段。 */
+      setWalk: (value: number) => setWalk(value),
+      /** 定点设体态阶段（idle / listening / thinking / speaking / interrupted）。 */
+      setPhase: (value: AvatarPhase) => setPhase(value),
+      /** 定点设语音电平（口型）。 */
+      setLevel: (value: number) => setLevel(value),
+      /** 钉住体态阶段：之后外部的 setPhase 一律忽略（验收/标定用）。 */
+      pinPhase: (value: AvatarPhase | null) => {
+        // 先放开、设置、再钉住：setPhase 本身会看 pinnedPhase 早退。
+        pinnedPhase = null
+        if (value) { setPhase(value); pinnedPhase = value }
+      },
+      /** 钉住语音电平：之后外部的 setLevel 一律忽略（验收/标定用）。 */
+      pinLevel: (value: number | null) => {
+        pinnedLevel = value
+        if (value !== null) level = Math.max(0, Math.min(1, value))
+      },
       setSemantic: (value: MotionSemantic | null) => setSemantic(value),
       /**
        * 标定用：直接套一组语义姿态（骨骼偏移 + 髋后移）并立刻读关键骨骼的世界坐标。
@@ -2096,7 +2338,8 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
       /** IK 落脚状态：脚踝目标（root 局部）与上一帧有没有够不着。 */
       ik: () => ({
         clamped: ikClamped,
-        plants: [...footPlants].map(([foot, local]) => ({ bone: foot.name, local: local.toArray() })),
+        left: leftLock ? { state: leftLock.state, weight: leftLock.weight } : null,
+        right: rightLock ? { state: rightLock.state, weight: rightLock.weight } : null,
       }),
       /** 调试：把所有骨骼摆到「bind × 站姿」并记下脚踝落点（关掉片段层标定时用）。 */
       standPose: () => {
@@ -2107,7 +2350,9 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
           bone.quaternion.set(next.x, next.y, next.z, next.w)
         }
         if (hips && baseHipsPosition) hips.position.copy(baseHipsPosition)
-        captureFootPlants()
+        // 足锁的锚点由下一帧按"落地那一刻"重新采，这里只需要清掉旧锚点。
+        leftLock = null
+        rightLock = null
         return true
       },
       gestureWeights: () => ({ ...gestureWeights }),
