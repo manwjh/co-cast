@@ -1,0 +1,138 @@
+// 统一运动系统语义层的纯逻辑测试：语义表合法性、一次性动作的包络、打断、帧率无关。
+// 这些断言是「语义映射读起来对不对」的数值化：一次性动作必须回到上一个语义，打断不能跳变。
+const path = require('path')
+const {
+  SEMANTICS,
+  SEMANTIC_NAMES,
+  INTERRUPT_EXIT,
+  isMotionSemantic,
+  createSemanticRunner,
+} = require(path.resolve(__dirname, '..', '.vc-test', 'lib', 'studio-semantics.js'))
+
+let pass = 0
+let fail = 0
+function check(name, ok) {
+  if (ok) { pass++; console.log('  ✓ ' + name) }
+  else { fail++; console.log('  ✗ ' + name) }
+}
+
+const ONE_SHOTS = SEMANTIC_NAMES.filter((n) => SEMANTICS[n].oneShot)
+
+console.log('语义表')
+check('五个语义都在', ['stand', 'walk', 'turn', 'bow', 'salute'].every((n) => SEMANTIC_NAMES.includes(n)))
+check('字段齐全', SEMANTIC_NAMES.every((n) => {
+  const s = SEMANTICS[n]
+  return typeof s.label === 'string' && (s.base === 'auto' || typeof s.base === 'string')
+    && s.walk >= 0 && s.walk <= 1 && typeof s.oneShot === 'boolean' && typeof s.heading === 'boolean'
+}))
+check('一次性动作有进入 / 保持 / 退出时长', ONE_SHOTS.length >= 2 && ONE_SHOTS.every((n) => SEMANTICS[n].enter > 0 && SEMANTICS[n].hold > 0 && SEMANTICS[n].exit > 0))
+check('一次性动作带叠加姿态且只能站着做', ONE_SHOTS.every((n) => SEMANTICS[n].pose && SEMANTICS[n].standOnly))
+check('叠加姿态的骨骼名与偏移合法', ONE_SHOTS.every((n) => Object.entries(SEMANTICS[n].pose.bones).every(
+  ([bone, e]) => bone.length > 0 && e.length === 3 && e.every(Number.isFinite),
+) && SEMANTICS[n].pose.hipsBack >= 0))
+check('转身由外部驱动朝向、不带叠加姿态', SEMANTICS.turn.heading === true && SEMANTICS.turn.pose === null)
+check('站 / 走不带叠加姿态', SEMANTICS.stand.pose === null && SEMANTICS.walk.pose === null)
+check('isMotionSemantic 认得对', isMotionSemantic('bow') && !isMotionSemantic('dance') && !isMotionSemantic(null) && !isMotionSemantic(3))
+
+console.log('基础语义')
+{
+  const r = createSemanticRunner()
+  const s0 = r.getState()
+  check('初始是站立', s0.name === 'stand' && s0.walk === 0 && s0.weight === 0 && s0.pose === null && s0.active === false)
+  check('请求走路', r.set('walk') === true && r.update(1 / 60).walk === 1)
+  check('请求站立', r.set('stand') === true && r.update(1 / 60).walk === 0)
+  const turn = (r.set('turn'), r.update(1 / 60))
+  check('请求转身', turn.name === 'turn' && turn.heading === true && turn.walk === 0 && turn.active === false)
+  check('不认识的语义返回 false 且不改状态', r.set('dance') === false && r.getState().name === 'turn')
+}
+
+console.log('一次性动作（弯腰）')
+{
+  const r = createSemanticRunner()
+  r.set('bow')
+  const spec = SEMANTICS.bow
+  const total = spec.enter + spec.hold + spec.exit
+  const frames = []
+  const times = []
+  let t = 0
+  for (let i = 0; i < 4000; i += 1) {
+    const f = r.update(1 / 60)
+    t += 1 / 60
+    frames.push(f)
+    times.push(t)
+    if (f.done) break
+  }
+  const last = frames[frames.length - 1]
+  check('播完只在一帧报 done', frames.filter((f) => f.done).length === 1 && last.done === true)
+  check('播完回到上一个语义', last.name === 'stand' && last.active === false && last.pose === null && last.weight === 0)
+  check('总时长等于进入 + 保持 + 退出', Math.abs(t - total) < 1 / 60 + 1e-6, )
+  check('权重到过 1', Math.abs(Math.max(...frames.map((f) => f.weight)) - 1) < 1e-9)
+  let mono = true
+  for (let i = 1; i < times.length; i += 1) {
+    const a = frames[i - 1]
+    const b = frames[i]
+    if (times[i] <= spec.enter && b.weight < a.weight - 1e-9) mono = false
+    if (times[i] > spec.enter + spec.hold && b.weight > a.weight + 1e-9) mono = false
+  }
+  check('进入段单调上升、退出段单调下降', mono)
+  check('保持段权重恒为 1', times.every((time, i) => time < spec.enter || time > spec.enter + spec.hold || Math.abs(frames[i].weight - 1) < 1e-9))
+  check('动作期间不走路、带着叠加姿态', frames.slice(0, -1).every((f) => f.walk === 0 && f.pose === SEMANTICS.bow.pose))
+  check('播完可以再来一次', r.set('bow') === true && r.getState().active === true)
+}
+
+console.log('走路时请求一次性动作')
+{
+  const r = createSemanticRunner()
+  r.set('walk')
+  r.update(1 / 60)
+  r.set('salute')
+  const first = r.update(1 / 60)
+  check('先回到站立再开始', first.name === 'salute' && first.walk === 0 && first.active === true)
+  let f = first
+  for (let i = 0; i < 4000 && !f.done; i += 1) f = r.update(1 / 60)
+  check('播完回到站立而不是走路', f.name === 'stand' && f.walk === 0)
+}
+
+console.log('打断')
+{
+  const r = createSemanticRunner()
+  r.set('bow')
+  for (let i = 0; i < 30; i += 1) r.update(1 / 60)
+  const before = r.getState().weight
+  r.set('walk')
+  const frames = []
+  let t = 0
+  for (let i = 0; i < 2000; i += 1) {
+    const f = r.update(1 / 60)
+    t += 1 / 60
+    frames.push(f)
+    if (f.done) break
+  }
+  const last = frames[frames.length - 1]
+  check('打断后先退出再切到新语义', last.name === 'walk' && last.walk === 1 && last.active === false)
+  check('退出段被缩短', t <= INTERRUPT_EXIT + 2 / 60, )
+  let jump = 0
+  for (let i = 1; i < frames.length; i += 1) jump = Math.max(jump, frames[i - 1].weight - frames[i].weight)
+  check('退出过程权重不跳变', before > 0.5 && jump < 0.12, )
+}
+
+console.log('帧率无关')
+{
+  const total = SEMANTICS.salute.enter + SEMANTICS.salute.hold + SEMANTICS.salute.exit
+  const measured = [1 / 30, 1 / 60, 1 / 144].map((dt) => {
+    const r = createSemanticRunner()
+    r.set('salute')
+    let t = 0
+    for (let i = 0; i < 100000; i += 1) {
+      const f = r.update(dt)
+      t += dt
+      if (f.done) break
+    }
+    return t
+  })
+  check('不同帧率下总时长一致', measured.every((d) => Math.abs(d - total) <= 1 / 30 + 1e-6))
+}
+
+console.log('--------------------------------------------')
+console.log('通过 ' + pass + ' 项，失败 ' + fail + ' 项')
+process.exit(fail ? 1 : 0)

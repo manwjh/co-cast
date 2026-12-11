@@ -181,6 +181,16 @@ export const RIG_CONTRACT: RigBoneContract[] = [
   { bone: 'RightFoot', end: 'RightToeBase', axes: { x: 'up' } },
   // 头：+X 低头（头顶往前倒）。末端在头顶，所以位移方向是「前」而不是「下」。
   { bone: 'Head', end: 'HeadTop_End', axes: { x: 'forward' } },
+  // 脊柱链与骨盆：+X 前屈（弯腰 / 行礼靠它），+Z 往右侧屈；+Y 是自转，末端看不出位移，不校验。
+  { bone: 'Hips', end: 'Spine', axes: { x: 'forward', z: 'right' } },
+  { bone: 'Spine', end: 'Neck', axes: { x: 'forward', z: 'right' } },
+  { bone: 'Spine1', end: 'Neck', axes: { x: 'forward', z: 'right' } },
+  { bone: 'Spine2', end: 'Neck', axes: { x: 'forward', z: 'right' } },
+  // 颈：+X 前屈，+Z 往右侧屈。
+  { bone: 'Neck', end: 'Head', axes: { x: 'forward', z: 'right' } },
+  // 肩：+X 沉肩（手臂往下）；左肩 +Z 前送、右肩 +Z 后送（与手臂同侧反号）。
+  { bone: 'LeftShoulder', end: 'LeftArm', axes: { x: 'down', z: 'forward' } },
+  { bone: 'RightShoulder', end: 'RightArm', axes: { x: 'down', z: 'back' } },
 ]
 
 export interface RigAxisMeasurement {

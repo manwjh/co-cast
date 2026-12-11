@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import CameraControls from 'camera-controls'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
-import { mountStudioAvatar, type AvatarPhase, type AvatarGaze, type AvatarGesture, type AvatarMotion, type OutfitVariant, type BodyShape, type SkinTone } from '@/lib/studio-avatar'
+import { mountStudioAvatar, type AvatarPhase, type AvatarGaze, type AvatarGesture, type AvatarMotion, type MotionSemantic, type OutfitVariant, type BodyShape, type SkinTone } from '@/lib/studio-avatar'
 import {
   POSITIONS,
   SCREEN_CENTER_Y,
@@ -79,6 +79,8 @@ export interface StudioSceneHandle {
   setAvatarLookAt: (point: AvatarPoint) => void
   setAvatarWalk: (amount: number) => void
   setAvatarGesture: (gesture: AvatarGesture) => void
+  /** 统一运动系统的语义入口：站 / 走 / 转身 / 弯腰 / 行礼；null 交还控制权。 */
+  setAvatarSemantic: (semantic: MotionSemantic | null) => boolean
   setAvatarTransform: (position: { x: number; y: number; z: number }, yaw: number) => void
   setAvatarMotion: (motion: AvatarMotion | null) => void
   /** 暖场舞蹈：动作 + 当前拍数（由 BGM 时钟给出）；null 收回。 */
@@ -1234,6 +1236,10 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     avatar.setGesture(value)
   }
 
+  function setAvatarSemantic(value: MotionSemantic | null) {
+    return avatar.setSemantic(value)
+  }
+
   function setAvatarTransform(position: { x: number; y: number; z: number }, yaw: number) {
     avatar.root.position.set(position.x, position.y, position.z)
     avatar.root.rotation.y = yaw
@@ -1343,5 +1349,5 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, destroy }
+  return { setShot, getView, applyView, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, destroy }
 }

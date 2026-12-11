@@ -20,6 +20,7 @@ import {
 } from '@/lib/studio-rig'
 import { createHeadFollow } from '@/lib/studio-head'
 import { parseUalClips, ualClipTimes, type UalClipData } from '@/lib/studio-ual'
+import { SEMANTICS, createSemanticRunner, isMotionSemantic, type MotionSemantic, type SemanticFrame, type SemanticPose } from '@/lib/studio-semantics'
 
 /** 模型自身单位 → 场景单位的缩放（模型骨骼位移是米，场景里放大到真人比例）。 */
 const AVATAR_SCALE = 1.67
@@ -28,6 +29,7 @@ const AVATAR_SCALE = 1.67
 const EYE_HEIGHT_FALLBACK = 1.55
 
 export type { AvatarHead, AvatarMood, AvatarGesture, AvatarGaze, AvatarMotion } from '@/lib/studio-types'
+export type { MotionSemantic } from '@/lib/studio-semantics'
 
 export type AvatarPhase = 'idle' | 'listening' | 'thinking' | 'speaking' | 'interrupted'
 
@@ -48,6 +50,8 @@ export interface StudioAvatarHandle {
   setGazePoint: (point: AvatarPoint) => void
   setWalk: (amount: number) => void
   setGesture: (gesture: AvatarGesture) => void
+  /** 统一运动系统的语义入口：站 / 走 / 转身 / 弯腰 / 行礼；null 交还控制权。 */
+  setSemantic: (semantic: MotionSemantic | null) => boolean
   setMotion: (motion: AvatarMotion | null) => void
   /** 暖场舞蹈：给动作 + 当前拍数；null 收回（平滑回正）。 */
   setDance: (dance: AvatarDance | null) => void
@@ -332,6 +336,19 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
   let baseFade: { to: string; from: Map<string, number>; t: number; duration: number } | null = null
   /** true = 基础层回到「idle ↔ walk 按走路量自动混合」；false = 停在 setBase 指定的片段上。 */
   let baseAuto = true
+  // —— 统一运动系统的语义层：站 / 走 / 转身 / 弯腰 / 行礼（映射表在 studio-semantics.ts）。——
+  const semantic = createSemanticRunner()
+  /** 语义层是否接管；没接管时基础层和走路量仍由 setBase / setWalk 决定，现有调用方不受影响。 */
+  let semanticEngaged = false
+  let semanticBase: string | null = null
+  let semanticWeight = 0
+  let semanticFrame: SemanticFrame = semantic.getState()
+  /** 仅调试：把某个语义姿态钉在满权重（标定手位、定点截图用），不推进包络。 */
+  let semanticPin: MotionSemantic | null = null
+  const semanticVecA = new THREE.Vector3()
+  const semanticVecB = new THREE.Vector3()
+  const semanticQuatA = new THREE.Quaternion()
+  const semanticQuatB = new THREE.Quaternion()
   /** 走路片段在 timeScale=1 时每秒走过的场景单位（步幅 ÷ 周期），用来对齐实际移动速度。 */
   let walkCycleSpeed = 1.2
   /** 上一帧根节点的水平位置与平滑后的移动速度（场景单位/秒）。 */
@@ -1128,6 +1145,62 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     walkAmount = THREE.MathUtils.clamp(value, 0, 1)
   }
 
+  /**
+   * 语义层入口：站 / 走 / 转身 / 弯腰 / 行礼。接管后基础层与走路量由语义表决定；
+   * 传 null 交还控制权（setBase / setWalk 重新生效）。不认识的语义返回 false。
+   */
+  function setSemantic(value: MotionSemantic | null): boolean {
+    if (value === null) {
+      semanticEngaged = false
+      semanticBase = null
+      return true
+    }
+    if (!isMotionSemantic(value)) return false
+    semanticEngaged = true
+    return semantic.set(value)
+  }
+
+  /**
+   * 语义叠加层：把骨骼往「bind × 站姿 × 语义偏移」收敛（overrideToward），
+   * 权重 1 时结果只由语义姿态决定，与基础片段写了什么无关。
+   * 髋骨后移配重按父空间换算；腿按实测腿长倾斜，脚留在原地。
+   */
+  function applySemanticPose(pose: SemanticPose, weight: number) {
+    const toward = (bone: THREE.Object3D | null, x: number, y: number, z: number) => {
+      if (!bone) return
+      const bind = bindQuats.get(bone.name)
+      if (!bind) return
+      const stand = standDeltas.get(bone.name) || IDENTITY_QUAT
+      const target = poseFromBind(bind, quatMultiply(stand, quatFromEuler(x, y, z)))
+      const current: Quat = { x: bone.quaternion.x, y: bone.quaternion.y, z: bone.quaternion.z, w: bone.quaternion.w }
+      const next = overrideToward(current, target, IDENTITY_QUAT, weight)
+      bone.quaternion.set(next.x, next.y, next.z, next.w)
+    }
+    for (const [name, e] of Object.entries(pose.bones)) {
+      toward(boneObjects.get(name) ?? null, e[0], e[1], e[2])
+    }
+    if (!hips || !hips.parent || !model || pose.hipsBack <= 0) return
+    const back = pose.hipsBack * weight
+    // 髋骨位置从「片段输出 / bind」这份明确基线算，不读当前值：同一帧里被套两次会累加。
+    const hipsBaseline = clipOutPosition.get('Hips') || baseHipsPosition
+    if (hipsBaseline) hips.position.copy(hipsBaseline)
+    // 模型空间的「往后」换算到髋骨父空间：父节点可能带旋转，不能直接写 z。
+    model.getWorldQuaternion(semanticQuatA)
+    hips.parent.getWorldQuaternion(semanticQuatB).invert()
+    const scale = hips.parent.getWorldScale(semanticVecA).x || 1
+    semanticVecB.set(0, 0, -1).applyQuaternion(semanticQuatA).applyQuaternion(semanticQuatB)
+    hips.position.addScaledVector(semanticVecB, back / scale)
+    // 腿按腿长倾斜：髋后移 back、腿长 L 时，大腿前倾 atan(back / L)，脚掌反向补偿保持放平。
+    const legLength = leftUpLeg && leftFoot
+      ? leftUpLeg.getWorldPosition(semanticVecA).distanceTo(leftFoot.getWorldPosition(semanticVecB))
+      : 1.5
+    const tilt = Math.atan2(back, Math.max(0.3, legLength))
+    toward(leftUpLeg, tilt, 0, 0)
+    toward(rightUpLeg, tilt, 0, 0)
+    toward(leftFoot, -tilt, 0, 0)
+    toward(rightFoot, -tilt, 0, 0)
+  }
+
   function setGesture(value: AvatarGesture) {
     avatarGesture = value
   }
@@ -1362,6 +1435,28 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     }
     gazeYaw = THREE.MathUtils.damp(gazeYaw, gazeTarget, 3.5, delta)
     gazePitch = THREE.MathUtils.damp(gazePitch, gazePitchTarget, 3.5, delta)
+    if (semanticPin) {
+      const spec = SEMANTICS[semanticPin]
+      semanticFrame = {
+        name: semanticPin,
+        requested: semanticPin,
+        base: spec.base,
+        walk: 0,
+        weight: 1,
+        pose: spec.pose,
+        heading: spec.heading,
+        active: true,
+        done: false,
+      }
+      walkAmount = 0
+    } else if (semanticEngaged) {
+      semanticFrame = semantic.update(delta)
+      walkAmount = semanticFrame.walk
+      if (semanticFrame.base !== semanticBase) {
+        semanticBase = semanticFrame.base
+        setBase(semanticBase, 0.4)
+      }
+    }
     walkShown = THREE.MathUtils.damp(walkShown, walkAmount, 8, delta)
     walkCycle += delta * (3 + walkShown * 3)
     if (!model) return
@@ -1743,6 +1838,12 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     applyActionDelta(leftForeArm, -0.12, 0, 0.45, gestureWeights.open)
     applyActionDelta(rightForeArm, -0.12, 0, -0.45, gestureWeights.open)
 
+    // —— 语义叠加层：弯腰 / 行礼。权重来自语义层的包络，舞蹈接管时让位。 ——
+    semanticWeight = THREE.MathUtils.damp(semanticWeight, semanticFrame.weight * (1 - danceLevel), 16, delta)
+    if (semanticWeight > 0.002 && semanticFrame.pose) {
+      applySemanticPose(semanticFrame.pose, semanticWeight)
+    }
+
     // —— 手指手势（说话时随能量张合；非说话时按情绪 profile）。 ——
     const handPose: HandPose = motion
       ? (mArms > 0.5 ? 'open' : 'relax')
@@ -1819,6 +1920,31 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
         return !!mixer
       },
       setGesture: (value: AvatarGesture) => setGesture(value),
+      setSemantic: (value: MotionSemantic | null) => setSemantic(value),
+      /**
+       * 标定用：直接套一组语义姿态（骨骼偏移 + 髋后移）并立刻读关键骨骼的世界坐标。
+       * 同步执行，不受下一帧影响；下一帧骨骼照常回到片段输出。
+       */
+      probeSemanticPose: (bones: Record<string, [number, number, number]>, hipsBack = 0) => {
+        if (!model) return null
+        applySemanticPose({ bones, hipsBack }, 1)
+        root.updateWorldMatrix(true, true)
+        return Object.fromEntries(['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head', 'LeftShoulder', 'LeftArm',
+          'LeftForeArm', 'LeftHand', 'RightShoulder', 'RightArm', 'RightForeArm', 'RightHand',
+          'LeftUpLeg', 'LeftFoot', 'RightUpLeg', 'RightFoot'].map((name) => {
+          const bone = root.getObjectByName(name)
+          const el = bone?.matrixWorld.elements
+          return [name, el ? [el[12], el[13], el[14]] : null]
+        }))
+      },
+      /** 把某个语义姿态钉在满权重（标定 / 定点截图用）；null 取消。 */
+      pinSemantic: (value: MotionSemantic | null) => {
+        if (value !== null && !isMotionSemantic(value)) return false
+        semanticPin = value
+        semanticEngaged = value !== null
+        return true
+      },
+      semantic: () => ({ ...semanticFrame, engaged: semanticEngaged, shownWeight: semanticWeight }),
       gestureWeights: () => ({ ...gestureWeights }),
       baseClips: () => ({ auto: baseAuto, fading: !!baseFade, clips: [...baseClips].map(([name, entry]) => ({ name, weight: entry.weight })) }),
       setDance: (value: AvatarDance | null) => setDance(value),
@@ -1844,6 +1970,31 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
           const e = bone?.matrixWorld.elements
           return [name, e ? [e[12], e[13], e[14]] : null]
         }))
+      },
+      /**
+       * 从 bind 出发实测某根骨骼某个轴的末端位移方向（模型空间），给 RIG_CONTRACT 补声明用。
+       * 与 measureRig 同一套测法：bind × 欧拉偏移，不叠站姿。
+       */
+      measureAxis: (boneName: string, endName: string, axis: RigAxis, angle = RIG_PROBE_ANGLE) => {
+        const bone = boneObjects.get(boneName)
+        const end = boneObjects.get(endName)
+        const bind = bindQuats.get(boneName)
+        if (!bone || !end || !bind || !model) return null
+        const modelQuatInv = model.getWorldQuaternion(new THREE.Quaternion()).invert()
+        const before = new THREE.Vector3()
+        const after = new THREE.Vector3()
+        bone.quaternion.copy(bind)
+        root.updateWorldMatrix(true, true)
+        end.getWorldPosition(before)
+        target.setFromEuler(euler.set(axis === 'x' ? angle : 0, axis === 'y' ? angle : 0, axis === 'z' ? angle : 0))
+        bone.quaternion.copy(bind).multiply(target)
+        root.updateWorldMatrix(true, true)
+        end.getWorldPosition(after)
+        bone.quaternion.copy(bind)
+        root.updateWorldMatrix(true, true)
+        const probe = after.clone().sub(before).applyQuaternion(modelQuatInv)
+        const direction = normalizeDirection({ x: probe.x, y: probe.y, z: probe.z })
+        return direction ? { length: probe.length(), direction } : { length: probe.length(), direction: null }
       },
       /** 站姿之上给单根骨骼加一个欧拉偏移，返回末端骨骼前后的世界坐标（标定幅度用）。 */
       probe: (boneName: string, x: number, y: number, z: number, endName: string) => {
@@ -1882,5 +2033,5 @@ export function mountStudioAvatar(position: THREE.Vector3): StudioAvatarHandle {
     }
   }
 
-  return { root, ready, setLevel, setPhase, setGaze, setGazePoint, setWalk, setGesture, setMotion, setDance, setOutfit, setBodyShape, setSkinTone, update }
+  return { root, ready, setLevel, setPhase, setGaze, setGazePoint, setWalk, setGesture, setSemantic, setMotion, setDance, setOutfit, setBodyShape, setSkinTone, update }
 }
