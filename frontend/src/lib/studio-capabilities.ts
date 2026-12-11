@@ -29,7 +29,7 @@ export interface Obstacle { x: number; z: number; r: number }
 export const ROOM_RADIUS = 12
 
 // ===== 一体化大屏：正面一整块弧面，固定三个独立显示分区。
-// 左 4:3（人物视频）· 中 16:9（主画面）· 右 4:3（预留）。
+// 左 4:3（人物视频）· 中 16:9（主画面）· 右 4:3（应用窗口）。
 // 分区尺寸与位置固定，不再有布局切换；每个分区有内容就显示内容，否则显示 PerfXLab Logo。
 // 分区按「沿墙弧长」定位（相对大屏中心，米），弯曲后三个分区落在同一块圆柱面上。
 export type ScreenZoneId = 'left' | 'center' | 'right'

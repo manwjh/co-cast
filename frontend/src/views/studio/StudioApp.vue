@@ -124,7 +124,7 @@ if (new URLSearchParams(location.search).has('debug')) {
   })
   ;(window as unknown as Record<string, unknown>).__focusPick = (x: number, y: number) =>
     scene?.pickFocus(x, y)?.id ?? null
-  // 窗口接入的自检：不靠截图判断「按钮亮了但右区没画面」。
+  // 窗口接入的自检：不靠截图判断「按钮亮了但槽位分区没画面」。
   ;(window as unknown as Record<string, unknown>).__appWindow = () => {
     const out: Record<string, unknown> = {}
     for (const slot of WINDOW_SLOTS) {

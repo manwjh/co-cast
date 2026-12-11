@@ -95,7 +95,7 @@ export interface StudioSceneHandle {
   pickAvatar: (clientX: number, clientY: number) => boolean
   setMedia: (media: { kind: string; url: string; title: string }) => void
   setHostVideo: (video: HTMLVideoElement | null) => void
-  /** 应用窗口（4:3 画布）贴到指定槽位的分区；null 回到 Logo。slot ∈ WINDOW_SLOTS。 */
+  /** 应用窗口画布贴到指定槽位的分区（画布按分区宽高比合成）；null 回到 Logo。slot ∈ WINDOW_SLOTS。 */
   setAppScreen: (slot: WindowSlot, canvas: HTMLCanvasElement | null) => void
   /** 页面重绘画布后调用，标记纹理需要上传。 */
   refreshAppScreen: (slot: WindowSlot) => void
@@ -669,10 +669,10 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
   }
 
   // ===== 一体化大屏：一整块连续弧面，固定三个独立显示分区。
-  // 左 4:3（人物视频）· 中 16:9（主画面）· 右 4:3（应用窗口/预留）。
+  // 左 4:3（人物视频）· 中 16:9（主画面）· 右 4:3（应用窗口）。
   // 分区尺寸与位置固定；每个分区有内容就显示内容，否则显示 PerfXLab Logo。
   // 一整块金框背板 + 深色底衬（分区之间露出深色拼接缝）。
-  // 同一套分区结构可挂多块：正面主大屏 + 右侧第二块，都用来接「窗口接入」。
+  // 同一套分区结构可挂多块：正面主大屏 + 右侧第二块；窗口接入槽位覆盖主屏右区 + 右侧屏左/中/右。
   interface ScreenZone {
     id: ScreenZoneId
     mesh: THREE.Mesh
@@ -1306,7 +1306,7 @@ export function mountStudioScene(container: HTMLElement): StudioSceneHandle {
     crop()
   }
 
-  // 窗口接入：画面由页面在 canvas 上做 4:3 contain 合成，场景只负责贴图；
+  // 窗口接入：画面由页面在 canvas 上按分区宽高比 contain 合成，场景只负责贴图；
   // 画布尺寸固定，所以不需要像人物视频那样监听 resize。
   // 每个槽位对应一块具体分区：主屏右区 + 右侧屏左/中/右（右侧屏三块都可接信号）。
   function windowZone(slot: WindowSlot): ScreenZone {
