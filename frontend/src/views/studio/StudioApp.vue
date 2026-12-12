@@ -2098,6 +2098,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  if (avatarHeartbeat) { clearInterval(avatarHeartbeat); avatarHeartbeat = null }
   stopStateSync?.()
   stopVoiceSync?.()
   stopHostVideo()

@@ -1274,8 +1274,8 @@ export function mountStudioAvatar(
     // 这里不能再乘 AVATAR_SCALE——多乘一次会让片段被放慢 1.67 倍，脚就拖在地上打滑。
     walkStride = Math.max(stride, 0.6)
     walkCycleSpeed = clip.duration > 0 ? walkStride / clip.duration : 1.2
+    // 时间缩放不在这里设：步态走里程驱动，每帧在 updateBaseLayer 里把它钉成 0。
     walkAction = registerBaseClip('walk', clip, 0)
-    walkAction?.setEffectiveTimeScale(THREE.MathUtils.clamp(0.8 / walkCycleSpeed, 0.4, 1.6))
   }
 
   // 只对上半身做标定：腿/髋的平均姿态本来就该接近站姿，强拉会改掉步态。
@@ -2040,8 +2040,11 @@ export function mountStudioAvatar(
     // 转身垫步：转身方向外侧的脚抬起、内侧脚支撑；转速降下来脚就落回，
     // 所以不需要知道「这次转到哪」——曲线本身由 studio-turn 给。
     const stepAmount = Math.min(1, Math.abs(turnRateShown) / 2.2)
-    const stepLeft = turnRateShown < 0 ? stepAmount : 0
-    const stepRight = turnRateShown > 0 ? stepAmount : 0
+    // 转身踏步只服务于"站着转身"。走路时上半身全权交给片段（standFactor=0），
+    // 腿也一样——不然沿弧道走时每帧都在往大腿上叠 0.22 rad，脚步被带偏、脚就滑。
+    const stepGate = standFactor
+    const stepLeft = (turnRateShown < 0 ? stepAmount : 0) * stepGate
+    const stepRight = (turnRateShown > 0 ? stepAmount : 0) * stepGate
     if (!walkAction || walkShown < 0.02) {
       if (leftUpLeg && baseLeftUpLeg) {
       euler.set(legSwing + stepLeft * 0.22, 0, 0)
@@ -2334,7 +2337,9 @@ export function mountStudioAvatar(
     const forwardX = Math.sin(root.rotation.y)
     const forwardZ = Math.cos(root.rotation.y)
     const advance = dx * forwardX + dz * forwardZ
-    if (walkStride > 1e-4) {
+    // 一帧位移超过 0.5 m 只可能是瞬移（换机位/重置走位），不是走路：
+    // 拿它推进相位会让步态随机跳到半途，看着像抽了一下。
+    if (walkStride > 1e-4 && Math.abs(advance) < 0.5) {
       walkPhase = ((walkPhase + advance / walkStride) % 1 + 1) % 1
     }
     if (walkAction) {
