@@ -1,0 +1,16 @@
+{
+  "roomRadius": 12,
+  "screenCenterY": 3.35,
+  "screenScale": 1.38,
+  "screenZoneBaseHeight": 2.81,
+  "screenZoneGap": 0.1,
+  "screenWallInset": 0.35,
+  "arcLaneRadius": 10.0,
+  "wallOpeningDeg": 60,
+  "laneMargin": 0.2,
+  "cue": {
+    "maxSteps": 8,
+    "maxMove": 10,
+    "maxWait": 10
+  }
+}

@@ -7,18 +7,18 @@
 
 from __future__ import annotations
 
-import json
-import math
+import json, math, os
 
-# 直径已缩小到原 2/3（ROOM_RADIUS 18 → 12），与 frontend/src/lib/studio-capabilities.ts 保持一致。
-ROOM_RADIUS = 12
-# 大屏整体缩放系数：与 frontend/src/lib/studio-capabilities.ts 的 SCREEN_SCALE 保持一致，需同步修改。
-SCREEN_SCALE = 1.38
-SCREEN_CENTER_Y = 3.35
-SCREEN_ZONE_BASE_HEIGHT = 2.81
+with open(os.path.join(os.path.dirname(__file__), "..", "..", "shared", "capabilities.json"), encoding="utf-8") as _fh:
+    _CAPS = json.load(_fh)
+
+ROOM_RADIUS = _CAPS["roomRadius"]
+SCREEN_SCALE = _CAPS["screenScale"]
+SCREEN_CENTER_Y = _CAPS["screenCenterY"]
+SCREEN_ZONE_BASE_HEIGHT = _CAPS["screenZoneBaseHeight"]
 SCREEN_ZONE_HEIGHT = SCREEN_ZONE_BASE_HEIGHT * SCREEN_SCALE
-SCREEN_ZONE_GAP = 0.1
-SCREEN_WALL_INSET = 0.35
+SCREEN_ZONE_GAP = _CAPS["screenZoneGap"]
+SCREEN_WALL_INSET = _CAPS["screenWallInset"]
 SCREEN_WALL_RADIUS = ROOM_RADIUS - SCREEN_WALL_INSET
 _SCREEN_ZONE_ASPECT = {"left": 4 / 3, "center": 16 / 9, "right": 4 / 3}
 _SCREEN_ZONE_WIDTH = {k: SCREEN_ZONE_HEIGHT * a for k, a in _SCREEN_ZONE_ASPECT.items()}
@@ -44,10 +44,10 @@ def _left_center() -> dict:
 # 半径 10 m：离大屏墙面 1.65 m、离挂画 1.9 m。s = 0 在正后方大屏中心，
 # +s = 画面右侧/东侧，单位米；开口两侧各留 0.2 m 余量。
 # 与 frontend/src/lib/studio-capabilities.ts 的 ARC_LANE_RADIUS / ARC_S_LIMIT 对齐。
-ARC_LANE_RADIUS = 10.0
-WALL_OPENING_ARC = math.radians(60)
-ARC_S_LIMIT = ARC_LANE_RADIUS * (math.pi - WALL_OPENING_ARC / 2) - 0.2
-CUE_LIMITS = {"max_steps": 8, "max_move_m": 10, "max_wait_s": 10}
+ARC_LANE_RADIUS = _CAPS["arcLaneRadius"]
+WALL_OPENING_ARC = math.radians(_CAPS["wallOpeningDeg"])
+ARC_S_LIMIT = ARC_LANE_RADIUS * (math.pi - WALL_OPENING_ARC / 2) - _CAPS["laneMargin"]
+CUE_LIMITS = {"max_steps": _CAPS["cue"]["maxSteps"], "max_move_m": _CAPS["cue"]["maxMove"], "max_wait_s": _CAPS["cue"]["maxWait"]}
 
 
 def arc_lane_point(s: float, y: float = -0.23) -> dict:
