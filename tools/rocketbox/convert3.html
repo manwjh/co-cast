@@ -1,0 +1,126 @@
+<!doctype html><html><head><meta charset="utf-8">
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+<style>body{background:#111;color:#ddd;font:12px ui-monospace;white-space:pre-wrap}</style></head>
+<body><div id="out">start</div>
+<script type="module">
+import * as THREE from 'three'
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js'
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
+
+const out = document.getElementById('out')
+const log = (m) => { out.textContent += '\n' + m; console.log(m) }
+window.addEventListener('error', (e) => log('WINDOW ERROR ' + (e.message || e)))
+window.addEventListener('unhandledrejection', (e) => log('REJECT ' + (e.reason && e.reason.message ? e.reason.message : e.reason)))
+out.textContent = 'start'
+
+const BONES = {
+  'Bip01_Pelvis': 'Hips', 'Bip01_Spine': 'Spine', 'Bip01_Spine1': 'Spine1', 'Bip01_Spine2': 'Spine2',
+  'Bip01_Neck': 'Neck', 'Bip01_Head': 'Head',
+  'Bip01_L_Clavicle': 'LeftShoulder', 'Bip01_L_UpperArm': 'LeftArm', 'Bip01_L_Forearm': 'LeftForeArm',
+  'Bip01_L_Hand': 'LeftHand',
+  'Bip01_R_Clavicle': 'RightShoulder', 'Bip01_R_UpperArm': 'RightArm', 'Bip01_R_Forearm': 'RightForeArm',
+  'Bip01_R_Hand': 'RightHand',
+  'Bip01_L_Thigh': 'LeftUpLeg', 'Bip01_L_Calf': 'LeftLeg', 'Bip01_L_Foot': 'LeftFoot',
+  'Bip01_L_Toe0': 'LeftToeBase',
+  'Bip01_R_Thigh': 'RightUpLeg', 'Bip01_R_Calf': 'RightLeg', 'Bip01_R_Foot': 'RightFoot',
+  'Bip01_R_Toe0': 'RightToeBase',
+}
+const MORPHS = {
+  'AK_09_EyeBlinkLeft': 'eyeBlinkLeft', 'AK_10_EyeBlinkRight': 'eyeBlinkRight',
+  'AA_VI_10_aa': 'viseme_aa', 'AA_VI_11_E': 'viseme_E', 'AA_VI_13_O': 'viseme_O', 'AA_VI_14_U': 'viseme_U',
+  'AK_44_MouthSmileLeft': 'mouthSmileLeft', 'AK_45_MouthSmileRight': 'mouthSmileRight',
+  'HB_07_MouthSmile': 'mouthSmile', 'AK_03_BrowInnerUp': 'browInnerUp',
+  'AK_04_BrowOuterUpLeft': 'browOuterUpLeft', 'AK_05_BrowOuterUpRight': 'browOuterUpRight',
+  'AK_01_BrowDownLeft': 'browDownLeft', 'AK_02_BrowDownRight': 'browDownRight',
+  'AK_21_EyeWideLeft': 'eyeWideLeft', 'AK_22_EyeWideRight': 'eyeWideRight',
+  'AK_19_EyeSquintLeft': 'eyeSquintLeft', 'AK_20_EyeSquintRight': 'eyeSquintRight',
+  'AK_07_CheekSquintLeft': 'cheekSquintLeft', 'AK_08_CheekSquintRight': 'cheekSquintRight',
+  'AK_13_EyeLookInLeft': 'eyeLookInLeft', 'AK_14_EyeLookInRight': 'eyeLookInRight',
+  'AK_15_EyeLookOutLeft': 'eyeLookOutLeft', 'AK_16_EyeLookOutRight': 'eyeLookOutRight',
+  'AK_17_EyeLookUpLeft': 'eyeLookUpLeft', 'AK_18_EyeLookUpRight': 'eyeLookUpRight',
+  'AK_11_EyeLookDownLeft': 'eyeLookDownLeft', 'AK_12_EyeLookDownRight': 'eyeLookDownRight',
+  'AK_25_JawOpen': 'jawOpen',
+  'AK_30_MouthFrownLeft': 'mouthFrownLeft', 'AK_31_MouthFrownRight': 'mouthFrownRight',
+  'AK_36_MouthPressLeft': 'mouthPressLeft', 'AK_37_MouthPressRight': 'mouthPressRight',
+}
+const q = new URLSearchParams(location.search)
+const dir = q.get('dir'), name = q.get('name'), fbx = q.get('fbx')
+const manifest = await (await fetch('/' + dir + '/manifest.json')).json()
+const stripPrefix = (n) => n.replace(/^blendShape\d*\.?/, '')
+
+// 源骨架的 rest 局部旋转（Mixamo，T-pose 绑定）：拿 walking.fbx 的骨骼初始姿态当参考
+const srcRest = new Map()
+{
+  const walk = await new FBXLoader().loadAsync('/walking.fbx')
+  walk.traverse((o) => {
+    if (!o.isBone) return
+    const nm = o.name.replace(/^mixamorig:?/, '')
+    srcRest.set(nm, o.quaternion.clone())
+  })
+  log('source rest bones=' + srcRest.size)
+}
+
+try {
+  const obj = await new FBXLoader().loadAsync(`/${dir}/${fbx}`)
+  const holder = new THREE.Group(); holder.name = 'rocketbox'
+  const inner = new THREE.Group(); inner.scale.setScalar(0.01)
+  inner.add(obj); holder.add(inner)
+
+  // 1) 骨名 + 骨朝向对齐到 Mixamo rest（这样运行时片段不用再 retarget）
+  let renamed = 0, aligned = 0
+  obj.traverse((o) => {
+    if (!o.isBone) return
+    const to = BONES[o.name]
+    if (to) { o.name = to; renamed++ }
+    if (to) aligned++  // 只改名，不动 rest 朝向（重定向留给运行时标定）
+  })
+  obj.updateMatrixWorld(true)
+
+  // 2) 表情：白名单 + 改名
+  const meshes = []
+  obj.traverse((o) => { if (o.isMesh) meshes.push(o) })
+  let kept = 0
+  for (const o of meshes) {
+    const g = o.geometry
+    const srcIdx = new Map()
+    for (const [k, i] of Object.entries(o.morphTargetDictionary || {})) srcIdx.set(stripPrefix(k), i)
+    const keep = []
+    for (const [s, d] of Object.entries(MORPHS)) if (srcIdx.has(s)) keep.push([srcIdx.get(s), d])
+    const attrs = g.morphAttributes.position || []
+    g.morphAttributes.position = keep.map(([i]) => attrs[i])
+    delete g.morphAttributes.normal
+    o.morphTargetDictionary = Object.fromEntries(keep.map(([, d], i) => [d, i]))
+    o.morphTargetInfluences = keep.map(() => 0)
+    kept = keep.length
+  }
+
+  // 5) 材质 + 贴图（贴图由 python 塞回，这里只挂名字）
+  const srcMats = []
+  const texLoader = new THREE.TextureLoader()
+  for (const o of meshes) {
+    const arr = [].concat(o.material).map((mm) => {
+      const mat = new THREE.MeshStandardMaterial({
+        name: mm.name, roughness: 0.75, metalness: 0,
+        transparent: !!mm.transparent, alphaTest: mm.alphaMap ? 0.5 : 0,
+        vertexColors: false,
+      })
+      mat.userData.jpg = manifest.materials[mm.name] || null
+      return mat
+    })
+    o.material = arr
+    srcMats.push(arr.map((x) => x.name).join(','))
+  }
+  if (meshes[0]) meshes[0].geometry.deleteAttribute('color')
+
+  const exporter = new GLTFExporter()
+  const glb = await exporter.parseAsync(holder, { binary: true, onlyVisible: false, maxTextureSize: 512 })
+  log(`renamed=${renamed} aligned=${aligned} morphs=${kept} mats=${srcMats.join(' | ')} bytes=${glb.byteLength}`)
+  const r = await fetch('/write?name=' + encodeURIComponent(name + '.glb'), { method: 'POST', body: glb })
+  log('posted ' + r.status)
+  window.__state = 'ready'
+} catch (e) {
+  log('FAIL ' + (e && e.message ? e.message : e) + '\n' + (e.stack || '').split('\n').slice(0, 5).join('\n'))
+  window.__state = 'fail'
+}
+</script>
+</body></html>

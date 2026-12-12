@@ -1767,12 +1767,15 @@ function avatarKey(a?: AvatarLookPatch) {
 /** 只贴确实变了的维度：换肤色不该把服装也重刷一遍。 */
 function applyAvatarLook(a?: AvatarLookPatch) {
   if (!a) return
-  // 模型是「换一个人」，不是换装：骨架与动画都换，当前页只能提示刷新。
+  // 模型是「换一个人」，不是换装：骨架与动画都要换。这里必须真的调 scene，
+  // 只改 avatarModel 的话，从别处（MCP / 另一个窗口 / 开新场带过来的形象）
+  // 推过来的模型只会让下拉框变、台上的人不变——看着像「选了没反应」。
   if (a.model && a.model !== avatarModel.value) {
     const next = resolveAvatarModel(a.model)
     if (next.id !== avatarModel.value) {
       avatarModel.value = next.id
-      notify('形象模型已切换 · 刷新页面后生效')
+      scene?.setAvatarModel(next.url)
+      notify('形象模型已切换')
     }
   }
   if (a.outfit && AVATAR_OUTFIT_IDS.has(a.outfit) && a.outfit !== outfitMode.value) {
@@ -2427,12 +2430,12 @@ onUnmounted(() => {
           <h3>主播形象</h3>
           <p class="settings-note">形象跟人设卡走：这里改了会同步到场次状态；导演台保存那张卡时，以卡上的形象为准。</p>
           <h4 class="sub-head">形象模型</h4>
-          <div class="secondary-shots outfit-grid">
+          <div class="secondary-shots outfit-grid model-grid">
             <button v-for="item in avatarModels" :key="item.id" type="button" :class="{ active: avatarModel === item.id }" @click="setAvatarModel(item.id)">
               <span>{{ item.name }}</span><em>{{ item.hint }}</em>
             </button>
           </div>
-          <p class="settings-note">预留槽位：现在只有默认模型。新模型要同骨架（ReadyPlayerMe 系），否则 UAL 动画绑不上。</p>
+          <p class="settings-note">{{ avatarModels.length }} 个模型都验过契约（20 骨 + 9 表情），切换是热换不刷新。换装/肤色/体型只对 ReadyPlayerMe 材质的模型生效，其余模型保留自带服装。Rocketbox 那批的 rest 朝向没重定向，走位靠片段标定兜底。</p>
           <h4 class="sub-head">身体</h4>
           <div class="secondary-shots outfit-grid">
             <button v-for="item in bodyShapes" :key="item.id" type="button" :class="{ active: bodyShape === item.id }" @click="setBodyShape(item.id)">

@@ -1371,6 +1371,18 @@ a:focus-visible {
   color: rgba(10, 132, 255, 0.75);
 }
 
+/* 形象模型有 120 个（Rocketbox 115 + 5），两列会拉得比整页还长：三列 + 限高滚动。 */
+.model-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  max-height: 236px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.model-grid button em {
+  display: none;
+}
+
 /* 主播形象子分组标题：身体 / 肤色 / 服装。 */
 .settings-panel .sub-head {
   margin: 13px 0 7px;

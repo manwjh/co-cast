@@ -452,10 +452,17 @@ def _apply_persona_binding(persona: str) -> dict:
     from app import state as _st
     from show.compose import persona_binding
     b = persona_binding(persona)
+    bound = dict(b.get("avatar") or {})
+    # 形象模型（换一个人）跟人设卡解耦：卡上写了 model 就用卡上的，
+    # 没写就沿用当前舞台上的这个。否则在导演台挑好的人，一开新场/一换人设
+    # 就被打回默认，没法一边挑一边看。
+    current = (_st.read().get("avatar") or {}).get("model")
+    avatar = {**DEFAULT_AVATAR, **bound}
+    avatar["model"] = bound.get("model") or current or DEFAULT_AVATAR["model"]
     patch = {
         "voice": b.get("voice", ""),
         "rate": float(b.get("rate", 1.0)),
-        "avatar": {**DEFAULT_AVATAR, **(b.get("avatar") or {})},
+        "avatar": avatar,
     }
     _st.update(**patch)
     return patch

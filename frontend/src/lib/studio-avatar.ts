@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js'
 import { AVATAR_GAZE_LIMITS, type AvatarMood, type AvatarGesture, type AvatarGaze, type AvatarPoint, type AvatarMotion, type AvatarDance, type AvatarPhase } from '@/lib/studio-types'
 import { DANCE_MOVES, DANCE_POSE_KEYS, dancePose, zeroDancePose, type DancePose } from '@/lib/studio-dance'
@@ -1354,7 +1355,11 @@ export function mountStudioAvatar(
   // -------------------------------------------------------------------------
   // 加载模型。
   // -------------------------------------------------------------------------
-  const ready = new GLTFLoader().loadAsync(modelUrl).then(async (gltf) => {
+  // meshopt 压缩的模型（VRoid 导出、以及先用 gltf-transform 压过的）不解码就报错，
+  // 这里的解码器对普通 GLB 无副作用。
+  const gltfLoader = new GLTFLoader()
+  gltfLoader.setMeshoptDecoder(MeshoptDecoder)
+  const ready = gltfLoader.loadAsync(modelUrl).then(async (gltf) => {
     model = gltf.scene
     model.rotation.y = -0.08
     root.add(model)
