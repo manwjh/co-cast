@@ -36,8 +36,7 @@ export interface HoloStageHandle {
   dispose: () => void
 }
 
-const CYAN = '#8ff8ff'
-const CYAN_DIM = '#3fd4ea'
+const CYAN_DIM = '#0aa8c8'
 
 export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloStageHandle {
   const { world, makeTexture } = deps
@@ -70,10 +69,10 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
     const c = 256
     ctx.clearRect(0, 0, 512, 512)
     const g = ctx.createRadialGradient(c, c, 8, c, c, 250)
-    g.addColorStop(0, 'rgba(150,250,255,0.55)')
-    g.addColorStop(0.35, 'rgba(90,230,255,0.22)')
-    g.addColorStop(0.72, 'rgba(60,210,240,0.10)')
-    g.addColorStop(1, 'rgba(60,210,240,0)')
+    g.addColorStop(0, 'rgba(30,200,235,0.30)')
+    g.addColorStop(0.35, 'rgba(20,175,210,0.18)')
+    g.addColorStop(0.72, 'rgba(15,150,190,0.08)')
+    g.addColorStop(1, 'rgba(15,150,190,0)')
     ctx.fillStyle = g
     ctx.fillRect(0, 0, 512, 512)
     ctx.save()
@@ -81,7 +80,7 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
     ctx.arc(c, c, 250, 0, Math.PI * 2)
     ctx.clip()
     for (let y = 0; y < 512; y += 6) {
-      ctx.fillStyle = y % 12 === 0 ? 'rgba(190,252,255,0.16)' : 'rgba(120,240,255,0.07)'
+      ctx.fillStyle = y % 12 === 0 ? 'rgba(10,170,205,0.22)' : 'rgba(10,170,205,0.10)'
       ctx.fillRect(0, y, 512, 1)
     }
     ctx.restore()
@@ -89,7 +88,7 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
     for (const [r, a] of [[244, 0.85], [214, 0.35], [150, 0.22], [96, 0.30]] as const) {
       ctx.beginPath()
       ctx.arc(c, c, r, 0, Math.PI * 2)
-      ctx.strokeStyle = `rgba(160,250,255,${a})`
+      ctx.strokeStyle = `rgba(8,165,205,${a})`
       ctx.stroke()
     }
     // 外圈刻度：像投影孔径，不是硬件。
@@ -101,7 +100,7 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
       ctx.beginPath()
       ctx.moveTo(c + Math.cos(angle) * inner, c + Math.sin(angle) * inner)
       ctx.lineTo(c + Math.cos(angle) * outer, c + Math.sin(angle) * outer)
-      ctx.strokeStyle = `rgba(160,250,255,${i % 4 === 0 ? 0.55 : 0.22})`
+      ctx.strokeStyle = `rgba(8,165,205,${i % 4 === 0 ? 0.6 : 0.25})`
       ctx.stroke()
     }
   }))
@@ -110,7 +109,6 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
   const deckMaterial = keepMaterial(new THREE.MeshBasicMaterial({
     map: deckTexture,
     transparent: true,
-    blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
     toneMapped: false,
@@ -123,12 +121,11 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
 
   // 台面外沿：一圈更亮的实线，让"面"有边界。
   const rim = new THREE.Mesh(
-    keepGeometry(new THREE.TorusGeometry(spec.deckRadius, 0.008, 8, 128)),
+    keepGeometry(new THREE.TorusGeometry(spec.deckRadius, 0.012, 8, 128)),
     keepMaterial(new THREE.MeshBasicMaterial({
-      color: CYAN,
+      color: '#00c8e8',
       transparent: true,
-      opacity: 0.9,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.95,
       depthWrite: false,
       toneMapped: false,
     })),
@@ -146,84 +143,21 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
     ctx.fillRect(0, 0, 256, 256)
   }))
 
-  // 台面外溢的光晕：不落在地面，只在台面附近。
-  const deckGlow = new THREE.Mesh(
-    keepGeometry(new THREE.PlaneGeometry(spec.deckRadius * 2.9, spec.deckRadius * 2.9)),
+  // 地面只留一层很淡的光溢，不是发射器，也没有边界。
+  const spill = new THREE.Mesh(
+    keepGeometry(new THREE.PlaneGeometry(spec.deckRadius * 3.6, spec.deckRadius * 3.6)),
     keepMaterial(new THREE.MeshBasicMaterial({
       map: spotTexture,
       transparent: true,
-      opacity: 0.55,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.10,
       depthWrite: false,
       toneMapped: false,
     })),
   )
-  deckGlow.rotation.x = -Math.PI / 2
-  deckGlow.position.y = spec.deckHeight - 0.004
-  deckGlow.renderOrder = 11
-  group.add(deckGlow)
-
-  // 地面的光斑：只是光溢到地上，不是发射器。
-  const floorGlow = new THREE.Mesh(
-    keepGeometry(new THREE.PlaneGeometry(spec.deckRadius * 4.4, spec.deckRadius * 4.4)),
-    keepMaterial(new THREE.MeshBasicMaterial({
-      map: spotTexture,
-      transparent: true,
-      opacity: 0.22,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      toneMapped: false,
-    })),
-  )
-  floorGlow.rotation.x = -Math.PI / 2
-  floorGlow.position.y = 0.014
-  floorGlow.renderOrder = 2
-  group.add(floorGlow)
-
-  // ---------------------------------------------------------------------
-  // 台面下方：一段渐隐的光柱，不落地。证明"台面是浮着的"。
-  // ---------------------------------------------------------------------
-  const columnMaterial = keepMaterial(new THREE.ShaderMaterial({
-    uniforms: {
-      uColor: { value: new THREE.Color(CYAN_DIM) },
-      uOpacity: { value: 0.14 },
-      uTime: { value: 0 },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }`,
-    fragmentShader: `
-      uniform vec3 uColor;
-      uniform float uOpacity;
-      uniform float uTime;
-      varying vec2 vUv;
-      void main() {
-        float fade = smoothstep(0.0, 0.18, vUv.y) * (1.0 - smoothstep(0.72, 1.0, vUv.y));
-        float scan = 0.78 + 0.22 * sin(vUv.y * 70.0 - uTime * 2.4);
-        gl_FragColor = vec4(uColor, uOpacity * fade * scan);
-      }`,
-    transparent: true,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    toneMapped: false,
-  }))
-  const column = new THREE.Mesh(
-    keepGeometry(new THREE.CylinderGeometry(
-      spec.deckRadius * 0.9,
-      spec.deckRadius * 0.78,
-      spec.deckHeight,
-      64,
-      1,
-      true,
-    )),
-    columnMaterial,
-  )
-  column.position.y = spec.deckHeight / 2
-  group.add(column)
+  spill.rotation.x = -Math.PI / 2
+  spill.position.y = 0.012
+  spill.renderOrder = 2
+  group.add(spill)
 
   // ---------------------------------------------------------------------
   // 台面上方：展示体积，淡淡的锥形光，把模型和台面连起来。
@@ -232,7 +166,7 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
   const coneMaterial = keepMaterial(new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(CYAN_DIM) },
-      uOpacity: { value: 0.10 },
+      uOpacity: { value: 0.14 },
       uTime: { value: 0 },
     },
     vertexShader: `
@@ -252,7 +186,6 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
         gl_FragColor = vec4(uColor, uOpacity * fade * sweep);
       }`,
     transparent: true,
-    blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
     toneMapped: false,
@@ -279,15 +212,14 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
   model.position.y = modelCenterY
   group.add(model)
 
-  const modelGeometry = keepGeometry(new THREE.IcosahedronGeometry(spec.modelHeight / 2, 1))
+  const modelGeometry = keepGeometry(new THREE.IcosahedronGeometry(spec.modelHeight / 2, 0))
   const modelFaces = new THREE.Mesh(
     modelGeometry,
     keepMaterial(new THREE.MeshBasicMaterial({
-      color: '#2fd8ee',
+      color: '#0aa8c8',
       transparent: true,
-      opacity: 0.05,
+      opacity: 0.14,
       side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
     })),
@@ -297,10 +229,9 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
   const modelWire = new THREE.LineSegments(
     keepGeometry(new THREE.WireframeGeometry(modelGeometry)),
     keepMaterial(new THREE.LineBasicMaterial({
-      color: '#bffcff',
+      color: '#0089a8',
       transparent: true,
-      opacity: 0.52,
-      blending: THREE.AdditiveBlending,
+      opacity: 1.0,
       depthWrite: false,
       toneMapped: false,
     })),
@@ -310,8 +241,8 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
   // 菲涅尔边：正对镜头的地方透明，掠射角亮，像一层光壳。
   const shellMaterial = keepMaterial(new THREE.ShaderMaterial({
     uniforms: {
-      uColor: { value: new THREE.Color(CYAN) },
-      uOpacity: { value: 0.55 },
+      uColor: { value: new THREE.Color('#29d6ef') },
+      uOpacity: { value: 0.42 },
     },
     vertexShader: `
       varying vec3 vNormal;
@@ -332,7 +263,6 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
         gl_FragColor = vec4(uColor, fresnel * uOpacity);
       }`,
     transparent: true,
-    blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.FrontSide,
     toneMapped: false,
@@ -344,9 +274,9 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
   // 模型背后的柔光，让线框不会"浮在空中只有线"。
   const haloMaterial = keepMaterial(new THREE.SpriteMaterial({
     map: spotTexture,
-    color: '#7af5ff',
+    color: '#22c8e0',
     transparent: true,
-    opacity: 0.32,
+    opacity: 0.10,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     toneMapped: false,
@@ -364,10 +294,9 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
     const ring = new THREE.Mesh(
       keepGeometry(new THREE.TorusGeometry(radius, 0.006, 6, 128)),
       keepMaterial(new THREE.MeshBasicMaterial({
-        color: CYAN,
+        color: '#00a9c8',
         transparent: true,
         opacity,
-        blending: THREE.AdditiveBlending,
         depthWrite: false,
         toneMapped: false,
       })),
@@ -379,10 +308,9 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
 
   // 扫描环：自下而上穿过模型，慢慢重复。
   const scanMaterial = keepMaterial(new THREE.MeshBasicMaterial({
-    color: '#e8feff',
+    color: '#00cfe8',
     transparent: true,
-    opacity: 0.7,
-    blending: THREE.AdditiveBlending,
+    opacity: 0.9,
     depthWrite: false,
     toneMapped: false,
   }))
@@ -410,22 +338,16 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
   const particles = new THREE.Points(
     particleGeometry,
     keepMaterial(new THREE.PointsMaterial({
-      color: '#bffcff',
+      color: '#009fbf',
       size: 0.022,
       transparent: true,
-      opacity: 0.5,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.75,
       depthWrite: false,
       sizeAttenuation: true,
       toneMapped: false,
     })),
   )
   group.add(particles)
-
-  // 一点冷光，让台面附近的人和地面有反应；不投影。
-  const light = new THREE.PointLight('#66eaff', 1.6, 3.4, 2)
-  light.position.set(0, spec.deckHeight + 0.6, 0)
-  group.add(light)
 
   // ---------------------------------------------------------------------
   // 每帧推进。
@@ -459,8 +381,6 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
 
     deckTexture.rotation = elapsed * 0.05
     deckMaterial.opacity = 0.82 + Math.sin(elapsed * 1.9) * 0.12
-    deckGlow.material.opacity = 0.45 + Math.sin(elapsed * 1.6) * 0.08
-    columnMaterial.uniforms.uTime.value = elapsed
     coneMaterial.uniforms.uTime.value = elapsed
   }
 
@@ -471,7 +391,6 @@ export function mountHoloStage(deps: HoloStageDeps, spec: HoloStageSpec): HoloSt
 
   function dispose() {
     world.remove(group)
-    light.dispose()
     disposableGeometries.forEach((geometry) => geometry.dispose())
     disposableMaterials.forEach((material) => material.dispose())
     disposableTextures.forEach((texture) => texture.dispose())

@@ -419,6 +419,10 @@ export function mountStudioAvatar(
   const semanticQuatB = new THREE.Quaternion()
   /** 走路片段在 timeScale=1 时每秒走过的场景单位（步幅 ÷ 周期），用来对齐实际移动速度。 */
   let walkCycleSpeed = 1.2
+  /** 每个步态周期对应的地面距离（米，世界尺度）。里程驱动的唯一标定参数。 */
+  let walkStride = 1.6
+  /** 步态相位 0..1（一圈 = 一个周期）。 */
+  let walkPhase = 0
   /** 上一帧根节点的水平位置与平滑后的移动速度（场景单位/秒）。 */
   let lastRootX = position.x
   let lastRootZ = position.z
@@ -1129,7 +1133,10 @@ export function mountStudioAvatar(
     mixer = new THREE.AnimationMixer(model)
     baseClips.clear()
     for (const e of entries) registerBaseClip(e.name, e.clip, e.weight, e.loop)
+    // 所有缓存的 action 引用都要跟着换——只换 idle 的话，walk 会指着旧 mixer 上的
+    // 废动作：手动设 time / paused 全部无效，mixer 实际按时钟播另一份。
     idleAction = baseClips.get('idle')?.action ?? null
+    walkAction = baseClips.get('walk')?.action ?? null
   }
 
 
@@ -1265,7 +1272,8 @@ export function mountStudioAvatar(
     // 否则程序化层已经写进去的偏移会被当成原始值，权重 0 时会被叠加两次。
     // stride 已经换算到**世界尺度**（baseHipsPosition 取自骨骼，含模型缩放），
     // 这里不能再乘 AVATAR_SCALE——多乘一次会让片段被放慢 1.67 倍，脚就拖在地上打滑。
-    walkCycleSpeed = clip.duration > 0 ? Math.max(stride, 0.6) / clip.duration : 1.2
+    walkStride = Math.max(stride, 0.6)
+    walkCycleSpeed = clip.duration > 0 ? walkStride / clip.duration : 1.2
     walkAction = registerBaseClip('walk', clip, 0)
     walkAction?.setEffectiveTimeScale(THREE.MathUtils.clamp(0.8 / walkCycleSpeed, 0.4, 1.6))
   }
@@ -2312,14 +2320,27 @@ export function mountStudioAvatar(
       if (idle) { idle.weight = idleWeight; idle.action.setEffectiveWeight(idleWeight) }
       if (walk) { walk.weight = walkWeight; walk.action.setEffectiveWeight(walkWeight) }
     }
-    // 步频跟着实际移动速度走，脚才不打滑；站着不动时退回固定步速。
-    const moved = Math.hypot(root.position.x - lastRootX, root.position.z - lastRootZ)
+    // —— 里程驱动步态 ——
+    // 相位跟"走过的米数"走，不跟时间走：走完一个步幅，步态正好走完一个周期，
+    // 脚就必然落在它该落的位置。用 speed→timeScale 是间接的：阻尼有滞后、
+    // 钳位会放弃匹配、中间任何一处单位错都变成打滑（之前多乘 1.67 就是这么来的）。
+    const dx = root.position.x - lastRootX
+    const dz = root.position.z - lastRootZ
     lastRootX = root.position.x
     lastRootZ = root.position.z
+    const moved = Math.hypot(dx, dz)
     walkGroundSpeed = THREE.MathUtils.damp(walkGroundSpeed, delta > 1e-4 ? Math.min(moved / delta, 4) : 0, 6, delta)
+    // 有符号前进量：沿角色朝向投影，倒退时相位倒放。
+    const forwardX = Math.sin(root.rotation.y)
+    const forwardZ = Math.cos(root.rotation.y)
+    const advance = dx * forwardX + dz * forwardZ
+    if (walkStride > 1e-4) {
+      walkPhase = ((walkPhase + advance / walkStride) % 1 + 1) % 1
+    }
     if (walkAction) {
-      const speed = walkGroundSpeed > 0.05 ? walkGroundSpeed : 0.8
-      walkAction.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / walkCycleSpeed, 0.4, 1.8))
+      walkAction.paused = true
+      walkAction.setEffectiveTimeScale(0)
+      walkAction.time = walkPhase * walkAction.getClip().duration
     }
     if (clipsEnabled) {
       primeClipBones()
@@ -2556,6 +2577,8 @@ export function mountStudioAvatar(
         stride: Number((walkCycleSpeed * (walkAction ? walkAction.getClip().duration : 0)).toFixed(3)),
         duration: walkAction ? Number(walkAction.getClip().duration.toFixed(3)) : 0,
         shown: Number(walkShown.toFixed(3)),
+        phase: Number(walkPhase.toFixed(3)),
+        strideM: Number(walkStride.toFixed(3)),
       }),
       /** 骨骼所有权审计：当前各覆盖层的声明与预算溢出。 */
       layers: () => ownershipAudit(),
