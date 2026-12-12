@@ -180,6 +180,8 @@ const HOLO_STAGE_SPEC: HoloStageSpec = {
   floorY: ROOM_FLOOR_Y,
   centerHeight: 1.85,
   textHeight: 1.25,
+  modelUrl: '/models/microduck.glb',
+  modelHeight: 1.6,
 }
 
 // 环形墙开口：前方（+z，观众/相机侧）去掉 60°（1/6 圆周），剩 300° 墙。
@@ -1859,8 +1861,8 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   }
 
   function setAvatarTransform(position: { x: number; y: number; z: number }, yaw: number) {
-    avatar.root.position.set(position.x, position.y, position.z)
-    avatar.root.rotation.y = yaw
+    // 位移的写入权在 avatar（locomotion）：scene 只转发意图，不直接改 root。
+    avatar.setTransform(position, yaw)
   }
 
   function setAvatarMotion(value: AvatarMotion | null) {

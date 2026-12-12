@@ -108,6 +108,8 @@ export interface StudioAvatarHandle {
   setBodyShape: (shape: BodyShape) => void
   setSkinTone: (tone: SkinTone) => void
   update: (elapsed: number, delta: number) => void
+  /** 摆放数字人（世界坐标 + 朝向）。位移的唯一写入点——宿主不再直接改 root。 */
+  setTransform: (position: { x: number; y: number; z: number }, yaw: number) => void
   /** 读当前状态（生产可用，不需要 ?debug）。 */
   state: () => AvatarStateSnapshot
   /** 订阅状态变化；返回取消订阅函数。 */
@@ -2414,6 +2416,12 @@ export function mountStudioAvatar(
     return { idleWeight, walkWeight }
   }
 
+  /** 位移的唯一写入点：世界坐标 + 朝向。scene 与 performance 都经它，不直接改 root。 */
+  function setTransform(position: { x: number; y: number; z: number }, yaw: number) {
+    root.position.set(position.x, position.y, position.z)
+    root.rotation.y = yaw
+  }
+
   function update(elapsed: number, delta: number) {
     if (disposed) return
     lastElapsed = elapsed
@@ -2922,5 +2930,5 @@ export function mountStudioAvatar(
     model = null
   }
 
-  return { root, ready, setLevel, setPhase, setGaze, setGazePoint, setWalk, setGesture, setSemantic, setMotion, setDance, setOutfit, setBodyShape, setSkinTone, update, state: snapshot, on: subscribe, dispose }
+  return { root, ready, setTransform, setLevel, setPhase, setGaze, setGazePoint, setWalk, setGesture, setSemantic, setMotion, setDance, setOutfit, setBodyShape, setSkinTone, update, state: snapshot, on: subscribe, dispose }
 }
