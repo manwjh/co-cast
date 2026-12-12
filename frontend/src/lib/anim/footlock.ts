@@ -24,6 +24,8 @@ export interface FootLockConfig {
   lockDistance: number
   /** 强制解锁：输入跑得太远，脚不能还钉在原地。必须 > lockDistance（迟滞）。 */
   unlockDistance: number
+  /** 释放速度上限（米/秒）：释放时长按偏移自适应，防甩腿。 */
+  maxReleaseSpeed: number
   /** 地面高度（世界 y）。 */
   groundY: number
   /** 接触速度阈值（米/秒，水平）。 */
@@ -45,6 +47,7 @@ export const DEFAULT_FOOT_LOCK: FootLockConfig = {
   blendTime: FOOT_LOCK.blendTime.value,
   lockDistance: FOOT_LOCK.lockDistance.value,
   unlockDistance: FOOT_LOCK.unlockDistance.value,
+  maxReleaseSpeed: FOOT_LOCK.maxReleaseSpeed.value,
   groundY: 0,
   contactSpeed: FOOT_LOCK.contactSpeed.value,
   contactHeight: FOOT_LOCK.contactHeight.value,
@@ -152,10 +155,14 @@ export function updateFootLock(
     foot.anchor.x = inputToe.x
     foot.anchor.y = config.groundY
     foot.anchor.z = inputToe.z
+    // 锁定必须用默认（快）blendTime：释放时按偏移放大了 blendTime，不复位的话
+    // 下一次锁定会沿用它，脚迟迟钉不住。
+    foot.inertial.blendTime = config.blendTime
     // 以锚点为源、目标也是锚点 → offset 吸收"当前输出与锚点的差"。
     inertialTransition(foot.inertial, foot.anchor, vec(), foot.anchor, vec())
   } else if (foot.state === 'planted' && (!contactNow || distance > config.unlockDistance)) {
     foot.state = 'lifted'
+    foot.inertial.blendTime = Math.max(config.blendTime, distance / config.maxReleaseSpeed)
     inertialTransition(foot.inertial, foot.anchor, vec(), inputToe, foot.inputVelocity)
   }
 

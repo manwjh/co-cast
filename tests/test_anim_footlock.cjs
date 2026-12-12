@@ -168,6 +168,30 @@ console.log('-'.repeat(46))
   check('声明支撑但脚离地时不锁（高度仍然要过）', air.state === 'lifted', air.state)
 }
 
+console.log('\n释放时长自适应')
+console.log('-'.repeat(46))
+{
+  const config = { ...DEFAULT_FOOT_LOCK, groundY: 0, maxReleaseSpeed: 2.5 }
+  const foot = createFoot('left', config, vec(0, 0, 0))
+  const out = { toe: vec(), weight: 0, planted: false }
+  for (let i = 0; i < 30; i += 1) updateFootLock(foot, vec(0.001 * i, 0, 0), DT, config, out)
+  check('先锁上', foot.state === 'planted' && out.planted, foot.state)
+  const gap = 0.7
+  foot.lastInput = vec(0, 0, 0); foot.inputVelocity = vec(0, 0, 0)
+  for (let i = 0; i < 10; i += 1) updateFootLock(foot, vec(gap, 0.1, 0), DT, config, out)
+  check('大偏移后释放', foot.state === 'lifted', foot.state)
+  check('释放时长被放大到 ≥ gap/maxReleaseSpeed',
+    foot.inertial.blendTime >= gap / config.maxReleaseSpeed - 1e-9,
+    foot.inertial.blendTime.toFixed(3))
+  check('锁定会复位 blendTime 到默认', (() => {
+    const f3 = createFoot('right', config, vec(0, 0, 0))
+    const o3 = { toe: vec(), weight: 0, planted: false }
+    f3.inertial.blendTime = 0.9
+    for (let i = 0; i < 30; i += 1) updateFootLock(f3, vec(0.001 * i, 0, 0), DT, config, o3)
+    return f3.state === 'planted' && Math.abs(f3.inertial.blendTime - config.blendTime) < 1e-9
+  })())
+}
+
 console.log('----------------------------------------------')
 console.log(pass + '/' + (pass + fail) + ' 通过')
 process.exit(fail ? 1 : 0)

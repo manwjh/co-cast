@@ -422,6 +422,11 @@ export function mountStudioAvatar(
   let walkCycleSpeed = 1.2
   /** 每个步态周期对应的地面距离（米，世界尺度）。里程驱动的唯一标定参数。 */
   let walkStride = 1.6
+  /** 每只脚的支撑相曲线：phase 0..1 → 接触 0/1（离线采样片段姿态得到）。 */
+  let walkContactL: Float32Array | null = null
+  let walkContactR: Float32Array | null = null
+  /** 上一帧足锁主人：主人切换时复位左右脚状态，避免陈旧锚点跨模式污染。 */
+  let lastFootOwner: string | null = null
   /** 步态相位 0..1（一圈 = 一个周期）。 */
   let walkPhase = 0
   /** 上一帧根节点的水平位置与平滑后的移动速度（场景单位/秒）。 */
@@ -1263,6 +1268,51 @@ export function mountStudioAvatar(
     })
   }
 
+  /**
+   * 离线采样走路片段的脚趾世界 Y，推导支撑相。片段无脚位置轨道，只能演一遍读世界 Y。
+   */
+  function sampleWalkContact(clip: THREE.AnimationClip, samples = 64) {
+    if (!walkAction || !leftToe || !rightToe || !mixer) return null
+    const idle = baseClips.get('idle')
+    const savedPaused = walkAction.paused
+    const savedTime = walkAction.time
+    const savedWeight = walkAction.getEffectiveWeight()
+    const savedIdle = idle ? idle.action.getEffectiveWeight() : 0
+    walkAction.paused = false
+    walkAction.setEffectiveWeight(1)
+    if (idle) idle.action.setEffectiveWeight(0)
+    const ysL = new Float32Array(samples)
+    const ysR = new Float32Array(samples)
+    const probe = new THREE.Vector3()
+    for (let s = 0; s < samples; s += 1) {
+      walkAction.time = (s / samples) * clip.duration
+      mixer.update(0)
+      root.updateMatrixWorld(true)
+      leftToe.getWorldPosition(probe); ysL[s] = probe.y
+      rightToe.getWorldPosition(probe); ysR[s] = probe.y
+    }
+    walkAction.time = savedTime
+    walkAction.paused = savedPaused
+    walkAction.setEffectiveWeight(savedWeight)
+    if (idle) idle.action.setEffectiveWeight(savedIdle)
+    mixer.update(0); root.updateMatrixWorld(true)
+    const minL = Math.min(...ysL); const minR = Math.min(...ysR)
+    const margin = 0.03
+    const cL = new Float32Array(samples); const cR = new Float32Array(samples)
+    for (let s = 0; s < samples; s += 1) {
+      cL[s] = ysL[s] < minL + margin ? 1 : 0
+      cR[s] = ysR[s] < minR + margin ? 1 : 0
+    }
+    return { left: cL, right: cR }
+  }
+
+  /** 相位 → 接触（0/1）。 */
+  function supportAt(table: Float32Array, phase: number): number {
+    const n = table.length
+    const s = ((phase % 1) + 1) % 1
+    return table[Math.min(n - 1, Math.floor(s * n))]
+  }
+
   /** 站姿与片段都就绪时，做标定并注册成基础片段。 */
   function registerWalkIfReady() {
     if (!standReady || !pendingWalk || walkAction) return
@@ -1277,6 +1327,8 @@ export function mountStudioAvatar(
     walkCycleSpeed = clip.duration > 0 ? walkStride / clip.duration : 1.2
     // 时间缩放不在这里设：步态走里程驱动，每帧在 updateBaseLayer 里把它钉成 0。
     walkAction = registerBaseClip('walk', clip, 0)
+    const contact = sampleWalkContact(clip)
+    if (contact) { walkContactL = contact.left; walkContactR = contact.right }
   }
 
   // 只对上半身做标定：腿/髋的平均姿态本来就该接近站姿，强拉会改掉步态。
@@ -1498,10 +1550,13 @@ export function mountStudioAvatar(
    * 返回值里 settle>0 表示先 settleFeet 落平，再锁。
    */
   function footLockOwner() {
-    if (debugPose) return { sl: debugPose.supportLeft, sr: debugPose.supportRight, level: 1, settle: 1 }
-    if (danceShown) return { sl: danceNow.supportLeft, sr: danceNow.supportRight, level: danceLevel, settle: danceLevel }
-    if (semActive) return { sl: 1, sr: 1, level: 1, settle: 0 }
-    return null // 站 / 走：暂不锁（走路接触表后续接入）
+    if (debugPose) return { mode: 'dance', sl: debugPose.supportLeft, sr: debugPose.supportRight, level: 1, settle: 1, unlock: 0.16 }
+    if (danceShown) return { mode: 'dance', sl: danceNow.supportLeft, sr: danceNow.supportRight, level: danceLevel, settle: danceLevel, unlock: 0.16 }
+    if (semActive) return { mode: 'act', sl: 1, sr: 1, level: 1, settle: 0, unlock: 0.16 }
+    if (walkShown > 0.02 && walkContactL && walkContactR) {
+      return { mode: 'walk', sl: supportAt(walkContactL, walkPhase), sr: supportAt(walkContactR, walkPhase), level: walkShown, settle: 0, unlock: 0.7 }
+    }
+    return null
   }
 
   // —— IK 解腿：足锁把"脚该在哪"算出来后，由这里把两条腿解到位。 ——
@@ -1665,12 +1720,13 @@ export function mountStudioAvatar(
     solveLeg(upLeg, leg, foot, lockTarget)
   }
 
-  function applyFootLock(delta: number, level: number, supportLeft = 1, supportRight = 1) {
+  function applyFootLock(delta: number, level: number, supportLeft = 1, supportRight = 1, unlockDistance?: number) {
     if (level <= 0.002 || footRestY === null) {
       leftLock = null
       rightLock = null
       return
     }
+    lockConfig.unlockDistance = unlockDistance ?? DEFAULT_FOOT_LOCK.unlockDistance
     lockConfig.groundY = toeRestY ?? footRestY
     leftLock = stepFootLock('left', leftFoot, leftToe, leftLock, leftTarget, delta, supportLeft)
     rightLock = stepFootLock('right', rightFoot, rightToe, rightLock, rightTarget, delta, supportRight)
@@ -2522,8 +2578,17 @@ export function mountStudioAvatar(
     // —— 足锁单调用点（§7.5）：合成之后，由当前模式决定唯一的脚锁主人。 ——
     const owner = footLockOwner()
     if (owner) {
+      // 主人切换（走→鞠躬、站→走）时，上一模式的脚锁状态（锚点/惯性）不复用：
+      // 陈旧锚点会污染新动作的落脚。
+      if (owner.mode !== lastFootOwner) {
+        leftLock = null
+        rightLock = null
+        lastFootOwner = owner.mode
+      }
       if (owner.settle > 0) settleFeet(owner.settle)
-      applyFootLock(delta, owner.level, owner.sl, owner.sr)
+      applyFootLock(delta, owner.level, owner.sl, owner.sr, owner.unlock)
+    } else {
+      lastFootOwner = null
     }
   }
 
