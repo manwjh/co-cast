@@ -5,7 +5,7 @@
 不 import 厂商 SDK，也不参与 http → turn → core 的单向依赖，避免循环。
 
 server.py 启动自检、audit.py 第 4 节、tests/test_flow.py 的 test_surface
-三处都调 missing()，不再各自维护一份清单。
+三处都调 missing()，清单只有这一份。
 """
 
 from __future__ import annotations

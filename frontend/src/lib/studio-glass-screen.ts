@@ -219,7 +219,7 @@ export function mountGlassScreen(
 
   function update(elapsed: number, delta: number) {
     lastElapsed = elapsed
-    // 屏固定在空间里，不再跟着机位转；收放进度用阻尼，别让 3D 屏和 DOM 内容脱节。
+    // 屏固定在空间里，不跟随机位；收放进度用阻尼，别让 3D 屏和 DOM 内容脱节。
     const next = THREE.MathUtils.damp(anim, target, 9, delta)
     anim = Math.abs(next - anim) < 0.0004 ? target : next
     applyAnim(elapsed)

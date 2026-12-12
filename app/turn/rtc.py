@@ -458,7 +458,7 @@ async def rtc_loop(ws, sess, emit, R):
     _turn_tasks = set()
     _finish_sent = False
     # 直播文字输入：常开流是 input=both（语音+键盘并行），键盘只管
-    # 抢占中的 cancel 和旧 ASR 屏蔽窗口，不再有「文本轮模式切换」。
+    # 抢占中的 cancel 和旧 ASR 屏蔽窗口，不切换文本轮模式。
     _text_pending = None
     _text_cancel_at = 0.0
     _ignore_asr_until = 0.0
@@ -948,7 +948,7 @@ async def rtc_loop(ws, sess, emit, R):
                 if dup:
                     log("重复端点，忽略：%r", said[:16], kind=KIND_HEARD)
                 if turn.answering and not dup:
-                    # 本地 VAD 已经扣过扳机；finish_text 只补转写，不再触发。
+                    # 本地 VAD 已经扣过扳机；finish_text 只补转写，不触发。
                     log("本轮已扣过扳机，finish_text 只记转写", kind=KIND_STREAM)
                 if not turn.answering and not dup:
                     # finish_text ≠ 开一轮：LLM 可能判 none（空转/垫话），
@@ -959,8 +959,8 @@ async def rtc_loop(ws, sess, emit, R):
                         try:
                             await eng.trigger()
                         except Exception as e:
-                            # 触发器失败 = 这句不会有人接。以前静默吞掉，日志里
-                            # 只剩用户说了一句、然后没有下文——排查时完全断线。
+                            # 触发器失败 = 这句不会有人接：必须留日志，
+                            # 否则只剩用户说了一句、然后没有下文，排查时完全断线。
                             log("开轮失败（文本转写）：%s", e,
                                 kind=KIND_ALERT, warn=True)
                     # 记下“已交给服务端”的这句，重复上报时能认出来。
@@ -1051,12 +1051,12 @@ async def rtc_loop(ws, sess, emit, R):
                 # 被打断：protocol v2 的 truncated_text 是「已播前缀」，
                 # 比我们自己攒的 _ans（可能包含没播出的文字）更准。
                 #
-                # 这里**不再**把 cut 置 True。WS 是保序的：服务端发 canceled
+                # 这里不把 cut 置 True。WS 是保序的：服务端发 canceled
                 # 之前已经把它要发的旧轮音频全发完了，canceled 之后再到的
-                # 音频只能属于下一轮。以前在这里置 True，结果是打断后紧跟
-                # 服务端开的新轮（barge-in 语义：cancel 同一决策里就开新轮）
-                # 走 begin_turn，而 begin_turn 不复位 cut → 新轮音频全被
-                # rtc_loop 丢掉，页面上只剩 llm.delta 的文字，听不到声音。
+                # 音频只能属于下一轮。若在这里置 True，打断后服务端开的新轮
+                # （barge-in 语义：cancel 同一决策里就开新轮）走 begin_turn，
+                # 而 begin_turn 不复位 cut → 新轮音频全被 rtc_loop 丢掉，
+                # 页面上只剩 llm.delta 的文字，听不到声音。
                 # 客户端自己发起 cancel 的窗口（_barge_text / _watch_turn /
                 # 只听不说 / 掐断未经请求的音频）仍然在发 cancel 前置 True。
                 turn.answering = False

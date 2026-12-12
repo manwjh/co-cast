@@ -40,12 +40,7 @@ def _left_center() -> dict:
     return _arc_point(arc)
 
 
-def _obstacles() -> list[dict]:
-    """走位避障：桌子已移除，地面无障碍物。"""
-    return []
-
-
-# ===== 沿墙走道（新的位置模型）=====
+# ===== 沿墙走道 =====
 # 半径 10 m：离大屏墙面 1.65 m、离挂画 1.9 m。s = 0 在正后方大屏中心，
 # +s = 画面右侧/东侧，单位米；开口两侧各留 0.2 m 余量。
 # 与 frontend/src/lib/studio-capabilities.ts 的 ARC_LANE_RADIUS / ARC_S_LIMIT 对齐。
@@ -77,7 +72,7 @@ CAPABILITIES = {
         "human": _left_center(),
         "content": {"x": 0, "y": SCREEN_CENTER_Y, "z": -SCREEN_WALL_RADIUS},
     },
-    # ===== 新的作者语言：位置 + 4 种 cue =====
+    # ===== 作者语言：位置 + 4 种 cue =====
     # center = 主持位；arc(s) = 沿墙走道（s 米，+s 画面右侧）；
     # focus(id) 只给点击/外部客户端，DSH 不依赖它。
     "places": {
@@ -105,7 +100,6 @@ CAPABILITIES = {
         "max_actions": 8,
         "walk_speed_mps": 1.25,
         "max_wait_seconds": 10,
-        "obstacles": _obstacles(),
         "rules": [
             "优先用 cues：cue 最多 8 步；一段 go 2~6 米；最多两个 go，中间要有 face/wait/act",
             "沿墙走必须配 camera: orbit；走之前切机位，到位后再 face",

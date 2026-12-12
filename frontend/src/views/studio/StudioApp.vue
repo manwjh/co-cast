@@ -419,7 +419,7 @@ const director = createStudioDirector((shot) => {
   activeCustomShotId.value = null
   scene?.setShot(shot, transition.value === 'smooth')
 })
-// 机位只由人手动切、cue 序列和排练/舞蹈的保存恢复决定；自动导播已删除。
+// 机位只由人手动切、cue 序列和排练/舞蹈的保存恢复决定，没有自动导播。
 const motionGate = createMotionGate()
 const activeMotion = ref<MotionEvent | null>(null)
 
@@ -441,8 +441,8 @@ const readout = computed(() => {
 })
 const phase = computed(() => signalConnected.value ? store.state?.phase || 'prep' : 'demo')
 /**
- * 命令边界：动作指令的唯一入口。来源只说明自己是谁，策略只有一份。
- * 以前 SSE / MCP / 排练各自写一遍"能不能动"，MCP 因此会拿到假成功。
+ * 命令边界：动作指令的唯一入口。来源只说明自己是谁，策略只有一份；
+ * 被门禁挡下的指令会回报，不会出现「拿到 ok 却没有发生任何事」。
  */
 const commandGate = createCommandGate()
 watch(
@@ -497,7 +497,7 @@ function setShot(shot: StudioShot) {
 }
 
 /**
- * 离开直播回到全景：自动导播已删除，只保留这一条收场规则。
+ * 离开直播回到全景：这是唯一的收场规则。
  * 只在真的从 live 离开的那一刻生效 —— 准备/结束阶段的状态刷新、 SSE 重连都不能把
  * 手动选好的机位重置掉；动作序列持锁（held）或正在驱动表演时一律不碰。
  */
@@ -739,7 +739,7 @@ function startDemo() {
 
 /**
  * 动作指令被门禁挡下时回报给下发端。
- * 这是 MCP 闭环的一半：外部调用以前只能拿到 ok:true，然后什么也没发生。
+ * 动作指令被门禁挡下时回报给下发端，MCP 才能知道指令没有生效。
  */
 function reportCommandRejected(event: MotionEvent, reason: RejectReason | null) {
   void fetch('/__performance/ack', {
@@ -1295,7 +1295,7 @@ function onScenePointerUp(event: PointerEvent) {
     focus.focus(hit.id, window.performance.now())
     return
   }
-  // 直播中点物件：走过去 → 面向 → 站住；不再 3.5 s 回正。
+  // 直播中点物件：走过去 → 面向 → 站住。
   startFocusWalk(hit)
 }
 
@@ -1546,7 +1546,7 @@ function windowSlotLabel(slot: WindowSlot) {
   return label && label !== '应用窗口' ? `应用窗口 · ${label}` : '应用窗口'
 }
 
-/** 换形象模型：热换（释放旧模型、原地挂新的），不再需要刷新页面。 */
+/** 换形象模型：热换（释放旧模型、原地挂新的），不刷新页面。 */
 function setAvatarModel(id: AvatarModel) {
   if (id === avatarModel.value) return
   avatarModel.value = id

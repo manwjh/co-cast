@@ -132,7 +132,7 @@ class AudioPump:
                             pass
                 if started and not (self.get_answering() or self.sess.speaking):
                     # v5 语义 barge-in：她说话时用户开口，先当候选转写交给服务端判定，
-                    # 本地不再按第一帧语音切流 —— 否则「嗯嗯」会把整段回答掐掉。
+                    # 本地不按第一帧语音切流 —— 否则「嗯嗯」会把整段回答掐掉。
                     self.sess.cut = False
                 if _push:
                     frames = list(_pre) if started else [(data, t_ms)]

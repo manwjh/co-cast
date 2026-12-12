@@ -327,7 +327,6 @@ const SHOTS: Record<StudioShot, ShotView> = {
   // 三区大屏整幅入画、主播约 1/4 画高居中，左右挂画各留一点，避免大片空地。
   wide: { position: [2.2, 5.6, 11.2], target: [-0.9, 2.4, -4.8], fov: 42 },
   // 主播特写：机位压到眼睛高度（相机 2.52、盯 2.42，俯角不到 2°），近景收在脸和上半身。
-  // 原来 3.05 m 是「站在她头顶往下拍」，俯角 21°，画面下沿全是地板——已下调。
   ai: { position: [1.05, 2.52, CENTER.z + 3.2], target: [0.03, 2.42, CENTER.z], fov: 33 },
   orbit: { position: ORBIT_POSITION, target: ORBIT_TARGET, fov: ORBIT_FOV },
 }
@@ -1945,7 +1944,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     stripMaterials.forEach((material, index) => {
       material.emissiveIntensity = 1.5 + Math.sin(elapsed * 0.7 + index) * 0.18
     })
-    // 屏固定在空间里，不再跟着机位转；收放进度用阻尼，别让 3D 屏和 DOM 内容脱节。
+    // 屏固定在空间里，不跟随机位；收放进度用阻尼，别让 3D 屏和 DOM 内容脱节。
     prepScreen.update(elapsed, delta)
     liveScreen.update(elapsed, delta)
     sky.update(elapsed, delta)
@@ -1960,8 +1959,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   animate()
 
   /**
-   * 热换形象：释放旧模型、在同一位置挂新的。
-   * 以前换模型只能刷新页面，因为没有人释放旧的 mixer/几何/贴图。
+   * 热换形象：释放旧模型、在同一位置挂新的，不刷新页面。
    */
   function setAvatarModel(url: string) {
     const position = avatar.root.position.clone()

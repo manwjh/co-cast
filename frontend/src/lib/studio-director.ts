@@ -1,11 +1,10 @@
 import type { StudioShot } from '@/lib/studio-types'
 
 /**
- * 机位导演：只保留手动切换 + 动作序列持锁。
+ * 机位导演：手动切换 + 动作序列持锁。
  *
- * 自动导播（按语音/内容自己切 human / content / ai）已经删除：现在机位只有
- * wide / ai / orbit 三档，切不切由操作员、cue 或排练序列决定。这里不再有
- * 候选机位、优先级和最小保持时间。
+ * 机位只有 wide / ai / orbit 三档，切不切由操作员、cue 或排练序列决定；
+ * 不设候选机位、优先级和最小保持时间。
  */
 export function createStudioDirector(onChange: (shot: StudioShot) => void) {
   let focus: StudioShot = 'wide'

@@ -113,7 +113,7 @@ def _speed(value) -> float | None:
 
 
 def _cue_emotion(spec: dict) -> dict:
-    """把新 cue 的 emotion / act.emotion 清洗成旧表情字段。"""
+    """把 cue 的 emotion / act.emotion 清洗成执行器使用的表情字段。"""
     mood = str(spec.get("mood") or "neutral")
     head = str(spec.get("head") or "neutral")
     return {

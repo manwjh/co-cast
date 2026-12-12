@@ -104,8 +104,8 @@ class Session:
 
     # --- 惰性 asyncio 原语 ---
     # asyncio.Lock / Queue 在 Python 3.9 构造时就绑定当前事件循环，在事件
-    # 循环外（比如纯逻辑自测直接 `Session()`）创建会抛 RuntimeError。改成
-    # 首次访问时才在调用方的运行循环里创建，Session 本身不再要求事件循环。
+    # 循环外（比如纯逻辑自测直接 `Session()`）创建会抛 RuntimeError。所以
+    # 首次访问时才在调用方的运行循环里创建，Session 本身不要求事件循环。
     @property
     def send_lock(self) -> asyncio.Lock:
         lock = self._send_lock

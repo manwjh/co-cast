@@ -159,7 +159,7 @@ async def phase_endpoint(request):
     log("按钮切阶段：%s", ph, kind=KIND_SESSION)
     if ph == "live":
         # 预连成功：流已经在了，留一拍让页面画出直播态就收遮罩；
-        # 预连失败：沿用旧的 2.4s 兜底，等 rtc_loop 自己重试。
+        # 预连失败：等 2.4s 兜底，让 rtc_loop 自己重试。
         await asyncio.sleep(0.25 if ready else 2.4)
         await _broadcast({"type": "busy", "on": False})
     if ph == "end":

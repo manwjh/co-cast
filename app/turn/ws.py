@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 WS 通道：浏览器上行帧/文本 + 下行音频（TTS/流式/say）。
-打断收敛到云端语义判定，端侧不再上行 interrupt。
+打断收敛到云端语义判定，端侧不上行 interrupt。
 
 leader 选举、上行前处理、下行播放都在这里。
 依赖方向：turn → (audio, brain, show)。
@@ -486,7 +486,7 @@ async def ws_handler(request):
                     # 常开流还没建好（刚连上 / 正在重连）。这期间的话不能扔——
                     # 先攒 5 秒，流一通就补推上去。上限放宽到 250 帧（5s），
                     # 配合主动续期：即使重连稍有延迟，说话的开头也绝不丢。
-                    # 不退回旧断句路径：那条路没有热词、没有委托、语气词也不滤。
+                    # 不走无热词、无委托、不过滤语气词的断句路径。
                     if not hasattr(sess, "rtc_pre"):
                         sess.rtc_pre = []
                     sess.rtc_pre.append((pcm, t_ms))

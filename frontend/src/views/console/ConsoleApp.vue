@@ -1760,7 +1760,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- ② 音色：跟人走，不再是台子级的全局设置 -->
+    <!-- ② 音色：随人设走 -->
     <div class="persona-sec">
       <div class="persona-sec-h"><span>② 音色</span><span class="persona-sub">本场 {{ liveVoiceLabel }}</span></div>
       <input v-model="personaDraft.voice" class="voice-id" list="voiceList" autocomplete="off" aria-label="音色 ID" placeholder="音色 ID（留空 = 服务默认）" />
@@ -2100,7 +2100,7 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   padding: 6px 10px;
   font-size: 12.5px;
 }
-/* 一张人设卡拆三段：人物 / 音色 / 形象。段间用细线分开，不再各占一块。 */
+/* 一张人设卡拆三段：人物 / 音色 / 形象，段间用细线分开。 */
 .persona-sec {
   display: flex;
   flex-direction: column;
@@ -3023,7 +3023,7 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   }
 }
 
-/* 收播过程卡（导演台）：点击「结束」后不再是一屏静止 —— 步骤、走秒、进度 */
+/* 收播过程卡（导演台）：点击「结束」后显示步骤、走秒、进度 */
 .rx-veil {
   position: fixed;
   inset: 0;

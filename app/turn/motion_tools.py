@@ -5,11 +5,10 @@
 call_tool 只做校验、返回要下发给前端的指令，不碰 IO —— 真正的下发在
 app/http/stage.py 的 /__motion（进程内总线）与 mcp/motion_server.py（stdio 服务）。
 
-只有三个工具：avatar_cue / avatar_status / avatar_stop。旧的分步语义动作
-（avatar_semantic）与自由表演序列（avatar_perform）已删除，作者语言只剩
+只有三个工具：avatar_cue / avatar_status / avatar_stop。作者语言只有
 go / act / wait / stop。
 
-单位约定（踩过坑）：`arc` / `along` 都是【米】，是沿墙走道的弧长，不是角度。
+单位约定：`arc` / `along` 都是【米】，是沿墙走道的弧长，不是角度。
 把度数传进来不会报错，只会被夹到端点，看起来像"指令没生效"——所以 schema 里
 把单位、上限、钳位后果都写死，call_tool 再把钳位报进 notes。
 """

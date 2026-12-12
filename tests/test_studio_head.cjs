@@ -41,7 +41,7 @@ console.log('阶跃不甩帧')
     maxFrame = Math.max(maxFrame, Math.abs(next.tilt - last.tilt))
     last = next
   }
-  check('单帧跳变 < 2°（不再一帧甩 8.6°）', maxFrame * DEG < 2, (maxFrame * DEG).toFixed(2) + '°')
+  check('单帧跳变 < 2°', maxFrame * DEG < 2, (maxFrame * DEG).toFixed(2) + '°')
   check('方向正确、没有过冲', last.tilt > 0 && last.tilt <= step + 1e-9)
   check('0.5s 内基本到位（>95%）', last.tilt > step * 0.95, (last.tilt / step * 100).toFixed(1) + '%')
 }

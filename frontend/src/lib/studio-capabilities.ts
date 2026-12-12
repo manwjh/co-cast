@@ -29,12 +29,12 @@ export interface PerformanceAction {
 export interface BodyPosition { x: number; y: number; z: number }
 
 // 房间几何：与 studio-scene.ts 的 wallPlacement / 后端 app/turn/capabilities.py 保持一致。
-// 直径已缩小到原 2/3（ROOM_RADIUS 18 → 12）：水平坐标与水平尺寸均 ×2/3，垂直（y）保持不变。
+// 水平坐标与水平尺寸共用这一口径，垂直（y）独立。
 export const ROOM_RADIUS = 12
 
 // ===== 一体化大屏：正面一整块弧面，固定三个独立显示分区。
 // 左 4:3（人物视频）· 中 16:9（主画面）· 右 4:3（应用窗口）。
-// 分区尺寸与位置固定，不再有布局切换；每个分区有内容就显示内容，否则显示 PerfXLab Logo。
+// 分区尺寸与位置固定；每个分区有内容就显示内容，否则显示 PerfXLab Logo。
 // 分区按「沿墙弧长」定位（相对大屏中心，米），弯曲后三个分区落在同一块圆柱面上。
 export type ScreenZoneId = 'left' | 'center' | 'right'
 
@@ -89,7 +89,7 @@ export const SCREEN_ZONE_CENTER: Record<ScreenZoneId, BodyPosition> = {
   right: screenPoint(SCREEN_ZONE_ARC.right.center),
 }
 
-// 中心/主持位：准备阶段站立、开场收场。不再有 host/human 离散站位。
+// 中心/主持位：准备阶段站立、开场收场，也是走位的默认回位点。
 export const CENTER: BodyPosition = { x: 0.03, y: -0.23, z: -3.33 }
 
 export const PERFORMANCE_LIMITS = {
@@ -98,7 +98,7 @@ export const PERFORMANCE_LIMITS = {
   maxWait: 10,
 }
 
-// ===== 沿墙走道（新的位置模型）=====
+// ===== 沿墙走道 =====
 // 半径 10 m：离大屏墙面 1.65 m、离挂画 1.9 m。s = 0 在正后方大屏中心，
 // +s = 画面右侧/东侧，单位米；开口（+z 前方）两侧各留 0.2 m 余量。
 export const ARC_LANE_RADIUS = 10.0
@@ -135,8 +135,7 @@ export function focusApproach(anchor: BodyPosition): BodyPosition {
   }
 }
 
-// 地面无障碍物：房间里没有桌台，走位一律直线段 + 走道圆弧。
-// 这里曾经有一张 OBSTACLES 表和一套绕行算法；展台移除后表恒空，已删除。
+// 走位只有直线段和走道圆弧，不建导航网格。
 
 export const TARGETS: Record<string, BodyPosition> = {
   audience: { x: 0, y: 1.65, z: 5.33 },

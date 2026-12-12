@@ -64,7 +64,7 @@ export type SkinTone = 'fair' | 'natural' | 'tan' | 'deep'
  */
 export type AvatarEventName = 'modeChange' | 'actionEnd'
 
-/** 生产可用的状态快照（不再藏在 ?debug 里）。宿主据此编排，而不是猜时间。 */
+/** 生产可用的状态快照（?debug 之外的宿主也能读）。宿主据此编排，而不是猜时间。 */
 export interface AvatarStateSnapshot {
   ready: boolean
   mode: 'stand' | 'walk' | 'act' | 'dance'
@@ -338,7 +338,7 @@ export function mountStudioAvatar(
   let walkShown = 0
   let walkCycle = 0
   let avatarGesture: AvatarGesture = 'neutral'
-  // 动作层：离散手势（指向 / 挥手 / 摊手）带权重交叉淡入 —— 原来是一条 if/else 链，切手势会瞬跳。
+  // 动作层：离散手势（指向 / 挥手 / 摊手）带权重交叉淡入，切换时不会瞬跳。
   const GESTURE_KEYS = ['point', 'wave', 'open'] as const
   type GestureKey = typeof GESTURE_KEYS[number]
   const gestureWeights: Record<GestureKey, number> = { point: 0, wave: 0, open: 0 }
@@ -451,10 +451,11 @@ export function mountStudioAvatar(
   // 它负责的是**所有权**——谁能写、谁必须让位，以及基础层该用哪个片段。
   const bodyMachine: BodyMachine = createBodyMachine()
   // —— 观察面 ——
-  // 以前只能靠 ?debug 的钩子读内部状态，生产宿主拿不到；动作播完也只能靠猜时间。
+  // 观察面：生产宿主通过事件与快照读内部状态，不用 ?debug 钩子，也不用猜动作时长。
   const listeners = new Map<AvatarEventName, Set<(payload: unknown) => void>>()
   let lastMode: AvatarStateSnapshot['mode'] | null = null
   let lastAction: string | null = null
+  let lastReady = false
   let stateRevision = 0
 
   function snapshot(): AvatarStateSnapshot {
@@ -492,6 +493,13 @@ export function mountStudioAvatar(
   function publishState() {
     const snap = snapshot()
     if (snap.action && snap.mode === 'act' && snap.action !== lastAction) lastAction = snap.action
+    // 就绪也是一次状态变化：宿主与后端都靠它判断"能不能下发"。
+    // 少了这一条，页面刷新后 avatar.ready 会一直停在 false（模式没变就没有广播）。
+    if (snap.ready !== lastReady) {
+      lastReady = snap.ready
+      stateRevision += 1
+      emit('modeChange', snap)
+    }
     if (snap.mode !== lastMode) {
       if (lastMode !== null) {
         stateRevision += 1
@@ -905,7 +913,7 @@ export function mountStudioAvatar(
   // -------------------------------------------------------------------------
   // 手势：手指骨骼弯曲。
   // -------------------------------------------------------------------------
-  /** 每根手指当前的弯曲量：换手势时逐指阻尼逼近，拇指最快、小指最慢，五指不再同时到位。 */
+  /** 每根手指当前的弯曲量：换手势时逐指阻尼逼近，拇指最快、小指最慢，五指错开到位。 */
   const fingerCurl = new Map<string, number>()
   const FINGER_RATE: Record<string, number> = { Thumb: 16, Index: 14, Middle: 12, Ring: 10, Pinky: 8 }
 
@@ -1064,8 +1072,7 @@ export function mountStudioAvatar(
     // 站姿本身来自契约里的 RIG_STAND_POSE（主持人站姿：双手自然下垂在体侧、掌心朝大腿），
     // 这里只叠呼吸 / 重心 / 手臂微漂。站姿只有一份，动作层接管骨骼时也往它收敛。
     const stand = (bone: string) => RIG_STAND_POSE[bone] || [0, 0, 0]
-    // 幅度：原来只有 0.004~0.012 rad，站在那儿几乎看不出在呼吸；整体加大一档，
-    // 仍然远小于动作层的量级，不会和手势抢。
+    // 幅度比动作层小一个量级：呼吸可见，但不会和手势抢。
     key('LeftShoulder', (t, e) => { const s = stand('LeftShoulder'); e.x = s[0] - breath(t) * 0.020; e.z = s[2] })
     key('RightShoulder', (t, e) => { const s = stand('RightShoulder'); e.x = s[0] - breath(t) * 0.020; e.z = s[2] })
     key('LeftArm', (t, e) => { const s = stand('LeftArm'); e.x = s[0] + drift(t) * 0.018 + sway(t) * 0.008; e.y = s[1]; e.z = s[2] + breath(t) * 0.010 })
@@ -1946,7 +1953,7 @@ export function mountStudioAvatar(
         + (mShake > 0 ? Math.sin(lastElapsed * 4.5) * 0.07 * mShake : 0)
       const pitch = -gazePitch * AVATAR_GAZE_LIMITS.headPitchShare
       // 先夹取目标，再让实际头角跟过去：动作/情绪切换只会在 0.2~0.4s 内转到位，
-      // 不会像以前那样一帧甩 5~9°（观感上就是「头猛抖一下」）。
+      // 单帧最多走 1.8°，观感上不会「头猛抖一下」。
       const shown = headFollow.update(delta, {
         nod: THREE.MathUtils.clamp(nod, -0.4, 0.4),
         turn: THREE.MathUtils.clamp(turn, -AVATAR_GAZE_LIMITS.headYaw, AVATAR_GAZE_LIMITS.headYaw),
@@ -2118,7 +2125,7 @@ export function mountStudioAvatar(
       target.setFromEuler(euler)
       setDelta(rightForeArm, target)
     }
-    // —— 动作层：手势按权重交叉淡入，切手势不再瞬跳。 ——
+    // —— 动作层：手势按权重交叉淡入。 ——
     for (const key of GESTURE_KEYS) {
       gestureWeights[key] = THREE.MathUtils.damp(gestureWeights[key], avatarGesture === key ? 1 : 0, 10, delta)
     }
@@ -2409,7 +2416,7 @@ export function mountStudioAvatar(
 
 
     // —— 语义叠加层：弯腰 / 行礼。权重来自语义层的包络（每根骨骼按链式延迟错开），舞蹈接管时让位。 ——
-    // 不再额外做一层阻尼：包络本身已经是平滑曲线，再加阻尼只会让末端骨骼拖得更久。
+    // 包络本身已经是平滑曲线，再叠一层阻尼只会让末端骨骼拖得更久。
     const semanticShare = 1 - danceLevel
     semanticWeight = semanticFrame.weight * semanticShare
     const semWeightOf = (bone: string) => (semanticFrame.weights[bone] ?? semanticFrame.weight) * semanticShare

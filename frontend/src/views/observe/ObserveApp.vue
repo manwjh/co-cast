@@ -543,7 +543,7 @@ const liveTranslation = ref('')
 let answerBuf = ''
 
 // ---------------------------------------------------------------- 日志流
-// 日志按「子系统」归类（cat），观测台据此过滤：不再一锅炖，可只看某一类。
+// 日志按「子系统」归类（cat），观测台据此过滤，可只看某一类。
 //   voice     语音引擎（听/话/流）
 //   director  导演/委托（导/委）
 //   session   会话/引擎生命周期（会）
@@ -577,7 +577,7 @@ const filteredLogs = computed(() =>
     ? logs.value
     : logs.value.filter((l) => l.cat === logFilter.value),
 )
-// kind → 标签/配色。kind 由后端 log(kind=...) 结构化给出，前端不再猜文本。
+// kind → 标签/配色。kind 由后端 log(kind=...) 结构化给出，前端按映射表取标签，不解析文本。
 const KIND_META: Record<string, { label: string; cls: string }> = {
   '听': { label: '听到', cls: 'heard' },
   '导': { label: '导演', cls: 'sig' },

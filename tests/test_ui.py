@@ -109,7 +109,7 @@ async def main():
             "(()=>{const a=window.__voice.ambientLevels();return Array.isArray(a)&&a.length===64})()"
         ) is True)
         case("上行状态可单独查", await ev("typeof window.__voice.uplink === 'boolean'") is True)
-        case("旧前台入口已删除", await ev("!document.querySelector('.original-link')") is True)
+        case("前台不留 original-link 入口", await ev("!document.querySelector('.original-link')") is True)
         await ws.close()
         if _SESS is not None:
             await _SESS.close()

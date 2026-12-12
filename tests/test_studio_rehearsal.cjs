@@ -53,7 +53,7 @@ function checkSequence(name, sequence) {
   check(name + ' · 是非空数组', Array.isArray(sequence) && sequence.length > 0)
   check(name + ' · 不超过动作上限', sequence.length <= PERFORMANCE_LIMITS.maxActions, String(sequence.length))
   check(name + ' · 没有执行器不认识的动作', sequence.every((s) => ACTIONS.includes(s.action)))
-  check(name + ' · 没有已删除的旧动作', sequence.every((s) => !LEGACY.includes(s.action)))
+  check(name + ' · 不含已下线动作', sequence.every((s) => !LEGACY.includes(s.action)))
   const { state, events } = runSequence(sequence)
   check(name + ' · 全部步骤被执行', state.index >= sequence.length - 1, String(state.index))
   check(name + ' · 跑完不报错', state.status === 'done' && !events.some((e) => e.status === 'failed'),

@@ -61,7 +61,7 @@ class MotionCueTest(unittest.TestCase):
             {"act": {"posture": "walk"}},
             {"act": {"posture": "stand"}},
             {"act": {"posture": "turn"}},
-            {"act": {"semantic": "bow"}},   # 旧字段名：已不允许
+            {"act": {"semantic": "bow"}},   # act.semantic 不在契约里：必须拒收
         ])
         self.assertEqual(sequence, [])
 
@@ -130,7 +130,7 @@ class MotionToolsTest(unittest.TestCase):
         self.assertTrue(motion_tools.call_tool("avatar_stop", {})["ok"])
         self.assertFalse(motion_tools.call_tool("avatar_status", {})["ok"])
         self.assertFalse(motion_tools.call_tool("nope", {})["ok"])
-        # 旧工具已删除：不能悄悄走回旧路径。
+        # 下线的工具不能被调用。
         self.assertFalse(motion_tools.call_tool("avatar_semantic", {"name": "bow"})["ok"])
         self.assertFalse(motion_tools.call_tool("avatar_perform", {"sequence": []})["ok"])
 
