@@ -164,7 +164,7 @@ SSE / MCP / 排练 / CLI
    |---|---|---|---|
    | dance | 舞蹈姿态的 support 字段（作者声明） | danceLevel | 默认 0.16 |
    | act | 恒 1（鞠躬/行礼是站着的） | 1 | 默认 0.16 |
-   | walk | 相位→接触表（离线采样片段脚 Y） | walkShown | ~半个步幅（0.7） |
+   | walk | **已知未解决**：相位→接触表（离线采样片段脚 Y）接入后会让鞠躬/行礼脚滑从 2cm 恶化到 9–14cm，根因未定位（与语义足锁有未被发现的耦合）。**暂不锁，settleFeet 落平** | walkShown | ~半个步幅（0.7） |
    | stand | 不锁，仅 settleFeet 落平 | — | — |
 
 3. **互斥**：act/dance 生效时，绝不查 walk 的接触表；walk 生效时不查 act/dance。
