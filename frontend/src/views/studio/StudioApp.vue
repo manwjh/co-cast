@@ -698,6 +698,14 @@ function stopRehearsal() {
 /** 演练一项：表情/视线/体态直接写场景，走位/姿态/手势/机位交给动作队列。 */
 function applyDrill(drill: Drill) {
   if (!scene) return
+  // 排练是"占用者"，但同样经过门禁：这样"谁能动"只有一处判断，
+  // 而不是 SSE 一套、排练一套。
+  const verdict = commandGate.run('rehearsal', () => { applyDrillBody(drill) })
+  if (!verdict.ok) notify(describeReject(verdict.reason))
+}
+
+function applyDrillBody(drill: Drill) {
+  if (!scene) return
   if (drill.cue) {
     // 队列本身就是「一次一段」：execute 会顶掉上一段，不会叠着跑。
     performance?.execute(drill.cue)
@@ -756,6 +764,7 @@ function reportCommandRejected(event: MotionEvent, reason: RejectReason | null) 
 function publishAvatarState() {
   if (!scene) return
   const state = scene.avatarState()
+  commandGate.update({ ready: state.ready })
   void fetch('/__motion/state', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -127,6 +127,8 @@ export interface StudioSceneHandle {
   setAvatarSkinTone: (tone: SkinTone) => void
   /** 热换形象（不刷新页面）。位置与朝向沿用旧的。 */
   setAvatarModel: (url: string) => void
+  /** 渲染资源计数（几何/贴图/着色器）：验证 dispose 不泄漏用。 */
+  memory: () => { geometries: number; textures: number; programs: number }
   /** 数字人当前状态（生产可用，不需要 ?debug）。 */
   avatarState: () => AvatarStateSnapshot
   /** 订阅数字人事件（modeChange / actionEnd）；返回取消订阅。 */
@@ -1972,6 +1974,14 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     avatarFollowPosition.copy(position)
   }
 
+  function memory() {
+    return {
+      geometries: renderer.info.memory.geometries,
+      textures: renderer.info.memory.textures,
+      programs: renderer.info.programs?.length ?? 0,
+    }
+  }
+
   function destroy() {
     wallDisposed = true
     wallRequest += 1
@@ -2009,5 +2019,5 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setAvatarModel, avatarState, onAvatarEvent, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, setFloorText, destroy }
+  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setAvatarModel, memory, avatarState, onAvatarEvent, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, setFloorText, destroy }
 }

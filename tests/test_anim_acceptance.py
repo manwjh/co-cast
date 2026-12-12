@@ -548,14 +548,30 @@ CONTRACT_JS = r"""
   for (let i = 0; i < 60; i += 1) { await sleep(100); if (ends > 1) break; }
   off();
 
-  // 热换：换完必须重新就绪，且不需要刷新页面。
-  S.setAvatarModel('/avatars/brunette.glb');
+  return { stateOk, ends };
+})()
+"""
+
+
+
+SWAP_JS = r"""
+(async () => {
+  const S = window.__scene;
+  if (!S) return { error: '缺 __scene' };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const mem0 = S.memory();
   let swapped = false;
-  for (let i = 0; i < 60; i += 1) {
-    await sleep(500);
-    if (S.avatarState().ready) { swapped = true; break; }
+  for (let round = 0; round < 3; round += 1) {
+    S.setAvatarModel('/avatars/brunette.glb');
+    swapped = false;
+    for (let i = 0; i < 60; i += 1) {
+      await sleep(500);
+      if (S.avatarState().ready) { swapped = true; break; }
+    }
+    if (!swapped) break;
   }
-  return { stateOk, ends, swapped };
+  await sleep(1500);
+  return { swapped, mem0, mem1: S.memory() };
 })()
 """
 
@@ -771,7 +787,7 @@ async def main():
         else:
             case("state() 生产可用且就绪", contract["stateOk"] is True)
             case("actionEnd 恰好触发一次", contract["ends"] == 1, str(contract["ends"]))
-            case("热换形象后重新就绪（不刷新页面）", contract["swapped"] is True)
+
 
         dance = await ev(DANCE_JS, await_promise=True)
         if not isinstance(dance, dict) or dance.get("error") or dance.get("__error__"):
@@ -795,6 +811,24 @@ async def main():
                  str(dance.get("danceMode")))
             case("舞蹈时覆盖层预算不溢出", dance.get("danceAudit") == 0,
                  str(dance.get("danceAudit")))
+
+        swap = await ev(SWAP_JS, await_promise=True)
+        if not isinstance(swap, dict) or swap.get("error") or swap.get("__error__"):
+            case("热换形象采样", False, json.dumps(swap, ensure_ascii=False)[:200])
+        else:
+            m0 = swap.get("mem0") or {}
+            m1 = swap.get("mem1") or {}
+            print("  渲染资源：几何 %s→%s  贴图 %s→%s  着色器 %s→%s"
+                  % (m0.get("geometries"), m1.get("geometries"),
+                     m0.get("textures"), m1.get("textures"),
+                     m0.get("programs"), m1.get("programs")))
+            case("热换形象后重新就绪（不刷新页面）", swap.get("swapped") is True)
+            case("连续热换三次几何不增长（dispose 有效）",
+                 int(m1.get("geometries", 1 << 30)) <= int(m0.get("geometries", 0)) + 10,
+                 "%s → %s" % (m0.get("geometries"), m1.get("geometries")))
+            case("连续热换三次贴图不增长",
+                 int(m1.get("textures", 1 << 30)) <= int(m0.get("textures", 0)) + 10,
+                 "%s → %s" % (m0.get("textures"), m1.get("textures")))
 
         await ws.close()
         if _SESS is not None:
