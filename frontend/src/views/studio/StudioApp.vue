@@ -366,6 +366,7 @@ const WINDOW_SLOT_CANVAS: Record<WindowSlot, { width: number; height: number }> 
   'side.right': { width: 1280, height: 960 },
 }
 let scene: StudioSceneHandle | null = null
+let avatarHeartbeat: number | null = null
 let hostStream: MediaStream | null = null
 const windowCaptures: Partial<Record<WindowSlot, WindowCaptureHandle>> = {}
 let clockTimer: ReturnType<typeof setInterval> | null = null
@@ -1898,6 +1899,15 @@ onMounted(async () => {
     scene.onAvatarEvent('modeChange', publishAvatarState)
     scene.onAvatarEvent('actionEnd', publishAvatarState)
     publishAvatarState()
+    // 心跳：事件只在"模式变化"时上报，连续量（walking / 动作进度）会停在
+    // 上一次事件那一刻的值上——外部读到的是一个冻结快照。走动/动作期间补一次
+    // 低频推送，avatar_status 才是"现在"而不是"刚才"。
+    if (avatarHeartbeat) clearInterval(avatarHeartbeat)
+    avatarHeartbeat = window.setInterval(() => {
+      if (!scene) return
+      const s = scene.avatarState()
+      if (s.busy || s.walking > 0.02) publishAvatarState()
+    }, 600)
     // 焦点物件表由场景登记（锚点来自几何），这里只建索引，不写任何坐标。
     focusTargets = new Map(scene.getFocusTargets().map((target) => [target.id, target]))
     focus = createStudioFocus(DEFAULT_FOCUS_SETTINGS)

@@ -172,15 +172,14 @@ export interface StudioSceneHandle {
 // 房间半径 ROOM_RADIUS 来自 studio-capabilities.ts（与后端能力契约共用同一口径）。
 const ROOM_FLOOR_Y = -0.28
 
-// 全息激光展示台：台面离地 0.95 m，模型悬在台面上方 1.5 m。
+// 全息激光展示台：没有底座，只有悬空的立体字。
 // 位置在主持位左前方——不在「中心 ↔ 走道」的走位路径上，人物可以穿过。
 const HOLO_STAGE_SPEC: HoloStageSpec = {
   x: -1.9,
   z: -1.4,
   floorY: ROOM_FLOOR_Y,
-  deckHeight: 0.95,
-  deckRadius: 1.05,
-  modelHeight: 1.5,
+  centerHeight: 2.0,
+  textHeight: 1.15,
 }
 
 // 环形墙开口：前方（+z，观众/相机侧）去掉 60°（1/6 圆周），剩 300° 墙。

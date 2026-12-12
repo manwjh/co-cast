@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-12T11:06:09",
+ "generated_at": "2026-12-12T11:28:25",
  "files": {
   "server.py": 237,
   "live.py": 1094,
@@ -20,7 +20,7 @@
   "app/director/__init__.py": 3,
   "app/director/orchestrate.py": 124,
   "app/http/__init__.py": 3,
-  "app/http/avatar_io.py": 106,
+  "app/http/avatar_io.py": 108,
   "app/http/hotwords.py": 52,
   "app/http/rtc_config.py": 137,
   "app/http/sky.py": 173,
@@ -36,7 +36,7 @@
   "app/turn/core.py": 675,
   "app/turn/engine.py": 84,
   "app/turn/hub.py": 109,
-  "app/turn/motion.py": 298,
+  "app/turn/motion.py": 301,
   "app/turn/motion_tools.py": 373,
   "app/turn/pump.py": 181,
   "app/turn/rtc.py": 1461,

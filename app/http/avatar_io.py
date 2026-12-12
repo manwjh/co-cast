@@ -85,7 +85,9 @@ async def complete_motion(cmd: dict, result: dict):
     from app.turn.motion import record_issue
 
     turn_id = int(cmd.get("turn_id") or 0)
-    record_issue(turn_id, len(cmd.get("sequence") or []), str(cmd.get("source") or "mcp"))
+    # 同上：没有序列就不登记 pending（stop 这类一次性指令没有"终态"可等）。
+    if cmd.get("sequence"):
+        record_issue(turn_id, len(cmd["sequence"]), str(cmd.get("source") or "mcp"))
     if (rejected := await wait_rejection(turn_id)):
         return web.json_response({"ok": False, "reason": "rejected",
                                   "error": rejected, "command": cmd}, status=409)

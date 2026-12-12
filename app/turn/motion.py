@@ -264,7 +264,10 @@ async def _emit_motion(said: str, ai: str, session_id: str, turn_id: int) -> Non
             return
         cmd.update({"session_id": session_id, "turn_id": turn_id,
                     "issued_at": time.time()})
-        record_issue(turn_id, len(cmd.get("sequence") or []), "sse")
+        # 只有带序列的指令才会回报终态；纯情绪调整没有"做完"这回事，
+        # 登记进去只会留下一条永远 settled=false 的陈旧 pending。
+        if cmd.get("sequence"):
+            record_issue(turn_id, len(cmd["sequence"]), "sse")
         from app.bus import publish
         await publish("motion", cmd)
     except Exception as e:
