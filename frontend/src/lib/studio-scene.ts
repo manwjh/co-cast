@@ -178,8 +178,8 @@ const HOLO_STAGE_SPEC: HoloStageSpec = {
   x: -1.9,
   z: -1.4,
   floorY: ROOM_FLOOR_Y,
-  centerHeight: 2.0,
-  textHeight: 1.15,
+  centerHeight: 1.85,
+  textHeight: 1.25,
 }
 
 // 环形墙开口：前方（+z，观众/相机侧）去掉 60°（1/6 圆周），剩 300° 墙。
@@ -603,7 +603,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   floorText.rotation.x = -Math.PI / 2
 
   // 全息展示台：纯光，没有底座；不参与碰撞与点击拾取。
-  const holoStage = mountHoloStage({ world, makeTexture }, HOLO_STAGE_SPEC)
+  const holoStage = mountHoloStage({ world }, HOLO_STAGE_SPEC)
 
   // 更换地面贴字：数组前两项（主行 / 副行）；传 null 或空数组隐藏。
   function setFloorText(lines: readonly string[] | null) {

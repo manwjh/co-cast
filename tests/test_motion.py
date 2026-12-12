@@ -243,6 +243,34 @@ class MotionContractTest(unittest.TestCase):
         self.assertEqual(set(motion_tools.MOODS), set(motion._MOODS))
         self.assertEqual(set(motion_tools.HEADS), set(motion._HEADS))
 
+    def test_stale_pending_is_not_left_by_emotion_only_commands(self):
+        """007ffef 回归：纯情绪（SSE 路径）不登记 pending。
+
+        MCP 的 avatar_cue 要求 cue 非空，所以「只改情绪」只能走 SSE；那条路径
+        没有终态回执，登记进去就会留下一条 age_s 一直涨、settled 永远 false
+        的陈旧记录（实测过 turn_id=2、840 秒）。
+        """
+        async def fake_motion(_said, _ai, _feedback=None):
+            return '{"emotion":{"mood":"warm","head":"nod"},"cue":[]}'
+
+        async def fake_publish(_event, _payload):
+            pass
+
+        motion.record_issue(555, 1, "mcp")
+        motion._RUNNING = False
+        with patch.object(director, "motion", fake_motion), \
+                patch("app.bus.publish", fake_publish):
+            asyncio.run(motion._emit_motion("嗯", "好", "0024", 999))
+        self.assertEqual(motion.status_snapshot()["pending"]["turn_id"], 555)
+
+    def test_stop_only_command_does_not_register_pending(self):
+        """急停没有「序列终态」可等，不该占住 pending。"""
+        from app.http import avatar_io
+        motion.record_issue(4244, 1, "mcp")
+        asyncio.run(avatar_io.complete_motion({"turn_id": 4246, "stop": True,
+                                               "source": "mcp"}, {"ok": True}))
+        self.assertEqual(motion.status_snapshot()["pending"]["turn_id"], 4244)
+
     def test_status_pending_tracks_issue_and_settle(self):
         motion.record_issue(901, 3, "mcp")
         pending = motion.status_snapshot()["pending"]
