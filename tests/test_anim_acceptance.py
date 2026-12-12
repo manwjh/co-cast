@@ -539,8 +539,10 @@ WALK_SLIP_JS = r"""
   const frame = () => new Promise((r) => requestAnimationFrame(r));
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const w = (b) => { const e = b.matrixWorld.elements; return [e[12], e[13], e[14]]; };
-  const L = A.root.getObjectByName('LeftFoot'), R = A.root.getObjectByName('RightFoot');
-  if (!L || !R) return { error: 'no feet' };
+  // 支撑脚滑移量的是接触点（脚趾），不是脚踝：脚踝会绕脚趾转动（脚跟离地），
+  // 量脚踝会把"绕趾转动"误算成"贴地滑移"（实测踝 0.206 / 趾 0.085，差 2.4 倍）。
+  const L = A.root.getObjectByName('LeftToeBase'), R = A.root.getObjectByName('RightToeBase');
+  if (!L || !R) return { error: 'no toes' };
   A.setWalk(1);
   await sleep(1500);
   const V = 1.25;
@@ -720,7 +722,7 @@ async def main():
         else:
             print("  走路支撑脚滑移：p50 %.3f m/s  均值 %.3f  p90 %.3f" % (slip["p50"], slip["mean"], slip["p90"]))
             # 目标 0.02，当前收敛到 ~0.2（最初 0.7）。先守住 0.3 不回归。
-            case("走路支撑脚滑移 ≤ 0.3 m/s", slip["p50"] <= 0.3, "%.3f" % slip["p50"])
+            case("走路支撑脚滑移 ≤ 0.15 m/s（脚趾）", slip["p50"] <= 0.15, "%.3f" % slip["p50"])
 
         posture = await ev(POSTURE_JS, await_promise=True)
         if not isinstance(posture, dict) or posture.get("error") or posture.get("__error__"):

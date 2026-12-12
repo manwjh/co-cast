@@ -140,7 +140,7 @@ SSE / MCP / 排练 / CLI
 | 每根骨一帧只有一个满权重 owner | `findOwnerOverflow` + 验收断言 |
 | 只有 `composeFrame` 调 `writePose` | `grep -c writePose` = 1（手指/足锁是合成后写者，走 `applyHandPose`/`applyFootLock`，不算违规） |
 | 只有 locomotion 写 `root.position` | `grep -c "root.position ="` = 1 |
-| 步态与地面同速 | 支撑脚滑移 ≤ 0.02 m/s（验收） |
+| 步态与地面同速 | 支撑脚**趾**滑移 ≤ 0.15 m/s（验收，实测 0.086）；量脚趾不量脚踝——脚踝绕趾转动（脚跟离地）不是滑移 |
 | 命令策略只有一处 | `decide()` 单测 24 条 |
 | 能力表后端单一来源 | 后端读 `shared/capabilities.json`；前端暂手抄（node 测试相对路径深度差，见 P2 未完成） |
 
