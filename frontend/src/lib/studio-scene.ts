@@ -125,6 +125,8 @@ export interface StudioSceneHandle {
   setAvatarOutfit: (variant: OutfitVariant) => void
   setAvatarBodyShape: (shape: BodyShape) => void
   setAvatarSkinTone: (tone: SkinTone) => void
+  /** 热换形象（不刷新页面）。位置与朝向沿用旧的。 */
+  setAvatarModel: (url: string) => void
   /** 数字人当前状态（生产可用，不需要 ?debug）。 */
   avatarState: () => AvatarStateSnapshot
   /** 订阅数字人事件（modeChange / actionEnd）；返回取消订阅。 */
@@ -1076,7 +1078,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     }
   }
 
-  const avatar = mountStudioAvatar(new THREE.Vector3(CENTER.x, CENTER.y, CENTER.z), options.avatarModelUrl)
+  let avatar = mountStudioAvatar(new THREE.Vector3(CENTER.x, CENTER.y, CENTER.z), options.avatarModelUrl)
   world.add(avatar.root)
   const avatarFollowPosition = avatar.root.position.clone()
   const followDelta = new THREE.Vector3()
@@ -1955,11 +1957,27 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   }
   animate()
 
+  /**
+   * 热换形象：释放旧模型、在同一位置挂新的。
+   * 以前换模型只能刷新页面，因为没有人释放旧的 mixer/几何/贴图。
+   */
+  function setAvatarModel(url: string) {
+    const position = avatar.root.position.clone()
+    const yaw = avatar.root.rotation.y
+    world.remove(avatar.root)
+    avatar.dispose()
+    avatar = mountStudioAvatar(position, url)
+    avatar.root.rotation.y = yaw
+    world.add(avatar.root)
+    avatarFollowPosition.copy(position)
+  }
+
   function destroy() {
     wallDisposed = true
     wallRequest += 1
     alive = false
     cancelAnimationFrame(frame)
+    avatar.dispose()
     cancelWideDrag()
     cancelOrbitDrag()
     disposeCameraGuides()
@@ -1991,5 +2009,5 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, avatarState, onAvatarEvent, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, setFloorText, destroy }
+  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setAvatarModel, avatarState, onAvatarEvent, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, setFloorText, destroy }
 }

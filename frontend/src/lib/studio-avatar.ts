@@ -111,6 +111,12 @@ export interface StudioAvatarHandle {
   state: () => AvatarStateSnapshot
   /** 订阅状态变化；返回取消订阅函数。 */
   on: <K extends AvatarEventName>(name: K, cb: (payload: AvatarEventPayload[K]) => void) => () => void
+  /**
+   * 释放这只数字人：停 mixer、断根节点、dispose 几何/材质/贴图、清空映射。
+   * 调用后再调 update/setter 都是安全的空操作。宿主卸载 3D 区或换形象时必须调它，
+   * 否则 GPU 资源会一直挂着。
+   */
+  dispose: () => void
 }
 
 // ---------------------------------------------------------------------------
@@ -385,6 +391,7 @@ export function mountStudioAvatar(
   }
 
   let model: THREE.Group | null = null
+  let disposed = false
   /** 调试用：关掉动画片段，让骨骼停在 bind，用来验证「静止与运动状态下同一组偏移结果相同」。 */
   let clipsEnabled = true
   /** 调试用：直接喂一份舞蹈姿态（跳过按拍计算），用来标定幅度。 */
@@ -2317,6 +2324,7 @@ export function mountStudioAvatar(
   }
 
   function update(elapsed: number, delta: number) {
+    if (disposed) return
     lastElapsed = elapsed
     const poseT = THREE.MathUtils.clamp((elapsed - poseStarted) / poseDuration, 0, 1)
     const poseEase = poseT * poseT * (3 - 2 * poseT)
@@ -2767,5 +2775,44 @@ export function mountStudioAvatar(
     }
   }
 
-  return { root, ready, setLevel, setPhase, setGaze, setGazePoint, setWalk, setGesture, setSemantic, setMotion, setDance, setOutfit, setBodyShape, setSkinTone, update, state: snapshot, on: subscribe }
+  /** 释放模型占用的 GPU 资源与所有引用；可重复调用。 */
+  function dispose() {
+    if (disposed) return
+    disposed = true
+    if (mixer) {
+      mixer.stopAllAction()
+      if (model) { try { mixer.uncacheRoot(model) } catch { /* 已经摘掉的根 */ } }
+      mixer = null
+    }
+    idleAction = null
+    walkAction = null
+    root.traverse((item) => {
+      const mesh = item as THREE.Mesh
+      const geometry = mesh.geometry
+      if (geometry) geometry.dispose()
+      const material = mesh.material
+      const list = Array.isArray(material) ? material : material ? [material] : []
+      for (const mat of list) {
+        // 贴图可能是共享的，但换下来的模型没有别的使用者——一并释放。
+        for (const value of Object.values(mat as unknown as Record<string, unknown>)) {
+          if (value && typeof value === 'object' && (value as THREE.Texture).isTexture) {
+            (value as THREE.Texture).dispose()
+          }
+        }
+        mat.dispose()
+      }
+    })
+    root.clear()
+    boneObjects.clear()
+    bindQuats.clear()
+    clipOut.clear()
+    clipOutPosition.clear()
+    baseClips.clear()
+    standDeltas.clear()
+    fingerCurl.clear()
+    baseClips.clear()
+    model = null
+  }
+
+  return { root, ready, setLevel, setPhase, setGaze, setGazePoint, setWalk, setGesture, setSemantic, setMotion, setDance, setOutfit, setBodyShape, setSkinTone, update, state: snapshot, on: subscribe, dispose }
 }

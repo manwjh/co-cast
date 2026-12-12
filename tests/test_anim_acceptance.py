@@ -530,6 +530,36 @@ CLAMP_JS = r"""
 """
 
 
+
+CONTRACT_JS = r"""
+(async () => {
+  const S = window.__scene;
+  const A = window.__avatar;
+  if (!S || !A) return { error: '缺 __scene / __avatar' };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const stateOk = S.avatarState().ready === true && typeof S.avatarState().mode === 'string';
+
+  // actionEnd 必须恰好触发一次：这是宿主做"播完再切机位"的依据。
+  let ends = 0;
+  const off = S.onAvatarEvent('actionEnd', () => { ends += 1; });
+  A.setSemantic('bow');
+  for (let i = 0; i < 90; i += 1) { await sleep(100); if (ends > 0) break; }
+  A.setSemantic(null);
+  for (let i = 0; i < 60; i += 1) { await sleep(100); if (ends > 1) break; }
+  off();
+
+  // 热换：换完必须重新就绪，且不需要刷新页面。
+  S.setAvatarModel('/avatars/brunette.glb');
+  let swapped = false;
+  for (let i = 0; i < 60; i += 1) {
+    await sleep(500);
+    if (S.avatarState().ready) { swapped = true; break; }
+  }
+  return { stateOk, ends, swapped };
+})()
+"""
+
+
 async def main():
     tmp = tempfile.mkdtemp()
     proc = subprocess.Popen(
@@ -734,6 +764,14 @@ async def main():
                  face["excitedSmile"] > face["neutralSmile"] + 0.1,
                  "%.3f vs %.3f" % (face["excitedSmile"], face["neutralSmile"]))
             case("眨眼通道存在", face["blinkChannel"] is True, "实测峰值 %.3f" % face["blink"])
+
+        contract = await ev(CONTRACT_JS, await_promise=True)
+        if not isinstance(contract, dict) or contract.get("error") or contract.get("__error__"):
+            case("接口契约采样", False, json.dumps(contract, ensure_ascii=False)[:200])
+        else:
+            case("state() 生产可用且就绪", contract["stateOk"] is True)
+            case("actionEnd 恰好触发一次", contract["ends"] == 1, str(contract["ends"]))
+            case("热换形象后重新就绪（不刷新页面）", contract["swapped"] is True)
 
         dance = await ev(DANCE_JS, await_promise=True)
         if not isinstance(dance, dict) or dance.get("error") or dance.get("__error__"):

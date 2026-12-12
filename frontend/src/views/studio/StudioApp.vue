@@ -1537,12 +1537,13 @@ function windowSlotLabel(slot: WindowSlot) {
   return label && label !== '应用窗口' ? `应用窗口 · ${label}` : '应用窗口'
 }
 
-/** 换形象模型：写回场次状态，但要刷新页面才会真的重载（骨架 + 动画都要重建）。 */
+/** 换形象模型：热换（释放旧模型、原地挂新的），不再需要刷新页面。 */
 function setAvatarModel(id: AvatarModel) {
   if (id === avatarModel.value) return
   avatarModel.value = id
   pushAvatar()
-  notify('形象模型已切换 · 刷新页面后生效')
+  scene?.setAvatarModel(resolveAvatarModel(id).url)
+  notify('形象模型已切换')
 }
 
 function setOutfit(variant: OutfitVariant) {
@@ -1903,6 +1904,10 @@ onMounted(async () => {
     focusSurface.addEventListener('dragleave', onWallArtDragLeave)
     focusSurface.addEventListener('drop', onWallArtDrop)
     scene.setAvatarOutfit(outfitMode.value)
+    // 仅 ?debug：让验收脚本能直接热换/销毁，不必刷新页面。
+    if (new URLSearchParams(location.search).has('debug')) {
+      ;(window as unknown as Record<string, unknown>).__scene = scene
+    }
     scene.setAvatarBodyShape(bodyShape.value)
     scene.setAvatarSkinTone(skinTone.value)
     applyWallChoice()
