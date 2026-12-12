@@ -335,6 +335,7 @@ const GLASS_SCREEN_SPEC: GlassScreenSpec = {
 }
 
 // 环视机位：站在中轴观众点、高度对齐大屏中心，原地旋转（机位不位移）。
+// 镜头保持平视（pitch=0），只转 yaw，不俯仰去够人——俯仰交给手动拖拽临时接管。
 // z 沿用 TARGETS.camera 的观众点，和大屏中心线是同一条轴线。
 const ORBIT_POSITION: Point = [TARGETS.camera.x, SCREEN_CENTER_Y, TARGETS.camera.z]
 const ORBIT_TARGET: Point = [ORBIT_POSITION[0], SCREEN_CENTER_Y, -SCREEN_WALL_RADIUS]
@@ -1777,15 +1778,13 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     window.removeEventListener('pointercancel', onOrbitPointerUp)
   }
 
-  /** 当前数字人在环视机位里的方位（yaw/pitch），跟拍和切机位初值共用。 */
+  /** 当前数字人在环视机位里的方位：只跟水平 yaw，俯仰恒为 0（平视，机位与屏幕中心等高）。 */
   function orbitBearing(): { yaw: number; pitch: number } {
     const dx = avatar.root.position.x - ORBIT_POSITION[0]
     const dz = avatar.root.position.z - ORBIT_POSITION[2]
-    const dy = avatar.root.position.y + 1.25 - ORBIT_POSITION[1]
-    const horizontal = Math.hypot(dx, dz)
     return {
       yaw: Math.atan2(dx, -dz),
-      pitch: Math.max(-ORBIT_PITCH_LIMIT, Math.min(ORBIT_PITCH_LIMIT, Math.atan2(dy, horizontal))),
+      pitch: 0,
     }
   }
 
