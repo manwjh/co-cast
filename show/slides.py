@@ -82,7 +82,7 @@ def prepare(sid: str, sessions=None, renderer=None) -> dict:
         path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), "utf-8")
     try:
         if renderer is None:
-            from tools.slides import render
+            from .render_slides import render
             renderer = render
         files = renderer(sid, spec)
         if len(files) != len(slides) or any(not p.is_file() or p.stat().st_size == 0 for p in files):

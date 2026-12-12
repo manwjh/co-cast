@@ -47,9 +47,11 @@ class Runtime:
         if not inspect.isawaitable(coro):
             return
         try:
-            asyncio.get_running_loop().create_task(coro)
+            asyncio.get_running_loop()
         except RuntimeError:
             coro.close()
+            return
+        spawn(coro)
 
     # ---- 不变量：同一时间只允许一条直播会话 ----
     def install_engine(self, sid: str, eng) -> None:
@@ -78,6 +80,19 @@ class Runtime:
             "last": time.monotonic(), "loop_task": None,
         })
         self.show["sid"] = None
+
+
+# 后台任务的强引用：asyncio 只对 task 持弱引用，不留引用可能在执行到一半被 GC。
+# 完成即从集合里移除，不会无限增长。
+_BG: set[asyncio.Task] = set()
+
+
+def spawn(coro) -> asyncio.Task:
+    """发起一个「发了就不管」的后台任务，并持强引用直到它结束。"""
+    task = asyncio.get_running_loop().create_task(coro)
+    _BG.add(task)
+    task.add_done_callback(_BG.discard)
+    return task
 
 
 CTX = Runtime()

@@ -181,10 +181,6 @@ class Config:
 
     # ---- 行为开关 ----
     @property
-    def echo(self) -> bool:
-        return _bool("LIVE_ECHO", True)
-
-    @property
     def vad_backend(self) -> str:
         """本地端点判定后端：silero / energy / off。
 
@@ -381,7 +377,6 @@ class Config:
             "vad_backend": self.vad_backend,
             "audio_enhance": self.audio_enhance,
             "audio_debug": self.audio_debug,
-            "echo": self.echo,
             # 下行逐段朗读文本回声：开着才会收到 speech.text，观测台才有那几行日志。
             "speech_text": self.speech_text,
             # 上下行编码的**意愿**；实际值看 /__health 的 engine_protocol。

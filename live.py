@@ -137,11 +137,9 @@ def _media_kind(url):
 
 
 def cmd_media(args):
-    s = get_state()
     if not args or args[0] in ("off", "stop", "clear"):
-        s["media"] = {"kind": "none", "url": "", "title": "", "sound": False, "mute_ai": True}
-        s["scene"] = "dual"
-        post_state(s)
+        patch_state(media={"kind": "none", "url": "", "title": "", "sound": False, "mute_ai": True},
+                    scene="dual")
         print("✓ 主画面已收，回同台")
         return
     url = args[0].strip()
@@ -166,20 +164,26 @@ def cmd_media(args):
                 "[--title 标题] [--sound] [--talk]")
     if kind not in MEDIA_KINDS or kind == "none":
         die("未知素材类型：%s" % kind)
-    s["media"] = {"kind": kind, "url": url, "title": title, "sound": sound,
-                  "mute_ai": mute_ai}
-    s["scene"] = "media"
-    post_state(s)
+    patch_state(media={"kind": kind, "url": url, "title": title, "sound": sound,
+                       "mute_ai": mute_ai},
+                scene="media")
     print("✓ 版面 → 观看 · %s · %s%s" % (kind, brief(url), "" if mute_ai else "（AI 可接话）"))
+
+
+def patch_state(**kw):
+    """只提交被改的字段（PATCH 语义）。
+
+    整包回推（get_state → 改一个键 → post_state）会把读取那一刻的
+    scene/media/voice 等旧值一起写回去，和页面同时写时后写者覆盖前者。
+    """
+    post_state({k: v for k, v in kw.items() if v is not None})
 
 
 def cmd_studio(args):
     """工作状态：talk（对话）/ listen（聆听）。"""
     if not args or args[0] not in ("talk", "listen"):
         die("用法：live.py studio talk|listen")
-    s = get_state()
-    s["studio"] = args[0]
-    post_state(s)
+    patch_state(studio=args[0])
     print("✓ 工作状态 → %s" % {"talk": "对话", "listen": "聆听"}[args[0]])
 
 
@@ -187,19 +191,16 @@ def cmd_translate(args):
     """聆听时翻不翻：on|off。"""
     if not args or args[0] not in ("on", "off"):
         die("用法：live.py translate on|off")
-    s = get_state()
-    s["translate"] = (args[0] == "on")
-    post_state(s)
-    print("✓ 聆听翻译 → %s" % ("开" if s["translate"] else "关"))
+    on = (args[0] == "on")
+    patch_state(translate=on)
+    print("✓ 聆听翻译 → %s" % ("开" if on else "关"))
 
 
 def cmd_direction(args):
     """翻译方向：en2zh（默认）/ zh2en。"""
     if not args or args[0] not in ("en2zh", "zh2en"):
         die("用法：live.py direction en2zh|zh2en")
-    s = get_state()
-    s["translateDir"] = args[0]
-    post_state(s)
+    patch_state(translateDir=args[0])
     print("✓ 翻译方向 → %s" % args[0])
 
 
@@ -207,9 +208,7 @@ def cmd_floor(args):
     """话语权：auto（自动）/ human（人）。"""
     if not args or args[0] not in ("auto", "human"):
         die("用法：live.py floor auto|human")
-    s = get_state()
-    s["floor"] = args[0]
-    post_state(s)
+    patch_state(floor=args[0])
     print("✓ 话语权 → %s" % {"auto": "自动", "human": "人"}[args[0]])
 
 
@@ -693,30 +692,27 @@ def cmd_phase(args):
         if cur in ("live", "pause", "end"):
             die("这一场已经在「%s」，回不到准备阶段。\n"
                 "  要重新准备，就新建一场：python3 live.py start \"标题\"" % cur)
-    if ph == "end":
-        # 下播：先把整场压成总结，结束页滚的是总结，不是流水账。
-        # 服务在跑就交给 /__phase —— 页面才能弹出「收播过程卡」；
-        # 服务没起（离线收尾）再本地兜底，别把一场总结丢了。
+    # 正常路径：交给 /__phase 统一编排 —— 身份校验、开播提炼、引擎预连、
+    # cues/view 复位、过渡页全在那一条路径里；CLI 只负责传参。
+    try:
+        r = _post("/__phase", {"phase": ph}, timeout=180)
+    except urllib.error.HTTPError as e:
         try:
-            r = _post("/__phase", {"phase": "end"}, timeout=180)
-            print("✓ 已收播%s" % ("（总结已生成）" if r.get("ok") else ""))
-            return
+            body = json.loads(e.read().decode("utf-8") or "{}")
         except Exception:
-            pass
-        try:
-            import asyncio as _aio
-            from show.distill import summarize_show
-            r = _aio.run(summarize_show())
-            if r.get("ok"):
-                print("✓ 本场总结 %d 字" % r["chars"])
-            else:
-                print("– 未生成总结：%s" % r.get("why", ""))
-        except Exception as e:
-            print("  ! 总结失败（不影响下播）：%s" % e)
+            body = {}
+        die("切阶段失败：%s" % (body.get("why") or "HTTP %s" % e.code))
+    except Exception as e:
+        print("  ! 服务未就绪（%s），走离线兜底：只写状态，跳过提炼/预连/复位" % e)
+    else:
+        if not r.get("ok"):
+            die("切阶段失败：%s" % (r.get("why") or r))
+        print("✓ 阶段 → %s%s" % (ph, "（总结已生成）" if ph == "end" else ""))
+        return
 
+    # —— 离线兜底（服务没起）：保持旧行为，只落状态，供下次启动读取。
     if ph == "live":
-        # 准备阶段有内容，就先提炼一次再开播。
-        # 提炼要十几秒，台上得看得见"在忙"——所以先弹遮罩。
+        # 准备阶段有内容，就先提炼一次再开播。提炼要十几秒，台上得看得见"在忙"。
         _busy(True, "正在提炼本场简报")
         try:
             from show.distill import prep_rows
@@ -727,6 +723,17 @@ def cmd_phase(args):
             print("  ! 提炼失败（不影响开播）：%s" % e)
         finally:
             _busy(False)
+    if ph == "end":
+        try:
+            import asyncio as _aio
+            from show.distill import summarize_show
+            r = _aio.run(summarize_show())
+            if r.get("ok"):
+                print("✓ 离线总结 %d 字" % r["chars"])
+            else:
+                print("– 未生成总结：%s" % r.get("why", ""))
+        except Exception as e:
+            print("  ! 总结失败（不影响下播）：%s" % e)
     # 先读当前状态再合并：update 只覆盖传入字段，但 scene 的默认值
     # 依赖当前版面（暂停要保留原画面）。
     import time as _t
@@ -742,7 +749,7 @@ def cmd_phase(args):
         scene = PHASES[ph] if ph != "pause" else cur.get("scene")
     kw["scene"] = scene
     _st.update(**kw)
-    print("✓ 阶段 → %s（%s）" % (ph, scene))
+    print("⚠ 离线写状态：阶段 → %s（%s）；预连/复位/过渡页未执行" % (ph, scene))
 
 
 def cmd_discard():
@@ -1010,8 +1017,7 @@ def main():
             target = cmd
         if target not in SCENES:
             die("未知场景：%s（可用 %s）" % (target, "/".join(SCENES)))
-        s["scene"] = target
-        post_state(s)
+        patch_state(scene=target)
         print("✓ 场景 → %s" % target)
         return
 
@@ -1019,22 +1025,22 @@ def main():
         text, instant = read_text(args)
         if not text:
             die("没有文本")
-        s["ai"] = {
+        ai = {
             "text": text[:TEXT_LIMIT],
             "status": "done" if instant else "typing",
             "since": 0 if instant else int(__import__("time").time() * 1000),
         }
+        patch = {"ai": ai}
         if s.get("scene") not in ("dual", "ai", "media"):
-            s["scene"] = "dual"
-        post_state(s)
+            patch["scene"] = "dual"
+        patch_state(**patch)
         print("✓ 已推送%s · %s" % ("（瞬现）" if instant else "", brief(text)))
         return
 
     if cmd == "reset":
-        s["scene"] = "intro"
-        s["media"] = {"kind": "none", "url": "", "title": "", "sound": False}
-        s["ai"] = {"text": "", "status": "idle", "since": 0}
-        post_state(s)
+        patch_state(scene="intro",
+                    media={"kind": "none", "url": "", "title": "", "sound": False},
+                    ai={"text": "", "status": "idle", "since": 0})
         print("✓ 已回到开场（清空 AI 面板与主画面）")
         return
 
@@ -1042,17 +1048,17 @@ def main():
         import time
 
         # 保留上一句：清空会让面板看起来断了
-        s["ai"] = {"text": (s.get("ai") or {}).get("text", ""),
-                   "status": "thinking", "since": int(time.time() * 1000)}
+        ai = {"text": (s.get("ai") or {}).get("text", ""),
+              "status": "thinking", "since": int(time.time() * 1000)}
+        patch = {"ai": ai}
         if s.get("scene") not in ("dual", "ai", "media"):
-            s["scene"] = "dual"
-        post_state(s)
+            patch["scene"] = "dual"
+        patch_state(**patch)
         print("✓ 思考中 · 计时开始")
         return
 
     if cmd == "clear":
-        s["ai"] = {"text": "", "status": "idle", "since": 0}
-        post_state(s)
+        patch_state(ai={"text": "", "status": "idle", "since": 0})
         print("✓ AI 面板已清空")
         return
 
@@ -1063,17 +1069,15 @@ def main():
             n = int(args[0]) - 1
         except ValueError:
             die("卡片序号要是数字")
-        s["cardIndex"] = max(0, n)
-        s["scene"] = "card"
-        post_state(s)
-        print("✓ 卡片 %d" % (s["cardIndex"] + 1))
+        idx = max(0, n)
+        patch_state(cardIndex=idx, scene="card")
+        print("✓ 卡片 %d" % (idx + 1))
         return
 
     if cmd in ("next", "prev"):
-        s["cardIndex"] = max(0, s.get("cardIndex", 0) + (1 if cmd == "next" else -1))
-        s["scene"] = "card"
-        post_state(s)
-        print("✓ 卡片 %d" % (s["cardIndex"] + 1))
+        idx = max(0, s.get("cardIndex", 0) + (1 if cmd == "next" else -1))
+        patch_state(cardIndex=idx, scene="card")
+        print("✓ 卡片 %d" % (idx + 1))
         return
 
     if cmd == "toggle":
@@ -1081,9 +1085,9 @@ def main():
         if not args or args[0] not in key:
             die("用法：live.py toggle cam|ai|mirror|guides")
         k = key[args[0]]
-        s[k] = not s.get(k)
-        post_state(s)
-        print("✓ %s → %s" % (args[0], "on" if s[k] else "off"))
+        val = not s.get(k)
+        patch_state(**{k: val})
+        print("✓ %s → %s" % (args[0], "on" if val else "off"))
         return
 
     die("未知命令：%s（scene/say/think/clear/card/next/prev/toggle/status）" % cmd)

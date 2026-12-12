@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from app.runtime import spawn
+
 import asyncio
 import json
 import time
@@ -498,9 +500,7 @@ async def rtc_loop(ws, sess, emit, R):
                 continue
             log("这一轮卡住（%s），重开：%0.1fs", why, now - turn.t0, kind=KIND_ALERT, warn=True)
             _am.drop("看门狗收尾")
-            turn.answering = False
-            turn.id = 0
-            turn.t0 = turn.first_audio = 0.0
+            turn.reset()
             _ans.clear()
             sess.cut = True
             played = sess.played_or_last()
@@ -534,16 +534,11 @@ async def rtc_loop(ws, sess, emit, R):
                 await emit({"type": "directive", "name": "hold",
                             "state": "off", "label": ""})
             return False
-        turn.answering = True
-        turn.awaiting = False
+        turn.begin(time.monotonic())
         sess.begin_turn()
         if said:
             ACT["last_trigger_text"] = said
             ACT["last_trigger_at"] = time.monotonic()
-        turn.first_audio = 0.0
-        turn.seq += 1
-        turn.id = turn.seq
-        turn.t0 = time.monotonic()
         _wt = asyncio.create_task(_watch_turn(turn.id))
         _turn_tasks.add(_wt)
         _wt.add_done_callback(_turn_tasks.discard)
@@ -552,9 +547,7 @@ async def rtc_loop(ws, sess, emit, R):
 
     def _abort_turn_for_text():
         """ASR 在途/没有 response 的轮次：取消 ack 后直接作废，进入文本轮。"""
-        turn.answering = False
-        turn.id = 0
-        turn.t0 = turn.first_audio = 0.0
+        turn.reset()
         _ans.clear()
         sess.end_turn()
 
@@ -562,9 +555,7 @@ async def rtc_loop(ws, sess, emit, R):
         """等待中的回合没有回答（语气词/空转写）：不要占着麦克风等 20s。"""
         if not turn.answering or sess.turn_state != "waiting":
             return False
-        turn.answering = False
-        turn.id = 0
-        turn.t0 = turn.first_audio = 0.0
+        turn.reset()
         _ans.clear()
         sess.end_turn()
         sess.cut = False
@@ -656,7 +647,7 @@ async def rtc_loop(ws, sess, emit, R):
         kind=KIND_STREAM)
     # 重连补报：上一条连接里 done 过、但结果还没被取回的，再报一次（幂等）。
     if _am.pull_ok():
-        asyncio.create_task(_am.replay_done())
+        spawn(_am.replay_done())
     _last_idle_check = 0.0
     try:
         while True:

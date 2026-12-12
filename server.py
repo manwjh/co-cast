@@ -22,6 +22,7 @@ import sys
 from aiohttp import web
 
 from app.config import cfg
+from app.runtime import spawn
 from app.singleton import acquire as _acquire_singleton
 from app.http.hotwords import get_hotwords, post_hotwords
 from app.http.rtc_config import get_rtc_config, post_rtc_config
@@ -174,8 +175,8 @@ async def main():
     except Exception as e:
         print("[warn] VAD 预热失败：%s" % e, flush=True)
 
-    asyncio.create_task(_watch_loop())
-    asyncio.create_task(levels_push_loop())
+    spawn(_watch_loop())
+    spawn(levels_push_loop())
 
     # 带外凭据（live.py tell/hush 用）。路径跟 state_file 走：沙盒测试指到
     # 临时目录时凭据也一并隔离，不会覆盖真实 .private/rtc.json。

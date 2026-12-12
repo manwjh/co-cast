@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 
 from app.config import cfg
-from app.runtime import CTX as _CTX
+from app.runtime import CTX as _CTX, spawn
 from agentic_rtc import registry
 
 HERE = Path(__file__).resolve().parent.parent.parent
@@ -609,7 +609,7 @@ def _mic_event(sess, ev: dict) -> None:
         # 本地 VAD 收不到语音段。台上必须看见，不能只写在日志里。
         try:
             if current_phase() in ("live", "pause"):
-                asyncio.get_running_loop().create_task(_broadcast({
+                spawn(_broadcast({
                     "type": "directive", "name": "mic",
                     "state": "bad" if ev_kind == "low_level" else "on",
                     "label": ("麦克风声音很低" if ev_kind == "low_level"

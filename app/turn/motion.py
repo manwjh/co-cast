@@ -9,7 +9,8 @@
 
 from __future__ import annotations
 
-import asyncio
+from app.runtime import spawn
+
 import json
 import re
 import time
@@ -295,6 +296,6 @@ def spawn(said: str, ai: str, turn_id: int = 0) -> None:
     if turn_id <= 0:
         turn_id = int(time.time() * 1000)
     try:
-        asyncio.get_running_loop().create_task(_emit_motion(said, ai, session_id, turn_id))
+        spawn(_emit_motion(said, ai, session_id, turn_id))
     except Exception:
         pass

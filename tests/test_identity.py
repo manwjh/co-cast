@@ -132,9 +132,22 @@ def main():
         (ok if after == before else bad)(
             "被拒后原值不动", "%r → %r" % (before.get("title"), after.get("title")))
 
-        # 5 直播中：409，不许改
-        st, d = req("/__state", {"state": {"phase": "live"}})
-        (ok if st == 200 else bad)("切到直播中", str(d)[:50])
+        # 4.5 /__state 是 PATCH：只写传入键，未提及的字段保留
+        req("/__state", {"state": {"voice": "voice-x", "rate": 1.2}})
+        req("/__state", {"state": {"scene": "solo"}})
+        s2 = (req("/__state?since=0")[1].get("state") or {})
+        (ok if s2.get("scene") == "solo" and s2.get("voice") == "voice-x"
+         and abs(float(s2.get("rate") or 0) - 1.2) < 1e-6 else bad)(
+            "/__state 是 PATCH 语义",
+            "%r" % {k: s2.get(k) for k in ("scene", "voice", "rate")})
+
+        # 5 直播中：409，不许改（阶段唯一入口是 /__phase）
+        st, d = req("/__phase", {"phase": "live"})
+        (ok if st == 200 and d.get("ok") else bad)("切到直播中", str(d)[:50])
+        # /__state 直写 phase 会被拒（否则会绕过校验/提炼/预连/复位）
+        st, d = req("/__state", {"state": {"phase": "end"}})
+        (ok if st == 409 and "/__phase" in (d.get("why") or "") else bad)(
+            "/__state 拒收 phase", "%s %s" % (st, d.get("why")))
         st, d = req("/__identity", {"title": "直播中改", "subtitle": "直播中改"})
         (ok if st == 409 and "准备阶段" in (d.get("why") or "") else bad)(
             "直播中拒绝改", "%s %s" % (st, d.get("why")))

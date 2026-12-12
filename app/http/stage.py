@@ -265,8 +265,16 @@ async def post_state(request):
     if scene is not None and scene not in SCENES:
         return web.json_response({"ok": False, "why": "未知版面：%s" % scene}, status=400)
     phase = body_state.get("phase")
-    if phase is not None and phase not in PHASES:
-        return web.json_response({"ok": False, "why": "未知阶段：%s" % phase}, status=400)
+    if phase is not None:
+        # 阶段只能走 /__phase：那边才是唯一编排点（身份校验、开播提炼、引擎预连、
+        # cues/view 复位、过渡页）。经 /__state 直写会跳过这些副作用，且 CLI 与页面
+        # 并发时互相覆盖。这里明确拒绝，给出可执行的出口。
+        if phase not in PHASES:
+            return web.json_response({"ok": False, "why": "未知阶段：%s" % phase}, status=400)
+        return web.json_response(
+            {"ok": False, "why": "阶段切换请用 POST /__phase",
+             "fix": "python3 live.py phase %s" % phase},
+            status=409)
     studio = body_state.get("studio")
     if studio is not None and studio not in STUDIOS:
         return web.json_response({"ok": False, "why": "未知工作状态：%s" % studio}, status=400)
@@ -301,12 +309,9 @@ async def post_state(request):
             return web.json_response({"ok": False, "why": str(e)}, status=400)
         body_state["avatar"] = avatar
     try:
-        if phase:
-            _st.set_phase(phase, scene)
-        # 版面也落 show.state：scene 走上面的 set_phase，media 这里补。
-        # 只有带 phase 的整包（live.py）才会同时带 scene，别重复写 scene。
+        # 版面直接落 show.state（阶段已在上方 409 拦截，这里不可能带 phase）。
         persist = {}
-        if not phase and scene is not None:
+        if scene is not None:
             persist["scene"] = scene
         if studio is not None:
             persist["studio"] = studio
@@ -1060,7 +1065,7 @@ async def get_summary(request):
             meta = {"id": sid}
         return web.json_response({"sid": sid, "meta": meta,
                                   "summary": f.read_text("utf-8") if f.exists() else ""})
-    return web.json_response(_summary())
+    return web.json_response(await asyncio.to_thread(_summary))
 
 
 def _transcript():
@@ -1098,7 +1103,7 @@ def _transcript():
 async def get_transcript(request):
     """GET /__transcript —— 当前场次完整对话历史，玻璃对话屏打开时拉取。"""
     try:
-        return web.json_response(_transcript())
+        return web.json_response(await asyncio.to_thread(_transcript))
     except Exception as e:
         return web.json_response({"lines": [], "error": str(e)})
 
