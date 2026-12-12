@@ -63,7 +63,7 @@ L0 平台     渲染器 · 相机 · 指针 · 时钟
 | 状态 | 唯一写者 | 其他人 |
 |---|---|---|
 | `root.position` / `root.rotation.y` | **locomotion**（走路）与 turn（转身） | 只读；场景不得直接赋值 |
-| 骨骼 `quaternion` | **animation.composeFrame** | 只读；IK 在合成后、经 `applyFootLock` 统一入口 |
+| 骨骼 `quaternion` | **animation.composeFrame**（唯一 `writePose` 调用点） | 只读；两个 sanctioned 合成后写入者：手指经 `applyHandPose`、腿 IK 经 `applyFootLock`，二者都不走 `writePose` |
 | morph 权重 | **face** | 只读 |
 | 材质与贴图 | **appearance** | 只读 |
 | 动画权重（层栈） | **animation** | 只读 |
@@ -138,11 +138,11 @@ SSE / MCP / 排练 / CLI
 | 不变量 | 检查方式 |
 |---|---|
 | 每根骨一帧只有一个满权重 owner | `findOwnerOverflow` + 验收断言 |
-| 只有 `composeFrame` 调 `writePose` | `grep -c writePose` = 1 |
+| 只有 `composeFrame` 调 `writePose` | `grep -c writePose` = 1（手指/足锁是合成后写者，走 `applyHandPose`/`applyFootLock`，不算违规） |
 | 只有 locomotion 写 `root.position` | `grep -c "root.position ="` = 1 |
 | 步态与地面同速 | 支撑脚滑移 ≤ 0.02 m/s（验收） |
 | 命令策略只有一处 | `decide()` 单测 24 条 |
-| 能力表前后端同源 | 同一份 JSON 生成两侧类型 |
+| 能力表后端单一来源 | 后端读 `shared/capabilities.json`；前端暂手抄（node 测试相对路径深度差，见 P2 未完成） |
 
 ---
 
@@ -164,7 +164,7 @@ SSE / MCP / 排练 / CLI
    |---|---|---|---|
    | dance | 舞蹈姿态的 support 字段（作者声明） | danceLevel | 默认 0.16 |
    | act | 恒 1（鞠躬/行礼是站着的） | 1 | 默认 0.16 |
-   | walk | **已知未解决**：相位→接触表（离线采样片段脚 Y）接入后会让鞠躬/行礼脚滑从 2cm 恶化到 9–14cm，根因未定位（与语义足锁有未被发现的耦合）。**暂不锁，settleFeet 落平** | walkShown | ~半个步幅（0.7） |
+   | walk | 相位→接触表（离线采样片段脚 Y，`sampleWalkContact`），`supportAt(phase)` 查表 | walkShown | ~半个步幅（0.7） |
    | stand | 不锁，仅 settleFeet 落平 | — | — |
 
 3. **互斥**：act/dance 生效时，绝不查 walk 的接触表；walk 生效时不查 act/dance。
@@ -174,6 +174,10 @@ SSE / MCP / 排练 / CLI
 
 5. **释放时长按偏移自适应**（maxReleaseSpeed）：走路站相结束偏移大，
    固定 blendTime 会甩腿；偏移/上限决定释放时长。
+
+6. **主人切换时复位脚锁状态**：`leftLock`/`rightLock` 的锚点/惯性是跨帧共享的，
+   走↔鞠躬↔舞切换时必须置空，否则上一模式的陈旧锚点会污染新动作（鞠躬脚滑
+   从 2cm 恶化到 11cm 的根因，见 178893f）。
 
 ### 7.5.2 单调用点的伪代码
 
