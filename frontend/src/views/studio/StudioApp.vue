@@ -749,6 +749,20 @@ function reportCommandRejected(event: MotionEvent, reason: RejectReason | null) 
   }).catch(() => {})
 }
 
+/**
+ * 把数字人的实时状态推给后端，供 MCP 的 avatar_status 读"现在在干什么"。
+ * 只在模式变化时推（很少），不做心跳轮询。
+ */
+function publishAvatarState() {
+  if (!scene) return
+  const state = scene.avatarState()
+  void fetch('/__motion/state', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(state),
+  }).catch(() => {})
+}
+
 function onPerformanceEvent(event: PerformanceEvent) {
   const terminal = event.status === 'done' || event.status === 'stopped' || event.status === 'failed'
   // 动作导演跑序列期间持有导播台；结束后释放。
@@ -1869,6 +1883,11 @@ onMounted(async () => {
     scene = mountStudioScene(sceneEl.value, {
       avatarModelUrl: resolveAvatarModel(avatarModel.value).url,
     })
+    // 状态一变就推给后端：MCP 才能回答"现在在干什么"。
+    // modeChange 很少（走路/动作/舞蹈进出），不需要节流。
+    scene.onAvatarEvent('modeChange', publishAvatarState)
+    scene.onAvatarEvent('actionEnd', publishAvatarState)
+    publishAvatarState()
     // 焦点物件表由场景登记（锚点来自几何），这里只建索引，不写任何坐标。
     focusTargets = new Map(scene.getFocusTargets().map((target) => [target.id, target]))
     focus = createStudioFocus(DEFAULT_FOCUS_SETTINGS)

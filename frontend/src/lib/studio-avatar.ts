@@ -62,6 +62,28 @@ export type SkinTone = 'fair' | 'natural' | 'tan' | 'deep'
  * 对外契约。单位与范围写在注释里，越界一律钳制、不抛错——
  * 直播中一个非法参数不应该让画面停住。
  */
+export type AvatarEventName = 'modeChange' | 'actionEnd'
+
+/** 生产可用的状态快照（不再藏在 ?debug 里）。宿主据此编排，而不是猜时间。 */
+export interface AvatarStateSnapshot {
+  ready: boolean
+  mode: 'stand' | 'walk' | 'act' | 'dance'
+  pose: 'idle' | 'listen' | 'think' | 'speak'
+  /** 正在播的一次性动作名（mode==='act' 时非空）。 */
+  action: string | null
+  /** 走路量（0..1）；mode 仍是 stand 时也可能 >0（淡入中）。 */
+  walking: number
+  /** 动作或舞蹈正在占用身体。 */
+  busy: boolean
+  /** 状态机变更计数，宿主可用来去重。 */
+  revision: number
+}
+
+export interface AvatarEventPayload {
+  modeChange: AvatarStateSnapshot
+  actionEnd: { action: string; state: AvatarStateSnapshot }
+}
+
 export interface StudioAvatarHandle {
   /** 世界锚点。**位移由调用方负责**：数字人读它的位移算步频、读它的偏航算转身滞后。 */
   root: THREE.Group
@@ -85,6 +107,10 @@ export interface StudioAvatarHandle {
   setBodyShape: (shape: BodyShape) => void
   setSkinTone: (tone: SkinTone) => void
   update: (elapsed: number, delta: number) => void
+  /** 读当前状态（生产可用，不需要 ?debug）。 */
+  state: () => AvatarStateSnapshot
+  /** 订阅状态变化；返回取消订阅函数。 */
+  on: <K extends AvatarEventName>(name: K, cb: (payload: AvatarEventPayload[K]) => void) => () => void
 }
 
 // ---------------------------------------------------------------------------
@@ -417,6 +443,60 @@ export function mountStudioAvatar(
   // 身体状态机：回答"现在在干什么"。它不参与权重计算（权重是包络与交叉淡化），
   // 它负责的是**所有权**——谁能写、谁必须让位，以及基础层该用哪个片段。
   const bodyMachine: BodyMachine = createBodyMachine()
+  // —— 观察面 ——
+  // 以前只能靠 ?debug 的钩子读内部状态，生产宿主拿不到；动作播完也只能靠猜时间。
+  const listeners = new Map<AvatarEventName, Set<(payload: unknown) => void>>()
+  let lastMode: AvatarStateSnapshot['mode'] | null = null
+  let lastAction: string | null = null
+  let stateRevision = 0
+
+  function snapshot(): AvatarStateSnapshot {
+    return {
+      ready: standReady,
+      mode: bodyMachine.mode,
+      pose: bodyMachine.pose,
+      action: bodyMachine.action,
+      walking: walkShown,
+      busy: bodyMachine.mode === 'act' || bodyMachine.mode === 'dance',
+      revision: stateRevision,
+    }
+  }
+
+  function emit<K extends AvatarEventName>(name: K, payload: AvatarEventPayload[K]) {
+    const set = listeners.get(name)
+    if (!set) return
+    for (const cb of [...set]) {
+      try { (cb as (p: AvatarEventPayload[K]) => void)(payload) } catch { /* 订阅者出错不能拖垮动画 */ }
+    }
+  }
+
+  function subscribe<K extends AvatarEventName>(name: K, cb: (payload: AvatarEventPayload[K]) => void) {
+    let set = listeners.get(name)
+    if (!set) { set = new Set(); listeners.set(name, set) }
+    set.add(cb as (payload: unknown) => void)
+    return () => { set?.delete(cb as (payload: unknown) => void) }
+  }
+
+  /**
+   * 每帧在状态机推进之后调用：只在**模式真的变了**时广播。
+   * actionEnd 在离开 act 的那一刻触发一次——完成、被打断、被舞蹈顶掉都算"结束"，
+   * 宿主据此做编排（"鞠躬播完再切机位"），不用再 setTimeout 猜。
+   */
+  function publishState() {
+    const snap = snapshot()
+    if (snap.action && snap.mode === 'act' && snap.action !== lastAction) lastAction = snap.action
+    if (snap.mode !== lastMode) {
+      if (lastMode !== null) {
+        stateRevision += 1
+        emit('modeChange', snap)
+        if (lastAction && snap.mode !== 'act') {
+          emit('actionEnd', { action: lastAction, state: snap })
+          lastAction = null
+        }
+      }
+      lastMode = snap.mode
+    }
+  }
   const STAND_OF_PHASE: Record<string, StandPose> = {
     idle: 'idle', listening: 'listen', thinking: 'think', speaking: 'speak', interrupted: 'listen',
   }
@@ -2373,6 +2453,7 @@ export function mountStudioAvatar(
     }
     markWalking(bodyMachine, walkAmount > 0.05)
     setPose(bodyMachine, STAND_OF_PHASE[phase] || 'idle')
+    publishState()
 
     if (debugPose) fillDanceLayer(debugPose, 1)
     else if (danceShown) fillDanceLayer(danceNow, danceLevel)
@@ -2686,5 +2767,5 @@ export function mountStudioAvatar(
     }
   }
 
-  return { root, ready, setLevel, setPhase, setGaze, setGazePoint, setWalk, setGesture, setSemantic, setMotion, setDance, setOutfit, setBodyShape, setSkinTone, update }
+  return { root, ready, setLevel, setPhase, setGaze, setGazePoint, setWalk, setGesture, setSemantic, setMotion, setDance, setOutfit, setBodyShape, setSkinTone, update, state: snapshot, on: subscribe }
 }

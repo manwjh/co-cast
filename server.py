@@ -26,13 +26,14 @@ from app.singleton import acquire as _acquire_singleton
 from app.http.hotwords import get_hotwords, post_hotwords
 from app.http.rtc_config import get_rtc_config, post_rtc_config
 from app.http.sky import get_sky
+from app.http.avatar_io import get_motion_status, post_avatar_state
 from app.http.stage import (
     MEDIA_MAX, console_page, delete_persona, events, get_cards, get_meta,
     get_jobs, get_personas, get_prep, get_sessions, get_state, get_summary,
     get_transcript, get_work, post_slide,
     media_file, observe_page, post_identity, post_link, post_media_file, post_newshow,
     post_persona, post_prep, post_reply, post_restart, post_rundown,
-    get_motion_status, post_performance_ack, post_motion,
+    post_performance_ack, post_motion,
     post_session_delete, post_stage,
     post_state, post_touch, post_upload, post_voice_preview, post_work,
     post_yield, stage_index, static_file, studio_page, tail_log, _watch_loop,
@@ -51,7 +52,6 @@ from show import recorder
 os.environ["LIVE_IN_PROCESS"] = "1"
 
 PORT = cfg.stage_port
-
 
 def make_app():
     # aiohttp 默认只收 1MB 请求体；媒体上传走 base64（体积 ×4/3），
@@ -97,6 +97,7 @@ def make_app():
     app.router.add_post("/__performance/ack", post_performance_ack)
     app.router.add_post("/__motion", post_motion)
     app.router.add_get("/__motion/status", get_motion_status)
+    app.router.add_post("/__motion/state", post_avatar_state)
     app.router.add_get("/__work", get_work)
     app.router.add_get("/__jobs", get_jobs)
     app.router.add_post("/__slide", post_slide)
@@ -131,7 +132,6 @@ def make_app():
     # 静态文件兜底（优先 frontend/dist，回退仓库根）
     app.router.add_get("/{name:.*}", static_file)
     return app
-
 
 def _selfcheck():
     # 舞台 handler（直接 import 进本模块，逐名确认没漏绑路由）

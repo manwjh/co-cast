@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import CameraControls from 'camera-controls'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
-import { mountStudioAvatar, type AvatarPhase, type AvatarGaze, type AvatarGesture, type AvatarMotion, type MotionSemantic, type OutfitVariant, type BodyShape, type SkinTone } from '@/lib/studio-avatar'
+import { mountStudioAvatar, type AvatarEventName, type AvatarEventPayload, type AvatarPhase, type AvatarGaze, type AvatarGesture, type AvatarMotion, type AvatarStateSnapshot, type MotionSemantic, type OutfitVariant, type BodyShape, type SkinTone } from '@/lib/studio-avatar'
 import {
   CENTER,
   ROOM_RADIUS,
@@ -125,6 +125,13 @@ export interface StudioSceneHandle {
   setAvatarOutfit: (variant: OutfitVariant) => void
   setAvatarBodyShape: (shape: BodyShape) => void
   setAvatarSkinTone: (tone: SkinTone) => void
+  /** 数字人当前状态（生产可用，不需要 ?debug）。 */
+  avatarState: () => AvatarStateSnapshot
+  /** 订阅数字人事件（modeChange / actionEnd）；返回取消订阅。 */
+  onAvatarEvent: <K extends AvatarEventName>(
+    name: K,
+    cb: (payload: AvatarEventPayload[K]) => void,
+  ) => () => void
   /** 指针下的可聚焦物件；被主播/家具挡住时返回 null。 */
   pickFocus: (clientX: number, clientY: number) => FocusTarget | null
   /** 场景登记的全部焦点物件（只读数据，供调试和外部编排）。 */
@@ -1858,6 +1865,18 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     avatar.setSkinTone(value)
   }
 
+  /** 状态与事件直接转发——scene 不加工，保证只有一个来源。 */
+  function avatarState() {
+    return avatar.state()
+  }
+
+  function onAvatarEvent<K extends AvatarEventName>(
+    name: K,
+    cb: (payload: AvatarEventPayload[K]) => void,
+  ) {
+    return avatar.on(name, cb)
+  }
+
   function resize() {
     const width = container.clientWidth
     const height = container.clientHeight
@@ -1972,5 +1991,5 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, setFloorText, destroy }
+  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, avatarState, onAvatarEvent, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, setFloorText, destroy }
 }

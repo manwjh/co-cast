@@ -1371,12 +1371,6 @@ async def post_performance_ack(request):
     return web.json_response({"ok": True})
 
 
-async def get_motion_status(request):
-    """外部 agent / MCP 读最近一次执行终态：走没走完、停在哪。"""
-    from app.turn.motion import status_snapshot
-    return web.json_response({"ok": True, **status_snapshot()})
-
-
 async def post_motion(request):
     """MCP / 外部调用方下发动作指令：按工具定义校验后推给 SSE `motion`。
 
@@ -1403,7 +1397,15 @@ async def post_motion(request):
     cmd["turn_id"] = int(time.time() * 1000)
     cmd["issued_at"] = time.time()
     cmd["source"] = "mcp"
+    from app.bus import SUBSCRIBERS
+    from app.http.avatar_io import AVATAR_STATE, wait_rejection
+    if not SUBSCRIBERS or AVATAR_STATE.get("ready") is False:  # 没人接 / 数字人没装好
+        return web.json_response({"ok": False, "error": "动作指令没有接收方",
+                                  "reason": "no-client" if not SUBSCRIBERS else "not-ready"}, status=503)
     await publish("motion", cmd)
+    # 等一个"被门禁拒绝"的回执：不等的话外部调用方会拿到假成功。
+    if (rejected := await wait_rejection(cmd["turn_id"])):
+        return web.json_response({"ok": False, "reason": "rejected", "error": rejected, "command": cmd}, status=409)
     return web.json_response({"ok": True, "command": cmd})
 
 
