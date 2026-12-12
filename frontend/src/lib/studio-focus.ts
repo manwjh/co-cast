@@ -15,7 +15,7 @@ import { angleDelta, clamp } from './studio-math'
 import { AVATAR_GAZE_LIMITS, type AvatarPoint, type StudioShot } from './studio-types'
 
 /** 物件类型：只影响呈现与调试，不参与角度计算。 */
-export type FocusKind = 'screen' | 'art' | 'light'
+export type FocusKind = 'screen' | 'art' | 'light' | 'stage'
 
 export interface FocusTarget {
   /** 稳定 id（场景内唯一），状态机只认 id。 */

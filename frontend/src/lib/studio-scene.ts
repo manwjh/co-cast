@@ -31,7 +31,8 @@ import type { StudioLight, StudioShot, AvatarPoint, AvatarDance } from '@/lib/st
 import type { FocusTarget } from '@/lib/studio-focus'
 
 import { mountGlassScreen, type GlassScreenQuad, type GlassScreenSpec } from '@/lib/studio-glass-screen'
-import { mountHoloStage, type HoloStageSpec } from '@/lib/studio-holo-stage'
+import { mountHoloStage, type HoloKinematics, type HoloStagePlacement } from '@/lib/studio-holo-stage'
+import microduckKinematics from '@/assets/models/kinematics.json'
 import { mountStudioSky, type SkyData } from '@/lib/studio-sky'
 
 CameraControls.install({ THREE })
@@ -172,17 +173,28 @@ export interface StudioSceneHandle {
 // 房间半径 ROOM_RADIUS 来自 studio-capabilities.ts（与后端能力契约共用同一口径）。
 const ROOM_FLOOR_Y = -0.28
 
-// 全息激光展示台：没有底座，只有悬空的立体字。
-// 位置在主持位左前方——不在「中心 ↔ 走道」的走位路径上，人物可以穿过。
-const HOLO_STAGE_SPEC: HoloStageSpec = {
-  x: -1.9,
-  z: -1.4,
-  floorY: ROOM_FLOOR_Y,
-  centerHeight: 1.85,
-  textHeight: 1.25,
-  modelUrl: '/models/microduck.glb',
-  modelHeight: 1.6,
-}
+// 全息激光展台：数组里每一项都是一个独立实例（位置 / 盘面 / 内容 / 焦点）。
+// 现在只放一台；要加第二台，复制一项、改 id 和 x/z 即可。
+const HOLO_STAGES: HoloStagePlacement[] = [
+  {
+    id: 'holo.stage',
+    label: '全息展示台',
+    stage: {
+      x: -1.9,
+      z: -1.4,
+      floorY: ROOM_FLOOR_Y,
+      deckHeight: 1.0,
+      deckRadius: 0.4,
+      textHeight: 0.42,
+      modelUrl: '/models/microduck.glb',
+      modelHeight: 1.15,
+      modelFootprint: 0.7,
+      kinematics: microduckKinematics as unknown as HoloKinematics,
+    },
+    // 人站在展台右侧、面向观众；展台在左手边。
+    approach: { x: -0.75, z: -1.35 },
+  },
+]
 
 // 环形墙开口：前方（+z，观众/相机侧）去掉 60°（1/6 圆周），剩 300° 墙。
 // CylinderGeometry 的 theta=0 在 +z（逆时针增大），所以让开口中心对准 +z：
@@ -604,8 +616,26 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   )
   floorText.rotation.x = -Math.PI / 2
 
-  // 全息展示台：纯光，没有底座；不参与碰撞与点击拾取。
-  const holoStage = mountHoloStage({ world }, HOLO_STAGE_SPEC)
+  // 全息展台：一台一个实例；各实例独立挂载、独立登记焦点。
+  // 走位不参与碰撞，但点击拾取和普通物件走同一套 registerFocus。
+  const holoStages = HOLO_STAGES.map((placement) => {
+    const stage = mountHoloStage({ world, makeTexture }, placement.stage)
+    const { stage: spec } = placement
+    registerFocus({
+      id: placement.id,
+      label: placement.label,
+      kind: 'stage',
+      anchor: {
+        x: spec.x,
+        y: spec.floorY + spec.deckHeight + (placement.focusHeight ?? 0.62),
+        z: spec.z,
+      },
+      approach: placement.approach
+        ? { x: placement.approach.x, y: CENTER.y, z: placement.approach.z }
+        : undefined,
+    }, [stage.root])
+    return stage
+  })
 
   // 更换地面贴字：数组前两项（主行 / 副行）；传 null 或空数组隐藏。
   function setFloorText(lines: readonly string[] | null) {
@@ -1964,7 +1994,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     // 屏固定在空间里，不跟随机位；收放进度用阻尼，别让 3D 屏和 DOM 内容脱节。
     prepScreen.update(elapsed, delta)
     liveScreen.update(elapsed, delta)
-    holoStage.update(elapsed, delta)
+    for (const stage of holoStages) stage.update(elapsed, delta)
     sky.update(elapsed, delta)
     // 相机自己所在的机位不画：标记就在镜头里，会糊住画面。
     if (cameraGuides) {
@@ -2015,7 +2045,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     for (const slot of WINDOW_SLOTS) setAppScreen(slot, null)
     prepScreen.dispose()
     liveScreen.dispose()
-    holoStage.dispose()
+    for (const stage of holoStages) stage.dispose()
     sky.dispose()
     programTexture?.dispose()
     scene.traverse((item) => {
