@@ -12,6 +12,9 @@ xknot_rtc 协议的**替身服务**（mock，protocol v6）。
           → response.created → audio_started → 音频 → done
   cancel → 有活动响应回 response.canceled（带 played_ms/truncated_text），
            空闲/重复只回 cancel.ack
+  mode  → transcribe 只回 text/finish_text；translate 回一段替身译文（llm.delta）；
+          repeat 照读；conversation 走决策核心形态。MOCK_NO_MODES=1 时
+          握手不带 capabilities.modes，模拟 0.8 的老 v6 网关。
 
   python3 -m agentic_rtc.mock_server 8099
 """
@@ -46,6 +49,7 @@ from agentic_rtc.protocol import (
     FEATURE_INPUT_IGNORED, FEATURE_PLAYED_MS_TRUNCATE, FEATURE_SEQ, FEATURE_TURN_ID,
     FINISH_REPLACED, FINISH_SERVICE_ERROR, FINISH_SUCCESS, FEATURE_ASSIST_PULL,
     CODEC_OPUS, CODEC_PCM,
+    MODE_CONVERSATION, MODE_REPEAT, MODE_TRANSCRIBE, MODE_TRANSLATE,
 )
 from agentic_rtc.opus import DECODE_RATE, OpusDecoder, OpusEncoder, OpusError
 from agentic_rtc.v6 import config_receipt, make_capabilities
@@ -58,7 +62,54 @@ _CFG_FIELDS = {
     "input", "output", "voice_id", "speed", "language", "prompt",
     "send_reasoning", "enable_thinking", "history", "agent",
     "max_tokens", "top_p", "bypass_llm", "speech_text",
+    # 编排模式（rtc.md §4.8）：ASR 之后走哪条腿，与 input/output 正交。
+    "mode", "target_language", "source_language",
+    "translate_style", "bidirectional",
 }
+# 服务端支持的编排模式；MOCK_NO_MODES=1 时握手不带 capabilities.modes，
+# 模拟 0.8 的老 v6 网关（验证端侧会退回 bypass_llm 语义）。
+_MODES = (MODE_CONVERSATION, MODE_TRANSCRIBE, MODE_TRANSLATE, MODE_REPEAT)
+_NO_MODES = os.environ.get("MOCK_NO_MODES") == "1"
+# 模拟服务端级默认值 XKNOT_TOOLS_RTC_BYPASS_LLM=true：客户端不显式关掉，
+# 对话流就会被 _effective_mode 静默降成 repeat。
+_DEFAULT_BYPASS = os.environ.get("MOCK_BYPASS_LLM") == "1"
+# 每条连接开始时的配置；bypass_llm 是「服务端默认值」，客户端要显式覆盖它。
+_DEFAULT_CFG = {"input": "audio", "output": "audio",
+                "bypass_llm": _DEFAULT_BYPASS, "mode": MODE_CONVERSATION}
+
+
+def _effective_mode(cfg: dict) -> str:
+    """与真网关同一个解析顺序（session.py::_effective_mode）。"""
+    mode = str(cfg.get("mode") or MODE_CONVERSATION).strip().lower()
+    audio_out = "audio" in str(cfg.get("output") or "audio")
+    if mode in _MODES and mode != MODE_CONVERSATION:
+        if mode == MODE_REPEAT and not audio_out:
+            return MODE_TRANSCRIBE
+        return mode
+    if cfg.get("bypass_llm"):
+        return MODE_REPEAT if audio_out else MODE_TRANSCRIBE
+    return MODE_CONVERSATION
+
+
+def _reply_plan(cfg: dict, text_in: list[str]) -> tuple[str, str, bool, bool]:
+    """替身这一轮的 (生效模式, 回答文本, 有文本产出, 有音频产出)。
+
+    transcribe 是纯文本记录：服务端会强制 output=text，不会有音频。
+    """
+    eff = _effective_mode(cfg)
+    out = str(cfg.get("output") or "")
+    if eff == MODE_TRANSCRIBE:
+        answer = "这是一段替身转写，用来验证 ASR 通道。"
+    elif eff == MODE_REPEAT:
+        answer = "（TTS 照读）" + "".join(text_in)[:40]
+    elif eff == MODE_TRANSLATE:
+        target = str(cfg.get("target_language") or "中文")
+        answer = "（替身译文→%s）%s" % (target, "".join(text_in)[:24])
+    else:
+        answer = "这是替身回答，服务端此刻不在线。"
+    return eff, answer, "text" in out, "audio" in out and eff != MODE_TRANSCRIBE
+
+
 _FEATURES = [FEATURE_TURN_ID, FEATURE_SEQ, FEATURE_CANCEL_ACK,
              FEATURE_PLAYED_MS_TRUNCATE, FEATURE_INPUT_IGNORED,
              FEATURE_AUDIO_STARTED, FEATURE_ASSIST, FEATURE_CLOCK, FEATURE_HOLD]
@@ -81,6 +132,9 @@ if PULL:
     _FEATURES.append(FEATURE_ASSIST_PULL)
 # 测试用：模拟 v5 的 reply_mode=none —— 只回 ASR 定稿，然后什么都不发。
 NONE = os.environ.get("MOCK_NONE") == "1"
+# 测试用：逐句翻译（translate_style=sentence）——聆听轮定稿与译文增量交替到达，
+# 用来抓「聆听事件把当前轮 id 顶掉、后续 llm.delta 被当旧轮丢掉」这类错。
+SENTENCE_STREAM = os.environ.get("MOCK_TRANSLATE_SENTENCES") == "1"
 # 测试用：固定 ASR 定稿文本（语气词/指定问题都靠它，默认用序号占位）。
 ASR_TEXT = (os.environ.get("MOCK_ASR_TEXT") or "").strip()
 # 测试用：response.created 之后空等这么久再出字/出声，模拟 LLM 慢。
@@ -114,6 +168,9 @@ FIRST_SESSION_DELAY_MS = int(os.environ.get("MOCK_FIRST_SESSION_DELAY_MS") or 0)
 REJECT_OPUS = os.environ.get("MOCK_REJECT_OPUS") == "1"
 # 测试用：每条连接的上行编码账本，测试从 /__uplink 读。
 _UPLINK: dict[str, dict] = {}
+# 测试用：每条连接收到的 configure / patch 原文，挂在 /__config。
+# 端侧发没发 `mode`、有没有多带 prompt，都靠它看（rtc.md §4.8 §9.2）。
+_CONFIGS: dict[str, dict] = {}
 
 
 def _up48(pcm24: bytes) -> bytes:
@@ -159,6 +216,22 @@ def ok_auth(request) -> bool:
     return False
 
 
+async def _sentence_translate(send, tid: str, target: str) -> None:
+    """替身逐句翻译：定稿（聆听轮，无 turn_id）与译文（turn_id）交替下发。"""
+    listen = "listen-" + tid
+    await send(EV_FINISH_TEXT, text="第一句原文。", request_id=listen)
+    await send(EV_RESPONSE_CREATED, status="in_progress",
+               turn_id=tid, item_id=tid, request_id=tid)
+    await send(EV_LLM_DELTA, text="（译文一→%s）" % target,
+               turn_id=tid, item_id=tid, request_id=tid)
+    await send(EV_FINISH_TEXT, text="第二句原文。", request_id=listen)
+    await send(EV_LLM_DELTA, text="（译文二→%s）" % target,
+               turn_id=tid, item_id=tid, request_id=tid)
+    await send(EV_RESPONSE_DONE, status="completed", canceled=False,
+               content_index=0, audio_end_ms=0, dropped_input_ms=0,
+               turn_id=tid, item_id=tid, request_id=tid)
+
+
 async def rtc(request):
     if not ok_auth(request):
         raise web.HTTPUnauthorized(text="bad token")
@@ -202,7 +275,7 @@ async def rtc(request):
         _CONVS[conv] = _CONVS.get(conv, 0) + 1
     _HANDSHAKES.append({"conversation_id": conv or sid, "resumed": resumed,
                         "session_id": sid, "at": time.time()})
-    cfg = {"input": "audio", "output": "audio", "bypass_llm": False}
+    cfg = dict(_DEFAULT_CFG)
     replaced_task = None
     audio_bytes = 0
     text_in = []
@@ -217,6 +290,7 @@ async def rtc(request):
                   "acks": 0, "pongs": 0, "last_seg": None,
                   "order": []}
     _CLOCK[sid] = clock_info
+    _CONFIGS[sid] = {"configures": [], "patches": [], "mode": _effective_mode(cfg)}
     t_server0 = time.monotonic()
 
     async def send(event: str, *, no_seq: bool = False, **fields):
@@ -234,7 +308,8 @@ async def rtc(request):
 
     await send(EV_SESSION_CREATED, session_id=sid, session_request_id=sid,
                request_id=sid, protocol_version=6, configure_required=True,
-               capabilities=make_capabilities(codec, output_codec, _FEATURES),
+               capabilities=make_capabilities(
+                   codec, output_codec, _FEATURES, modes=() if _NO_MODES else _MODES),
                rejected_features={}, limits={},
                conversation_id=conv or sid, resumed=resumed,
                history_turns=(2 if resumed else 0))
@@ -287,34 +362,28 @@ async def rtc(request):
         tid = "turn-%d" % turn_no
         cur.update(turn_id=tid, answer="", sent_ms=0)
         dropped_ms = 0
-        mode_text_out = "text" in str(cfg.get("output", ""))
-        mode_audio_out = "audio" in str(cfg.get("output", ""))
-
-        if via == "text" and cfg.get("bypass_llm"):
-            answer = "（TTS 照读）" + "".join(text_in)[:40]
-        elif cfg.get("bypass_llm"):
-            answer = "这是一段替身转写，用来验证 ASR 通道。"
-        else:
-            answer = "这是替身回答，服务端此刻不在线。"
-
+        eff, answer, mode_text_out, mode_audio_out = _reply_plan(cfg, text_in)
         cur["answer"] = answer
+        if eff == MODE_TRANSLATE and SENTENCE_STREAM:
+            await _sentence_translate(send, tid, str(cfg.get("target_language") or "中文"))
+            return
 
-        # 真实引擎在音频送完后会先回 ASR 定稿；键盘提交没有 ASR 这一帧。
-        if via == "audio" and not cfg.get("bypass_llm"):
+        # 真实引擎先回 ASR 定稿（聆听事件：只有 request_id、无 turn_id，§9.4）。
+        if via == "audio" and eff in (MODE_CONVERSATION, MODE_TRANSLATE):
             asr = {"text": ASR_TEXT or "（替身转写 %d）" % turn_no,
-                   "turn_id": tid, "request_id": tid}
+                   "request_id": "listen-%d" % turn_no}
             # 服务端把 seg 挂到同一段的 ASR 回包上（clock 协商后）。
             if clock_info["last_seg"] is not None:
                 asr["seg"] = clock_info["last_seg"]
             await send(EV_FINISH_TEXT, **asr)
-        if NONE and not cfg.get("bypass_llm"):
+        if NONE and eff == MODE_CONVERSATION:
             # v5：none 决策不发任何事件。客户端必须保持聆听、不能自造回合。
             return
 
         await send(EV_RESPONSE_CREATED, status="in_progress",
                    turn_id=tid, item_id=tid, request_id=tid)
 
-        if not cfg.get("bypass_llm") and cfg.get("enable_thinking"):
+        if eff == MODE_CONVERSATION and cfg.get("enable_thinking"):
             await send(EV_AGENT_THINKING, phase="deep",
                        turn_id=tid, item_id=tid, request_id=tid)
 
@@ -362,7 +431,7 @@ async def rtc(request):
             print("MOCK_SUMMARY_ONLY", len(summary), flush=True)
             return summary
 
-        if ASSIST and not cfg.get("bypass_llm"):
+        if ASSIST and eff == MODE_CONVERSATION:
             cid = "call-" + uuid.uuid4().hex[:8]
             loop = asyncio.get_running_loop()
             slot = {"done": loop.create_future(), "content": loop.create_future(),
@@ -384,7 +453,7 @@ async def rtc(request):
             pending.pop(cid, None)
             answer = answer + "｜委托：" + str(got)[:80]
             cur["answer"] = answer
-        if not cfg.get("bypass_llm"):
+        if eff in (MODE_CONVERSATION, MODE_TRANSLATE):
             for piece in [answer[:6], answer[6:12], answer[12:]]:
                 await send(EV_LLM_DELTA, text=piece,
                            turn_id=tid, item_id=tid, request_id=tid)
@@ -392,9 +461,9 @@ async def rtc(request):
                                     if DELTA_SPREAD_MS else 0.02)
 
         # ASR-only：text/finish_text 才是本轮产出（回答不走这两个事件）。
-        if mode_text_out and cfg.get("bypass_llm"):
-            await send(EV_TEXT, text=answer[:8], turn_id=tid, request_id=tid)
-            await send(EV_FINISH_TEXT, text=answer, turn_id=tid, request_id=tid)
+        if eff == MODE_TRANSCRIBE and mode_text_out:
+            await send(EV_TEXT, text=answer[:8], request_id="listen-%d" % turn_no)
+            await send(EV_FINISH_TEXT, text=answer, request_id="listen-%d" % turn_no)
 
         if mode_audio_out:
             await send(EV_RESPONSE_AUDIO_STARTED, content_index=0,
@@ -481,6 +550,8 @@ async def rtc(request):
                 if k in m:
                     cfg[k] = m[k]
             applied = {k: cfg[k] for k in _CFG_FIELDS if k in m}
+            _CONFIGS[sid]["configures"].append(dict(m))
+            _CONFIGS[sid]["mode"] = _effective_mode(cfg)
             await send(EV_SESSION_READY, ready=True, applied=applied,
                        effective_at="now", **config_receipt(m, _CFG_FIELDS),
                        request_id="cfg-%d" % (seq + 1))
@@ -508,6 +579,8 @@ async def rtc(request):
                 if k in m:
                     cfg[k] = m[k]
             applied = {k: cfg[k] for k in _CFG_FIELDS if k in m}
+            _CONFIGS[sid]["patches"].append(dict(m))
+            _CONFIGS[sid]["mode"] = _effective_mode(cfg)
             await send(EV_SESSION_CONFIG_PATCHED, applied=applied,
                        effective_at="next_turn", **config_receipt(m, _CFG_FIELDS),
                        request_id="cfg-%d" % (seq + 1))
@@ -644,6 +717,11 @@ async def clock_dump(request):
     return web.json_response({"sessions": _CLOCK})
 
 
+async def config_dump(request):
+    """测试用：端侧发来的 configure / patch 原文与该连接的生效模式。"""
+    return web.json_response({"sessions": _CONFIGS})
+
+
 async def uplink_dump(request):
     """测试用：上行编码账本（codec / 包数 / 解码时长 / 峰值 / 每包字节数）。"""
     return web.json_response({"sessions": _UPLINK})
@@ -655,6 +733,7 @@ def make_app():
     app.router.add_get("/__handshakes", handshakes)
     app.router.add_get("/__clock", clock_dump)
     app.router.add_get("/__uplink", uplink_dump)
+    app.router.add_get("/__config", config_dump)
     app.router.add_get("/v1/tools/rtc", rtc)
     return app
 

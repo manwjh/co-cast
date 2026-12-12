@@ -470,13 +470,20 @@ def test_translate_lang():
     case("提示词允许源语言不符", "也可能说别种语言" in p)
     case("提示词要求原样返回", "原样输出" in p)
 
-    # ASR 语言不能钉成翻译源语言（auto 才听得出中文）
+    # ASR 语言不能钉成翻译源语言（auto 才听得出中文）。
+    # 注意区别：configure 的 `source_language` 是给服务端翻译模板用的（说明
+    # 说的是哪种语言），ASR 的 `language` 才必须留 auto —— 所以只在引擎
+    # 构造那一行上卡，别把 source_language 误判成钉语言。
     import inspect
-    src = inspect.getsource(rtc.translate_loop)
+    # 建流那几行在 open_listen_engine 里（从 translate_loop 拆出来的），
+    # 两处源码一起看。
+    src = inspect.getsource(rtc.translate_loop) + inspect.getsource(
+        rtc.open_listen_engine)
     code = "\n".join(ln for ln in src.splitlines()
                      if ln.strip() and not ln.strip().startswith("#"))
     case("ASR 语言用 auto 配置", "language=cfg.language" in code)
-    case("ASR 语言不钉源语言", "language=src" not in code)
+    ctor = "\n".join(ln for ln in code.splitlines() if "XknotRTC(" in ln)
+    case("ASR 语言不钉源语言", bool(ctor) and "language=src" not in ctor)
 
     # 不符时要告警一次，而且只一次
     # 注意：_warn_dir_mismatch 函数体在 app/turn/core.py，内部调用的是模块级 core.log；

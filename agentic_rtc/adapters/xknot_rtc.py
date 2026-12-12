@@ -6,9 +6,14 @@ xknot_rtc 适配器。
 **同一个 WS，多种用法。**
 
   FULL : input=audio|both, output=audio+text   （整轮托管；both=语音+键盘并行）
-  ASR  : input=audio, output=text, bypass_llm
-  TTS  : input=text,  output=audio, bypass_llm
-  CHAT : input=text,  output=audio+text, bypass_llm=False
+  ASR  : mode=transcribe（老网关：input=audio, output=text, bypass_llm）
+  TTS  : mode=repeat    （老网关：input=text,  output=audio, bypass_llm）
+  CHAT : mode=conversation, input=text, output=audio+text
+  聆听/翻译 : mode=transcribe / mode=translate（rtc.md §4.8）
+
+编排模式（`mode`）是 0.9.0 起的字段，服务端在 `capabilities.modes` 里声明支持面；
+没有这个能力声明 = 老 v6 网关，适配器退回 `bypass_llm` 语义（translate 没有等价
+别名，退回「conversation + 翻译 prompt」），见 `_plan_mode`。
 
 应用层看不到这些，只看到 agentic_rtc.ports 里的 TurnRequest / 事件流。
 依赖只有 websockets 和 app.config（装配参数）。
@@ -42,6 +47,8 @@ from ..protocol import (
     FINISH_BUSY, FINISH_CONFIG_REQUIRED,
     FINISH_INVALID_INPUT, FINISH_NORMAL, FINISH_RATE_LIMITED, FINISH_REPLACED,
     FINISH_SERVICE_ERROR,
+    MODE_CONVERSATION, MODE_REPEAT, MODE_TRANSCRIBE, MODE_TRANSLATE, MODES,
+    TRANSLATE_STYLE_TURN, TRANSLATE_STYLES,
 )
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -171,6 +178,11 @@ class XknotRTC(VoiceEngine):
         self.protocol_version = 1
         self.features: set[str] = set()
         self.capabilities: dict = {}
+        # 服务端声明的编排模式（capabilities.modes）；空 = 老 v6 网关，没有 mode 字段。
+        self.modes: tuple[str, ...] = ()
+        # 常开流实际生效的编排模式（open_stream 的返回值也放在这里，便于观测）。
+        self.stream_mode = ""
+        self._legacy_mode_warned: set = set()
         self.rejected_features: dict = {}
         self.limits: dict = {}
         self.command_ids: dict[str, str] = {}
@@ -429,6 +441,77 @@ class XknotRTC(VoiceEngine):
     def has_feature(self, name: str) -> bool:
         return name in self.features
 
+    # ---------------- 编排模式（session.configure.mode，rtc.md §4.8） ----------------
+
+    def supports_mode(self, mode: str) -> bool:
+        """服务端声明支持这条编排模式吗。
+
+        `capabilities.modes` 缺席 = 0.9.0 之前的老 v6 网关：只认 conversation，
+        其余模式退回 `bypass_llm` 语义（见 `_plan_mode`），不假装支持。
+        """
+        return str(mode or "") in self.modes
+
+    def _plan_mode(self, mode: str, output: str, *,
+                   translate_prompt: str | None = None,
+                   target_language: str | None = None,
+                   source_language: str | None = None,
+                   translate_style: str | None = None,
+                   bidirectional: bool | None = None
+                   ) -> tuple[str, dict, str | None]:
+        """把「想用哪种编排模式」落成本次的 configure 字段。
+
+        返回 ``(实际生效的模式, 要并进 configure 的字段, prompt 覆盖)``。
+
+        - 服务端声明了这条模式 → 发 ``mode``；老网关不认这个字段，会把它列进
+          `session.ready.unsupported`，所以必须先看能力再发；
+        - 没声明（0.8 的老 v6 网关）→ 退回 `bypass_llm` 语义：
+          transcribe / repeat 有等价别名，translate 没有，只能退回
+          「conversation + 翻译 prompt」（0.8 时代的做法，先于本次改动存在）。
+        """
+        wanted = str(mode or MODE_CONVERSATION).strip().lower()
+        if wanted not in MODES:
+            wanted = MODE_CONVERSATION
+        if wanted == MODE_REPEAT and "audio" not in output:
+            # 与 service 端同一降级：没有音频输出的 repeat 只是一次文本记录。
+            wanted = MODE_TRANSCRIBE
+        if self.supports_mode(wanted):
+            extra: dict = {"mode": wanted}
+            if wanted == MODE_CONVERSATION:
+                # 服务端级 XKNOT_TOOLS_RTC_BYPASS_LLM 会把「没显式声明」的会话
+                # 当 repeat/transcribe 跑（_effective_mode 里 conversation 不是
+                # 「显式非默认模式」，会继续看 bypass_llm）。对话 lane 必须显式
+                # 关掉——旧客户端一直发这个字段，换 mode 时别把它弄丢。
+                extra["bypass_llm"] = False
+            elif wanted == MODE_TRANSLATE:
+                if target_language:
+                    extra["target_language"] = str(target_language)
+                if source_language:
+                    extra["source_language"] = str(source_language)
+                extra["translate_style"] = (
+                    translate_style if translate_style in TRANSLATE_STYLES
+                    else TRANSLATE_STYLE_TURN)
+                if bidirectional is not None:
+                    extra["bidirectional"] = bool(bidirectional)
+            return wanted, extra, None
+        if wanted == MODE_CONVERSATION:
+            # 老网关同样要显式关：服务端默认值不该决定这条流是不是对话。
+            return MODE_CONVERSATION, {"bypass_llm": False}, None
+        if wanted in (MODE_TRANSCRIBE, MODE_REPEAT):
+            if wanted not in self._legacy_mode_warned:
+                self._legacy_mode_warned.add(wanted)
+                _adapter_log().warning(
+                    "服务端没有 capabilities.modes（老 v6 网关）：%s 退回 bypass_llm",
+                    wanted)
+            return wanted, {"bypass_llm": True}, None
+        # translate：老网关没有翻译模板，退回 conversation + 翻译 prompt。
+        # 这条也要显式关 bypass_llm，否则服务端默认值会把它变成 repeat（照读原文）。
+        if wanted not in self._legacy_mode_warned:
+            self._legacy_mode_warned.add(wanted)
+            _adapter_log().warning(
+                "服务端没有 capabilities.modes（老 v6 网关）："
+                "translate 退回 conversation + 翻译 prompt")
+        return MODE_CONVERSATION, {"bypass_llm": False}, translate_prompt
+
     # ---------------- 全局时间（features=clock） ----------------
     # 端侧时钟域以**场次开播**为原点：origin_mono_ms 恒为 0，
     # client_mono_ms 就是 show/clock.t_ms()（开播后第几毫秒）。
@@ -572,9 +655,17 @@ class XknotRTC(VoiceEngine):
         raise err
 
     def _note_turn(self, m: dict) -> None:
-        tid = m.get("turn_id") or m.get("request_id") or ""
+        """记下当前轮 id；**只认 turn_id**。
+
+        聆听事件（ASR 的 text / finish_text）属于「聆听轮」：真网关只给
+        ``request_id``，不给 ``turn_id``（rtc.md §9.4）。以前把 request_id 也当
+        轮身份，逐句翻译时第二句定稿一到就把 current_turn_id 顶成聆听轮 id，
+        紧接着的 ``llm.delta`` 全被 ``_stale`` 判成旧轮丢掉 —— 页面只剩第一句
+        译文。回答产物帧一定带 turn_id，所以这里不需要 request_id 兜底。
+        """
+        tid = str(m.get("turn_id") or "")
         if tid:
-            self.current_turn_id = str(tid)
+            self.current_turn_id = tid
 
     def _stale(self, m: dict) -> bool:
         """旧轮 assistant 事件：有 turn_id 且和当前轮不一致。
@@ -622,20 +713,56 @@ class XknotRTC(VoiceEngine):
     async def open_stream(self, prompt: str | None = None,
                           output: str = "audio+text",
                           bypass_llm: bool = False,
-                          input: str = "audio") -> None:
-        """开常开流。
+                          input: str = "audio", *,
+                          mode: str | None = None,
+                          target_language: str | None = None,
+                          source_language: str | None = None,
+                          translate_style: str | None = None,
+                          bidirectional: bool | None = None,
+                          translate_prompt: str | None = None) -> str:
+        """开常开流，返回**实际生效**的编排模式。
 
         ``input``：``audio``（只听麦）/ ``text``（只听键盘）/ ``both``（并行）。
         默认 audio；直播那条流用 both，键盘随时能进，麦克风不用关。
+
+        ``mode``：conversation（默认）/ transcribe（只转写）/ translate /
+        repeat（照读）。服务端 ``capabilities.modes`` 里没有的取值会退回
+        `bypass_llm` 语义，见 `_plan_mode`；``translate`` 退回时用
+        ``translate_prompt``（老网关的翻译走 conversation + 翻译提示词）。
+
+        ``bypass_llm``：老参数，保留给探针/一次性调用。给了 mode 就忽略它，
+        没给才按「output 含 audio → repeat，否则 transcribe」换算。
         """
         await self.open()
+        if not mode:
+            if bypass_llm:
+                mode = MODE_REPEAT if "audio" in output else MODE_TRANSCRIBE
+            else:
+                mode = MODE_CONVERSATION
+        eff, extra, prompt_override = self._plan_mode(
+            mode, output,
+            translate_prompt=translate_prompt,
+            target_language=target_language,
+            source_language=source_language,
+            translate_style=translate_style,
+            bidirectional=bidirectional)
         cfg = {"input": input, "output": output,
-               "bypass_llm": bypass_llm, "agent": _cfg.agent_tool}
+               "agent": _cfg.agent_tool, **extra}
+        if eff == MODE_TRANSLATE and not extra.get("target_language"):
+            # 服务端会回 session.ready{ready:false, reason:"target_language_required"}；
+            # 在发出去之前就报清楚，免得监听方只看到一句超时。
+            raise EngineError("mode=translate 需要 target_language")
         if self.voice:
             cfg["voice_id"] = self.voice
-        prompt = prompt or "你是实时语音助手。"
-        await self._configure(prompt, cfg)
+        # 只有 conversation 需要人格提示词：transcribe/translate/repeat 由服务端
+        # 自己的模板承担（rtc.md §9.2：prompt 仅 conversation 必填）。
+        prompt_text = None
+        if eff == MODE_CONVERSATION:
+            prompt_text = prompt_override or prompt or "你是实时语音助手。"
+        await self._configure(prompt_text, cfg)
         self._streamed = True
+        self.stream_mode = eff
+        return eff
 
     async def push_audio(self, pcm: bytes) -> None:
         """送一块 PCM 上行；opus 会话里由 uplink 切成 20 ms 包、一包一帧。"""
@@ -807,20 +934,24 @@ class XknotRTC(VoiceEngine):
         if req.voice:
             cfg["voice_id"] = req.voice
 
-        if req.mode is Mode.PLAN:
-            cfg.update(input="text", output="text", bypass_llm=False)
-        elif req.mode is Mode.CHAT:
-            cfg.update(input="text", output="audio+text", bypass_llm=False)
-        elif req.mode is Mode.ASR:
-            cfg.update(input="audio", output="text", bypass_llm=True)
-        elif req.mode is Mode.TTS:
-            cfg.update(input="text", output="audio", bypass_llm=True)
-        else:
-            cfg.update(input="audio", output="audio+text", bypass_llm=False)
+        # 编排模式：ASR → transcribe，TTS → repeat，其余 conversation。
+        # 老网关没有 capabilities.modes 时 _plan_mode 退回归档字段（bypass_llm）。
+        want, output = {
+            Mode.ASR: (MODE_TRANSCRIBE, "text"),
+            Mode.TTS: (MODE_REPEAT, "audio"),
+            Mode.CHAT: (MODE_CONVERSATION, "audio+text"),
+            Mode.PLAN: (MODE_CONVERSATION, "text"),
+        }.get(req.mode, (MODE_CONVERSATION, "audio+text"))
+        eff, extra, _ = self._plan_mode(want, output)
+        cfg.update(input=("text" if req.mode in (Mode.TTS, Mode.CHAT, Mode.PLAN)
+                          else "audio"),
+                   output=output, **extra)
 
         if not self.configured:
-            await self._configure(req.prompt or "你是实时语音助手。",
-                                  {k: v for k, v in cfg.items() if k != "event"})
+            prompt = None
+            if eff == MODE_CONVERSATION:
+                prompt = req.prompt or "你是实时语音助手。"
+            await self._configure(prompt, {k: v for k, v in cfg.items() if k != "event"})
         else:
             cfg["event"] = EV_SESSION_CONFIG_PATCH
             await self._send(cfg)
@@ -857,11 +988,11 @@ class XknotRTC(VoiceEngine):
         消费到本轮结束。所有协议细节都在这里，应用层看不到。
 
         结束条件**因模式而异**：
-          纯 ASR（bypass_llm + output=text）在 finish_text 之后，服务端还会
-          补发 response.created + response.done 收尾。finish_text 才是本轮
-          核心产出，收到就该结束；剩下的 done 扫掉即可（见下方扫帧逻辑）。
-          不补发 done 的门面版本下，死等 response.done 会一直挂到超时 ——
-          所以扫帧带了 1.5s 兜底。
+          纯 ASR（``mode=transcribe``，老网关是 ``bypass_llm`` + output=text）在
+          finish_text 之后，服务端还会补发 response.created + response.done 收尾。
+          finish_text 才是本轮核心产出，收到就该结束；剩下的 done 扫掉即可
+          （见下方扫帧逻辑）。不补发 done 的门面版本下，死等 response.done
+          会一直挂到超时 —— 所以扫帧带了 1.5s 兜底。
         """
         first = True
         while True:

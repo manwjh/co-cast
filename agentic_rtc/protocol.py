@@ -94,6 +94,23 @@ CODEC_PCM = "pcm"
 CODEC_OPUS = "opus"
 CODECS = (CODEC_PCM, CODEC_OPUS)
 
+# ---------------------------------------------------------------- 编排模式（session.configure.mode）
+# 决定「ASR 之后走哪条腿」，与 input/output 正交（rtc.md §4.8）。
+# 服务端从 0.9.0 起在 session.created.capabilities.modes 里列出支持的取值；
+# 缺席表示老 v6 网关，只能退回 bypass_llm 语义（见 adapters/xknot_rtc.py）。
+
+MODE_CONVERSATION = "conversation"   # 现状对话：决策核心（Call1+Call2）
+MODE_TRANSCRIBE = "transcribe"       # 聆听记录：只转写，不调 LLM/TTS，不写 history
+MODE_TRANSLATE = "translate"         # 翻译：翻译模板，无 Call 1，不写 history
+MODE_REPEAT = "repeat"               # 复读：转写原样交 TTS（无 audio 时退化为 transcribe）
+MODES = (MODE_CONVERSATION, MODE_TRANSCRIBE, MODE_TRANSLATE, MODE_REPEAT)
+DEFAULT_MODE = MODE_CONVERSATION
+
+# translate_style：turn = finish_audio 后整句翻；sentence = 每个 ASR 定稿句即翻。
+TRANSLATE_STYLE_TURN = "turn"
+TRANSLATE_STYLE_SENTENCE = "sentence"
+TRANSLATE_STYLES = (TRANSLATE_STYLE_TURN, TRANSLATE_STYLE_SENTENCE)
+
 # ---------------------------------------------------------------- 会话相位（session.state.phase）
 
 PHASE_LISTENING = "listening"

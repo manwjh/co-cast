@@ -197,6 +197,30 @@ def _codec_health(eng) -> dict:
     }
 
 
+def _engine_protocol(eng, cfg: dict) -> dict | None:
+    """这条连接协商到了什么、实际在用什么（/rtc v6 握手 + 编排模式 + 编码）。"""
+    if eng is None:
+        return None
+    return {
+        "version": getattr(eng, "protocol_version", None),
+        "features": sorted(getattr(eng, "features", set()) or []),
+        "limits": dict(getattr(eng, "limits", {}) or {}),
+        "configure_required": bool(getattr(eng, "configure_required", False)),
+        "configured": bool(getattr(eng, "configured", False)),
+        # 编排模式：modes 是服务端声明的支持面，stream_mode 是本条流实际生效的。
+        "modes": list(getattr(eng, "modes", ()) or ()),
+        "stream_mode": getattr(eng, "stream_mode", "") or None,
+        "configure": cfg,
+        "applied": dict(getattr(eng, "config_applied", {}) or {}),
+        "session_request_id": getattr(eng, "session_request_id", "") or None,
+        # 上行/下行编码：codec 是实际收发，want 是意愿，*_reason 说明降级原因。
+        **_codec_health(eng),
+        "unsupported": list(getattr(eng, "unsupported", []) or []),
+        # audio_started 之前被丢的二进制帧：非 0 说明音频归属/时序有问题。
+        "dropped_audio_frames": int(getattr(eng, "dropped_audio_frames", 0) or 0),
+    }
+
+
 def _recorder_status() -> dict:
     try:
         from show import recorder
@@ -233,21 +257,7 @@ async def health_endpoint(request):
         "stream_age": (round(time.monotonic() - ACT.get("rtc_ready_at", 0), 1)
                        if ACT.get("rtc_ready_at") else None),
         "engine": (_eng.name if _eng is not None else None),
-        "engine_protocol": ({
-            "version": getattr(_eng, "protocol_version", None),
-            "features": sorted(getattr(_eng, "features", set()) or []),
-            "limits": dict(getattr(_eng, "limits", {}) or {}),
-            "configure_required": bool(getattr(_eng, "configure_required", False)),
-            "configured": bool(getattr(_eng, "configured", False)),
-            "configure": _cfg,
-            "applied": dict(getattr(_eng, "config_applied", {}) or {}),
-            "session_request_id": getattr(_eng, "session_request_id", "") or None,
-            # 上行/下行编码：codec 是实际收发，want 是意愿，*_reason 说明降级原因。
-            **_codec_health(_eng),
-            "unsupported": list(getattr(_eng, "unsupported", []) or []),
-            # audio_started 之前被丢的二进制帧：非 0 说明音频归属/时序有问题。
-            "dropped_audio_frames": int(getattr(_eng, "dropped_audio_frames", 0) or 0),
-        } if _eng is not None else None),
+        "engine_protocol": _engine_protocol(_eng, _cfg),
         # 中台当前开着的每条会话（lane → conversation_id / ready / resumed）。
         # 看板上一排「可续」卡片时，先看这里是不是同一场开了多条裸连。
         "lanes": HUB.snapshot(),

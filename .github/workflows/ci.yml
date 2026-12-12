@@ -44,7 +44,7 @@ jobs:
       - name: 几何契约（shared/capabilities.json ↔ studio-capabilities.ts）
         run: python tests/test_geometry_contract.py
 
-      - name: Live ↔ xknot 跨仓契约（55 项）
+      - name: Live ↔ xknot 跨仓契约（60 项）
         env:
           XKNOT_SRC: ${{ github.workspace }}/.contract/xknot_tools_api
         run: python tests/test_cross_repo_contract.py
@@ -108,6 +108,7 @@ jobs:
           python tests/test_reconnect_watchdog.py
           python tests/test_reuse_e2e.py
           python tests/test_opus_rtc.py
+          python tests/test_mode_rtc.py
 
       - name: 音频 E2E（mock，9 场景）
         run: python tools/audio_e2e.py --engine mock

@@ -90,6 +90,21 @@ async def wait_lanes(n, timeout=15.0):
     return handshakes()
 
 
+async def wait_config(sid, timeout=8.0):
+    """等替身网关记下这条连接的 configure（/__config，含 mode 与 prompt）。"""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            c = ((get_json("http://127.0.0.1:%d/__config" % MOCK_PORT)
+                  .get("sessions") or {}).get(sid) or {})
+        except Exception:
+            c = {}
+        if c.get("configures"):
+            return c
+        await asyncio.sleep(0.3)
+    return {}
+
+
 async def connect_and_wait(s, want):
     """连一页（role=stage），等到第 want 条 listen 握手，取一次 health 再断开。"""
     async with s.ws_connect("http://127.0.0.1:%d/ws?role=stage" % SRV_PORT) as ws:
@@ -172,8 +187,44 @@ async def main():
             (ok if lane.get("conversation_id") == first else bad)(
                 "/__health.lanes 能看见这条 lane", str(lane)[:120])
 
+            # 聆听=只记：服务端编排模式 transcribe，不是「自拼提示词的对话」。
+            c1 = await wait_config(hs2[1].get("session_id") or "")
+            sent1 = (c1.get("configures") or [{}])[-1]
+            (ok if sent1.get("mode") == "transcribe" else bad)(
+                "聆听用 mode=transcribe（不调 LLM/TTS）", str(sent1.get("mode")))
+            (ok if not sent1.get("prompt") else bad)(
+                "聆听不带 prompt（transcribe 不需要人设）", repr(sent1.get("prompt")))
+            (ok if lane.get("mode") == "transcribe" else bad)(
+                "/__health.lanes 报出生效模式", str(lane.get("mode")))
+
+        # 打开翻译：聆听 lane 应换成 mode=translate + 目标语种 + 逐句粒度。
+        st, d = post("/__stage", {"studio": "listen", "translate": True})
+        (ok if st == 200 else bad)("切到聆听+翻译", str(d)[:60])
+        async with aiohttp.ClientSession() as s:
+            hs3, health3 = await connect_and_wait(s, 3)
+        (ok if len(hs3) >= 3 else bad)(
+            "翻译开关切了会重开一条聆听会话", "%d 条" % len(hs3))
+        if len(hs3) >= 3:
+            c2 = await wait_config(hs3[2].get("session_id") or "")
+            sent2 = (c2.get("configures") or [{}])[-1]
+            (ok if sent2.get("mode") == "translate" else bad)(
+                "翻译用 mode=translate（服务端翻译模板）", str(sent2.get("mode")))
+            (ok if sent2.get("target_language") == "zh" else bad)(
+                "翻译带 target_language", str(sent2.get("target_language")))
+            (ok if sent2.get("source_language") == "en" else bad)(
+                "翻译带 source_language", str(sent2.get("source_language")))
+            (ok if sent2.get("translate_style") == "sentence" else bad)(
+                "翻译用逐句粒度（首句译文提前）", str(sent2.get("translate_style")))
+            (ok if not sent2.get("prompt") else bad)(
+                "翻译不带 prompt（不走对话人设）", repr(sent2.get("prompt")))
+            lane3 = (health3.get("lanes") or {}).get("listen") or {}
+            (ok if lane3.get("mode") == "translate" else bad)(
+                "/__health.lanes 报翻译模式", str(lane3.get("mode")))
+
         txt = (Path(sandbox) / "agentic-rtc.log").read_text("utf-8", errors="replace")
         (ok if "聆听会话已开" in txt else bad)("日志确认聆听会话确实开了")
+        (ok if "mode=translate" not in txt else bad)(
+            "没有退回对话式翻译（老网关路径）", "日志里出现了降级告警")
     finally:
         for p in (srv, mock):
             p.terminate()

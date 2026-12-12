@@ -112,6 +112,47 @@ AWAITING   → RESPONDING            （求助返回）
 语义未闭合时 `reply_mode=none` 累积进 `turn_buffer`（不进 history），直到闭合才合并成
 「本句 input」。语义层清空/追问全交 LLM，状态机不设硬上限。
 
+### 3.5 编排模式（`mode`）——聆听/翻译走哪条腿
+
+`session.configure.mode` 决定「ASR 之后走哪条腿」，与 ASR 语种/热词、`input`/`output`
+正交。服务端从 0.9.0 起支持，并在 `session.created.capabilities.modes` 里声明支持面
+（缺这个字段 = 0.8 的老 v6 网关）：
+
+| mode | 语义 | LLM | TTS | history | 需要 prompt |
+| --- | --- | --- | --- | --- | --- |
+| `conversation`（默认） | 现状对话 | 决策核心（Call1+Call2） | 按 `output` | 写 | 必填 |
+| `transcribe` | 聆听记录：逐段转写 | 不调用 | 不调用 | 不写 | 不需要 |
+| `translate` | 每段翻成 `target_language` | 仅翻译模板，无 Call 1 | 按 `output` | 不写 | 不需要 |
+| `repeat` | 转写原样交 TTS | 不调用 | 需 `output` 含 audio | 不写 | 不需要 |
+
+- `transcribe` 的记录就是 `finish_text` 流；`response.done` 只标段边界。`output` 会被
+  服务端强制成 `text`，不会有音频。
+- `repeat` 在 `output` 不含 audio 时退化为 `transcribe`（端侧 `_plan_mode` 提前做同一
+  降级，别让日志写着 repeat、实际在转写）。
+- `translate` 的 system 只有翻译器模板（目标语种、直译、不解释），不拼人设、不注入
+  history；`target_language` 必填（缺了端侧在发 configure 前就报错，服务端也会回
+  `session.ready{ready:false, reason:"target_language_required"}`）。`translate_style`
+  取 `sentence` 时逐句翻（每个 ASR 定稿句即翻，首句译文远早于 `finish_audio`）；
+  `bidirectional=true` 时按 ASR 逐句报告的语种自动选方向（此时 `source_language` 也必填）。
+- **兼容**：`bypass_llm=true` 等价于 `output` 含 audio → `repeat`，否则 → `transcribe`；
+  显式 `mode` 优先。老网关（没有 `capabilities.modes`）端侧只发 `bypass_llm`；
+  `translate` 在老网关没有等价字段，退回「`conversation` + 翻译提示词」。
+- **对话 lane 永远显式发 `bypass_llm:false`**（不管有没有 `mode`）：服务端级
+  `XKNOT_TOOLS_RTC_BYPASS_LLM` 是全局默认值，`_effective_mode` 对
+  `mode=conversation` 仍会去看 `bypass_llm` —— 不显式关掉，一条对话流可能被
+  服务端默认值静默降成 `repeat`（照读、不思考）。
+
+**Live 的聆听 lane 就走这条**（`app/turn/rtc.py::open_listen_engine`，由 `translate_loop` 驱动）：
+
+| 页面状态 | 端侧发 | 产出 |
+| --- | --- | --- |
+| 聆听（不翻译） | `mode=transcribe, output=text` | `finish_text` → 笔记 + 页面 |
+| 聆听 + 翻译 | `mode=translate, target_language=<方向>, source_language=<方向>, translate_style=sentence, output=text` | `finish_text` 原文 + `llm.delta` 译文 |
+
+> 0.8 时代这条 lane 是「`bypass_llm=False` + 自拼翻译提示词」，看起来一样，实际多付了
+> 一次 Call 1 决策，而且每句译文会进本 lane 的 history（上一句译文会带偏下一句），
+> 偶尔还会被决策核心判成 `none`（该翻的那句没翻）。换成 `mode=translate` 后这三点都没了。
+
 ---
 
 ## 4. 事件清单
@@ -127,17 +168,17 @@ AWAITING   → RESPONDING            （求助返回）
 | `clock.hello` | `features=clock`：`{clock_id, origin_epoch_ms, origin_mono_ms:0, client_mono_ms}`，绑定端侧时钟域（场次开播 = 原点）；控制事件，configure 前后都受理，每连接一次 |
 | `clock.ping` | `features=clock`：`{id, client_mono_ms}`，周期同步（15s，重连立即一次），服务端回 `clock.pong` |
 | `audio.meta` | `features=clock`：VAD 段元数据。`phase:"start"` 在该段第一帧 PCM 之前带 `{seg,t0_ms,played_ms,src}`；`phase:"end"` 在 `finish_audio` 之前带 `{seg,t1_ms,frames}`。`features=hold` 时 start 会让服务端先暂停下行 |
-| `session.configure` | 一次性必填（`prompt` 必填），回 `session.ready`；`speech_text:true` 开启下行逐段朗读文本回声（默认关，Live 侧对应 `VOICE_SPEECH_TEXT`）；`input` 见 §4.3 |
+| `session.configure` | 一次性必填，回 `session.ready`；`prompt` **仅 `conversation` 必填**；`speech_text:true` 开启下行逐段朗读文本回声（默认关，Live 侧对应 `VOICE_SPEECH_TEXT`）；`input` 见 §4.2、`mode`/`target_language`/`source_language`/`translate_style`/`bidirectional` 见 §3.5 |
 | `session.config.patch` | 就绪后增量，`effective_at:"next_turn"`；回执另带 `invalid_fields` |
 | `client_event_id` | configure / patch / cancel / inject / interrupt 均可携带；适配器自动生成，回执必须原样带回 |
-| `text` + `finish_text` | 键盘文本输入（`input` 为 `text`/`both` 时）；一次提交 = 一或多个 `text` + 一个 `finish_text`，见 §4.3。回答期间的 `finish_text` 可带 `client_time_ms`/`played_ms` 作为打断切点（`features=clock`） |
+| `text` + `finish_text` | 键盘文本输入（`input` 为 `text`/`both` 时）；一次提交 = 一或多个 `text` + 一个 `finish_text`，见 §4.2。回答期间的 `finish_text` 可带 `client_time_ms`/`played_ms` 作为打断切点（`features=clock`） |
 | `finish_audio` | 结束聆听轮 |
 | `cancel` | `{reason, played_ms}`；`played_ms` 强烈建议传（否则 best-effort 截断） |
 | `assist.result` | 回传委托结果 `{id, content}` |
 | `assist.progress` | 委托进行中的进度事实 `{id, detail}`（`features=assist`）；Live 暂未发送 |
 | `session.inject` / `session.interrupt` | 主 Agent 注入用户轮 / 打断（`features=assist`）；Live 端的 `live.py tell/hush` 走平台 HTTP 的 `/sessions/{id}/inject|interrupt`，不占 WS |
 
-### 4.3 输入模式与键盘文本（一次提交）
+### 4.2 输入模式与键盘文本（一次提交）
 
 `session.configure.input` 三种取值：
 
@@ -152,7 +193,8 @@ AWAITING   → RESPONDING            （求助返回）
 - 可以发一个或多个 `{"event":"text","text":"…"}` 拼装，最后 `{"event":"finish_text"}` 定稿；
 - 一次 `finish_text` 只触发一次决策；键盘文本不累积、不判断「未闭合」、没有逐字增量决策；
 - 回答期间发 `finish_text` 会进语义打断门（LLM 可能判 backchannel 而不打断）；**要硬停用 `cancel`**；
-- `output` 独立选 `text` / `audio` / `audio+text`（与 `input` 无关）。
+- `output` 独立选 `text` / `audio` / `audio+text`（与 `input` 无关）；唯一的例外是
+  `mode=transcribe`——服务端会把 `output` 强制成 `text`（纯文本记录，不发音频）。
 
 键盘提交里的英文 / 字母数字 / 引号内术语会记入本会话的 ASR 词表，下一轮语音识别
 自动带「术语表」纠正专名；词表按 `conversation_id` 隔离、断线可恢复，服务端可用
@@ -161,11 +203,11 @@ AWAITING   → RESPONDING            （求助返回）
 文本长度受 `limits.max_text_chars` 限制，超限回 `input.rejected(code=text_too_long)`；
 待提交缓冲清空，会话继续。
 
-### 4.2 下行（/rtc → Live）
+### 4.3 下行（/rtc → Live）
 
 | 事件 | 说明 |
 | --- | --- |
-| `session.created` | `session_id`/`conversation_id`/`resumed`/`history_turns`/`protocol_version:6`/`server_version` + `capabilities`/`rejected_features`/`limits`；音频格式看 `capabilities.audio` |
+| `session.created` | `session_id`/`conversation_id`/`resumed`/`history_turns`/`protocol_version:6`/`server_version` + `capabilities`/`rejected_features`/`limits`；音频格式看 `capabilities.audio`，支持的编排模式看 `capabilities.modes`（§3.5） |
 | `session.ready` | `{ready, applied, unsupported, invalid_fields, client_event_id}` |
 | `clock.ack` | `features=clock`：确认时钟域绑定，带 `client_mono_ms/server_mono_ms/server_origin_epoch_ms/boot_id` |
 | `clock.pong` | `features=clock`：回 `clock.ping` 的同一 `id` + 服务端时刻 |
@@ -186,12 +228,17 @@ AWAITING   → RESPONDING            （求助返回）
 | `session.state` | `{phase, turn_id, pending_tools}`，相位变化即广播 |
 | `finish` | 会话终止，带 `code` |
 
+> **聆听事件没有 `turn_id`**（rtc.md §9.4）：`text` / `finish_text` 属于聆听轮，只带
+> `request_id`。端侧不能拿它当「当前轮」——否则逐句翻译时第二句一定稿，后面还在
+> 同一轮里的 `llm.delta` 会被判成旧轮丢掉（页面只剩第一句译文）。实现见
+> `agentic_rtc/adapters/xknot_rtc.py::_note_turn`，回归见 `tests/test_mode_rtc.py`。
+
 > `server_version` 只用于排查，不参与能力协商；wire 协议号是 **6**。
 > Live 请求 `assist,assist.pull,clock,hold`，实际能力只认 `capabilities`；非法依赖或未知
 > feature 看 `rejected_features`。`clock.enabled=false` 时一个时间帧都不发。
 > v6 不提供旧握手字段和旧错误语义适配。
 
-### 4.3 finish code
+### 4.4 finish code
 
 | code | 含义 | 端侧处理 |
 | --- | --- | --- |
@@ -213,7 +260,10 @@ AWAITING   → RESPONDING            （求助返回）
 - 等待期的进度由主 Agent 用 `assist.progress {id, detail}` 反映**事实**，网关 LLM
   再表达成口语；不再按固定 deadline ladder 播垫话。**Live 当前不发送 progress**，
   所以等待期只有决策时的 inline 垫话，垫话不写 history、不参与截断。
-- 求助被放弃（超时/打断/断线）→ 下发 `assist.canceled`，调用方停止该 `id` 后台任务。
+- 求助被放弃时谁发 `assist.canceled` 取决于协商：**legacy（未协商 `assist.pull`）**
+  在超时/打断/断线时下发，调用方停止该 `id` 的后台任务；**pull 只停止等待**
+  （任务继续、晚到的 `done` 仍进账本），只有用户明确取消才发 `canceled`——
+  Live 协商了 pull，所以走后者（见 §5.1）。
 - **Live 侧当前策略：委托不设 deadline**。`deadline_ms` 只作参考，DSH 查到为止；
   引擎等满 120s 会发 `assist.canceled`，之后 DSH 继续跑，结果写 `research.jsonl`
   并在下一轮 `session.config.patch` 回注。用户打断/引擎取消都**不杀进程**。
@@ -223,7 +273,7 @@ AWAITING   → RESPONDING            （求助返回）
 
 ---
 
-## 5.1 pull 契约（`features=assist.pull`）
+### 5.1 pull 契约（`features=assist.pull`）
 
 协商成功（`session.created.capabilities.assist.pull=true`）后，委托走 pull：
 **正文留端侧，/rtc 只收有界摘要，需要细节时再 fetch。**
@@ -280,8 +330,11 @@ AWAITING   → RESPONDING            （求助返回）
   的 `codec / output_codec` 及其 `*_want / *_server / *_reason` 是现场判据。
   下行解不开只丢那一包（`output_decode_errors` 计数），不终止本轮。
 - **`agentic_rtc/adapters/xknot_rtc.py`**：一个适配器两种用法——
-  `turn()` 一次性回合（`Mode.CHAT/ASR/TTS/PLAN/FULL`）产出 typed event；
-  `open_stream()` 常开流（`rtc_loop` 用）按 dict 事件名分发。
+  `turn()` 一次性回合（`Mode.CHAT/ASR/TTS/PLAN/FULL`，分别落成
+  `conversation` / `transcribe` / `repeat`）产出 typed event；
+  `open_stream()` 常开流（`rtc_loop` 用）按 dict 事件名分发，`mode` 走
+  `_plan_mode`：服务端 `capabilities.modes` 里有就发 `mode`，没有就退回
+  `bypass_llm`（translate 退 `conversation` + 翻译 prompt），并返回实际生效的模式。
 - **`app/turn/rtc.py`**：常开流 `rtc_loop` 的回合生命周期。关键点：
   `finish_text` 只记转写并进 `_pending_decision`（`LIVE_DECISION_GRACE` 默认 2.5s），
   **轮次由服务端开启**（`session.state responding` / `response.created` 才 `begin_turn`）；
@@ -289,6 +342,10 @@ AWAITING   → RESPONDING            （求助返回）
   `features=clock` 的接线也在这里：`session.ready` 后 `clock.hello`，收到 ack 后立即
   ping 一次、之后每 15s；音频泵在 VAD 段第一帧前发 `audio.meta start`、在
   `finish_audio` 前发 `end`；键盘提交的 `finish_text` 带 `client_time_ms/played_ms`。
+- **`app/turn/rtc.py::translate_loop`**：聆听 lane。不翻译走 `mode=transcribe`，
+  翻译走 `mode=translate` + `target_language`/`source_language` +
+  `translate_style=sentence`（逐句出译文）；`finish_text` 记原文，`llm.delta` 记译文。
+  以前是「`bypass_llm` + 自拼提示词」，现在只在老网关上才回退到那条路。
 
 ---
 
@@ -310,7 +367,11 @@ python3 tools/live_hold_check.py
 
 重点看三件事：`none` 之后有没有 `session.state listening`；`response.created` 与
 `session.state responding` 的先后；`assist.request` 与垫话音频的相对顺序。
-协议回归：`tests/test_none_silent.py`、`tests/test_replaced.py`、`tests/test_lanes.py`。
+协议回归：`tests/test_none_silent.py`、`tests/test_replaced.py`、
+`tests/test_lanes.py`（聆听 lane 真的按 `mode` 起流：只记 = transcribe、翻译 = translate）、
+`tests/test_mode_rtc.py`（编排模式字段面 + 老网关 bypass_llm 降级）、
+`tests/test_cross_repo_contract.py`（模式/配置字段与云端、替身网关三方对齐）。
+
 ---
 
 ## 9. 全局时间（`features=clock,hold`）
@@ -345,7 +406,7 @@ wss://…/v1/tools/rtc?features=assist,assist.pull,clock,hold
 
 ### 9.3. 端侧发出的帧
 
-### 3.1 时钟域（每连接一次 + 每 15s）
+### 9.3.1 时钟域（每连接一次 + 每 15s）
 
 ```json
 {"event":"clock.hello","clock_id":"show-<场次 id>",
@@ -362,7 +423,7 @@ Live 的 `origin_mono_ms` 恒为 **0**：端侧 monotonic 直接以开播为原�
 - `clock.hello` 在 `session.ready` 之后立即发（configure 前后都受理）；
 - `clock.ping` 收到 ack 后立即一次，之后每 15s；重连补发 hello。
 
-### 3.2 每个本地 VAD 段两帧
+### 9.3.2 每个本地 VAD 段两帧
 
 ```json
 // 第一帧 PCM 之前
@@ -388,7 +449,7 @@ Live 的 `origin_mono_ms` 恒为 **0**：端侧 monotonic 直接以开播为原�
 服务端把 `seg` 挂回同一段的 ASR `text` / `finish_text`；`hold` 生效时
 `phase=start` 且 `played_ms ≥ 150` 会让它先停声，再等语义判定。
 
-### 3.3 键盘打断
+### 9.3.3 键盘打断
 
 回答期间的键盘 `finish_text` 可带：
 
@@ -400,13 +461,13 @@ Live 的 `origin_mono_ms` 恒为 **0**：端侧 monotonic 直接以开播为原�
 退回最后一个算得出来的位置，所以 `cancel` **一律带数**，服务端不需要按
 `server_sent` 猜。没有播放过才是 0。
 
-### 3.4 收尾保证（end + finish_audio 成对）
+### 9.3.4 收尾保证（end + finish_audio 成对）
 
 正常结束、被打断、断线、换场、泵异常退出——音频泵的 `finally` 都会补发
 `audio.meta end` + `finish_audio`（用 `last_t + 20` 和已推帧数）。只有 start
 没有 end 的段不会再出现，服务端不会因为缺收尾把 hold 挂住。
 
-### 3.5 重连
+### 9.3.5 重连
 
 - WS 重连（不是页面刷新）会重新发 `clock.hello`；同一进程内 `seg` 继续单调递增，
   服务端按新会话接收，不会回退。

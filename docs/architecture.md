@@ -379,7 +379,8 @@ Live/
   这是设计（NAT 断线要能续），不是泄漏；id 稳定时看板上只有这一场的固定几条 lane。
 - **聆听模式下 talk 会话仍在线**：它不听不说但连接占着。彻底统一有两条路：只保留
   active lane（切一次握手），或用 `session.config.patch` 把同一连接切成
-  `bypass_llm + output:text`（要重构收帧归属）。当前未决。
+  `mode=transcribe`（0.9.0 起有真正的聆听模式；`bypass_llm + output:text` 是它的
+  老别名）。两条都要重构收帧归属，当前未决。
 - **页面视觉态不落盘**：刷新后摄像头/镜像/安全区/卡片序号回默认；有意如此。
 - **音频 JSONL 只尾部读**：补上下文、列笔记用 `show.recorder.tail_jsonl()`，不回读整场；
   归纳/计数类仍全读。

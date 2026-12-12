@@ -13,6 +13,7 @@ from .protocol import (
     EV_SESSION_CONFIGURE,
     EV_SESSION_INJECT,
     EV_SESSION_INTERRUPT,
+    MODES,
 )
 
 COMMAND_EVENTS = frozenset({
@@ -47,6 +48,9 @@ def parse_created(message: dict) -> tuple[int, dict, set[str]]:
 
 def connection_state(message: dict, conversation_id: str = "") -> dict:
     version, capabilities, features = parse_created(message)
+    # capabilities.modes 是 0.9.0 起才有的：缺席 = 老 v6 网关，只认 conversation。
+    advertised = capabilities.get("modes")
+    modes = tuple(str(m) for m in advertised) if isinstance(advertised, list) else ()
     try:
         history_turns = int(message.get("history_turns") or 0)
     except (TypeError, ValueError):
@@ -57,6 +61,7 @@ def connection_state(message: dict, conversation_id: str = "") -> dict:
         "protocol_version": version,
         "capabilities": capabilities,
         "features": features,
+        "modes": modes,
         "rejected_features": dict(message.get("rejected_features") or {}),
         "limits": dict(message.get("limits") or {}),
         "conversation_id": str(message.get("conversation_id") or conversation_id),
@@ -85,7 +90,8 @@ def audio_format(created: dict, direction: str) -> dict:
         raise ValueError("session.created 缺 capabilities.audio.%s" % direction) from exc
 
 
-def make_capabilities(codec: str, output_codec: str, features: list[str]) -> dict:
+def make_capabilities(codec: str, output_codec: str, features: list[str],
+                      modes: tuple[str, ...] = MODES) -> dict:
     return {
         "assist": {"enabled": "assist" in features, "pull": "assist.pull" in features},
         "clock": {
@@ -95,6 +101,7 @@ def make_capabilities(codec: str, output_codec: str, features: list[str]) -> dic
         },
         "control": {"client_event_id": True},
         "errors": {"version": 2},
+        "modes": list(modes),
         "audio": {
             "uplink": {
                 "codec": codec,

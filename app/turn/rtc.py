@@ -42,13 +42,13 @@ from agentic_rtc.protocol import (
     EV_LLM_REASONING, EV_RESPONSE_AUDIO_STARTED, EV_RESPONSE_CANCELED, EV_RESPONSE_CREATED,
     EV_RESPONSE_DONE, EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCH,
     EV_SESSION_CONFIG_PATCHED, EV_SESSION_CREATED, EV_SESSION_READY,
-    EV_SESSION_INJECTED, EV_SESSION_STATE, EV_TEXT,
+    EV_SESSION_INJECTED, EV_SESSION_STATE, EV_SPEECH_TEXT, EV_TEXT,
     PHASE_AWAITING, PHASE_LISTENING,
     PHASE_RESPONDING,
 )
 from app.audio.vad import VadConfig, build_detector
 
-# 引擎 WS 下发事件分三类，聆听/翻译循环（bypass_llm）只处理第一类：
+# 引擎 WS 下发事件分三类，聆听/翻译循环（mode=transcribe/translate）只处理第一类：
 #   1. 处理：text / finish_text / llm.delta / response.done / response.canceled / done
 #   2. 已知但忽略——不是「不支持」，是协议帧或 FULL 专属帧，此循环收不到也用不上：
 #      response.created / session.created = Realtime 回合/会话开场帧，无业务内容
@@ -60,6 +60,9 @@ _KNOWN_IGNORED_EVENTS = frozenset({
     # 握手/回执与控制帧：已在 rtc_loop 显式处理，这里只为聆听循环免报警
     EV_SESSION_READY, EV_SESSION_CONFIG_APPLIED, EV_SESSION_CONFIG_PATCHED,
     EV_RESPONSE_AUDIO_STARTED, EV_CANCEL_ACK, EV_INPUT_IGNORED, EV_SESSION_INJECTED,
+    # 聆听 lane 同样协商了 assist/speech_text：相位广播与朗读回声不是转写，
+    # 不该每条都报一次「未识别事件」。
+    EV_SESSION_STATE, EV_SPEECH_TEXT,
 })
 
 
@@ -616,7 +619,10 @@ async def rtc_loop(ws, sess, emit, R):
         sess.cut = True
         played = sess.played_or_last()
         try:
-            await eng.cancel(played_ms=played, reason="text_barge")
+            # 协议只认 barge_in / client_cancel（rtc.md §9.2），别的值服务端
+            # 一律归一成 client_cancel。「打字抢占」是用户主动插话 → barge_in；
+            # 本地日志仍叫「文字抢占」，区别留在端侧。
+            await eng.cancel(played_ms=played, reason="barge_in")
             log("文字抢占：已请求取消当前轮（played=%sms）", played, kind=KIND_STREAM)
         except Exception as e:
             log("文字抢占 cancel 失败：%s，直接进文本轮", e, kind=KIND_ALERT, warn=True)
@@ -1131,6 +1137,14 @@ async def rtc_loop(ws, sess, emit, R):
             elif name == EV_AGENT_THINKING:
                 # v5 只剩 deep 相位；观测台不需要，静默放过。
                 continue
+            elif name in ERROR_ALIASES:
+                # v6 的结构化输入错误（input.rejected）以前会落到「未识别事件」，
+                # 现场看着像引擎多说了个新事件。把 code/被拒事件单列出来。
+                log("引擎拒绝输入：code=%s event=%s retryable=%s %s",
+                    ev.get("code") or name, ev.get("event_name") or "-",
+                    ev.get("retryable"), (ev.get("message") or "")[:120],
+                    kind=KIND_ALERT, warn=True)
+                continue
             else:
                 # 不认识的引擎事件：限流记下来。云端加事件时，这里是唯一线索。
                 _unknown = ACT.setdefault("unknown_events", {})
@@ -1195,11 +1209,58 @@ async def rtc_loop(ws, sess, emit, R):
         # 不关：它是场次的会话，下一个连接还要接着用
 
 
-async def translate_loop(ws, sess, emit, R):
-    """专职翻译会话：转录/翻译模式下，麦克风只进这条。
+async def open_listen_engine(trans: bool, src: str, tgt: str):
+    """建聆听 lane 的引擎并开流，返回配置好的引擎。
 
-    input=audio, output=text；转录模式 bypass_llm=True（只转写），
-    转录+翻译 bypass_llm=False（转写 + LLM 译文）。
+    只记走 ``mode=transcribe``，翻译走 ``mode=translate``（逐句粒度）。服务端
+    没有 ``capabilities.modes`` 时适配器自己退回旧路径，这里把退化说清楚。
+    """
+    from agentic_rtc.adapters.xknot_rtc import XknotRTC
+    from agentic_rtc.protocol import (
+        MODE_TRANSCRIBE, MODE_TRANSLATE, TRANSLATE_STYLE_SENTENCE)
+    uri = getattr(ENGINE, "uri", "") if ENGINE is not None else ""
+    tok = getattr(ENGINE, "token", "") if ENGINE is not None else ""
+    if not uri:
+        from app.config import cfg as _cfg
+        uri, tok = _cfg.uri, _cfg.token
+    if not uri or not tok:
+        raise RuntimeError("没有引擎凭据")
+    # ASR 语言必须给 auto：钉成翻译的源语言后，说的不是该语言就转不出来。
+    # 聆听/翻译是本场固定的一条 lane，走 HUB 拿稳定的 conversation_id。
+    eng = HUB.spawn("listen", lambda: XknotRTC(uri, tok, language=cfg.language))
+    try:
+        eff = await eng.open_stream(
+            mode=MODE_TRANSLATE if trans else MODE_TRANSCRIBE,
+            output="text",
+            target_language=tgt if trans else None,
+            source_language=src if trans else None,
+            translate_style=TRANSLATE_STYLE_SENTENCE if trans else None,
+            translate_prompt=_translate_prompt(src, tgt) if trans else None)
+    except Exception:
+        await HUB.release("listen", eng)
+        raise
+    if trans and eff != MODE_TRANSLATE:
+        # 0.8 的老网关：退回「对话 + 翻译提示词」。句子会被决策核心过一遍
+        # （可能判 none 而不翻），且写进本 lane 的 history。
+        log("引擎没有 mode=translate（capabilities.modes=%s），"
+            "退回对话式翻译：每句多一次决策，且可能被判成不翻",
+            list(getattr(eng, "modes", ()) or ()), kind=KIND_ALERT, warn=True)
+    return eng
+
+
+async def translate_loop(ws, sess, emit, R):
+    """专职聆听会话：转录/翻译模式下，麦克风只进这条。
+
+    走服务端的编排模式（rtc.md §4.8），不再借 bypass_llm / 自拼翻译提示词：
+
+      · 只记   → ``mode=transcribe``：只转写，不调 LLM/TTS，不写 history；
+      · 翻译   → ``mode=translate`` + ``target_language``：翻译模板由服务端自带，
+                 不拼人设、不带 history（不会把上一句译文当上下文往下偏）；
+                 ``translate_style=sentence`` 让每个 ASR 定稿句立刻开翻，
+                 首句译文远早于 finish_audio，同传才跟得上。
+
+    老网关没有 ``capabilities.modes`` 时适配器自动退回旧行为（conversation +
+    翻译提示词），这里只负责把「想要哪种模式」说清楚。
     finish_text → 原文（notes + 页面）；llm.delta → 译文（页面）。
     """
     while True:
@@ -1214,22 +1275,9 @@ async def translate_loop(ws, sess, emit, R):
         key = ("listen", trans, src, tgt)
         eng = None
         pump_task = None
+        bypass = not trans
         try:
-            from agentic_rtc.adapters.xknot_rtc import XknotRTC
-            uri = getattr(ENGINE, "uri", "") if ENGINE is not None else ""
-            tok = getattr(ENGINE, "token", "") if ENGINE is not None else ""
-            if not uri:
-                from app.config import cfg as _cfg
-                uri, tok = _cfg.uri, _cfg.token
-            if not uri or not tok:
-                raise RuntimeError("没有引擎凭据")
-            bypass = not trans
-            prompt = None if bypass else _translate_prompt(src, tgt)
-            # ASR 语言必须给 auto：钉成翻译的源语言后，说的不是该语言就转不出来。
-            # 聆听/翻译是本场固定的一条 lane，走 HUB 拿稳定的 conversation_id。
-            eng = HUB.spawn(
-                "listen", lambda: XknotRTC(uri, tok, language=cfg.language))
-            await eng.open_stream(prompt=prompt, output="text", bypass_llm=bypass)
+            eng = await open_listen_engine(trans, src, tgt)
             q = asyncio.Queue(maxsize=200)
             sess.tr_q = q
             sess.tr_engine = eng

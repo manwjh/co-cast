@@ -1270,3 +1270,53 @@ delegate 时间不重叠（各自有串行化，跨 kind 共享预算空转）�
 不可预测问题，预取命中率趋近 0。
 
 **回滚点**：`git revert` 本次提交。
+
+---
+
+## 迭代 39 · /rtc 0.9.0 编排模式：聆听/翻译不再借 bypass_llm
+
+**日期**：2026-12-12
+**假设**：服务端 0.9.0 把「ASR 之后走哪条腿」收成 `session.configure.mode`
+（`conversation/transcribe/translate/repeat`），并在 `capabilities.modes` 里声明支持面。
+端侧原来用「`bypass_llm=False` + 自拼翻译提示词」做同传，等于拿整个决策核心当翻译器：
+
+- 每句多付一次 Call 1 决策；
+- 每句原文+译文写进本 lane 的 history，下一句翻译被上一句带着走；
+- 决策核心偶尔判 `reply_mode=none`，那一句直接不翻。
+
+换成 `mode=translate`（+ `translate_style=sentence`）后，这三件事从机制上不存在。
+
+**改动范围**：`agentic_rtc/{protocol,v6}.py`（模式常量 / capabilities 解析）、
+`agentic_rtc/adapters/xknot_rtc.py`（`_plan_mode` / `open_stream` / `turn`）、
+`app/turn/rtc.py`（`open_listen_engine` + `translate_loop`）、`app/turn/hub.py` +
+`app/http/voice.py`（观测面）、替身网关、文档与测试。不碰音频链路、状态机、UI。
+
+**结果**：
+
+| 项 | 之前 | 现在 |
+| --- | --- | --- |
+| 翻译每句 LLM 调用 | 2（Call 1 + Call 2） | **1**（只有翻译生成） |
+| 翻译 lane 写 history | 每句 user + assistant | **不写**（协议保证） |
+| 首句译文时机 | 等 `finish_audio`（整段说完） | **每个 ASR 定稿句即翻**（`sentence`） |
+| 翻译被判 none 而不翻 | 可能 | **不可能**（没有决策核心） |
+| 老网关（无 `capabilities.modes`） | — | 自动退回 `bypass_llm` / conversation+prompt，日志告警 |
+| `test_lanes` | 13 项 | **25 项**（断言聆听/翻译真按 mode 起流） |
+| 协议回归 | — | 新增 `test_mode_rtc.py` **43 项** |
+
+**顺手修的两个真问题**（都是这次逐条对照协议核出来的）：
+
+- `_note_turn` 把聆听事件的 `request_id` 当轮身份：逐句翻译时第二句一定稿，
+  后面同轮的 `llm.delta` 全被判旧轮丢掉（页面只剩第一句译文）。改为只认
+  `turn_id`，替身网关同步不再给聆听帧伪造 `turn_id`。
+- 对话 lane 少发了 `bypass_llm:false`：服务端 `_effective_mode` 对
+  `mode=conversation` 仍会看 `bypass_llm`，网关级默认一旦为 true，对话会被静默
+  降成 `repeat`（照读、不思考）。新老两条路径都显式关掉，并加回归。
+
+**验证**：`audit.py` 16/0；跨仓契约 60/0（新增 MODES / TRANSLATE_STYLES /
+capabilities.modes / 配置字段三方对齐）；`test_loop_manifest` 59 覆盖 + 6 豁免；
+`mode_rtc 43`、`lanes 25`、`flow 102`、`clock_protocol 24`、`opus_rtc 60`、
+`assist_pull 13`、`console 92`、`voice 25`（CI 形态）、`voice_e2e 11` 全过。
+`lint_gate` 仍是那 6 项既有红（`stage.py` + rocketbox 5 个文件，本迭代未碰），
+本次改动的文件按基线定向更新；`test_busy` 的失败在 HEAD 上复现，属既有。
+
+**回滚点**：`git revert` 本次提交。

@@ -99,6 +99,9 @@ class EngineHub:
                 "conversation_id": getattr(eng, "conversation_id", "") or "",
                 "session_id": getattr(eng, "session_id", "") or "",
                 "ready": ready,
+                # 这条 lane 实际生效的编排模式（conversation/transcribe/translate/repeat）。
+                # 翻译 lane 显示 conversation，说明服务端没有 mode，已经退回旧路径。
+                "mode": getattr(eng, "stream_mode", "") or "",
                 "resumed": bool(getattr(eng, "resumed", False)),
                 "history_turns": int(getattr(eng, "history_turns", 0) or 0),
             }

@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.config import cfg
 from agentic_rtc.adapters.xknot_rtc import XknotRTC
+from agentic_rtc.protocol import MODE_TRANSCRIBE
 
 WAV = sys.argv[1] if len(sys.argv) > 1 else str(ROOT / ".private" / "last-mic.wav")
 FRAME = 640          # 20ms @16k
@@ -43,7 +44,7 @@ async def run(lang, pcm):
     eng = XknotRTC(uri, tok, language=lang)
     texts, others = [], []
     try:
-        await eng.open_stream(prompt=None, output="text", bypass_llm=True)
+        await eng.open_stream(output="text", mode=MODE_TRANSCRIBE)
         for i in range(0, len(pcm) - FRAME + 1, FRAME):
             await eng.push_audio(pcm[i:i + FRAME])
             await asyncio.sleep(0.02)          # 按实时节奏推
