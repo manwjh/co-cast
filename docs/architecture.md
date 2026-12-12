@@ -105,16 +105,22 @@ prompt 带过去（`view.slice_for()`，≤600 字，追加在准备记录之后
 见 `.env.example` 的 `LIVE_AUTOCUE*`；离线调 cue 用 `tools/cue_replay.py`；
 现场手动翻图用 `python3 live.py slide <n|next|prev|off>`。
 
-### 1.6 点击焦点：鼠标下的物件 → 转身
+### 1.6 点击焦点：鼠标下的物件 → 转身（直播中走位站住）
 
-点一下演播室里的物件，数字人转过去；红点保持 3.5s 后淡出、身体回正。**只认点击**，
-不做悬停/轨迹追踪。分四层，相邻层之间只传数据：
+点一下演播室里的物件，数字人朝它转过去。**只认点击**，不做悬停/轨迹追踪。
+两个阶段行为不同：
+
+- **准备阶段**：只转头看（不走动），红点保持后淡出，身体回正；
+- **直播阶段**（`StudioApp.vue::startFocusWalk`）：切到环视跟拍 → 走到物件附近 →
+  转身**面向观众**站住（不背对镜头），红点只作标记。
+
+分四层，相邻层之间只传数据：
 
 | 层 | 位置 | 职责 |
 | --- | --- | --- |
 | 物件表 | `studio-scene.ts` 搭场景时 `registerFocus()` | 登记 id / 名字 / 类型 / 锚点；锚点取 `SCREEN_ZONE_CENTER`、`wallPlacement` 等几何，不另写坐标 |
 | 焦点策略 | `studio-focus.ts`（纯逻辑，单测在 `tests/test_studio_focus.cjs`） | 方位角 → 身体/颈眼分摊、点击保持/淡出；无 three、无物件名 |
-| 转身曲线 | `studio-turn.ts`（纯逻辑，单测在 `tests/test_studio_turn.cjs`） | 预备 120ms（视线先走）→ 按转角 420–880ms 的 `easeOutBack` 正转（末端约 3% 过冲）→ 回正 520ms；按帧 delta 累计，卡帧后不会瞬移 |
+| 转身曲线 | `studio-turn.ts`（纯逻辑，单测在 `tests/test_studio_turn.cjs`） | 预备 → 最小 jerk 五次曲线正转 → 收势；具体参数以 `DEFAULT_TURN_SETTINGS` 为准，不在此写死 |
 | 接线与仲裁 | `StudioApp.vue::updateFocus()` | 射线拾取 → 驱动 `setAvatarTransform / setAvatarLookAt / showFocusRing`；表演、排练、舞蹈期间让位 |
 
 四条规则：
@@ -127,7 +133,7 @@ prompt 带过去（`view.slice_for()`，≤600 字，追加在准备记录之后
 - **不是转盘**：根节点转速带动脊柱滞后/侧倾、外侧脚垫步（`studio-avatar.ts`）；真正的「整段转身动画」
   仍没有素材，这一层是程序化过渡，不是关键帧。
 
-### 1.3 全场时钟与语音段落
+### 1.7 全场时钟与语音段落
 
 音频、转写、日志、记录要能对轴，靠两条：
 
@@ -157,7 +163,6 @@ prompt 带过去（`view.slice_for()`，≤600 字，追加在准备记录之后
 Live/
 ├── server.py              # 入口：aiohttp app 组装（只绑路由、起生命周期）
 ├── live.py                # CLI（导演/运维命令行，全走 HTTP）
-├── vision.py              # 本地视觉模块（当前未接入主链路，保留 + 单测）
 ├── audit.py               # 静态自检（语法/未定义/死代码/关键入口/端点/日志）
 │
 ├── agentic_rtc/           # ★ /rtc 智能对话引擎适配层
@@ -254,7 +259,7 @@ Live/
 
 ---
 
-## 4. 四条硬约束
+## 4. 五条硬约束
 
 1. **同一个 `conversation_id` 只允许一条活连接**；一场直播按用途跑多条 lane
    （不同 `conversation_id`），但都由 `app/turn/hub.py` 统一出口管理，旁路不裸连。
@@ -326,7 +331,7 @@ Live/
 
 `Session.turn_state` 只有三个值：`listening` / `waiting` / `responding`。
 `waiting` 表示「已发 finish_audio、等服务端开轮」。`sess.busy()` 在等待/回答期间为真，
-但它挡的是「再扣一次扳机」，**不是上行**——v5 是全双工，回答期间仍持续上行，由服务端
+但它挡的是「再扣一次扳机」，**不是上行**——v6 是全双工，回答期间仍持续上行，由服务端
 判定 barge-in（见 [`rtc-protocol.md`](rtc-protocol.md) §3.3）。
 
 关键点：
@@ -400,73 +405,29 @@ Live/
 
 ---
 
-## 5.7 半拍头像状态机（face）
+## 5.7 决策状态与拾音可视化（历史）
 
-舞台页的半拍头像（`frontend/src/lib/face.ts`）讲的是**「半拍的心思」——RTC 话轮决策**，
-不是音量；音量（电平）交给统一声带（`frontend/src/lib/audio-display.ts`）表达。
-状态由 `app/turn/rtc.py` 的引擎事件透传 → `useVoice.waveMode` → `presence.setMode`
-→ `face.setState` 逐层驱动：
-
-| 状态 | 含义 | 触发（服务端事件） | 持续 |
-| --- | --- | --- | --- |
-| `idle` | 待机 | 无活动 | 持续 |
-| `listen` | 聆听王哥 | `ai_done` 后 / `session.state.phase=listening` | 持续 |
-| `think` | 思考 | `turn.state=start`（应答王哥） | 持续 |
-| `speak` | 说话 | `ai_text`（有下行音频） | 持续 |
-| `delegate` | 求助导演查资料 | `session.state.phase=awaiting` | 持续 |
-| `decide` | 听了、想了、决定不接话 | 判 none 超时（`decision_grace`） | ~1.4s 瞬态 |
-| `interrupted` | 被打断 | `response.canceled` | ~0.8s 瞬态 |
-| `proactive` | 主动自述（非直播期手动 nudge） | `turn.state=start, reason=proactive` | ~0.9s 瞬态 |
-
-**关键取舍**：
-
-- 头像与声带**分职**：声带管电平，头像管决策语义。
-- **声带的归属必须按窗口分开**：同一个 `audio-display` 模块挂两个实例——
-  王哥的窗口读 `ambientLevels()`（麦克风采集），半拍的窗口读 `downLevels()`
-  （她自己的下行播放）。不能拿一个电平源同时喂两个窗口，否则她说话时
-  王哥的声带会跟着动（或反过来）。宽度/高度由各窗口的 CSS 变量给，模块自己
-  按实际像素重排条数。
-- **瞬态 vs 持续态**：`delegate`/`think` 会停留几秒到几十秒；`decide`/`interrupted`/
-  `proactive` 是 <1s 的一瞬，由前端 `setTimeout` 兜底回退
-  （`interrupted`→`listen`、`decide`→`listen`、`proactive`→`think`）。
-- 注意：直播中手动 nudge 走 `session.inject`，由 `/rtc` 正常走
-  `response.created → think → speak`，不闪 `proactive`；非直播期才用临时
-  CHAT 会话并闪 `proactive`。
-
----
-
-## 5.8 主播侧的拾音状态（mic-dot）
-
-麦克风是**拾音状态**，不是直播状态——所以它长在王哥身上，不进右上角的系统提示。
-舞台页的名签旁有一颗活度点（`frontend/src/lib/mic-dot.ts`），只读
-`ambientLevels()`（麦克风采集），与声带同源、不同形：
-
-| 拾音状态 | 画面上的表达 |
-| --- | --- |
-| 麦开、有声音 | 点随电平放大变亮（scale 1→1.7，透明度 .34→1） |
-| 麦开、没声音 | 点缩回、只剩 .34 的底——不写「没声」 |
-| 电平过低（服务端 `low_level`） | 点转琥珀、呼吸两下；**不生成文案** |
-| 麦关/掉了 | 整格降饱和压暗、点熄灭——观众读到「他那边暗了」 |
-
-**关键取舍**：
-
-- **音源以导演台的为准**：`/__mic_device` 把设备 label 落进 `state.json` 的
-  `micDevice` 再广播。舞台页刷新会丢掉内存里的 `deviceWant`，所以开麦前
-  先从 `/__state` 取回它喂给 `voice-client`；点过名的设备（含虚拟声卡）
-  不再被「USB 优先」的自动挑法换掉。
-- 右上角是平台 UI（点赞、在线人数、清晰度）的地盘，任何角标都不放那儿。
-- 系统文案（`directive`：设备、回执、节目状态）只进控制台窗口（`?control=1`，
-  该窗口不开麦、不跑 ws，文案走 SSE）；直播前台一条都不渲染。节目状态由
-  开播过渡页 / 暂停遮罩 / 结束页这些整屏层表达，不需要角标重复。
-- 所以「麦已关」不再是一行字：前台没有文字状态，只有人、画面和点。
+> 2026-12-11 二轮审核（`ccf4b4f`）删除了头像状态机、声带、拾音点三个可视化实现
+> （`face.ts` / `audio-display.ts` / `mic-dot.ts` 均已不存在）。现在只剩类型层：
+> `frontend/src/lib/presence.ts` 定义 `PresenceMode` 八态，`useVoice.waveMode`
+> 仍在写这个状态，但**没有任何消费者**——舞台页不渲染头像状态与拾音点。
+>
+> 若将来恢复可视化：从 `waveMode` 接一个渲染层即可，状态语义以 `presence.ts` 为准
+> （`idle` / `listen` / `think` / `speak` / `delegate` / `decide` / `interrupted` /
+> `proactive`）。拾音设备仍以 `/__mic_device` → `state.json.micDevice` 为单一真源，
+> 开播前从 `/__state` 取回喂给 `voice-client`。
 
 ---
 
 ## 6. 文档索引
 
-- [`rtc-protocol.md`](rtc-protocol.md) —— /rtc v5 智能协议与话轮生命周期
+- [`rtc-protocol.md`](rtc-protocol.md) —— /rtc **v6** 智能协议与话轮生命周期
 - [`audio-pipeline.md`](audio-pipeline.md) —— 音频链路与上行前处理
 - [`audio-e2e.md`](audio-e2e.md) —— 音频端到端回归（mock/真实引擎、场景与取证）
 - [`prep-pack.md`](prep-pack.md) —— 准备阶段的本场包：热词、开播校验、/rtc 提示词模块
 - [`loop-methodology.md`](loop-methodology.md) —— 测试 → 评估 → 优化 → 评审 Loop 方法论
 - [`loop-report.md`](loop-report.md) —— Loop 迭代执行记录（热路径 state 缓存等）
+- [`studio-3d-architecture.md`](studio-3d-architecture.md) —— 3D 演播室分层与唯一所有权（**目标态**，部分未落地）
+- [`animation-architecture.md`](animation-architecture.md) —— 数字人动画层栈、标定与足锁
+- [`stage-motion-redesign.md`](stage-motion-redesign.md) —— 走位/机位/聚焦的改造记录
+- [`drive-autonomy.md`](drive-autonomy.md) —— 导演自主驱动设计稿（**未排期**，代码未实现）

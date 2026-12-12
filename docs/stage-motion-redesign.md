@@ -433,12 +433,12 @@ ping        → {}                                                           ✓
 | 切片 | 状态 | 证据 |
 | --- | --- | --- |
 | S0 走道几何 + 前后端契约 | ✅ | `test_studio_geometry_contract.cjs` 36/36（走道 17 项） |
-| S1 `walk_center` / `arc_walk` / `walk_focus` 执行器（含 `go.speed` 0.6–2.0） | ✅ | `test_studio_performance.cjs` 29/29 |
+| S1 `walk_center` / `arc_walk` / `walk_focus` 执行器（含 `go.speed` 0.6–2.0） | ✅ | `test_studio_performance.cjs` 20/20 |
 | S2 弧线走位 + 环视跟拍 | ✅ | 无头 Chrome：沿墙 5 m 终点误差 < 1 cm；环视看向点移动 5.57 m、机位不位移 |
 | S3 点击物件走过去 | ✅ | 无头 Chrome：走到 `art.slow` 站位误差 < 1 mm，面向观众误差 0.018 rad，红点可见 |
 | S4 阶段：prep reset / pause stop | ✅ | 无头 Chrome：切 prep 后回中心 `(0.03, -3.33)` |
 | S5 DSH cue 解析 + prompt | ✅ | `test_motion.py` 12/12；cue 归一化 / 解析 / 反馈有单测 |
-| S6 MCP v2 `avatar_cue` / `avatar_status` + ack | ✅（wait / notes / pending 已补） | `test_motion.py` 24/24；真实舞台验证：`wait:8` 1.5 s 带终态返回、`notes` 回报钳位、`pending.settled` 由 false 翻 true |
+| S6 MCP v2 `avatar_cue` / `avatar_status` + ack | ✅（wait / notes / pending 已补） | `test_motion.py` 28/28；真实舞台验证：`wait:8` 1.5 s 带终态返回、`notes` 回报钳位、`pending.settled` 由 false 翻 true |
 | S7 删除 host/human、旧 10 action、自动导播、旧 human/content 机位 | ✅ | 旧 MCP 工具、`walk_to/return_home/gaze/idle`、`avatar_semantic/avatar_perform` 全部删除；低层语义层保留（stand/bow/salute 仍在用） |
 
 **实现时的两个取舍**：

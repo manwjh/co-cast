@@ -213,12 +213,13 @@ speaking / mArms / mNod / mShake / mTilt`），其余声明都在块内。抽取
 | `footlock.ts` | 逐脚接触状态机、toe 目标、惯性化切换 | 舞蹈层 + 语义动作的落脚 |
 | `inertialize.ts` | 三次 offset 惯性化（位置 + 速度）+ 阻尼 | footlock |
 | `clipcal.ts` | 片段 → 站姿标定（Retarget Pose） | 走路片段加载 |
-| `ownership.ts` | 骨骼所有权预算（覆盖层权重和 ≤ 1） | `__avatar.layers()` 审计 |
 | `vec.ts` | 两个向量原语（`vec` / `copyVec`） | footlock、inertialize |
 
-> **审核后收缩（2026-12-11 二轮）**：最初还实现了 `pose` / `mask` / `layers` 的完整求值器、
-> `state` 身体状态机、`bridge` 骨骼适配器。审核发现它们在生产里**没有任何调用点**，
-> 只有单测在跑——按"不留死代码"的规矩删掉了，只保留真正被调用的 `ownership` 那一半。
+> **审核后收缩（2026-12-11 二轮）**：`anim/ownership.ts` 这个文件已不存在——它的
+> 审计逻辑内联到了 `studio-avatar.ts:ownershipAudit()`，仍由 `__avatar.layers()`
+> 暴露，是运行期唯一的骨骼所有权审计入口（`tests/test_anim_acceptance.py` 在用）。
+> 文件史：`ccf4b4f` 新增、`00dde92` 删除并内联。`pose` / `mask` / `layers` /
+> `state` / `bridge` 均在生产使用（`studio-avatar.ts` 直接 import），不要误删。
 > 设计文档里"显式层栈求值"作为**目标**保留，不作为现状。
 
 `studio-avatar.ts` 退化为**渲染适配器**：读层栈输出的 pose、写骨骼、跑 FootLock IK。不再拥有动作决策。
@@ -266,8 +267,7 @@ S1–S3 是纯新增，不动线上代码；S4 开始替换；S5 收口。
 ### 5.10 二轮审核清掉的死代码（与本次恢复的边界）
 
 `anim/pose.ts` `mask.ts` `layers.ts` `bridge.ts` 曾被当作无调用点的死代码删掉，
-随后判定"应该接上而不是删掉"，已恢复并接入（§6.9）。`state.ts` 也已恢复、单测通过，
-但**尚未接入**——那是状态机那一步的事（§6.9.6 第 6 行）。
+随后判定"应该接上而不是删掉"，已恢复并接入（§6.9）。`state.ts` 也已恢复并**接入**（`studio-avatar.ts` 用 `createBodyMachine()` / `updateMachine()`）。
 
 以下删除是最终决定，不再恢复：
 
@@ -438,9 +438,9 @@ idle/listening/thinking/speaking/interrupted → idle/listen/think/speak/listen
 | 层栈 single-writer 违规 | 0 | §4.1 |
 | 权重和偏离 1 | < 1e-6 | §4.2 |
 
-实现方式：[`tests/test_anim_acceptance.py`](../../tests/test_anim_acceptance.py) —— 无头 Chrome（CDP，SwiftShader）+ `__avatar` 探针，
-在真实渲染里采样骨骼世界坐标。阈值不写死在测试里，从页面的 `__avatar.acceptance()` 读，
-唯一真源仍是本文件的 `tuning.ts:ACCEPTANCE` 表。当前实测值：
+实现方式：[`tests/test_anim_acceptance.py`](../tests/test_anim_acceptance.py) —— 无头 Chrome（CDP，SwiftShader）+ `__avatar` 探针，
+在真实渲染里采样骨骼世界坐标。多数阈值从页面 `__avatar.acceptance()` 读（`tuning.ts:ACCEPTANCE`），
+但**走路支撑脚滑移目前固定在测试内 0.15 m/s**（目标 0.02，未收敛，见 `test_anim_acceptance.py` 该处注释）。当前实测值：
 
 | 指标 | 实测 | 阈值 |
 |---|---|---|

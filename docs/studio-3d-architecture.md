@@ -11,7 +11,7 @@
 
 1. **一个行为只有一个主人**。走路归走路模块，表情归表情层，谁写 `root.position`、
    谁写骨骼，写死。跨模块改同一个状态，就是没有主人。
-2. **可测量**。每个行为都有数字验收（支撑脚滑移 ≤ 0.02 m/s、咳嗽时躯干 ≤ 3°），
+2. **可测量**。每个行为都有数字验收（走路支撑脚趾滑移：目标 0.02 m/s、当前守住 0.15（实测 0.086）；咳嗽时躯干 ≤ 3°），
    不接受"看起来好多了"。
 3. **改动由缺陷驱动**。没有缺陷的地方不为了整齐去动它；反之，一个缺陷反复出现，
    说明缺的是接缝，不是补丁。
@@ -51,7 +51,7 @@ L0 平台     渲染器 · 相机 · 指针 · 时钟
 | L2 | **`avatar/locomotion`** | **位移 + 步态相位 + 踏步 + 足锁** | 不碰上半身 |
 | L2 | `avatar/action` | 语义动作（鞠躬/行礼）、完成事件 | 不走位 |
 | L2 | `avatar/face` | 表情指令、口型、自主情绪 | 不碰身体 |
-| L3 | `studio-performance` | cue → `locomotion.moveTo()` / `action.play()` | **不直接改 root.position** |
+| L3 | `studio-performance` | cue → `locomotion.moveTo()` / `action.play()`（`moveTo` 属 **P1 目标**，当前仍直调 `setAvatarTransform`） | **不直接改 root.position** |
 | L3 | `studio-turn` | 转身速率 → 朝向 | 不碰步态 |
 | L4 | `avatar/handle` | `set*` / `state()` / `on()` / `dispose()` | 不做策略 |
 | L4 | `studio-command` | 谁能下发的唯一策略 | 不执行动作 |
@@ -139,7 +139,7 @@ SSE / MCP / 排练 / CLI
 |---|---|
 | 每根骨一帧只有一个满权重 owner | `findOwnerOverflow` + 验收断言 |
 | 只有 `composeFrame` 调 `writePose` | `grep -c writePose` = 1（手指/足锁是合成后写者，走 `applyHandPose`/`applyFootLock`，不算违规） |
-| 只有 locomotion 写 `root.position` | `grep -c "root.position ="` = 1 |
+| 只有 locomotion 写 `root.position` | `grep -n "root.position"` 只出现在 `avatar.setTransform`（写）与场景读取处；无直接 `root.position =` 赋值 |
 | 步态与地面同速 | 支撑脚**趾**滑移 ≤ 0.15 m/s（验收，实测 0.086）；量脚趾不量脚踝——脚踝绕趾转动（脚跟离地）不是滑移 |
 | 命令策略只有一处 | `decide()` 单测 24 条 |
 | 能力表后端单一来源 | 后端读 `shared/capabilities.json`；前端暂手抄（node 测试相对路径深度差，见 P2 未完成） |

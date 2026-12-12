@@ -34,7 +34,8 @@
 - **AEC + NS 在浏览器**（`echoCancellation`/`noiseSuppression`），`autoGainControl` 关掉
   （AGC 在服务端，见下）。外放场景必须先做 AEC，这是 `/rtc` 的前提。
 - 帧头：`0xA7`（magic，1B）+ `seq`（2B 小端）+ `flags`（1B，`0x01`=CLIENT_ZERO）
-  + 640B PCM。**帧头常量必须与 `app/audio/mic.py` 完全一致**。
+  + 640B PCM。**v2 在 flags 后追加 `cap_ms`（4B 小端）= 采集时刻**，整帧 648B；
+  v1（644B）服务端仍接收，按帧长区分。**帧头常量必须与 `app/audio/mic.py` 完全一致**。
 
 ### 1.2 服务端拆帧与体检（`app/audio/mic.py`）
 
@@ -71,7 +72,7 @@
 - 后端：`silero`（512 samples = 32ms 判决，带 64 样本 context）/ `energy`（20ms）/ `off`。
 - 静音判定：`VAD_MIN_SILENCE_MS`（默认 550ms）连续静音才触发 `speech_stopped`；
   550ms 会被 hop 量化（silero 18×32ms = 576ms）。
-- `owns_vad=False`：Live 是全双工（v5）：上行不停，本地 VAD 只做端点判定；
+- `owns_vad=False`：Live 是全双工（v6）：上行不停，本地 VAD 只做端点判定；
   抢话/打断由服务端语义判定，本地不抢先切流。
 
 后端在每条连接建立时用 `resolve_backend(cfg.vad_backend)` 解析一次（本进程缓存），
