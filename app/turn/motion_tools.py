@@ -278,9 +278,10 @@ def _cue_notes(cue) -> list[str]:
                 except (TypeError, ValueError):
                     notes.append("第 %d 步 along 不是数字，已跳过" % index)
                 else:
-                    if abs(want) > MAX_MOVE_M:
+                    if abs(want) > MAX_MOVE_M:  # 方向不能丢：-99 夹到 -10，不是 +10
                         notes.append("第 %d 步 along=%.2f 米超出 ±%d 米，已夹到 %d 米"
-                                     % (index, want, MAX_MOVE_M, MAX_MOVE_M))
+                                     % (index, want, MAX_MOVE_M,
+                                        MAX_MOVE_M if want > 0 else -MAX_MOVE_M))
         act = item.get("act")
         if isinstance(act, dict) and act.get("posture") and act.get("duration") is not None:
             notes.append("第 %d 步 posture(%s) 是固定节奏，duration 被忽略"
