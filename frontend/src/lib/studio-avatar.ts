@@ -1721,12 +1721,14 @@ export function mountStudioAvatar(
     solveLeg(upLeg, leg, foot, lockTarget)
   }
 
-  function applyFootLock(delta: number, level: number, supportLeft = 1, supportRight = 1) {
+  /** @param unlockDistance 覆盖强制解锁距离（米）。走路站相前进 ~0.8m，需要 >0.16。 */
+  function applyFootLock(delta: number, level: number, supportLeft = 1, supportRight = 1, unlockDistance?: number) {
     if (level <= 0.002 || footRestY === null) {
       leftLock = null
       rightLock = null
       return
     }
+    lockConfig.unlockDistance = unlockDistance ?? DEFAULT_FOOT_LOCK.unlockDistance
     lockConfig.groundY = toeRestY ?? footRestY
     leftLock = stepFootLock('left', leftFoot, leftToe, leftLock, leftTarget, delta, supportLeft)
     rightLock = stepFootLock('right', rightFoot, rightToe, rightLock, rightTarget, delta, supportRight)
@@ -2585,7 +2587,8 @@ export function mountStudioAvatar(
       applyFootLock(delta, danceLevel, danceNow.supportLeft, danceNow.supportRight)
     } else if (walkShown > 0.02 && walkContactL && walkContactR) {
       // 走路：接触来自离线采样的支撑相曲线（相位导出），强度随 walkShown。
-      applyFootLock(delta, walkShown, supportAt(walkContactL, walkPhase), supportAt(walkContactR, walkPhase))
+      // 解锁距离放大到 ~半个步幅；释放时长自适应（footlock.maxReleaseSpeed），不甩腿。
+      applyFootLock(delta, walkShown, supportAt(walkContactL, walkPhase), supportAt(walkContactR, walkPhase), 0.7)
     }
   }
 

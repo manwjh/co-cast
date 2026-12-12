@@ -34,6 +34,12 @@ export const FOOT_LOCK = {
     unit: 'm',
     source: '同上：强制解锁阈值，必须大于 lockDistance 形成迟滞',
   },
+  maxReleaseSpeed: {
+    value: 2.5,
+    unit: 'm/s',
+    source: '释放时长自适应：blendTime = max(默认, 偏移/此值)。固定 blendTime 时偏移越大释放越快，\n走路站相结束的 0.7m 偏移会在 0.14s 内甩完（峰值几十 m/s 的甩腿）',
+    calibration: '走路站相结束看脚是否甩腿：甩了就把这个值调小（释放更慢）',
+  },
   contactSpeed: {
     value: 0.5,
     unit: 'm/s',
