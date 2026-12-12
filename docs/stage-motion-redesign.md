@@ -1,5 +1,7 @@
 # 数字人轨迹与舞台驱动（简化设计与落地）
 
+> 3D 系统的分层与所有权见 [studio-3d-architecture.md](studio-3d-architecture.md)。
+
 > 状态：S0–S7 已落地并做过无头验证 · 2026-12-11
 > 前端已构建到 `frontend/dist`；后端 `server.py` 需重启一次才能加载新解析器、
 > `/__motion/status` 与新 prompt 已随重启生效（2026-12-11 18:34 重启）。
