@@ -1263,7 +1263,9 @@ export function mountStudioAvatar(
     calibrateClipToStand(clip)
     // mixer 在动作第一次 play 时快照「原始状态」：先把骨骼还原到 bind，
     // 否则程序化层已经写进去的偏移会被当成原始值，权重 0 时会被叠加两次。
-    walkCycleSpeed = clip.duration > 0 ? Math.max(stride * AVATAR_SCALE, 0.6) / clip.duration : 1.2
+    // stride 已经换算到**世界尺度**（baseHipsPosition 取自骨骼，含模型缩放），
+    // 这里不能再乘 AVATAR_SCALE——多乘一次会让片段被放慢 1.67 倍，脚就拖在地上打滑。
+    walkCycleSpeed = clip.duration > 0 ? Math.max(stride, 0.6) / clip.duration : 1.2
     walkAction = registerBaseClip('walk', clip, 0)
     walkAction?.setEffectiveTimeScale(THREE.MathUtils.clamp(0.8 / walkCycleSpeed, 0.4, 1.6))
   }
@@ -2546,6 +2548,15 @@ export function mountStudioAvatar(
       setMotion: (value: AvatarMotion | null) => setMotion(value),
       /** 姿态验收阈值（唯一真源在 anim/tuning.ts 的 ACCEPTANCE 表）。 */
       acceptance: () => valuesOf(ACCEPTANCE),
+      /** 走路的速度口径：片子步幅推出的期望地面速度、实测地面速度、当前时间缩放。 */
+      walkInfo: () => ({
+        cycleSpeed: Number(walkCycleSpeed.toFixed(3)),
+        groundSpeed: Number(walkGroundSpeed.toFixed(3)),
+        timeScale: walkAction ? Number(walkAction.getEffectiveTimeScale().toFixed(3)) : 0,
+        stride: Number((walkCycleSpeed * (walkAction ? walkAction.getClip().duration : 0)).toFixed(3)),
+        duration: walkAction ? Number(walkAction.getClip().duration.toFixed(3)) : 0,
+        shown: Number(walkShown.toFixed(3)),
+      }),
       /** 骨骼所有权审计：当前各覆盖层的声明与预算溢出。 */
       layers: () => ownershipAudit(),
       /** 片段层的内部状态：排查"某根骨被冻在 bind"用。 */

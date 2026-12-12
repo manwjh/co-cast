@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-12T10:55:28",
+ "generated_at": "2026-12-12T11:06:09",
  "files": {
   "server.py": 237,
   "live.py": 1094,
@@ -32,12 +32,12 @@
   "app/state.py": 292,
   "app/turn/__init__.py": 3,
   "app/turn/assist.py": 462,
-  "app/turn/capabilities.py": 122,
+  "app/turn/capabilities.py": 116,
   "app/turn/core.py": 675,
   "app/turn/engine.py": 84,
   "app/turn/hub.py": 109,
   "app/turn/motion.py": 298,
-  "app/turn/motion_tools.py": 334,
+  "app/turn/motion_tools.py": 373,
   "app/turn/pump.py": 181,
   "app/turn/rtc.py": 1461,
   "app/turn/session.py": 213,

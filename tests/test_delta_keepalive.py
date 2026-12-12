@@ -8,7 +8,7 @@
 
   · LIVE_TURN_TIMEOUT=3s
   · 3 个 delta，间隔 1.5s（最后一个在 3s，音频在 4.5s）
-  · 旧逻辑在 4s 的巡检点看不到音频 → 收轮；新逻辑从最后一个 delta 起算 → 放过
+  · 从 4s 的巡检点看不到音频就会误收轮；从最后一个 delta 起算才不会
 
   python3 tests/test_delta_keepalive.py
 """

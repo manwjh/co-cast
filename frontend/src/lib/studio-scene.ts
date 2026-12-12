@@ -29,7 +29,9 @@ import {
 } from '@/lib/studio-backdrop'
 import type { StudioLight, StudioShot, AvatarPoint, AvatarDance } from '@/lib/studio-types'
 import type { FocusTarget } from '@/lib/studio-focus'
+
 import { mountGlassScreen, type GlassScreenQuad, type GlassScreenSpec } from '@/lib/studio-glass-screen'
+import { mountHoloStage, type HoloStageSpec } from '@/lib/studio-holo-stage'
 import { mountStudioSky, type SkyData } from '@/lib/studio-sky'
 
 CameraControls.install({ THREE })
@@ -169,6 +171,17 @@ export interface StudioSceneHandle {
 
 // 房间半径 ROOM_RADIUS 来自 studio-capabilities.ts（与后端能力契约共用同一口径）。
 const ROOM_FLOOR_Y = -0.28
+
+// 全息激光展示台：台面离地 0.95 m，模型悬在台面上方 1.5 m。
+// 位置在主持位左前方——不在「中心 ↔ 走道」的走位路径上，人物可以穿过。
+const HOLO_STAGE_SPEC: HoloStageSpec = {
+  x: -1.9,
+  z: -1.4,
+  floorY: ROOM_FLOOR_Y,
+  deckHeight: 0.95,
+  deckRadius: 1.05,
+  modelHeight: 1.5,
+}
 
 // 环形墙开口：前方（+z，观众/相机侧）去掉 60°（1/6 圆周），剩 300° 墙。
 // CylinderGeometry 的 theta=0 在 +z（逆时针增大），所以让开口中心对准 +z：
@@ -589,6 +602,9 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     false,
   )
   floorText.rotation.x = -Math.PI / 2
+
+  // 全息展示台：纯光，没有底座；不参与碰撞与点击拾取。
+  const holoStage = mountHoloStage({ world, makeTexture }, HOLO_STAGE_SPEC)
 
   // 更换地面贴字：数组前两项（主行 / 副行）；传 null 或空数组隐藏。
   function setFloorText(lines: readonly string[] | null) {
@@ -1947,6 +1963,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     // 屏固定在空间里，不跟随机位；收放进度用阻尼，别让 3D 屏和 DOM 内容脱节。
     prepScreen.update(elapsed, delta)
     liveScreen.update(elapsed, delta)
+    holoStage.update(elapsed, delta)
     sky.update(elapsed, delta)
     // 相机自己所在的机位不画：标记就在镜头里，会糊住画面。
     if (cameraGuides) {
@@ -1997,6 +2014,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     for (const slot of WINDOW_SLOTS) setAppScreen(slot, null)
     prepScreen.dispose()
     liveScreen.dispose()
+    holoStage.dispose()
     sky.dispose()
     programTexture?.dispose()
     scene.traverse((item) => {

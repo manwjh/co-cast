@@ -208,6 +208,8 @@ TOOLS = [
             "读执行状态：feedback 是最近一次「终态」（done/stopped/failed/rejected），"
             "pending 是本进程最近一次「下发」的指令及其 age_s / settled —— "
             "settled=false 说明这条还没回报终态（在跑、或已被后来的指令覆盖）。"
+            "注意 running 只表示 DSH 导演在跑，不代表数字人正在执行；"
+            "看执行进度一律用 pending.settled。"
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
@@ -288,6 +290,42 @@ def _cue_notes(cue) -> list[str]:
     return notes
 
 
+def _clean_emotion(spec: dict) -> tuple[dict, list[str]]:
+    """按契约清洗顶层 emotion：枚举认不出回落 neutral，权重夹到 0..1。
+
+    前端 setMotion 只夹数值、不校验 mood/head，而 studio-avatar 里
+    `MOTION_MOOD_PROFILES[mood].headTilt` 是直接索引 —— 非法 mood 会让渲染
+    循环每帧抛 TypeError。DSH 那条路在 _parse 里已经洗过，MCP 这条路必须
+    自己洗一遍，不能指望客户端守 schema。
+    """
+    cleaned: dict = {}
+    notes: list[str] = []
+    defaults = {"arms": 0.3, "smile": 0.2, "brows": 0.05}
+    for key, allowed in (("mood", MOODS), ("head", HEADS)):
+        if key not in spec:
+            continue
+        value = str(spec.get(key) or "")
+        if value in allowed:
+            cleaned[key] = value
+        else:
+            cleaned[key] = "neutral"
+            notes.append("emotion.%s=%r 不在枚举里，已回落 neutral" % (key, spec.get(key)))
+    for key, default in defaults.items():
+        if key not in spec:
+            continue
+        try:
+            value = float(spec.get(key))
+        except (TypeError, ValueError):
+            cleaned[key] = default
+            notes.append("emotion.%s 不是数字，已回落 %.2f" % (key, default))
+            continue
+        clamped = max(0.0, min(1.0, value))
+        if clamped != value:
+            notes.append("emotion.%s=%g 超出 0..1，已夹到 %g" % (key, value, clamped))
+        cleaned[key] = clamped
+    return cleaned, notes
+
+
 def _fail(message: str) -> dict:
     return {"ok": False, "command": None, "error": message}
 
@@ -314,11 +352,13 @@ def call_tool(name: str, arguments: dict | None) -> dict:
         command: dict = {"sequence": sequence}
         if stop:
             command["stop"] = True
+        notes = _cue_notes(cue)
         emotion = arguments.get("emotion")
         if isinstance(emotion, dict):
-            command.update({k: emotion[k] for k in ("mood", "head", "arms", "smile", "brows") if k in emotion})
+            cleaned, emotion_notes = _clean_emotion(emotion)
+            command.update(cleaned)
+            notes.extend(emotion_notes)
         result = {"ok": True, "command": command, "error": ""}
-        notes = _cue_notes(cue)
         if notes:
             result["notes"] = notes
         seconds = wait_seconds(arguments.get("wait"))

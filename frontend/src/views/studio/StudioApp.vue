@@ -419,7 +419,7 @@ const director = createStudioDirector((shot) => {
   activeCustomShotId.value = null
   scene?.setShot(shot, transition.value === 'smooth')
 })
-// 机位只由人手动切、cue 序列和排练/舞蹈的保存恢复决定，没有自动导播。
+// 机位只由人手动切、cue 序列和排练/舞蹈的保存恢复决定。
 const motionGate = createMotionGate()
 const activeMotion = ref<MotionEvent | null>(null)
 

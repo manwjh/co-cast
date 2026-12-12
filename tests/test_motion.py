@@ -213,6 +213,36 @@ class MotionContractTest(unittest.TestCase):
                                         {"cue": [{"wait": {"seconds": 0.5}}], "wait": 3})
         self.assertEqual(result["wait"], 3.0)
 
+    def test_emotion_is_sanitized_before_leaving_mcp(self):
+        """顶格 emotion 必须在这里挡住：前端 setMotion 不校验 mood 枚举。"""
+        result = motion_tools.call_tool("avatar_cue", {
+            "cue": [{"wait": {"seconds": 0.2}}],
+            "emotion": {"mood": "angry", "head": "wiggle", "smile": 5, "arms": -2, "brows": "x"},
+        })
+        command = result["command"]
+        self.assertEqual(command["mood"], "neutral")
+        self.assertEqual(command["head"], "neutral")
+        self.assertEqual(command["smile"], 1.0)
+        self.assertEqual(command["arms"], 0.0)
+        self.assertEqual(command["brows"], 0.05)
+        notes = " / ".join(result["notes"])
+        self.assertIn("mood='angry'", notes)
+        self.assertIn("smile=5", notes)
+        self.assertIn("arms=-2", notes)
+        # 合法值原样通过，不产生噪音。
+        ok = motion_tools.call_tool("avatar_cue", {
+            "cue": [{"wait": {"seconds": 0.2}}],
+            "emotion": {"mood": "warm", "head": "nod", "smile": 0.5},
+        })
+        self.assertEqual(ok["command"]["mood"], "warm")
+        self.assertEqual(ok["command"]["smile"], 0.5)
+        self.assertNotIn("notes", ok)
+
+    def test_schema_enums_match_motion(self):
+        """schema 里的枚举必须和 motion 的清洗集合一致，否则会互相打脸。"""
+        self.assertEqual(set(motion_tools.MOODS), set(motion._MOODS))
+        self.assertEqual(set(motion_tools.HEADS), set(motion._HEADS))
+
     def test_status_pending_tracks_issue_and_settle(self):
         motion.record_issue(901, 3, "mcp")
         pending = motion.status_snapshot()["pending"]

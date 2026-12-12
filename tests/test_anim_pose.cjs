@@ -280,7 +280,7 @@ console.log('-'.repeat(46))
   }
   check('半权重：偏移不被缩掉', r2d(poseMaxAngle(half, expectHalf)) < 0.05)
 
-  // 与 override 的差别正是"过渡中偏移满额"——这是保留旧观感的关键。
+  // 与 override 的差别正是"过渡中偏移满额"——这是保留原始观感的关键。
   const asOverrideHalf = createPose(BONES)
   for (let i = 0; i < anchor.bones.length; i += 1) {
     const o = i * 4
