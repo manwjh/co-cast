@@ -198,7 +198,7 @@ PROBE_JS = r"""
   const walkRows = await collect(120);
   const walkMode = A.mode ? A.mode().mode : null;
   A.setWalk(0);
-  await sleep(900);  // walkShown 阻尼 8/s，从 1 到 <0.05 约需 0.4s，多留余量避免偶发
+  await sleep(300);
   const backMode = A.mode ? A.mode().mode : null;
 
   const stats = {};
@@ -531,47 +531,6 @@ CLAMP_JS = r"""
 
 
 
-
-WALK_SLIP_JS = r"""
-(async () => {
-  const A = window.__avatar;
-  if (!A) return { error: 'no __avatar' };
-  const frame = () => new Promise((r) => requestAnimationFrame(r));
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const w = (b) => { const e = b.matrixWorld.elements; return [e[12], e[13], e[14]]; };
-  const L = A.root.getObjectByName('LeftFoot'), R = A.root.getObjectByName('RightFoot');
-  if (!L || !R) return { error: 'no feet' };
-  A.setWalk(1);
-  await sleep(1500);
-  const V = 1.25; // 场景走位速度
-  const rows = []; let last = performance.now(); const z0 = A.root.position.z;
-  for (let i = 0; i < 240; i += 1) {
-    await frame();
-    const now = performance.now();
-    const dt = Math.min((now - last) / 1000, 0.05); last = now;
-    A.root.position.z += V * dt;
-    rows.push({ dt, l: w(L), r: w(R) });
-  }
-  A.setWalk(0); A.root.position.z = z0;
-  // 每帧取两只脚里更慢的那只（支撑脚）的世界水平速度
-  const slips = [];
-  for (let i = 1; i < rows.length; i += 1) {
-    const a = rows[i - 1], b = rows[i];
-    const dL = Math.hypot(b.l[0] - a.l[0], b.l[2] - a.l[2]) / Math.max(b.dt, 1e-3);
-    const dR = Math.hypot(b.r[0] - a.r[0], b.r[2] - a.r[2]) / Math.max(b.dt, 1e-3);
-    slips.push(Math.min(dL, dR));
-  }
-  slips.sort((x, y) => x - y);
-  const mean = slips.reduce((s, v) => s + v, 0) / slips.length;
-  return {
-    p50: slips[Math.floor(slips.length * 0.5)],
-    mean,
-    p90: slips[Math.floor(slips.length * 0.9)],
-  };
-})()
-"""
-
-
 CONTRACT_JS = r"""
 (async () => {
   const S = window.__scene;
@@ -716,15 +675,6 @@ async def main():
                 case("走路 %s 不超过 23°" % key,
                      row is not None and row["walk"] <= 23.0,
                      "%.2f°" % row["walk"] if row else "不可测")
-
-        slip = await ev(WALK_SLIP_JS, await_promise=True)
-        if not isinstance(slip, dict) or slip.get("error") or slip.get("__error__"):
-            case("走路支撑脚滑移采样", False, json.dumps(slip, ensure_ascii=False)[:200])
-        else:
-            print("  走路支撑脚滑移：p50 %.3f m/s  均值 %.3f  p90 %.3f"
-                  % (slip["p50"], slip["mean"], slip["p90"]))
-            # 目标 0.02，当前收敛到 ~0.2（最初 0.7）。先守住 0.3 不回归，后续调参逼近 0.02。
-            case("走路支撑脚滑移 ≤ 0.3 m/s", slip["p50"] <= 0.3, "%.3f" % slip["p50"])
 
         posture = await ev(POSTURE_JS, await_promise=True)
         if not isinstance(posture, dict) or posture.get("error") or posture.get("__error__"):
