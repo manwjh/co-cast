@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js'
 import { AVATAR_GAZE_LIMITS, type AvatarMood, type AvatarGesture, type AvatarGaze, type AvatarPoint, type AvatarMotion, type AvatarDance, type AvatarPhase } from '@/lib/studio-types'
-import { DANCE_POSE_KEYS, dancePose, zeroDancePose, type DancePose } from '@/lib/studio-dance'
+import { DANCE_MOVES, DANCE_POSE_KEYS, dancePose, zeroDancePose, type DancePose } from '@/lib/studio-dance'
 import {
   IDENTITY_QUAT,
   RIG_CONTRACT,
@@ -58,19 +58,28 @@ export type BodyShape = 'standard' | 'tall' | 'petite' | 'athletic'
 /** 肤色变体：程序化调整皮肤贴图色调（脸 + 身体）。 */
 export type SkinTone = 'fair' | 'natural' | 'tan' | 'deep'
 
+/**
+ * 对外契约。单位与范围写在注释里，越界一律钳制、不抛错——
+ * 直播中一个非法参数不应该让画面停住。
+ */
 export interface StudioAvatarHandle {
+  /** 世界锚点。**位移由调用方负责**：数字人读它的位移算步频、读它的偏航算转身滞后。 */
   root: THREE.Group
+  /** 模型、bind、片段全部就绪后解析 true。就绪前调用任何 setter 都是安全的（被忽略）。 */
   ready: Promise<boolean>
+  /** 语音能量，0..1（越大嘴张得越大）。 */
   setLevel: (level: number) => void
   setPhase: (phase: AvatarPhase) => void
   setGaze: (target: AvatarGaze) => void
+  /** 看向一个**世界坐标**点。非有限值会被忽略。 */
   setGazePoint: (point: AvatarPoint) => void
+  /** 走路量，0..1。只改变姿态；实际位移由调用方移动 root 完成。 */
   setWalk: (amount: number) => void
   setGesture: (gesture: AvatarGesture) => void
   /** 统一运动系统的语义入口：站 / 走 / 转身 / 弯腰 / 行礼；null 交还控制权。 */
   setSemantic: (semantic: MotionSemantic | null) => boolean
   setMotion: (motion: AvatarMotion | null) => void
-  /** 暖场舞蹈：给动作 + 当前拍数；null 收回（平滑回正）。 */
+  /** 暖场舞蹈：`beat` 是**连续拍数**（浮点，可跨小节）；`intensity` 0..1。null 平滑收回归位。 */
   setDance: (dance: AvatarDance | null) => void
   setOutfit: (variant: OutfitVariant) => void
   setBodyShape: (shape: BodyShape) => void
@@ -1295,7 +1304,11 @@ export function mountStudioAvatar(
   }
 
   function setGazePoint(value: AvatarPoint) {
-    gazePoint = { ...value }
+    if (!value) return
+    const { x, y, z } = value
+    // 非有限值（NaN/Infinity）会把视线算成 NaN，进而污染整条头部链——直接忽略。
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return
+    gazePoint = { x, y, z }
   }
 
   function setWalk(value: number) {
@@ -1445,12 +1458,38 @@ export function mountStudioAvatar(
   }
 
   function setMotion(value: AvatarMotion | null) {
-    motion = value
+    if (!value) {
+      motion = null
+      motionAt = -1
+      return
+    }
+    // 表情权重一律 0..1；mood/head 是枚举，认不出就退回 neutral。
+    const clamp01 = (n: number | undefined, fallback: number) =>
+      Number.isFinite(n) ? Math.max(0, Math.min(1, n as number)) : fallback
+    motion = {
+      mood: value.mood || 'neutral',
+      head: value.head || 'neutral',
+      arms: clamp01(value.arms, 0.3),
+      smile: clamp01(value.smile, 0.2),
+      brows: clamp01(value.brows, 0.05),
+      reason: value.reason,
+    }
     motionAt = -1
   }
 
   function setDance(value: AvatarDance | null) {
-    dance = value
+    if (!value) {
+      dance = null
+      return
+    }
+    if (!DANCE_MOVES.includes(value.move)) return
+    if (!Number.isFinite(value.beat)) return
+    // intensity 越界钳到 0..1：舞蹈偏移是乘性的，>1 会把身体掰过头。
+    dance = {
+      move: value.move,
+      beat: Math.max(0, value.beat),
+      intensity: Math.max(0, Math.min(1, value.intensity)),
+    }
   }
 
   /**
@@ -2405,6 +2444,8 @@ export function mountStudioAvatar(
         return !!mixer
       },
       setGesture: (value: AvatarGesture) => setGesture(value),
+      setGaze: (value: AvatarGaze) => setGaze(value),
+      setGazePoint: (point: AvatarPoint) => setGazePoint(point),
       /** 定点设表情指令（情绪/头部/手臂/微笑/眉）。 */
       setMotion: (value: AvatarMotion | null) => setMotion(value),
       /** 姿态验收阈值（唯一真源在 anim/tuning.ts 的 ACCEPTANCE 表）。 */

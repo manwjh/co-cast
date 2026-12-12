@@ -18,6 +18,7 @@ import { createStudioPerformance, type PerformanceEvent } from '@/lib/studio-per
 import { focusApproach } from '@/lib/studio-capabilities'
 import { AVATAR_MODELS, resolveAvatarModel, type AvatarModel } from '@/lib/avatar-presets'
 import { DRILLS, planRehearsalStart, type Drill, type RehearsalKind } from '@/lib/studio-rehearsal'
+import { createCommandGate, describeReject, type RejectReason } from '@/lib/studio-command'
 import { DANCE_MOVE_LABELS, DANCE_ROUTINES, createDancePlayer, type DancePlayer } from '@/lib/studio-dance'
 import { createStudioMusic } from '@/lib/studio-music'
 import { createWindowCapture, type WindowCaptureHandle } from '@/lib/studio-window-source'
@@ -289,6 +290,7 @@ const settingsOpen = ref(false)
 // 规则只在 studio-rehearsal.ts:planRehearsalStart 里定义一次，这里只存「现在是谁」。
 const rehearsalKind = ref<RehearsalKind | null>(null)
 const rehearsalActive = computed(() => rehearsalKind.value !== null)
+
 const drillActive = computed(() => rehearsalKind.value === 'drill')
 const cleanMode = ref(false)
 const ready = ref(false)
@@ -438,6 +440,16 @@ const readout = computed(() => {
   return { ...currentShot.value, total: shots.length }
 })
 const phase = computed(() => signalConnected.value ? store.state?.phase || 'prep' : 'demo')
+/**
+ * 命令边界：动作指令的唯一入口。来源只说明自己是谁，策略只有一份。
+ * 以前 SSE / MCP / 排练各自写一遍"能不能动"，MCP 因此会拿到假成功。
+ */
+const commandGate = createCommandGate()
+watch(
+  [phase, rehearsalActive],
+  () => commandGate.update({ phase: phase.value, rehearsal: rehearsalActive.value }),
+  { immediate: true },
+)
 const phaseLabel = computed(() => {
   if (!signalConnected.value) return '离线演示'
   return { live: '直播中', pause: '已暂停', end: '已结束', prep: '准备中' }[phase.value] || '信号已连接'
@@ -715,6 +727,26 @@ function startDemo() {
   demoPreviousShot = activeShot.value
   settingsOpen.value = false
   setShot('wide')
+}
+
+/**
+ * 动作指令被门禁挡下时回报给下发端。
+ * 这是 MCP 闭环的一半：外部调用以前只能拿到 ok:true，然后什么也没发生。
+ */
+function reportCommandRejected(event: MotionEvent, reason: RejectReason | null) {
+  void fetch('/__performance/ack', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      session_id: event.session_id || '',
+      turn_id: event.turn_id || 0,
+      status: 'rejected',
+      action: '',
+      index: 0,
+      position: {},
+      reason: describeReject(reason),
+    }),
+  }).catch(() => {})
 }
 
 function onPerformanceEvent(event: PerformanceEvent) {
@@ -1943,7 +1975,12 @@ onMounted(async () => {
       if (!rehearsalActive.value) scene?.setAvatarLevel(outputGain(event.spk))
     },
     motion: (event) => {
-      if (rehearsalActive.value || phase.value !== 'live') return
+      const source = event.source === 'mcp' ? 'mcp' : 'sse'
+      const verdict = commandGate.check(source)
+      if (!verdict.ok) {
+        reportCommandRejected(event, verdict.reason)
+        return
+      }
       if (focusWalkTarget) clearFocusWalk()
       if (event.source === 'mcp') {
         // 外部工具调用：只查时间戳，不占用当前回合的 DSH 名额。

@@ -496,6 +496,40 @@ FACE_JS = r"""
 """
 
 
+
+CLAMP_JS = r"""
+(async () => {
+  const A = window.__avatar;
+  if (!A) return { error: 'no __avatar' };
+  const frame = () => new Promise((r) => requestAnimationFrame(r));
+  const finite = (v) => Number.isFinite(v);
+  const boneOk = () => {
+    let ok = true;
+    A.root.traverse((o) => {
+      if (!o.isBone) return;
+      const q = o.quaternion;
+      if (!finite(q.x) || !finite(q.y) || !finite(q.z) || !finite(q.w)) ok = false;
+    });
+    return ok;
+  };
+  // 越界输入必须被钳住，而不是把姿态算成 NaN 或把身体掰过头。
+  A.setWalk(9);
+  A.setGazePoint({ x: NaN, y: 0, z: Infinity });
+  A.setDance({ move: 'step', beat: NaN, intensity: 7 });
+  A.setMotion({ mood: 'neutral', head: 'neutral', arms: 9, smile: 9, brows: -3 });
+  for (let i = 0; i < 12; i += 1) await frame();
+  const state = A.mode ? A.mode() : {};
+  const finiteAll = boneOk();
+  A.setWalk(0);
+  A.setDance(null);
+  A.setMotion(null);
+  A.setGaze('human');
+  for (let i = 0; i < 6; i += 1) await frame();
+  return { finiteAll, mode: state.mode, danceMode: state.mode === 'dance' };
+})()
+"""
+
+
 async def main():
     tmp = tempfile.mkdtemp()
     proc = subprocess.Popen(
@@ -678,6 +712,15 @@ async def main():
                 case("%s：脚不滑（≤5cm）" % action, max(slide_l, slide_r) <= 0.05,
                      "max %.3f m" % max(slide_l, slide_r))
 
+        clamp = await ev(CLAMP_JS, await_promise=True)
+        if not isinstance(clamp, dict) or clamp.get("error") or clamp.get("__error__"):
+            case("参数钳制采样", False, json.dumps(clamp, ensure_ascii=False)[:200])
+        else:
+            case("越界参数不让骨骼变成 NaN", clamp["finiteAll"] is True)
+            case("越界的走路量被钳住（不崩、仍在走）", clamp["mode"] == "walk",
+                 str(clamp["mode"]))
+            case("非法舞蹈参数被忽略（不进舞蹈模式）", clamp["danceMode"] is False)
+
         face = await ev(FACE_JS, await_promise=True)
         if not isinstance(face, dict) or face.get("error") or face.get("__error__"):
             case("表情采样", False, json.dumps(face, ensure_ascii=False)[:200])
@@ -703,7 +746,11 @@ async def main():
             right = dance["right"]["speed"]
             print("  已锁定脚滑  左 %.3f m/s  右 %.3f m/s  (阈值 %.3f m/s, 锁定帧 %d)"
                   % (left, right, limit, dance["plantedFrames"]))
-            case("确实锁定过足够帧数", dance["plantedFrames"] >= 40, str(dance["plantedFrames"]))
+            # 用"至少一成五采样里有一只脚锁定"作判据，而不是绝对帧数：
+            # 无头环境帧率会波动，绝对帧数会让同一条断言时绿时红。
+            case("确实锁定过足够帧数",
+                 dance["plantedFrames"] >= 0.15 * dance["frames"],
+                 "%d / %d 帧" % (dance["plantedFrames"], dance["frames"]))
             case("已锁定的脚不滑", max(left, right) <= limit,
                  "max %.3f m/s" % max(left, right))
             case("状态机：舞蹈进入 dance", dance.get("danceMode") == "dance",

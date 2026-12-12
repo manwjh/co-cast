@@ -30,6 +30,7 @@
     "src/lib/studio-motion.ts",
     "src/lib/studio-performance.ts",
     "src/lib/studio-rehearsal.ts",
+    "src/lib/studio-command.ts",
     "src/lib/avatar-presets.ts",
     "src/lib/avatar-contract.ts",
     "src/lib/anim/pose.ts",
