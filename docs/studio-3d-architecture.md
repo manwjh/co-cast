@@ -146,6 +146,56 @@ SSE / MCP / 排练 / CLI
 
 ---
 
+## 7.5 足锁调度（走路 / 语义 / 舞蹈 三者共存）
+
+足锁是"让支撑脚钉在地面"的唯一机制，但**一帧只能由一个主人驱动它**。
+历史教训（见 git 58c2749 / 4356d13 及其 revert）：在 update 尾部挂了
+`if 舞蹈 ... else if 走路 ...` 三个分支，结果语义动作期间走路分支也触发，
+一脚被两个锚点拉，鞠躬脚滑从 2cm 恶化到 11cm。
+
+### 7.5.1 规则（实现前先按这个写）
+
+1. **单调用点**：每帧合成（composeFrame）之后，只调用一次 `applyFootLock`。
+   调用参数由"当前模式"算出来，而不是由多个 `else if` 各自调。
+
+2. **主人 = 模式**，优先级 dance > act > walk > stand：
+
+   | 模式 | supportL/R 来源 | level | unlockDistance |
+   |---|---|---|---|
+   | dance | 舞蹈姿态的 support 字段（作者声明） | danceLevel | 默认 0.16 |
+   | act | 恒 1（鞠躬/行礼是站着的） | 1 | 默认 0.16 |
+   | walk | 相位→接触表（离线采样片段脚 Y） | walkShown | ~半个步幅（0.7） |
+   | stand | 不锁，仅 settleFeet 落平 | — | — |
+
+3. **互斥**：act/dance 生效时，绝不查 walk 的接触表；walk 生效时不查 act/dance。
+
+4. **走路接触表必须从骨骼采样，不能读四元数轨道**：走路片段没有脚的位置轨道，
+   脚 Y 烘焙在旋转里，必须离线驱动 mixer 演一遍读趾世界 Y。
+
+5. **释放时长按偏移自适应**（maxReleaseSpeed）：走路站相结束偏移大，
+   固定 blendTime 会甩腿；偏移/上限决定释放时长。
+
+### 7.5.2 单调用点的伪代码
+
+```ts
+function footLockOwner(): { sl: number; sr: number; level: number; unlock: number } | null {
+  if (danceShown)  return { sl: danceNow.supportLeft,  sr: danceNow.supportRight,  level: danceLevel, unlock: 0.16 }
+  if (semActive)   return { sl: 1, sr: 1, level: 1, unlock: 0.16 }
+  if (walkShown > 0.02 && walkContactL && walkContactR)
+                   return { sl: supportAt(walkContactL, walkPhase),
+                            sr: supportAt(walkContactR, walkPhase),
+                            level: walkShown, unlock: 0.7 }
+  return null
+}
+// update()：合成之后
+const owner = footLockOwner()
+if (owner) applyFootLock(delta, owner.level, owner.sl, owner.sr, owner.unlock)
+else settleFeet(/* 站姿落平 */)
+```
+
+`applySemanticHips` 里的髋后移**与足锁解耦**：髋后移负责位置，足锁由上面的
+单调用点统一负责，不再在 applySemanticHips 里再调一次。
+
 ## 8. 迁移计划
 
 每步独立可验收、可回滚；**缺陷驱动，不做无缺陷处的重排**。
