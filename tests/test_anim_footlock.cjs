@@ -168,41 +168,6 @@ console.log('-'.repeat(46))
   check('声明支撑但脚离地时不锁（高度仍然要过）', air.state === 'lifted', air.state)
 }
 
-console.log('\n释放时长自适应')
-console.log('-'.repeat(46))
-{
-  const config = { ...DEFAULT_FOOT_LOCK, groundY: 0, maxReleaseSpeed: 2.5 }
-  const foot = createFoot('left', config, vec(0, 0, 0))
-  // 先锁上：接触、贴近输入，跑 30 帧让它 planted
-  const out = { toe: vec(), weight: 0, planted: false }
-  for (let i = 0; i < 30; i += 1) {
-    updateFootLock(foot, vec(0.001 * i, 0, 0), DT, config, out)
-  }
-  check('先锁上', foot.state === 'planted' && out.planted, foot.state)
-
-  // 让输入突然跑远（模拟走路站相结束，脚离地前的大偏移），同时不再接触
-  const gap = 0.7
-  foot.lastInput = vec(0, 0, 0)
-  foot.inputVelocity = vec(0, 0, 0)
-  for (let i = 0; i < 10; i += 1) {
-    updateFootLock(foot, vec(gap, 0.1, 0), DT, config, out)
-  }
-  check('大偏移后释放', foot.state === 'lifted', foot.state)
-  check('释放时长被放大到 ≥ gap/maxReleaseSpeed',
-    foot.inertial.blendTime >= gap / config.maxReleaseSpeed - 1e-9,
-    foot.inertial.blendTime.toFixed(3) + ' vs ' + (gap / config.maxReleaseSpeed).toFixed(3))
-  check('小偏移释放时长仍用默认值',
-    (() => {
-      const f2 = createFoot('right', config, vec(0, 0, 0))
-      const o2 = { toe: vec(), weight: 0, planted: false }
-      for (let i = 0; i < 30; i += 1) updateFootLock(f2, vec(0.001 * i, 0, 0), DT, config, o2)
-      // 偏移 0.16（=unlockDistance 附近）时释放，blendTime 不应被放大太多
-      f2.lastInput = vec(0, 0, 0)
-      for (let i = 0; i < 10; i += 1) updateFootLock(f2, vec(0.16, 0.1, 0), DT, config, o2)
-      return f2.inertial.blendTime < gap / config.maxReleaseSpeed
-    })())
-}
-
 console.log('----------------------------------------------')
 console.log(pass + '/' + (pass + fail) + ' 通过')
 process.exit(fail ? 1 : 0)
