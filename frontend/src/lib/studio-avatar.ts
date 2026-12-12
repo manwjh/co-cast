@@ -32,6 +32,7 @@ import {
 } from '@/lib/anim/layers'
 import { createPoseRig, createRigPose, readPose, writePose, type PoseRig } from '@/lib/anim/bridge'
 import { resetPose, type PoseBuffer } from '@/lib/anim/pose'
+import { advancePhase, turnSteps } from '@/lib/anim/locomotion'
 import { createMask, fullBodyMask, type BoneMask } from '@/lib/anim/mask'
 import {
   baseClip, createBodyMachine, endAction, endDance, playAction, setPose,
@@ -2039,12 +2040,8 @@ export function mountStudioAvatar(
     const legSwing = walkAction ? 0 : Math.sin(walkCycle) * 0.34 * walkShown
     // 转身垫步：转身方向外侧的脚抬起、内侧脚支撑；转速降下来脚就落回，
     // 所以不需要知道「这次转到哪」——曲线本身由 studio-turn 给。
-    const stepAmount = Math.min(1, Math.abs(turnRateShown) / 2.2)
-    // 转身踏步只服务于"站着转身"。走路时上半身全权交给片段（standFactor=0），
-    // 腿也一样——不然沿弧道走时每帧都在往大腿上叠 0.22 rad，脚步被带偏、脚就滑。
-    const stepGate = standFactor
-    const stepLeft = (turnRateShown < 0 ? stepAmount : 0) * stepGate
-    const stepRight = (turnRateShown > 0 ? stepAmount : 0) * stepGate
+    // 转身垫步也归 locomotion：方向、幅值、走路时归零，都在 turnSteps 里。
+    const { left: stepLeft, right: stepRight } = turnSteps(turnRateShown, standFactor)
     if (!walkAction || walkShown < 0.02) {
       if (leftUpLeg && baseLeftUpLeg) {
       euler.set(legSwing + stepLeft * 0.22, 0, 0)
@@ -2337,11 +2334,8 @@ export function mountStudioAvatar(
     const forwardX = Math.sin(root.rotation.y)
     const forwardZ = Math.cos(root.rotation.y)
     const advance = dx * forwardX + dz * forwardZ
-    // 一帧位移超过 0.5 m 只可能是瞬移（换机位/重置走位），不是走路：
-    // 拿它推进相位会让步态随机跳到半途，看着像抽了一下。
-    if (walkStride > 1e-4 && Math.abs(advance) < 0.5) {
-      walkPhase = ((walkPhase + advance / walkStride) % 1 + 1) % 1
-    }
+    // 相位推进是 locomotion 的唯一计算：瞬移守卫、折回、倒退都在那个模块里。
+    walkPhase = advancePhase(walkPhase, advance, walkStride)
     if (walkAction) {
       walkAction.paused = true
       walkAction.setEffectiveTimeScale(0)

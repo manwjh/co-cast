@@ -37,6 +37,7 @@
     "src/lib/anim/mask.ts",
     "src/lib/anim/layers.ts",
     "src/lib/anim/vec.ts",
+    "src/lib/anim/locomotion.ts",
     "src/lib/anim/bridge.ts",
     "src/lib/anim/state.ts",
     "src/lib/anim/inertialize.ts",
