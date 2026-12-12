@@ -1476,13 +1476,10 @@ export function mountStudioAvatar(
    * 语义动作的髋部位移 + 足锁。
    * 必须在 composeFrame 之后调用：它要基于**最终姿态**把脚锁住，而不是基于片段输出。
    */
-  function applySemanticHips(pose: SemanticPose, weightOf: (bone: string) => number, delta: number) {
+  function applySemanticHips(pose: SemanticPose, weightOf: (bone: string) => number) {
     if (!hips || !hips.parent || !model) return
     const back = pose.hipsBack * weightOf('Hips')
-    if (back <= 0) {
-      applyFootLock(delta, 1, 1, 1)
-      return
-    }
+    if (back <= 0) return
     // 髋骨位置从「片段输出 / bind」这份明确基线算，不读当前值：同一帧里被套两次会累加。
     const hipsBaseline = clipOutPosition.get('Hips') || baseHipsPosition
     if (hipsBaseline) hips.position.copy(hipsBaseline)
@@ -1492,10 +1489,19 @@ export function mountStudioAvatar(
     const scale = hips.parent.getWorldScale(semanticVecA).x || 1
     semanticVecB.set(0, 0, -1).applyQuaternion(semanticQuatA).applyQuaternion(semanticQuatB)
     hips.position.addScaledVector(semanticVecB, back / scale)
-    // 髋骨挪完，脚不能跟着走：交给统一的足锁（和舞蹈同一条路径）。
-    // 足锁用满权重，不跟姿态混合权重走——否则包络进入段只做一半修正，
-    // 脚会跟着髋滑一小段（实测 ~7cm）。接触由作者声明为 1（语义动作是站着做的）。
-    applyFootLock(delta, 1, 1, 1)
+    // 髋后移只负责位置；脚锁交给 update 尾部的单调用点（footLockOwner），
+    // 这里不再调 applyFootLock，避免一帧两次锁同一只脚。
+  }
+
+  /**
+   * 足锁的唯一调用点（§7.5）：一帧只由"当前模式"选出一个主人。
+   * 返回值里 settle>0 表示先 settleFeet 落平，再锁。
+   */
+  function footLockOwner() {
+    if (debugPose) return { sl: debugPose.supportLeft, sr: debugPose.supportRight, level: 1, settle: 1 }
+    if (danceShown) return { sl: danceNow.supportLeft, sr: danceNow.supportRight, level: danceLevel, settle: danceLevel }
+    if (semActive) return { sl: 1, sr: 1, level: 1, settle: 0 }
+    return null // 站 / 走：暂不锁（走路接触表后续接入）
   }
 
   // —— IK 解腿：足锁把"脚该在哪"算出来后，由这里把两条腿解到位。 ——
@@ -2500,7 +2506,7 @@ export function mountStudioAvatar(
     composeFrame()
 
     // 语义动作的髋部位移 + 足锁：必须在合成之后，基于最终姿态。
-    if (semActive && semanticFrame.pose) applySemanticHips(semanticFrame.pose, semWeightOf, delta)
+    if (semActive && semanticFrame.pose) applySemanticHips(semanticFrame.pose, semWeightOf)
 
     // —— 手指手势（说话时随能量张合；非说话时按情绪 profile）。 ——
     const handPose: HandPose = motion
@@ -2513,14 +2519,11 @@ export function mountStudioAvatar(
     applyHandPose('Left', fingerPose, handStrength, delta)
     applyHandPose('Right', fingerPose, handStrength, delta)
 
-    // 舞蹈落脚：合成之后再锁，脚才跟着最终姿态走。
-    // settleFeet 负责脚掌朝向与高度，applyFootLock 负责水平锁定——两者按轴分工，顺序不能反。
-    if (debugPose) {
-      settleFeet(1)
-      applyFootLock(delta, 1, debugPose.supportLeft, debugPose.supportRight)
-    } else if (danceShown) {
-      settleFeet(danceLevel)
-      applyFootLock(delta, danceLevel, danceNow.supportLeft, danceNow.supportRight)
+    // —— 足锁单调用点（§7.5）：合成之后，由当前模式决定唯一的脚锁主人。 ——
+    const owner = footLockOwner()
+    if (owner) {
+      if (owner.settle > 0) settleFeet(owner.settle)
+      applyFootLock(delta, owner.level, owner.sl, owner.sr)
     }
   }
 
@@ -2687,7 +2690,7 @@ export function mountStudioAvatar(
         if (!model) return null
         fillSemanticLayer({ bones, hipsBack }, () => 1)
         composeFrame()
-        applySemanticHips({ bones, hipsBack }, () => 1, 0)
+        applySemanticHips({ bones, hipsBack }, () => 1)
         root.updateWorldMatrix(true, true)
         return Object.fromEntries(['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head', 'LeftShoulder', 'LeftArm',
           'LeftForeArm', 'LeftHand', 'RightShoulder', 'RightArm', 'RightForeArm', 'RightHand',
