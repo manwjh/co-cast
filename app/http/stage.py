@@ -1398,15 +1398,13 @@ async def post_motion(request):
     cmd["issued_at"] = time.time()
     cmd["source"] = "mcp"
     from app.bus import SUBSCRIBERS
-    from app.http.avatar_io import AVATAR_STATE, wait_rejection
+    from app.http.avatar_io import AVATAR_STATE, complete_motion
     if not SUBSCRIBERS or AVATAR_STATE.get("ready") is False:  # 没人接 / 数字人没装好
         return web.json_response({"ok": False, "error": "动作指令没有接收方",
                                   "reason": "no-client" if not SUBSCRIBERS else "not-ready"}, status=503)
     await publish("motion", cmd)
-    # 等一个"被门禁拒绝"的回执：不等的话外部调用方会拿到假成功。
-    if (rejected := await wait_rejection(cmd["turn_id"])):
-        return web.json_response({"ok": False, "reason": "rejected", "error": rejected, "command": cmd}, status=409)
-    return web.json_response({"ok": True, "command": cmd})
+    # 收尾（登记 issued / 等拒绝回执 / 可选等终态）在 avatar_io：本文件只许减不许长。
+    return await complete_motion(cmd, result)
 
 
 async def post_touch(request):

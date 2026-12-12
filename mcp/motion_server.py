@@ -8,6 +8,9 @@
 只实现 initialize / tools/list / tools/call / ping，够驱动数字人就行。
 工具调用转成 POST /__motion，交给正在跑的 co-cast 服务（默认 http://127.0.0.1:8765）。
 
+`avatar_cue` 受理即返回；传 `wait: true`（或秒数）时本服务会放宽读超时，
+一直等到舞台回报终态再返回，省掉调用方自己 sleep 猜时长。
+
 环境变量：
   COCAST_URL       覆盖服务地址（默认 http://127.0.0.1:$LIVE_STAGE_PORT）
   LIVE_STAGE_PORT  舞台端口（默认 8765，与 server.py 一致）
@@ -17,12 +20,13 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
 import urllib.error
 import urllib.request
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "co-cast-motion", "version": "1.0.0"}
+SERVER_INFO = {"name": "co-cast-motion", "version": "1.1.0"}
 
 
 def _base_url() -> str:
@@ -33,21 +37,36 @@ def _base_url() -> str:
     return "http://127.0.0.1:%s" % port
 
 
-def _post_motion(tool: str, arguments: dict) -> dict:
-    """把工具调用交给舞台服务；服务没起来时返回可读的错误，不抛。"""
+def _post_motion(tool: str, arguments: dict, timeout: float = 5.0) -> dict:
+    """把工具调用交给舞台服务；服务没起来时返回可读的错误，不抛。
+
+    timeout 由调用方按 `wait` 参数放宽：传了 wait 的 avatar_cue 会在服务端
+    阻塞到终态，5 秒的默认超时会把它误判成"连不上"。
+    """
     body = json.dumps({"tool": tool, "arguments": arguments}).encode("utf-8")
     req = urllib.request.Request(_base_url() + "/__motion", data=body,
                                  headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8") or "{}")
     except urllib.error.HTTPError as e:
         try:
             return json.loads(e.read().decode("utf-8") or "{}")
         except Exception:
             return {"ok": False, "error": "舞台服务返回 %s" % e.code}
+    except (socket.timeout, TimeoutError):
+        # 读超时 ≠ 没连上：指令很可能已经下发并在跑，别让调用方以为失败了。
+        return {"ok": False,
+                "error": "等 %.0f 秒还没回报终态：指令可能已下发，"
+                         "用 avatar_status 查 turn 是否 settled" % timeout}
     except Exception as e:
         return {"ok": False, "error": "连不上舞台服务（%s）：%s" % (_base_url(), e)}
+
+
+def _call_timeout(arguments: dict) -> float:
+    """按 wait 参数放宽 /__motion 的读超时；不等待就保持 5 秒。"""
+    from app.turn.motion_tools import wait_seconds
+    return 5.0 + (wait_seconds(arguments.get("wait")) or 0.0)
 
 
 def _get_status() -> dict:
@@ -95,7 +114,8 @@ def handle(message: dict) -> dict | None:
         name = str(params.get("name") or "")
         arguments = params.get("arguments") or {}
         # avatar_status 是只读 GET；其余工具都 POST 到 /__motion。
-        result = _get_status() if name == "avatar_status" else _post_motion(name, arguments)
+        result = (_get_status() if name == "avatar_status"
+                  else _post_motion(name, arguments, _call_timeout(arguments)))
         text = json.dumps(result, ensure_ascii=False)
         return _result(request_id, {
             "content": [{"type": "text", "text": text}],

@@ -148,6 +148,155 @@ class MotionFeedbackTest(unittest.TestCase):
         self.assertEqual(motion._LAST_FEEDBACK["position"]["x"], 2.05)
 
 
+class MotionContractTest(unittest.TestCase):
+    """MCP 契约：单位写清楚、钳位要回报、pending 能看出"上一条做完没有"。"""
+
+    def test_schema_documents_units_and_limits(self):
+        tools = {t["name"]: t for t in motion_tools.list_tools()}
+        cue = tools["avatar_cue"]["inputSchema"]["properties"]["cue"]
+        to = cue["items"]["properties"]["go"]["properties"]["to"]
+        arc_branch = [b for b in to["oneOf"]
+                      if b.get("properties", {}).get("arc")][0]
+        along_branch = [b for b in to["oneOf"]
+                        if b.get("properties", {}).get("along")][0]
+        # 单位必须是"米"：传角度是踩过的坑。
+        self.assertIn("米", arc_branch["properties"]["arc"]["description"])
+        self.assertIn("不是角度", arc_branch["properties"]["arc"]["description"])
+        self.assertIn("米", along_branch["properties"]["along"]["description"])
+        # 上限要进 schema，客户端才能在本地就夹住。
+        self.assertAlmostEqual(arc_branch["properties"]["arc"]["maximum"],
+                               motion_tools.ARC_S_LIMIT)
+        self.assertEqual(along_branch["properties"]["along"]["maximum"],
+                         motion_tools.MAX_MOVE_M)
+        # wait 可选：不传就受理即返回。
+        self.assertIn("wait", tools["avatar_cue"]["inputSchema"]["properties"])
+        # duration 对 posture 无效，必须在描述里讲明，不能让人以为能压拍。
+        duration = cue["items"]["properties"]["act"]["properties"]["duration"]
+        self.assertIn("posture", duration["description"])
+        self.assertIn("忽略", duration["description"])
+
+    def test_notes_report_clamps_and_ignored_duration(self):
+        result = motion_tools.call_tool("avatar_cue", {"cue": [
+            {"go": {"to": {"arc": 90}}},                       # 90 米 → 夹到端点
+            {"go": {"to": {"along": 99}}},                     # 99 米 → 夹到 10 米
+            {"act": {"posture": "bow", "duration": 2}},        # duration 被忽略
+        ]})
+        self.assertTrue(result["ok"])
+        notes = " / ".join(result["notes"])
+        self.assertIn("arc=90.00", notes)
+        self.assertIn("超出走道", notes)
+        self.assertIn("along=99.00", notes)
+        self.assertIn("posture(bow)", notes)
+        # notes 只给调用方看，不能混进 SSE 载荷。
+        self.assertNotIn("notes", result["command"])
+
+    def test_notes_report_step_overflow(self):
+        cue = [{"wait": {"seconds": 0.2}}] * 10
+        result = motion_tools.call_tool("avatar_cue", {"cue": cue})
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(result["command"]["sequence"]), 8)
+        self.assertTrue(any("第 9 步起丢弃" in n for n in result["notes"]))
+        # 没被改写就不要噪音。
+        self.assertNotIn("notes", motion_tools.call_tool(
+            "avatar_cue", {"cue": [{"go": {"to": {"arc": 3}}}]}))
+
+    def test_wait_seconds(self):
+        self.assertIsNone(motion_tools.wait_seconds(None))
+        self.assertIsNone(motion_tools.wait_seconds(False))
+        self.assertIsNone(motion_tools.wait_seconds(0))
+        self.assertEqual(motion_tools.wait_seconds(True), motion_tools.DEFAULT_WAIT_S)
+        self.assertEqual(motion_tools.wait_seconds(8), 8.0)
+        self.assertEqual(motion_tools.wait_seconds(999), motion_tools.MAX_WAIT_S)
+        result = motion_tools.call_tool("avatar_cue", {"cue": [{"wait": {"seconds": 0.5}}]})
+        self.assertNotIn("wait", result)          # 不传就不等
+        result = motion_tools.call_tool("avatar_cue",
+                                        {"cue": [{"wait": {"seconds": 0.5}}], "wait": 3})
+        self.assertEqual(result["wait"], 3.0)
+
+    def test_status_pending_tracks_issue_and_settle(self):
+        motion.record_issue(901, 3, "mcp")
+        pending = motion.status_snapshot()["pending"]
+        self.assertEqual(pending["turn_id"], 901)
+        self.assertEqual(pending["steps"], 3)
+        self.assertEqual(pending["source"], "mcp")
+        self.assertFalse(pending["settled"])     # 还没回报终态
+        motion.record_feedback({"turn_id": 901, "status": "done",
+                                "session_id": "0024", "position": {"x": 0}})
+        self.assertTrue(motion.status_snapshot()["pending"]["settled"])
+        # 新指令发出后，旧终态不算settled：这正是"被覆盖"的样子。
+        motion.record_issue(902, 2, "mcp")
+        self.assertFalse(motion.status_snapshot()["pending"]["settled"])
+
+    def test_wait_terminal(self):
+        from app.http import avatar_io
+        motion.record_feedback({"turn_id": 77, "status": "done", "session_id": "0024"})
+        self.assertEqual(asyncio.run(avatar_io.wait_terminal(77, 0.3))["turn_id"], 77)
+        # 没有这条指令的终态：等到超时返回 None，不能让调用方死等。
+        self.assertIsNone(asyncio.run(avatar_io.wait_terminal(78, 0.2)))
+
+    def test_complete_motion_returns_settled(self):
+        """/__motion 的收尾：登记 issued、带回 notes、wait 能等到终态。"""
+        import json as _json
+        from app.http import avatar_io
+        cmd = {"turn_id": 4242, "source": "mcp",
+               "sequence": [{"action": "wait", "duration": 0.2}]}
+        motion.record_feedback({"turn_id": 4242, "status": "done", "session_id": "0024"})
+        resp = asyncio.run(avatar_io.complete_motion(
+            cmd, {"ok": True, "notes": ["第 1 步 arc 超范围"], "wait": 2}))
+        body = _json.loads(resp.body.decode())
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(body["turn_id"], 4242)
+        self.assertTrue(body["settled"])
+        self.assertEqual(body["feedback"]["status"], "done")
+        self.assertEqual(body["notes"], ["第 1 步 arc 超范围"])
+        self.assertEqual(motion.status_snapshot()["pending"]["turn_id"], 4242)
+
+    def test_complete_motion_times_out_instead_of_hanging(self):
+        import json as _json
+        from app.http import avatar_io
+        cmd = {"turn_id": 4243, "source": "mcp", "sequence": []}
+        resp = asyncio.run(avatar_io.complete_motion(cmd, {"ok": True, "wait": 0.2}))
+        body = _json.loads(resp.body.decode())
+        self.assertFalse(body["settled"])
+        self.assertEqual(body["reason"], "timeout")
+        self.assertNotIn("notes", body)
+
+    def test_complete_motion_keeps_409_on_rejection(self):
+        """门禁拒绝仍然是 409 + reason=rejected，老调用方的判断不能被改掉。"""
+        import json as _json
+        from app.http import avatar_io
+        cmd = {"turn_id": 4244, "source": "mcp", "sequence": []}
+        motion.record_feedback({"turn_id": 4244, "status": "rejected",
+                                "reason": "排练中不接受外部指令"})
+        resp = asyncio.run(avatar_io.complete_motion(cmd, {"ok": True}))
+        body = _json.loads(resp.body.decode())
+        self.assertEqual(resp.status, 409)
+        self.assertEqual(body["reason"], "rejected")
+        self.assertIn("排练中", body["error"])
+
+
+class MotionServerTest(unittest.TestCase):
+    """stdio 服务的读超时要和"连不上"分开报：前者指令可能已经下发。"""
+
+    def test_read_timeout_points_at_status(self):
+        from mcp import motion_server
+
+        def boom(*_args, **_kwargs):
+            raise TimeoutError("timed out")
+
+        with patch("urllib.request.urlopen", boom):
+            result = motion_server._post_motion("avatar_cue", {"cue": []}, 6.0)
+        self.assertFalse(result["ok"])
+        self.assertIn("avatar_status", result["error"])
+        self.assertNotIn("连不上", result["error"])
+
+    def test_call_timeout_follows_wait(self):
+        from mcp import motion_server
+        self.assertEqual(motion_server._call_timeout({}), 5.0)
+        self.assertEqual(motion_server._call_timeout({"wait": 8}), 13.0)
+        self.assertEqual(motion_server._call_timeout({"wait": 999}), 35.0)
+
+
 class MotionEmitTest(unittest.TestCase):
     def test_emit_carries_session_turn_and_issue_time(self):
         async def fake_motion(_said, _ai, _feedback=None):

@@ -436,7 +436,7 @@ ping        → {}                                                           ✓
 | S3 点击物件走过去 | ✅ | 无头 Chrome：走到 `art.slow` 站位误差 < 1 mm，面向观众误差 0.018 rad，红点可见 |
 | S4 阶段：prep reset / pause stop | ✅ | 无头 Chrome：切 prep 后回中心 `(0.03, -3.33)` |
 | S5 DSH cue 解析 + prompt | ✅ | `test_motion.py` 12/12；cue 归一化 / 解析 / 反馈有单测 |
-| S6 MCP v2 `avatar_cue` / `avatar_status` + ack | ✅（无阻塞 wait） | mock 舞台全链路；真实舞台重启后 `avatar_status` 已验证（3 个工具） |
+| S6 MCP v2 `avatar_cue` / `avatar_status` + ack | ✅（wait / notes / pending 已补） | `test_motion.py` 24/24；真实舞台验证：`wait:8` 1.5 s 带终态返回、`notes` 回报钳位、`pending.settled` 由 false 翻 true |
 | S7 删除 host/human、旧 10 action、自动导播、旧 human/content 机位 | ✅ | 旧 MCP 工具、`walk_to/return_home/gaze/idle`、`avatar_semantic/avatar_perform` 全部删除；低层语义层保留（stand/bow/salute 仍在用） |
 
 **实现时的两个取舍**：

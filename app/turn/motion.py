@@ -27,6 +27,10 @@ _RUNNING = False
 _MIN_INTERVAL = 2.0          # 两次触发的最小间隔（秒）
 _LAST_SPAWN = 0.0
 _LAST_FEEDBACK: dict = {}
+# 最近一次「下发」的指令（不是终态）。前端只在终态回报，所以光看 feedback
+# 分不清「还在跑」和「被后来的指令覆盖了」——pending 补的就是这个缺口。
+_LAST_ISSUE: dict = {}
+_TERMINAL = frozenset({"done", "stopped", "failed", "rejected"})
 
 
 def _int(value, default=0) -> int:
@@ -37,8 +41,35 @@ def _int(value, default=0) -> int:
 
 
 def status_snapshot() -> dict:
-    """外部 agent / 排练读取最近一次执行终态。只读，不触发任何动作。"""
-    return {"running": _RUNNING, "feedback": dict(_LAST_FEEDBACK)}
+    """外部 agent / 排练读取执行状态。只读，不触发任何动作。
+
+    feedback：最近一次终态（前端 done/stopped/failed 或门禁 rejected）。
+    pending：本进程最近一次下发的指令 + age_s + settled。settled=False 表示
+    这条还没回报终态 —— 可能还在跑，也可能已被后来的指令覆盖（覆盖时旧序列
+    的终态永远不会到达）。没有 pending 说明本进程还没下发过动作。
+    """
+    return {"running": _RUNNING, "feedback": dict(_LAST_FEEDBACK),
+            "pending": _issue_snapshot()}
+
+
+def record_issue(turn_id: int, steps: int = 0, source: str = "") -> None:
+    """登记一次「已下发」，供 avatar_status 判断上一条做完没有。"""
+    global _LAST_ISSUE
+    _LAST_ISSUE = {
+        "turn_id": _int(turn_id, 0),
+        "steps": _int(steps, 0),
+        "source": str(source or ""),
+        "ts": time.time(),
+    }
+
+
+def _issue_snapshot() -> dict:
+    if not _LAST_ISSUE:
+        return {}
+    settled = (_LAST_FEEDBACK.get("turn_id") == _LAST_ISSUE["turn_id"]
+               and _LAST_FEEDBACK.get("status") in _TERMINAL)
+    return {**_LAST_ISSUE, "age_s": round(time.time() - _LAST_ISSUE["ts"], 1),
+            "settled": settled}
 
 
 def record_feedback(payload: dict) -> None:
@@ -233,6 +264,7 @@ async def _emit_motion(said: str, ai: str, session_id: str, turn_id: int) -> Non
             return
         cmd.update({"session_id": session_id, "turn_id": turn_id,
                     "issued_at": time.time()})
+        record_issue(turn_id, len(cmd.get("sequence") or []), "sse")
         from app.bus import publish
         await publish("motion", cmd)
     except Exception as e:
