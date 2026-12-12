@@ -198,7 +198,7 @@ PROBE_JS = r"""
   const walkRows = await collect(120);
   const walkMode = A.mode ? A.mode().mode : null;
   A.setWalk(0);
-  await sleep(300);
+  await sleep(900);  // walkShown 阻尼 8/s，从 1 到 <0.05 约 0.4s；300ms 是临界，会偶发
   const backMode = A.mode ? A.mode().mode : null;
 
   const stats = {};
@@ -536,16 +536,18 @@ CONTRACT_JS = r"""
   const S = window.__scene;
   const A = window.__avatar;
   if (!S || !A) return { error: '缺 __scene / __avatar' };
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 用 rAF 而不是 setTimeout：headless 里 setTimeout 期间标签页可能被节流，
+  // rAF 停转会让语义 runner 的 delta 冻住，一次性动作就永远播不完（actionEnd 不发射）。
+  const frame = () => new Promise((r) => requestAnimationFrame(r));
   const stateOk = S.avatarState().ready === true && typeof S.avatarState().mode === 'string';
 
   // actionEnd 必须恰好触发一次：这是宿主做"播完再切机位"的依据。
   let ends = 0;
   const off = S.onAvatarEvent('actionEnd', () => { ends += 1; });
   A.setSemantic('bow');
-  for (let i = 0; i < 90; i += 1) { await sleep(100); if (ends > 0) break; }
+  for (let i = 0; i < 180; i += 1) { await frame(); if (ends > 0) break; }
   A.setSemantic(null);
-  for (let i = 0; i < 60; i += 1) { await sleep(100); if (ends > 1) break; }
+  for (let i = 0; i < 120; i += 1) { await frame(); if (ends > 1) break; }
   off();
 
   return { stateOk, ends };
