@@ -38,12 +38,14 @@ export const ROOM_RADIUS = 12
 // 分区按「沿墙弧长」定位（相对大屏中心，米），弯曲后三个分区落在同一块圆柱面上。
 export type ScreenZoneId = 'left' | 'center' | 'right'
 
-// 屏中心高度：屏幕纵向居中的世界 Y 值。放大后保持中心不变（王哥确认），
-// 底部 = SCREEN_CENTER_Y - SCREEN_ZONE_HEIGHT/2，顶部 = SCREEN_CENTER_Y + SCREEN_ZONE_HEIGHT/2。
-export const SCREEN_CENTER_Y = 3.35
+// 屏中心高度：由「大屏底边离地 0.8m」推导 —— 地面(-0.28) + 0.8 + 屏高 3.88/2 ≈ 2.46。
+// 若改 SCREEN_SCALE（屏高），这个值必须重新推导，不能沿用。
+// 后端与 DSH 读的是 shared/capabilities.json 的 screenCenterY；两处由
+// tests/test_geometry_contract.py 强制对齐，改一边忘了另一边会直接测试失败。
+export const SCREEN_CENTER_Y = 2.46
 // 大屏整体缩放系数：改这一处即可等比例放大整块一体屏。
 // 各区宽度、跨度、弧角、分区中心、真人交流位全部由 SCREEN_ZONE_HEIGHT 推导，机位见 studio-scene.ts。
-// 注意：后端 app/turn/capabilities.py 的 SCREEN_SCALE 需同步修改。
+// 注意：shared/capabilities.json 的 screenScale 是后端读的那一份，需同步（test_geometry_contract 会拦）。
 export const SCREEN_SCALE = 1.38
 // 分区基准高度（SCREEN_SCALE=1.0 时的设计值，米）。
 const SCREEN_ZONE_BASE_HEIGHT = 2.81

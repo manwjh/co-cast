@@ -2,7 +2,8 @@ import { fileURLToPath, URL } from 'node:url'
 import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vite'
 
-// 三页 MPA：studio（默认 /）、console、observe。
+// 三页 MPA：studio.html、console.html、observe.html（由后端 server.py 按路由提供；
+// 仓库没有 index.html，dev 根路径 / 是 404，请直接开 /studio.html）。
 // 开发代理：把后端专属前缀打到 127.0.0.1:8765（aiohttp 单进程），
 // 前端静态资源仍由 Vite 自己服务。
 export default defineConfig({

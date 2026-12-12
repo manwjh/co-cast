@@ -262,14 +262,6 @@ export function multiplyAt(
   normalizeAt(out, o)
 }
 
-/** out = conj(a)；用于从绝对姿态求"相对参考的增量"。 */
-export function conjugateAt(out: Float32Array, o: number, a: Float32Array, ao: number): void {
-  out[o] = -a[ao]
-  out[o + 1] = -a[ao + 1]
-  out[o + 2] = -a[ao + 2]
-  out[o + 3] = a[ao + 3]
-}
-
 /** 两个姿态的旋转差（角度，弧度）：用来做 golden pose 断言与收敛判断。 */
 export function poseAngleBetween(
   a: PoseBuffer, b: PoseBuffer, bone: string,

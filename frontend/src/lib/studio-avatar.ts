@@ -42,9 +42,6 @@ import {
 import { SEMANTICS, createSemanticRunner, isMotionSemantic, type MotionSemantic, type SemanticFrame, type SemanticPose } from '@/lib/studio-semantics'
 import { solveLegReach, swingToward } from '@/lib/studio-ik'
 
-/** 模型自身单位 → 场景单位的缩放（模型骨骼位移是米，场景里放大到真人比例）。 */
-const AVATAR_SCALE = 1.67
-
 /** 模型未加载时的眼睛高度（相对 root），只用于第一帧的俯仰估算。 */
 const EYE_HEIGHT_FALLBACK = 1.55
 
@@ -1323,8 +1320,8 @@ export function mountStudioAvatar(
     calibrateClipToStand(clip)
     // mixer 在动作第一次 play 时快照「原始状态」：先把骨骼还原到 bind，
     // 否则程序化层已经写进去的偏移会被当成原始值，权重 0 时会被叠加两次。
-    // stride 已经换算到**世界尺度**（baseHipsPosition 取自骨骼，含模型缩放），
-    // 这里不能再乘 AVATAR_SCALE——多乘一次会让片段被放慢 1.67 倍，脚就拖在地上打滑。
+    // stride 已经换算到世界尺度（baseHipsPosition 取自骨骼，含模型缩放），
+    // 这里不能再乘缩放——多乘一次会让片段被放慢，脚就拖在地上打滑。
     walkStride = Math.max(stride, 0.6)
     walkCycleSpeed = clip.duration > 0 ? walkStride / clip.duration : 1.2
     // 时间缩放不在这里设：步态走里程驱动，每帧在 updateBaseLayer 里把它钉成 0。
@@ -1359,7 +1356,6 @@ export function mountStudioAvatar(
   // -------------------------------------------------------------------------
   const ready = new GLTFLoader().loadAsync(modelUrl).then(async (gltf) => {
     model = gltf.scene
-    model.scale.setScalar(AVATAR_SCALE)
     model.rotation.y = -0.08
     root.add(model)
     model.traverse((item) => {
@@ -1878,7 +1874,7 @@ export function mountStudioAvatar(
 
   const settleOffset = new THREE.Vector3()
   const parentWorldScale = new THREE.Vector3()
-  /** 世界位移 → 髋骨父节点的局部单位（模型整体缩放 1.67、绕 Y 偏 −0.08）。 */
+  /** 世界位移 → 髋骨父节点的局部单位（除以模型世界缩放、绕 Y 偏 −0.08）。 */
   function worldToHipsLocal(offset: THREE.Vector3): THREE.Vector3 {
     if (!hips?.parent) return offset
     hips.parent.updateWorldMatrix(true, false)
@@ -2387,7 +2383,7 @@ export function mountStudioAvatar(
     // —— 里程驱动步态 ——
     // 相位跟"走过的米数"走，不跟时间走：走完一个步幅，步态正好走完一个周期，
     // 脚就必然落在它该落的位置。用 speed→timeScale 是间接的：阻尼有滞后、
-    // 钳位会放弃匹配、中间任何一处单位错都变成打滑（之前多乘 1.67 就是这么来的）。
+    // 钳位会放弃匹配、中间任何一处单位错都变成打滑。
     const dx = root.position.x - lastRootX
     const dz = root.position.z - lastRootZ
     lastRootX = root.position.x
@@ -2926,7 +2922,6 @@ export function mountStudioAvatar(
     baseClips.clear()
     standDeltas.clear()
     fingerCurl.clear()
-    baseClips.clear()
     model = null
   }
 

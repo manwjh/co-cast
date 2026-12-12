@@ -95,14 +95,10 @@ export interface StudioSceneHandle {
   }
   setLight: (mode: StudioLight) => void
   setProgram: (title: string, subtitle: string) => void
-  /** 准备阶段的悬浮对词屏：显示 / 收起（带全息收放动画）。 */
-  setPrepScreen: (visible: boolean, immediate?: boolean) => void
-  /** 悬浮屏前表面四角在视口中的位置；null 表示不在画面里（相机转开 / 已收起）。 */
-  getPrepScreenQuad: () => GlassScreenQuad | null
-  /** 直播阶段的对话屏：点数字人展开，显示对话记录 + 文字输入；再点数字人/点空白收起。 */
-  setLiveScreen: (visible: boolean, immediate?: boolean) => void
-  /** 直播对话屏前表面四角在视口中的位置；null 表示不可见。 */
-  getLiveScreenQuad: () => GlassScreenQuad | null
+  /** 悬浮全息玻璃屏（准备对词 / 直播对话共一块）：显示 / 收起（带全息收放动画）。 */
+  setGlassScreen: (visible: boolean, immediate?: boolean) => void
+  /** 玻璃屏前表面四角在视口中的位置；null 表示不在画面里（相机转开 / 已收起）。 */
+  getGlassScreenQuad: () => GlassScreenQuad | null
   /** 指针是否落在数字人身上（直播阶段点击数字人弹出对话屏）。 */
   pickAvatar: (clientX: number, clientY: number) => boolean
   setMedia: (media: { kind: string; url: string; title: string }) => void
@@ -251,13 +247,13 @@ const STUDIO_LAYOUT = {
   lightStrips: {
     wallX: { left: -9.2, right: 9.2 },
     size: [0.055, 4.8, 0.08] as Point,
-    y: 3.15,
+    y: 2.26,
     intensity: 1.5,
   },
   wallArt: {
     height: 2.1,
-    hangY: 3.65,
-    light: { color: '#fff1dc', intensity: 55, distance: 10, angle: 0.5, penumbra: 0.9, decay: 1.2, y: 6.2, forward: 1.4 },
+    hangY: 2.76,
+    light: { color: '#fff1dc', intensity: 55, distance: 10, angle: 0.5, penumbra: 0.9, decay: 1.2, y: 5.31, forward: 1.4 },
     // 布局：沿环形墙按「弧长」等间距。arcStart = 第一幅（最靠大屏侧）中心弧长，
     // spacing = 每幅的弧长步进。负弧长 = 西侧/左墙；越负越靠西（往左前方绕），
     // 所以左墙「往大屏反方向铺」是弧长递减（spacing 取负）。
@@ -313,24 +309,21 @@ function sideScreenPlacement() {
   }
 }
 
-// 准备阶段的悬浮对词屏：竖屏一块，悬在大屏右前方。
-// 横屏放在主持位右前方（不挡人、不挡 NOW SHOWING）；竖屏机位更窄，收进画面中央。
 // wide 机位拖动时的旋转轴心：演播室中轴（x=0, z=0），高度取腰胸之间。
-const STUDIO_ORBIT: Point = [0, 2.5, 0]
+const STUDIO_ORBIT: Point = [0, 1.5, 0]
 
-// 悬浮全息玻璃屏（准备对词屏 / 直播对话屏共用这一套姿态）。
-// 竖屏一块，悬在大屏右前方；横屏放主持位右前方（不挡人、不挡 NOW SHOWING），
-// 竖屏机位更窄，收进画面中央。
+// 悬浮全息玻璃屏（准备对词屏 / 直播对话屏共用这一块）：跟随数字人，摆在其右手侧。
 const GLASS_SCREEN_SPEC: GlassScreenSpec = {
-  width: 4.0,
-  // 顶在 6.0m，往下落到地面（ROOM_FLOOR_Y=-0.28）：高度 6.28，中心 2.86。
-  height: 6.28,
+  // 竖屏 2m 高、宽约 1.27m，与 DOM 内容层 340×534 宽高比一致、文字不变形。底部落地（ROOM_FLOOR_Y=-0.28）。
+  width: 1.27,
+  height: 2.0,
   floorY: ROOM_FLOOR_Y,
-  // 不 billboard：屏钉在空间里，朝镜头方向偏转一点，镜头一动就会看到透视和视差。
-  // 位置往大屏/墙那边收，底部落在演播室地面。
-  poses: {
-    landscape: { position: [4.8, 2.86, -2.0], scale: 1, yaw: -0.22, pitch: -0.06 },
-    portrait: { position: [2.1, 3.02, -0.8], scale: 1.05, yaw: -0.10, pitch: -0.05 },
+  // 数字人右手侧、略靠前：屏左缘离人约 0.6 m，不挡人也不挡大屏。
+  // 数字人走位时屏跟着走，始终停在它侧面。
+  follow: {
+    lateral: 1.24,
+    forward: 0.4,
+    pitch: -0.05,
   },
 }
 
@@ -346,27 +339,27 @@ const ORBIT_FOV_PORTRAIT = 60
 const ORBIT_PITCH_LIMIT = 0.55
 
 // 主播特写对准的高度（相对数字人脚下，米）：脸的位置。相机比这再高 0.1 m 左右，基本平视。
-const AI_TARGET_HEIGHT = 2.65
+const AI_TARGET_HEIGHT = 1.59
 
 // 机位只有三档：空间全局 / 主播特写 / 环视跟拍。
 const SHOTS: Record<StudioShot, ShotView> = {
-  // 空间全局：站位往中轴收、往后拉到观众席边缘，42° 收紧取景。
+  // 空间全局：站位在演播室中轴正前方、拉到观众席边缘，42° 收紧取景。
   // 三区大屏整幅入画、主播约 1/4 画高居中，左右挂画各留一点，避免大片空地。
-  wide: { position: [2.2, 5.6, 11.2], target: [-0.9, 2.4, -4.8], fov: 42 },
-  // 主播特写：机位压到眼睛高度（相机 2.52、盯 2.42，俯角不到 2°），近景收在脸和上半身。
-  ai: { position: [1.05, 2.52, CENTER.z + 3.2], target: [0.03, 2.42, CENTER.z], fov: 33 },
+  wide: { position: [0, 5.6, 11.2], target: [0, 2.4, -4.8], fov: 42 },
+  // 主播特写：机位压到眼睛高度（相机 1.51、盯 1.45，俯角不到 2°），近景收在脸和上半身。
+  ai: { position: [1.05, 1.51, CENTER.z + 3.2], target: [0.03, 1.45, CENTER.z], fov: 33 },
   orbit: { position: ORBIT_POSITION, target: ORBIT_TARGET, fov: ORBIT_FOV },
 }
 
 // 跳舞时的全身取景：AI 主播特写会裁掉腿，舞蹈要看全身。位置相对数字人，y 取绝对高度。
-const DANCE_AI_SHOT: ShotView = { position: [0.95, 1.4, 5.3], target: [0, 0.98, 0], fov: 36 }
-const DANCE_AI_SHOT_PORTRAIT: ShotView = { position: [0.95, 1.6, 6.3], target: [0, 1.0, 0], fov: 44 }
+const DANCE_AI_SHOT: ShotView = { position: [0.95, 0.84, 5.3], target: [0, 0.59, 0], fov: 36 }
+const DANCE_AI_SHOT_PORTRAIT: ShotView = { position: [0.95, 0.96, 6.3], target: [0, 0.6, 0], fov: 44 }
 
 const PORTRAIT_SHOTS: Record<StudioShot, ShotView> = {
-  // 竖屏宽度窄：机位收进房间内并略偏右，fov 放大，保证整面三区大屏完整入画。
-  wide: { position: [3.0, 6.2, 10.6], target: [1.0, 2.4, -6.0], fov: 64 },
+  // 竖屏宽度窄：机位收进房间内居中，fov 放大，保证整面三区大屏完整入画。
+  wide: { position: [0, 6.2, 10.6], target: [0, 2.4, -6.0], fov: 64 },
   // 竖屏同样压到眼睛高度，只是退远一点、视场放大，别把人裁得只剩一张脸。
-  ai: { position: [1.15, 2.56, CENTER.z + 3.6], target: [0.03, 2.38, CENTER.z], fov: 42 },
+  ai: { position: [1.15, 1.53, CENTER.z + 3.6], target: [0.03, 1.43, CENTER.z], fov: 42 },
   orbit: { position: ORBIT_POSITION, target: ORBIT_TARGET, fov: ORBIT_FOV_PORTRAIT },
 }
 
@@ -390,7 +383,7 @@ export const LIGHT_PRESETS: Record<StudioLight, LightPreset> = {
   rose: { key: '#ffeaf1', rim: '#ffc2d6', ambient: '#ffd2e0', ambientIntensity: 15, exposure: 1.0, label: '玫瑰粉' },
 }
 
-/** 挂载参数：目前只有形象模型。换模型要重载骨架，所以只在挂载时定，不支持热切。 */
+/** 挂载参数：形象模型的初始 URL；运行中热换走 setAvatarModel()。 */
 export interface StudioSceneOptions {
   avatarModelUrl?: string
 }
@@ -1129,8 +1122,6 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
 
   let avatar = mountStudioAvatar(new THREE.Vector3(CENTER.x, CENTER.y, CENTER.z), options.avatarModelUrl)
   world.add(avatar.root)
-  const avatarFollowPosition = avatar.root.position.clone()
-  const followDelta = new THREE.Vector3()
 
   const particlesGeometry = new THREE.BufferGeometry()
   const particlePositions = new Float32Array(STUDIO_LAYOUT.particles.count * 3)
@@ -1215,32 +1206,40 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   const DEFAULT_MAX_POLAR = Math.PI * 0.48
   // AI 机位盯的高度：平时盯脸（见 AI_TARGET_HEIGHT），跳舞时降到腰腿之间好让全身入画。
   let aiTargetHeight = AI_TARGET_HEIGHT
+  // 相机相对数字人的偏移：setShot('ai') 时从机位定义反推，之后按数字人朝向旋转，始终正面拍。
+  let aiSideOffset = 0
+  let aiForwardOffset = 0
+  let aiCameraY = 0
+  // 用户手动拖拽后，暂停自动朝向跟随的截止时间（毫秒）。
+  let aiManualUntil = 0
   let alive = true
   let frame = 0
   let lastRenderAt = 0
   const clock = new THREE.Clock()
 
-  // ===== 悬浮全息玻璃屏（组件化）：准备对词屏 + 直播对话屏 =====
-  // 3D 层统一由 studio-glass-screen 实现；两块屏互斥显示——
-  // 准备阶段对词（prepScreen）、直播阶段点数字人对话（liveScreen）。
-  const glassDeps = { scene, world, camera, renderer, makeTexture }
-  const prepScreen = mountGlassScreen(glassDeps, GLASS_SCREEN_SPEC, () => portrait)
-  const liveScreen = mountGlassScreen(glassDeps, GLASS_SCREEN_SPEC, () => portrait)
+  // ===== 悬浮全息玻璃屏（组件化）：准备对词屏 + 直播对话屏共用一块 =====
+  // 准备阶段对词、直播阶段点数字人对话，同一块屏随阶段切换内容、随数字人走位。
+  const glassDeps = {
+    scene,
+    world,
+    camera,
+    renderer,
+    makeTexture,
+    getFollow: () => ({
+      x: avatar.root.position.x,
+      y: avatar.root.position.y,
+      z: avatar.root.position.z,
+      yaw: avatar.root.rotation.y,
+    }),
+  }
+  const glassScreen = mountGlassScreen(glassDeps, GLASS_SCREEN_SPEC)
 
-  function setPrepScreen(visible: boolean, immediate = false) {
-    prepScreen.setVisible(visible, immediate)
+  function setGlassScreen(visible: boolean, immediate = false) {
+    glassScreen.setVisible(visible, immediate)
   }
 
-  function getPrepScreenQuad(): GlassScreenQuad | null {
-    return prepScreen.getQuad()
-  }
-
-  function setLiveScreen(visible: boolean, immediate = false) {
-    liveScreen.setVisible(visible, immediate)
-  }
-
-  function getLiveScreenQuad(): GlassScreenQuad | null {
-    return liveScreen.getQuad()
+  function getGlassScreenQuad(): GlassScreenQuad | null {
+    return glassScreen.getQuad()
   }
 
   function isOrbitView() {
@@ -1464,6 +1463,22 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     }
   }
 
+  /** 按数字人当前朝向，把 AI 机位的相机摆到其正面（右侧 aiSideOffset、前方 aiForwardOffset）。 */
+  function computeAiView(fov: number): ShotView {
+    const yaw = avatar.root.rotation.y
+    const rightX = Math.cos(yaw), rightZ = -Math.sin(yaw)
+    const fwdX = Math.sin(yaw), fwdZ = Math.cos(yaw)
+    return {
+      position: [
+        avatar.root.position.x + rightX * aiSideOffset + fwdX * aiForwardOffset,
+        aiCameraY,
+        avatar.root.position.z + rightZ * aiSideOffset + fwdZ * aiForwardOffset,
+      ],
+      target: [avatar.root.position.x, avatar.root.position.y + aiTargetHeight, avatar.root.position.z],
+      fov,
+    }
+  }
+
   function setShot(shot: StudioShot, animate = true) {
     activeShot = shot
     let definition: ShotView = (portrait ? PORTRAIT_SHOTS : SHOTS)[shot]
@@ -1479,15 +1494,14 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     if (shot === 'ai') {
       if (danceFraming) definition = portrait ? DANCE_AI_SHOT_PORTRAIT : DANCE_AI_SHOT
       aiTargetHeight = danceFraming ? definition.target[1] : AI_TARGET_HEIGHT
-      const dx = avatar.root.position.x - CENTER.x
-      const dz = avatar.root.position.z - CENTER.z
-      definition = {
-        ...definition,
-        position: [definition.position[0] + dx, definition.position[1], definition.position[2] + dz],
-        target: [avatar.root.position.x, avatar.root.position.y + aiTargetHeight, avatar.root.position.z],
-      }
+      // 相机相对数字人的偏移：definition.position 是数字人在 CENTER、面向观众(yaw=0)
+      // 时的绝对位置，减 CENTER 得到右侧/前方偏移；之后按数字人朝向旋转，始终正面拍。
+      aiSideOffset = definition.position[0] - CENTER.x
+      aiForwardOffset = definition.position[2] - CENTER.z
+      aiCameraY = definition.position[1]
+      aiManualUntil = 0
+      definition = computeAiView(definition.fov)
     }
-    avatarFollowPosition.copy(avatar.root.position)
     applyViewInternal(definition, animate, false)
   }
 
@@ -1939,8 +1953,6 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     if (orientationChanged) setShot(activeShot, false)
     // 横竖屏换的是机位表，窗口缩放换的是取景框宽高比：两种情况都要重建标记。
     if (cameraGuides) buildCameraGuides()
-    prepScreen.applyLayout()
-    liveScreen.applyLayout()
   }
 
   const resizeObserver = new ResizeObserver(resize)
@@ -1948,6 +1960,10 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   resize()
   setShot('wide', false)
   renderer.domElement.addEventListener('pointerdown', onCameraPointerDown)
+  // AI 特写下用户手动拖拽，暂停自动朝向跟随 2s，让手动角度保持一会儿。
+  controls.addEventListener('controlstart', () => {
+    if (activeShot === 'ai') aiManualUntil = performance.now() + 2000
+  })
 
   function animate(now = 0) {
     if (!alive) return
@@ -1973,13 +1989,11 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
         applyOrbitLook(false)
       }
     }
-    if (activeShot === 'ai') {
-      followDelta.subVectors(avatar.root.position, avatarFollowPosition)
-      if (followDelta.lengthSq() > 1e-8) {
-        camera.position.add(followDelta)
-        controls.setTarget(avatar.root.position.x, avatar.root.position.y + aiTargetHeight, avatar.root.position.z, false)
-        avatarFollowPosition.copy(avatar.root.position)
-      }
+    if (activeShot === 'ai' && !viewTransitioning && performance.now() >= aiManualUntil) {
+      // 相机钉在数字人朝向正前方：移动跟位、转身跟向；用户拖拽后暂停 2s 再恢复。
+      const view = computeAiView(targetFov)
+      camera.position.set(view.position[0], view.position[1], view.position[2])
+      controls.setTarget(view.target[0], view.target[1], view.target[2], false)
     }
     if (Math.abs(camera.fov - targetFov) > 0.01) {
       camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 8, delta)
@@ -1990,9 +2004,8 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     stripMaterials.forEach((material, index) => {
       material.emissiveIntensity = 1.5 + Math.sin(elapsed * 0.7 + index) * 0.18
     })
-    // 屏固定在空间里，不跟随机位；收放进度用阻尼，别让 3D 屏和 DOM 内容脱节。
-    prepScreen.update(elapsed, delta)
-    liveScreen.update(elapsed, delta)
+    // 屏跟随数字人走位；收放进度用阻尼，别让 3D 屏和 DOM 内容脱节。
+    glassScreen.update(elapsed, delta)
     for (const stage of holoStages) stage.update(elapsed, delta)
     sky.update(elapsed, delta)
     // 相机自己所在的机位不画：标记就在镜头里，会糊住画面。
@@ -2016,7 +2029,6 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     avatar = mountStudioAvatar(position, url)
     avatar.root.rotation.y = yaw
     world.add(avatar.root)
-    avatarFollowPosition.copy(position)
   }
 
   function memory() {
@@ -2042,8 +2054,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     clearMedia()
     setHostVideo(null)
     for (const slot of WINDOW_SLOTS) setAppScreen(slot, null)
-    prepScreen.dispose()
-    liveScreen.dispose()
+    glassScreen.dispose()
     for (const stage of holoStages) stage.dispose()
     sky.dispose()
     programTexture?.dispose()
@@ -2065,5 +2076,5 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setPrepScreen, getPrepScreenQuad, setLiveScreen, getLiveScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setAvatarModel, memory, avatarState, onAvatarEvent, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, setFloorText, destroy }
+  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setGlassScreen, getGlassScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setAvatarModel, memory, avatarState, onAvatarEvent, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, setFloorText, destroy }
 }

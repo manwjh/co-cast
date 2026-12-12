@@ -75,11 +75,11 @@ def main():
     for ui in ("人物接入", "手动机位", "设置", "演播室设置"):
         (ok if ui in _stu_src else bad)("演播室界面存在：%s" % ui)
     # 准备阶段的开播入口在演播室悬浮屏上，不在导演台；别让导演台那句提示文案把检查骗过去。
-    for ui in ("开始直播", "prep-screen", "setPrepScreen", "getPrepScreenQuad"):
+    for ui in ("开始直播", "prep-screen", "setGlassScreen", "getGlassScreenQuad"):
         (ok if ui in _stu_src else bad)("演播室准备屏存在：%s" % ui)
     _scene = Path(ROOT, "frontend", "src", "lib", "studio-scene.ts")
     _scene_src = _scene.read_text(encoding="utf-8") if _scene.is_file() else ""
-    for ui in ("setPrepScreen", "getPrepScreenQuad"):
+    for ui in ("setGlassScreen", "getGlassScreenQuad"):
         (ok if ui in _scene_src else bad)("场景准备屏接口存在：%s" % ui)
 
     # 2 版面：观看 + 主画面，全部只改传入字段

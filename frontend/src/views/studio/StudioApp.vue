@@ -279,7 +279,7 @@ function persistWallArtImages() {
   }
 }
 const avatarModels = AVATAR_MODELS
-// 形象模型：整份 GLB。换模型要重载骨架与动画，只在页面挂载时生效，不热切。
+// 形象模型：整份 GLB。热换会重载骨架与动画，有 1~2s 空窗（setAvatarModel）。
 const avatarModel = ref<AvatarModel>(resolveAvatarModel(undefined).id)
 const outfitMode = ref<OutfitVariant>('studio')
 const bodyShape = ref<BodyShape>('standard')
@@ -739,7 +739,6 @@ function startDemo() {
 }
 
 /**
- * 动作指令被门禁挡下时回报给下发端。
  * 动作指令被门禁挡下时回报给下发端，MCP 才能知道指令没有生效。
  */
 function reportCommandRejected(event: MotionEvent, reason: RejectReason | null) {
@@ -932,7 +931,7 @@ function syncPrepScreen(immediate = false) {
     }
     const fresh = !prepScreenOn.value
     prepScreenOn.value = true
-    scene?.setPrepScreen(true, immediate)
+    scene?.setGlassScreen(true, immediate)
     if (fresh) {
       void loadPrep(true)
       void prepToBottom(true)
@@ -940,7 +939,7 @@ function syncPrepScreen(immediate = false) {
     startPrepPoll()
     return
   }
-  scene?.setPrepScreen(false)
+  scene?.setGlassScreen(false)
   stopPrepPoll()
   if (!prepScreenOn.value) return
   if (prepCloseTimer) clearTimeout(prepCloseTimer)
@@ -948,7 +947,7 @@ function syncPrepScreen(immediate = false) {
     prepScreenOn.value = false
     prepCloseTimer = null
     // 动画可能因为切后台停在半路：到点强制落到最终态，别留一块残影。
-    scene?.setPrepScreen(false, true)
+    scene?.setGlassScreen(false, true)
   }, 900)
 }
 
@@ -961,16 +960,16 @@ function dismissPrepScreen() {
 function reopenPrepScreen() {
   prepDismissed.value = false
   prepScreenOn.value = true
-  scene?.setPrepScreen(true)
+  scene?.setGlassScreen(true)
   void loadPrep(true)
   void prepToBottom(true)
   startPrepPoll()
 }
 
-// 把 340x425 的内容平面映射到 3D 屏前表面的四个投影角点。
+// 把 340x534 的内容平面映射到 3D 屏前表面的四个投影角点。
 // 这不是简单的 translate+scale：透视投影下四角不构成矩形，必须用 matrix3d 做单应变换，
 // 内容才会跟着屏一起“斜过去”，而不是始终正对镜头浮在界面上。
-function prepQuadMatrix(w: number, h: number, points: Array<{ x: number; y: number }>): string {
+function glassQuadMatrix(w: number, h: number, points: Array<{ x: number; y: number }>): string {
   const [p0, p1, p2, p3] = points
   const x0 = p0.x, y0 = p0.y
   const x1 = p1.x, y1 = p1.y
@@ -1014,38 +1013,15 @@ function prepQuadMatrix(w: number, h: number, points: Array<{ x: number; y: numb
 }
 
 // 把 DOM 内容贴到 3D 屏前表面；收屏时同步裁切，文字不会先于玻璃消失。
-function syncPrepDom() {
-  const el = prepScreenEl.value
+// 准备对词屏与直播对话屏共用同一块 3D 玻璃，这里只按传入的 DOM 元素贴合。
+function syncGlassDom(el: HTMLElement | null) {
   if (!el) return
-  const quad = scene?.getPrepScreenQuad()
+  const quad = scene?.getGlassScreenQuad()
   if (!quad) {
     el.style.visibility = 'hidden'
     return
   }
-  const transform = prepQuadMatrix(340, 534, quad.points)
-  if (!transform) {
-    el.style.visibility = 'hidden'
-    return
-  }
-  el.style.visibility = 'visible'
-  el.style.transform = transform
-  el.style.clipPath = `inset(0 0 ${Math.max(0, Math.min(100, (1 - quad.clip) * 100))}% 0)`
-  el.style.opacity = String(Math.min(1, Math.max(0, quad.clip * quad.clip * 1.35)))
-  el.style.pointerEvents = quad.clip > 0.55 ? 'auto' : 'none'
-}
-
-// ---------------------------------------------------------------- 直播对话屏
-// 直播阶段点数字人弹出：对话记录 + 键盘输入。3D 玻璃复用同一套玻璃屏组件，这里只贴 DOM。
-
-function syncLiveDom() {
-  const el = liveScreenEl.value
-  if (!el) return
-  const quad = scene?.getLiveScreenQuad()
-  if (!quad) {
-    el.style.visibility = 'hidden'
-    return
-  }
-  const transform = prepQuadMatrix(340, 534, quad.points)
+  const transform = glassQuadMatrix(340, 534, quad.points)
   if (!transform) {
     el.style.visibility = 'hidden'
     return
@@ -1106,7 +1082,7 @@ function openLiveScreen() {
     liveCloseTimer = null
   }
   liveScreenOn.value = true
-  scene?.setLiveScreen(true)
+  scene?.setGlassScreen(true)
   void syncLiveHistory()
   nextTick(() => {
     liveInputEl.value?.focus()
@@ -1115,14 +1091,14 @@ function openLiveScreen() {
 }
 
 function closeLiveScreen() {
-  scene?.setLiveScreen(false)
+  scene?.setGlassScreen(false)
   if (!liveScreenOn.value) return
   if (liveCloseTimer) clearTimeout(liveCloseTimer)
   liveCloseTimer = setTimeout(() => {
     liveScreenOn.value = false
     liveCloseTimer = null
     // 动画可能因为切后台停在半路：到点强制落到最终态，别留一块残影。
-    scene?.setLiveScreen(false, true)
+    scene?.setGlassScreen(false, true)
   }, 900)
 }
 
@@ -1404,8 +1380,8 @@ function performanceLoop(now: number) {
     scene?.setAvatarDance(dance)
     if (!dance) finishDance()
   }
-  if (prepScreenOn.value) syncPrepDom()
-  if (liveScreenOn.value) syncLiveDom()
+  if (prepScreenOn.value) syncGlassDom(prepScreenEl.value)
+  if (liveScreenOn.value) syncGlassDom(liveScreenEl.value)
   performanceFrame = requestAnimationFrame(performanceLoop)
 }
 
@@ -2133,7 +2109,7 @@ onUnmounted(() => {
     <div
       v-if="prepScreenOn"
       ref="prepScreenEl"
-      class="prep-screen"
+      class="glass-screen prep-screen"
       :class="{ 'is-busy': prepBusy }"
       aria-label="准备阶段：导演对词"
     >
@@ -2200,7 +2176,7 @@ onUnmounted(() => {
     <div
       v-if="liveScreenOn"
       ref="liveScreenEl"
-      class="live-screen"
+      class="glass-screen live-screen"
       aria-label="直播对话屏"
     >
       <header class="live-screen-head">

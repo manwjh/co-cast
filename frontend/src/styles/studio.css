@@ -1238,30 +1238,6 @@ a:focus-visible {
   filter: brightness(1.1);
 }
 
-.preview-human .preview-person,
-.preview-human .preview-plinth {
-  display: none;
-}
-
-.preview-human .preview-wall {
-  top: 5px;
-  left: 15px;
-  width: 30px;
-  height: 33px;
-  border-color: var(--studio-success);
-  transform: none;
-}
-
-.preview-human .preview-wall::after {
-  top: 9px;
-  left: 10px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--studio-success);
-  box-shadow: 0 10px 0 3px #2fbd50;
-}
-
 .preview-ai .preview-person.one,
 .preview-ai .preview-plinth {
   opacity: 0.15;
@@ -1277,20 +1253,6 @@ a:focus-visible {
 
 .preview-ai .preview-wall {
   opacity: 0.3;
-}
-
-.preview-content .preview-person,
-.preview-content .preview-plinth {
-  display: none;
-}
-
-.preview-content .preview-wall {
-  top: 6px;
-  left: 13px;
-  width: 42px;
-  height: 30px;
-  border-color: var(--studio-success);
-  transform: none;
 }
 
 .settings-veil {
@@ -1989,10 +1951,6 @@ a:focus-visible {
   }
 }
 
-.performance-launch {
-  margin-top: 8px;
-}
-
 /* 全动作演练：分组标签 + 单项入口。练的是身体，视觉上比普通开关重一档。 */
 .demo-tabs {
   display: flex;
@@ -2118,9 +2076,9 @@ a:focus-visible {
   color: #b0b0b5;
 }
 
-/* ===== 准备阶段：凭空悬浮的全息对词屏 =====
+/* ===== 悬浮玻璃屏共享材质（准备对词屏 / 直播对话屏共用） =====
    3D 玻璃在 studio-scene 里；这一层只负责文字、输入和按钮，按 3D 屏的投影矩形缩放/裁切。 */
-.prep-screen {
+.glass-screen {
   position: fixed;
   left: 0;
   top: 0;
@@ -2128,7 +2086,7 @@ a:focus-visible {
   width: 340px;
   height: 534px;
   box-sizing: border-box;
-  /* 准备阶段的底部机位栏要一直可见：留出它的高度，开播键/发送键别被压住。
+  /* 底部机位栏要一直可见：留出它的高度，开播键/发送键别被压住。
      64px 是按 757–1080 的窗口高量出来的，底部那块玻璃空着即可。 */
   padding: 22px 22px 64px;
   display: flex;
@@ -2162,7 +2120,7 @@ a:focus-visible {
 }
 
 /* Apple 毛玻璃的两层“材质”：左上高光 + 极细噪点。内容在材质之上。 */
-.prep-screen::before {
+.glass-screen::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -2179,7 +2137,7 @@ a:focus-visible {
   animation: prepSheen 11s ease-in-out infinite;
 }
 
-.prep-screen::after {
+.glass-screen::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -2192,7 +2150,7 @@ a:focus-visible {
   opacity: 0.04;
 }
 
-.prep-screen > * {
+.glass-screen > * {
   position: relative;
   z-index: 1;
 }
@@ -2578,86 +2536,12 @@ a:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .prep-screen::before {
+  .glass-screen::before {
     animation: none;
   }
 }
 
-/* ===== 直播对话屏：点数字人弹出的玻璃屏，复用准备屏的玻璃材质语言 ===== */
-.live-screen {
-  position: fixed;
-  left: 0;
-  top: 0;
-  z-index: 4;
-  width: 340px;
-  height: 534px;
-  box-sizing: border-box;
-  padding: 22px 22px 64px;
-  display: flex;
-  flex-direction: column;
-  transform-origin: 0 0;
-  visibility: hidden;
-  opacity: 0;
-  pointer-events: none;
-  will-change: transform, opacity;
-  overflow: hidden;
-  isolation: isolate;
-  border-radius: 0;
-  border: 1px solid transparent;
-  color: #0b1c24;
-  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
-  font-size: 13px;
-  line-height: 1.5;
-  background:
-    radial-gradient(90% 70% at 92% 100%, rgba(168, 132, 255, 0.16), transparent 62%) padding-box,
-    linear-gradient(135deg, rgba(255, 255, 255, 0.50) 0%, rgba(238, 250, 255, 0.26) 35%, rgba(222, 242, 255, 0.36) 68%, rgba(245, 250, 255, 0.46) 100%) padding-box,
-    linear-gradient(135deg, rgba(255, 255, 255, 0.95), rgba(110, 240, 255, 0.55) 30%, rgba(170, 130, 255, 0.45) 64%, rgba(255, 255, 255, 0.85)) border-box;
-  box-shadow:
-    0 32px 90px rgba(3, 28, 42, 0.30),
-    0 0 0 1px rgba(0, 38, 55, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.38),
-    inset 0 0 0 1px rgba(170, 245, 255, 0.34),
-    inset 0 0 46px rgba(90, 210, 240, 0.10);
-  backdrop-filter: blur(30px) saturate(180%);
-  -webkit-backdrop-filter: blur(30px) saturate(180%);
-}
-
-.live-screen::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background:
-    linear-gradient(115deg, transparent 0 30%, rgba(255, 255, 255, 0.20) 42%, rgba(190, 245, 255, 0.12) 48%, transparent 58%),
-    radial-gradient(120% 70% at 8% 0%, rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0) 46%);
-  background-repeat: no-repeat;
-  background-size: 240% 100%, auto;
-  mix-blend-mode: screen;
-  opacity: 0.85;
-  animation: prepSheen 11s ease-in-out infinite;
-}
-
-.live-screen::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background-image: repeating-radial-gradient(circle at 17% 32%, rgba(255, 255, 255, 0) 0, rgba(255, 255, 255, 0.45) 0.5px, rgba(255, 255, 255, 0) 1px, rgba(255, 255, 255, 0) 3px);
-  background-size: 6px 6px;
-  mix-blend-mode: soft-light;
-  opacity: 0.04;
-}
-
-.live-screen > * {
-  position: relative;
-  z-index: 1;
-}
-
+/* ===== 直播对话屏（内容）：点数字人弹出的玻璃屏，玻璃材质见上方 .glass-screen ===== */
 .live-screen-head {
   display: flex;
   align-items: flex-start;
@@ -2921,12 +2805,6 @@ a:focus-visible {
   letter-spacing: 0.08em;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .live-screen::before {
-    animation: none;
-  }
 }
 
 /* ===== 屏幕右上角关闭按钮（准备屏 / 直播对话屏共用） ===== */

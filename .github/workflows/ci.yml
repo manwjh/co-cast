@@ -41,6 +41,9 @@ jobs:
       - name: 门禁清单防漂移（CI / opt_loop / tests 三方对齐）
         run: python tests/test_loop_manifest.py
 
+      - name: 几何契约（shared/capabilities.json ↔ studio-capabilities.ts）
+        run: python tests/test_geometry_contract.py
+
       - name: Live ↔ xknot 跨仓契约（55 项）
         env:
           XKNOT_SRC: ${{ github.workspace }}/.contract/xknot_tools_api

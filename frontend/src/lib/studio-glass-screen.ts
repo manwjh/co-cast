@@ -6,16 +6,9 @@ import * as THREE from 'three'
  * 3D 层只负责玻璃、外圈光和扫描线；文字/输入放在 DOM 层，按 getQuad 返回的
  * 四角投影矩形贴上来 —— 既有空间里的全息感，又能直接用原生 input 输入中文。
  *
- * 组件化后同一套玻璃屏可挂多个实例（准备对词屏 / 直播对话屏），
- * 每块屏的位置、尺寸、收放动画互不干扰。
+ * 屏跟随数字人摆放（始终在数字人侧面），不钉死在房间里：准备对词 / 直播对话
+ * 共用这一块屏，阶段切换只换 DOM 内容，玻璃本体是同一个。
  */
-
-export interface GlassScreenPose {
-  position: [number, number, number]
-  scale: number
-  yaw: number
-  pitch: number
-}
 
 export interface GlassScreenSpec {
   /** 玻璃板宽（米）。 */
@@ -24,10 +17,14 @@ export interface GlassScreenSpec {
   height: number
   /** 演播室地面 y（地面光斑落点）。 */
   floorY: number
-  /** 横屏 / 竖屏构图各一套姿态。 */
-  poses: {
-    landscape: GlassScreenPose
-    portrait: GlassScreenPose
+  /** 跟随数字人摆放的偏移（数字人本地坐标系）。 */
+  follow: {
+    /** 左右偏移（+ = 数字人右手侧，米）。 */
+    lateral: number
+    /** 前后偏移（+ = 数字人面朝的前方，米）。 */
+    forward: number
+    /** 俯仰（绕本地 X），轻微下俯。 */
+    pitch: number
   }
 }
 
@@ -44,6 +41,8 @@ export interface GlassScreenDeps {
   camera: THREE.PerspectiveCamera
   renderer: THREE.WebGLRenderer
   makeTexture: (width: number, height: number, paint: (ctx: CanvasRenderingContext2D) => void) => THREE.Texture
+  /** 跟随目标：数字人的世界位置与朝向；屏摆到它侧面。 */
+  getFollow: () => { x: number; y: number; z: number; yaw: number }
 }
 
 export interface GlassScreenHandle {
@@ -51,9 +50,7 @@ export interface GlassScreenHandle {
   setVisible: (visible: boolean, immediate?: boolean) => void
   /** 屏前表面四角投影（供 DOM 层做单应贴合）；未展开或不可见返回 null。 */
   getQuad: () => GlassScreenQuad | null
-  /** 横竖屏切换后重新摆放。 */
-  applyLayout: () => void
-  /** 每帧推进收放动画（damp + 应用）。 */
+  /** 每帧推进收放动画，并让屏跟随数字人摆放。 */
   update: (elapsed: number, delta: number) => void
   /** 释放资源并从场景移除。 */
   dispose: () => void
@@ -62,7 +59,6 @@ export interface GlassScreenHandle {
 export function mountGlassScreen(
   deps: GlassScreenDeps,
   spec: GlassScreenSpec,
-  getPortrait: () => boolean,
 ): GlassScreenHandle {
   const { scene, world, camera, renderer, makeTexture } = deps
 
@@ -144,13 +140,21 @@ export function mountGlassScreen(
   let anim = 0
   let lastElapsed = 0
 
-  function applyLayout() {
-    const pose = getPortrait() ? spec.poses.portrait : spec.poses.landscape
-    group.position.set(...pose.position)
-    group.scale.setScalar(pose.scale)
-    group.rotation.set(pose.pitch, pose.yaw, 0)
-    light.position.set(pose.position[0], pose.position[1], pose.position[2])
-    floor.position.set(pose.position[0], spec.floorY + 0.012, pose.position[2])
+  function applyFollow() {
+    const f = deps.getFollow()
+    // 屏钉在数字人侧面：左右沿数字人右手侧、前后沿其面朝方向，随走位一起移动。
+    const rightX = Math.cos(f.yaw)
+    const rightZ = -Math.sin(f.yaw)
+    const fwdX = Math.sin(f.yaw)
+    const fwdZ = Math.cos(f.yaw)
+    const tx = f.x + rightX * spec.follow.lateral + fwdX * spec.follow.forward
+    const tz = f.z + rightZ * spec.follow.lateral + fwdZ * spec.follow.forward
+    // 底部落地：中心 = 地面 + 半高，垂直位置只由 floorY 和 height 决定。
+    const centerY = spec.floorY + spec.height / 2
+    group.position.set(tx, centerY, tz)
+    group.rotation.set(spec.follow.pitch, f.yaw, 0)
+    light.position.set(tx, centerY, tz)
+    floor.position.set(tx, spec.floorY + 0.012, tz)
   }
 
   function applyAnim(elapsed = 0) {
@@ -219,7 +223,8 @@ export function mountGlassScreen(
 
   function update(elapsed: number, delta: number) {
     lastElapsed = elapsed
-    // 屏固定在空间里，不跟随机位；收放进度用阻尼，别让 3D 屏和 DOM 内容脱节。
+    // 屏跟随数字人走位；收放进度用阻尼，别让 3D 屏和 DOM 内容脱节。
+    applyFollow()
     const next = THREE.MathUtils.damp(anim, target, 9, delta)
     anim = Math.abs(next - anim) < 0.0004 ? target : next
     applyAnim(elapsed)
@@ -239,7 +244,7 @@ export function mountGlassScreen(
     floor.geometry.dispose()
   }
 
-  applyLayout()
+  applyFollow()
 
-  return { setVisible, getQuad, applyLayout, update, dispose }
+  return { setVisible, getQuad, update, dispose }
 }
