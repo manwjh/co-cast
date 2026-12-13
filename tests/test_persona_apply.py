@@ -96,13 +96,13 @@ def main():
             "content": "# 探针 · 测试\n\n- 建议 voice_id：nova\n\n> 我是探针。\n",
             "voice": "echo",
             "rate": 1.2,
-            "avatar": {"body": "tall", "skin": "tan", "outfit": "formal"},
+            "avatar": {"model": "mpfb"},
         })
         (ok if st_ == 200 and d.get("ok") else bad)("存人设卡（含绑定）", str(d)[:60])
 
         p = card()
         (ok if p.get("voice") == "echo" and abs(float(p.get("rate") or 0) - 1.2) < 0.001
-         and p.get("avatar", {}).get("outfit") == "formal"
+         and p.get("avatar", {}).get("model") == "mpfb"
          else bad)("列表带出绑定字段", json.dumps(p.get("avatar"), ensure_ascii=False))
         (ok if p.get("voice_hint") == "nova" else bad)(
             "正文建议音色单独放 voice_hint", repr(p.get("voice_hint")))
@@ -116,11 +116,11 @@ def main():
         (ok if abs(float(s.get("rate") or 0) - 1.2) < 0.001 else bad)(
             "本场语速跟着卡", repr(s.get("rate")))
         av = s.get("avatar") or {}
-        (ok if av == {"model": "default", "body": "tall", "skin": "tan",
-                      "outfit": "formal"} else bad)(
+        (ok if av == {"model": "mpfb"} else bad)(
             "本场形象跟着卡", json.dumps(av, ensure_ascii=False))
 
-        # 3 准备阶段换回默认「半拍」：绑定的东西一起退回去，不许残留
+        # 3 准备阶段换回默认「半拍」：绑定的音色/语速退回去；默认人设没绑 model，
+        #    形象沿用台上当前这个（不解耦会在导演台挑好人后一换人设就被打回默认）
         st_, d = req("/__identity", {"title": "绑定验证", "subtitle": "换回默认",
                                      "persona": ""})
         (ok if st_ == 200 and d.get("ok") else bad)("换回默认人设", str(d)[:60])
@@ -128,12 +128,12 @@ def main():
         (ok if s.get("voice") == "" else bad)("旧音色不残留", repr(s.get("voice")))
         (ok if abs(float(s.get("rate") or 0) - 1.0) < 0.001 else bad)(
             "语速回默认", repr(s.get("rate")))
-        (ok if (s.get("avatar") or {}).get("body") == "standard" else bad)(
-            "形象回默认", json.dumps(s.get("avatar"), ensure_ascii=False))
+        (ok if (s.get("avatar") or {}).get("model") == "mpfb" else bad)(
+            "形象沿用当前（默认人设没绑 model）", json.dumps(s.get("avatar"), ensure_ascii=False))
 
         # 4 坏形象被拒，且不改原值
         before = st().get("avatar")
-        st_, d = req("/__stage", {"avatar": {"body": "bad id!"}})
+        st_, d = req("/__stage", {"avatar": {"model": "bad id!"}})
         (ok if st_ == 400 else bad)("坏形象参数被拒", str(st_))
         (ok if st().get("avatar") == before else bad)("被拒后形象不动")
 

@@ -23,7 +23,7 @@ import { DANCE_MOVE_LABELS, DANCE_ROUTINES, createDancePlayer, type DancePlayer 
 import { createStudioMusic } from '@/lib/studio-music'
 import { createWindowCapture, type WindowCaptureHandle } from '@/lib/studio-window-source'
 import type { MotionEvent } from '@/api/types'
-import type { AvatarPhase, OutfitVariant, BodyShape, SkinTone } from '@/lib/studio-avatar'
+import type { AvatarPhase } from '@/lib/studio-avatar'
 import { useStageStore } from '@/stores/stage'
 import { useVoice } from '@/composables/useVoice'
 import { connectSse } from '@/api/sse'
@@ -48,28 +48,6 @@ const lightModes: { id: StudioLight; name: string; color: string }[] =
     name: LIGHT_PRESETS[id].label,
     color: LIGHT_PRESETS[id].key,
   }))
-const outfits: { id: OutfitVariant; name: string; hint: string }[] = [
-  { id: 'studio', name: '演播室蓝灰', hint: '低饱和主播套装' },
-  { id: 'classic', name: '经典', hint: '原版造型' },
-  { id: 'jk', name: 'JK 学院', hint: '白衬衫 + 格纹裙' },
-  { id: 'scholar', name: '学院风', hint: '藏青 + 紫格' },
-  { id: 'casual', name: '休闲', hint: '浅蓝 + 牛仔' },
-  { id: 'formal', name: '正装', hint: '深灰西装' },
-  { id: 'sport', name: '运动', hint: '亮色条纹' },
-]
-const bodyShapes: { id: BodyShape; name: string; hint: string }[] = [
-  { id: 'standard', name: '标准', hint: '原本身材' },
-  { id: 'tall', name: '高挑', hint: '整体更高' },
-  { id: 'petite', name: '娇小', hint: '整体更小' },
-  { id: 'athletic', name: '健硕', hint: '肩宽体壮' },
-]
-const skinTones: { id: SkinTone; name: string; hint: string }[] = [
-  { id: 'fair', name: '白皙', hint: '偏白' },
-  { id: 'natural', name: '自然', hint: '原肤色' },
-  { id: 'tan', name: '小麦', hint: '偏暖' },
-  { id: 'deep', name: '深色', hint: '偏深' },
-]
-
 interface LiveLine { id: number; speaker: string; text: string }
 
 interface CustomShot {
@@ -280,10 +258,7 @@ function persistWallArtImages() {
 }
 const avatarModels = AVATAR_MODELS
 // 形象模型：整份 GLB。热换会重载骨架与动画，有 1~2s 空窗（setAvatarModel）。
-const avatarModel = ref<AvatarModel>(resolveAvatarModel(undefined).id)
-const outfitMode = ref<OutfitVariant>('studio')
-const bodyShape = ref<BodyShape>('standard')
-const skinTone = ref<SkinTone>('natural')
+const avatarModel = ref<AvatarModel>('default')
 const transition = ref<'smooth' | 'cut'>('smooth')
 const settingsOpen = ref(false)
 // 排练互斥：表情 / 节目 / 步态 / 舞蹈，同一时刻只允许一段在跑。
@@ -295,6 +270,8 @@ const drillActive = computed(() => rehearsalKind.value === 'drill')
 const cleanMode = ref(false)
 const ready = ref(false)
 const error = ref('')
+/** 数字人模型加载/契约校验失败的原因（持久显示，直到热换成功才清空）。 */
+const avatarLoadError = ref('')
 const signalConnected = ref(false)
 const elapsed = ref(0)
 const clockTick = ref(0)
@@ -765,6 +742,15 @@ function publishAvatarState() {
   if (!scene) return
   const state = scene.avatarState()
   commandGate.update({ ready: state.ready })
+  // 模型加载失败：如实反映在页面上，而不是只留 console 里一条 error 让舞台空转。
+  if (state.loadError) {
+    if (avatarLoadError.value !== state.loadError) {
+      avatarLoadError.value = state.loadError
+      notify('形象加载失败：' + state.loadError)
+    }
+  } else if (avatarLoadError.value) {
+    avatarLoadError.value = ''
+  }
   void fetch('/__motion/state', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1526,28 +1512,15 @@ function windowSlotLabel(slot: WindowSlot) {
 /** 换形象模型：热换（释放旧模型、原地挂新的），不刷新页面。 */
 function setAvatarModel(id: AvatarModel) {
   if (id === avatarModel.value) return
+  const next = resolveAvatarModel(id)
+  if (!next) {
+    notify('形象模型不存在：' + id)
+    return
+  }
   avatarModel.value = id
   pushAvatar()
-  scene?.setAvatarModel(resolveAvatarModel(id).url)
+  scene?.setAvatarModel(next.url)
   notify('形象模型已切换')
-}
-
-function setOutfit(variant: OutfitVariant) {
-  outfitMode.value = variant
-  scene?.setAvatarOutfit(variant)
-  pushAvatar()
-}
-
-function setBodyShape(shape: BodyShape) {
-  bodyShape.value = shape
-  scene?.setAvatarBodyShape(shape)
-  pushAvatar()
-}
-
-function setSkinTone(tone: SkinTone) {
-  skinTone.value = tone
-  scene?.setAvatarSkinTone(tone)
-  pushAvatar()
 }
 
 function stopHostVideo() {
@@ -1798,49 +1771,36 @@ watch(() => store.state?.media, () => {
 // 舞台自己改了也写回去，刷新后不至于又变回预设。
 // 只比「三个 id 拼出来的 key」，不比对象引用 —— SSE 每帧都是新对象，
 // 直接 watch 对象会在任何状态变更时重贴一遍贴图。
-const AVATAR_OUTFIT_IDS = new Set<string>(outfits.map((x) => x.id))
-const AVATAR_BODY_IDS = new Set<string>(bodyShapes.map((x) => x.id))
-const AVATAR_SKIN_IDS = new Set<string>(skinTones.map((x) => x.id))
 let avatarAppliedKey = ''
 let avatarLocalAt = 0
 
-type AvatarLookPatch = { model?: string; body?: string; skin?: string; outfit?: string }
+type AvatarLookPatch = { model?: string }
 
 function avatarKey(a?: AvatarLookPatch) {
-  return a ? [a.model || '', a.body || '', a.skin || '', a.outfit || ''].join('|') : ''
+  return a ? (a.model || '') : ''
 }
 
-/** 只贴确实变了的维度：换肤色不该把服装也重刷一遍。 */
+/** 只贴确实变了的模型：换模型骨架与动画都要换，这里必须真的调 scene。 */
 function applyAvatarLook(a?: AvatarLookPatch) {
   if (!a) return
-  // 模型是「换一个人」，不是换装：骨架与动画都要换。这里必须真的调 scene，
-  // 只改 avatarModel 的话，从别处（MCP / 另一个窗口 / 开新场带过来的形象）
-  // 推过来的模型只会让下拉框变、台上的人不变——看着像「选了没反应」。
   if (a.model && a.model !== avatarModel.value) {
     const next = resolveAvatarModel(a.model)
+    if (!next) {
+      // 状态里带了一个不认识的模型 id：如实报出来，不静默换成默认（否则"存了没反应"）。
+      notify('形象模型不认识：' + a.model)
+      return
+    }
     if (next.id !== avatarModel.value) {
       avatarModel.value = next.id
       scene?.setAvatarModel(next.url)
       notify('形象模型已切换')
     }
   }
-  if (a.outfit && AVATAR_OUTFIT_IDS.has(a.outfit) && a.outfit !== outfitMode.value) {
-    outfitMode.value = a.outfit as OutfitVariant
-    scene?.setAvatarOutfit(outfitMode.value)
-  }
-  if (a.body && AVATAR_BODY_IDS.has(a.body) && a.body !== bodyShape.value) {
-    bodyShape.value = a.body as BodyShape
-    scene?.setAvatarBodyShape(bodyShape.value)
-  }
-  if (a.skin && AVATAR_SKIN_IDS.has(a.skin) && a.skin !== skinTone.value) {
-    skinTone.value = a.skin as SkinTone
-    scene?.setAvatarSkinTone(skinTone.value)
-  }
 }
 
 /** 本页改的形象写回服务端：回声明媚（next 状态里会带回来），先记 key 再发。 */
 function pushAvatar() {
-  const look = { model: avatarModel.value, body: bodyShape.value, skin: skinTone.value, outfit: outfitMode.value }
+  const look = { model: avatarModel.value }
   avatarAppliedKey = avatarKey(look)
   avatarLocalAt = Date.now()
   void fetch('/__stage', {
@@ -1917,7 +1877,8 @@ onMounted(async () => {
   try {
     if (!sceneEl.value) return
     scene = mountStudioScene(sceneEl.value, {
-      avatarModelUrl: resolveAvatarModel(avatarModel.value).url,
+      // avatarModel 是 AvatarModel（已知 id），resolve 一定非空；空 url 宁可崩也不静默换默认。
+      avatarModelUrl: resolveAvatarModel(avatarModel.value)!.url,
     })
     // 状态一变就推给后端：MCP 才能回答"现在在干什么"。
     // modeChange 很少（走路/动作/舞蹈进出），不需要节流。
@@ -1947,13 +1908,10 @@ onMounted(async () => {
     focusSurface.addEventListener('dragover', onWallArtDragOver)
     focusSurface.addEventListener('dragleave', onWallArtDragLeave)
     focusSurface.addEventListener('drop', onWallArtDrop)
-    scene.setAvatarOutfit(outfitMode.value)
     // 仅 ?debug：让验收脚本能直接热换/销毁，不必刷新页面。
     if (new URLSearchParams(location.search).has('debug')) {
       ;(window as unknown as Record<string, unknown>).__scene = scene
     }
-    scene.setAvatarBodyShape(bodyShape.value)
-    scene.setAvatarSkinTone(skinTone.value)
     applyWallChoice()
     // 恢复已拖拽换过的画框（DataURL 直接喂回场景，刷新后保留）。
     for (const [id, dataUrl] of Object.entries(wallArtImages)) {
@@ -2481,25 +2439,7 @@ onUnmounted(() => {
               <span>{{ item.name }}</span><em>{{ item.hint }}</em>
             </button>
           </div>
-          <p class="settings-note">{{ avatarModels.length }} 个模型都验过契约（20 骨 + 9 表情），切换是热换不刷新。换装/肤色/体型只对 ReadyPlayerMe 材质的模型生效，其余模型保留自带服装。Rocketbox 那批的 rest 朝向没重定向，走位靠片段标定兜底。</p>
-          <h4 class="sub-head">身体</h4>
-          <div class="secondary-shots outfit-grid">
-            <button v-for="item in bodyShapes" :key="item.id" type="button" :class="{ active: bodyShape === item.id }" @click="setBodyShape(item.id)">
-              <span>{{ item.name }}</span><em>{{ item.hint }}</em>
-            </button>
-          </div>
-          <h4 class="sub-head">肤色</h4>
-          <div class="secondary-shots outfit-grid">
-            <button v-for="item in skinTones" :key="item.id" type="button" :class="{ active: skinTone === item.id }" @click="setSkinTone(item.id)">
-              <span>{{ item.name }}</span><em>{{ item.hint }}</em>
-            </button>
-          </div>
-          <h4 class="sub-head">服装</h4>
-          <div class="secondary-shots outfit-grid">
-            <button v-for="item in outfits" :key="item.id" type="button" :class="{ active: outfitMode === item.id }" @click="setOutfit(item.id)">
-              <span>{{ item.name }}</span><em>{{ item.hint }}</em>
-            </button>
-          </div>
+          <p class="settings-note">{{ avatarModels.length }} 个模型都验过契约（20 骨 + 9 表情），切换是热换不刷新。体型/肤色/服装的差异已由模型本身覆盖，这里只换模型。</p>
         </section>
       </aside>
     </div>
@@ -2534,5 +2474,6 @@ onUnmounted(() => {
     <button v-if="cleanMode" class="restore-ui" type="button" @click="cleanMode = false">显示导播界面 <kbd>H</kbd></button>
     <div v-if="!ready && !error" class="scene-loading"><span class="loading-mark"></span><p>正在布置未来演播空间</p><em>LOCAL AVATAR + REAL-TIME 3D</em></div>
     <div v-if="error" class="scene-error"><h1>3D 场景暂时无法启动</h1><p>{{ error }}</p></div>
+    <div v-if="avatarLoadError" class="scene-error"><h1>数字人形象无法加载</h1><p>{{ avatarLoadError }}</p></div>
   </main>
 </template>

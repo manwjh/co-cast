@@ -1,10 +1,10 @@
-// Microsoft Rocketbox 的 114 个人物（MIT）。由 /tmp 的转换流水线产出：
+// Microsoft Rocketbox 的 110 个人物（MIT，儿童已移除）。由 /tmp 的转换流水线产出：
 //   FBX(facial) → three 的 FBXLoader 改名骨骼/表情 → GLTFExporter → 稀疏 morph + JPEG 贴图
 // 每个约 7–10 MB，morph 已稀疏化。
 //
 // 注意：骨架是 3ds Max Biped（已改名成 ReadyPlayerMe 那 20 根），rest 朝向没有重定向；
 // 舞台的片段标定会把它拉到站姿，但极端动作可能不如原生 RPM 模型自然。
-export type RocketboxCategory = 'Adults' | 'Professions' | 'Children'
+export type RocketboxCategory = 'Adults' | 'Professions'
 
 export const ROCKETBOX_MODELS = [
   { id: 'rb-female-adult-01', name: '成人 · 女 01', url: '/avatars/rocketbox/rb-female-adult-01.glb', cat: 'Adults' },
@@ -46,10 +46,6 @@ export const ROCKETBOX_MODELS = [
   { id: 'rb-male-adult-19', name: '成人 · 男 19', url: '/avatars/rocketbox/rb-male-adult-19.glb', cat: 'Adults' },
   { id: 'rb-male-adult-20', name: '成人 · 男 20', url: '/avatars/rocketbox/rb-male-adult-20.glb', cat: 'Adults' },
   { id: 'rb-male-adult-21', name: '成人 · 男 21', url: '/avatars/rocketbox/rb-male-adult-21.glb', cat: 'Adults' },
-  { id: 'rb-female-child-01', name: '儿童 · 女 儿童 01', url: '/avatars/rocketbox/rb-female-child-01.glb', cat: 'Children' },
-  { id: 'rb-female-child-02', name: '儿童 · 女 儿童 02', url: '/avatars/rocketbox/rb-female-child-02.glb', cat: 'Children' },
-  { id: 'rb-male-child-01', name: '儿童 · 男 儿童 01', url: '/avatars/rocketbox/rb-male-child-01.glb', cat: 'Children' },
-  { id: 'rb-male-child-02', name: '儿童 · 男 儿童 02', url: '/avatars/rocketbox/rb-male-child-02.glb', cat: 'Children' },
   { id: 'rb-business-female-01', name: '职业 · 商务 女 01', url: '/avatars/rocketbox/rb-business-female-01.glb', cat: 'Professions' },
   { id: 'rb-business-female-02', name: '职业 · 商务 女 02', url: '/avatars/rocketbox/rb-business-female-02.glb', cat: 'Professions' },
   { id: 'rb-business-female-03', name: '职业 · 商务 女 03', url: '/avatars/rocketbox/rb-business-female-03.glb', cat: 'Professions' },

@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import CameraControls from 'camera-controls'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
-import { mountStudioAvatar, type AvatarEventName, type AvatarEventPayload, type AvatarPhase, type AvatarGaze, type AvatarGesture, type AvatarMotion, type AvatarStateSnapshot, type MotionSemantic, type OutfitVariant, type BodyShape, type SkinTone } from '@/lib/studio-avatar'
+import { mountStudioAvatar, type AvatarEventName, type AvatarEventPayload, type AvatarPhase, type AvatarGaze, type AvatarGesture, type AvatarMotion, type AvatarStateSnapshot, type MotionSemantic } from '@/lib/studio-avatar'
 import {
   CENTER,
   ROOM_RADIUS,
@@ -38,7 +38,6 @@ import { mountStudioSky, type SkyData } from '@/lib/studio-sky'
 CameraControls.install({ THREE })
 
 export type { StudioShot, StudioLight } from '@/lib/studio-types'
-export type { OutfitVariant, BodyShape, SkinTone } from '@/lib/studio-avatar'
 
 type Point = [number, number, number]
 
@@ -121,9 +120,6 @@ export interface StudioSceneHandle {
   setAvatarDance: (dance: AvatarDance | null) => void
   /** 跳舞时把 AI 主播机位换成全身取景（特写会裁掉腿）；关掉后恢复。 */
   setDanceFraming: (on: boolean) => void
-  setAvatarOutfit: (variant: OutfitVariant) => void
-  setAvatarBodyShape: (shape: BodyShape) => void
-  setAvatarSkinTone: (tone: SkinTone) => void
   /** 热换形象（不刷新页面）。位置与朝向沿用旧的。 */
   setAvatarModel: (url: string) => void
   /** 渲染资源计数（几何/贴图/着色器）：验证 dispose 不泄漏用。 */
@@ -1916,27 +1912,20 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     avatar.setDance(value)
   }
 
-  function setAvatarOutfit(value: OutfitVariant) {
-    avatar.setOutfit(value)
-  }
-
-  function setAvatarBodyShape(value: BodyShape) {
-    avatar.setBodyShape(value)
-  }
-
-  function setAvatarSkinTone(value: SkinTone) {
-    avatar.setSkinTone(value)
-  }
-
   /** 状态与事件直接转发——scene 不加工，保证只有一个来源。 */
   function avatarState() {
     return avatar.state()
   }
 
+  // 热换会替换 avatar 实例；订阅得记下来，换完重新挂到新实例上，
+  // 否则 modeChange / actionEnd / loadError 会停在旧的（已 dispose）avatar 上。
+  const avatarSubscriptions: Array<{ name: AvatarEventName; cb: (payload: AvatarEventPayload[AvatarEventName]) => void }> = []
+
   function onAvatarEvent<K extends AvatarEventName>(
     name: K,
     cb: (payload: AvatarEventPayload[K]) => void,
   ) {
+    avatarSubscriptions.push({ name, cb: cb as (payload: AvatarEventPayload[AvatarEventName]) => void })
     return avatar.on(name, cb)
   }
 
@@ -2029,6 +2018,10 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     avatar = mountStudioAvatar(position, url)
     avatar.root.rotation.y = yaw
     world.add(avatar.root)
+    // 重新挂订阅：新实例的 modeChange / actionEnd / loadError 才能继续到宿主。
+    for (const sub of avatarSubscriptions) {
+      avatar.on(sub.name, sub.cb)
+    }
   }
 
   function memory() {
@@ -2076,5 +2069,5 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setGlassScreen, getGlassScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarOutfit, setAvatarBodyShape, setAvatarSkinTone, setAvatarModel, memory, avatarState, onAvatarEvent, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, setFloorText, destroy }
+  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setGlassScreen, getGlassScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarModel, memory, avatarState, onAvatarEvent, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, setFloorText, destroy }
 }

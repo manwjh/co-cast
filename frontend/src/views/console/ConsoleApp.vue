@@ -4,12 +4,10 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { connectSse } from '@/api/sse'
 import type { StageState } from '@/api/types'
 import {
-  AVATAR_BODIES,
   AVATAR_MODELS,
-  AVATAR_OUTFITS,
-  AVATAR_SKINS,
   DEFAULT_AVATAR_LOOK,
   normalizeAvatarLook,
+  visibleAvatarModels,
   type AvatarLook,
 } from '@/lib/avatar-presets'
 
@@ -102,6 +100,8 @@ const personaDraft = reactive({
   rate: 1,
   avatar: { ...DEFAULT_AVATAR_LOOK } as AvatarLook,
 })
+// 导演台模型下拉只放 native + adapted（experimental 未验证，不放出来误导选型）。
+const directorModels = visibleAvatarModels()
 // 音色下拉目前只有这几套（供应商给的 6 个基础声线）。输入框仍允许手填：
 // 换供应商时新 id 不用改前端也能试。
 const VOICE_IDS = ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer']
@@ -901,8 +901,16 @@ const pickedPersonaHint = computed(() => {
   const p = pickedPersona.value
   if (!p) return ''
   const look = normalizeAvatarLook(p.avatar)
-  const outfit = AVATAR_OUTFITS.find((o) => o.id === look.outfit)?.name || look.outfit
-  return '音色 ' + (p.voice || '服务默认') + ' · 形象 ' + outfit
+  const found = AVATAR_MODELS.find((o) => o.id === look.model)
+  const model = found ? found.name : ('未知模型:' + look.model)
+  return '音色 ' + (p.voice || '服务默认') + ' · 形象 ' + model
+})
+
+/** 人设卡里的 model 不在清单里：如实提示，而不是静默当默认。 */
+const unknownModelHint = computed(() => {
+  const m = personaDraft.avatar.model
+  if (!m || AVATAR_MODELS.some((o) => o.id === m)) return ''
+  return '模型「' + m + '」不在清单里（可能已下架或手改文件），换一个再保存。'
 })
 
 /** 用当前编辑的这张卡开新场：脏就先存，保证「用的就是看到的」。 */
@@ -1780,31 +1788,17 @@ onUnmounted(() => {
       <div class="media-hint">试听念这张卡自己的自我介绍；保存后音色下一场生效，语速立即。本场在用：{{ liveVoiceLabel }}。</div>
     </div>
 
-    <!-- ③ 形象：模型（换一个人）+ 体型/肤色/服装（同一个人换装） -->
+    <!-- ③ 形象：模型（换一个数字人） -->
     <div class="persona-sec">
       <div class="persona-sec-h"><span>③ 形象</span><a class="persona-link" href="/studio" target="_blank" rel="noopener">去舞台看 ↗</a></div>
       <div class="look-grid">
         <label>模型
           <select v-model="personaDraft.avatar.model" aria-label="形象模型">
-            <option v-for="o in AVATAR_MODELS" :key="o.id" :value="o.id">{{ o.name }}</option>
-          </select>
-        </label>
-        <label>体型
-          <select v-model="personaDraft.avatar.body" aria-label="体型">
-            <option v-for="o in AVATAR_BODIES" :key="o.id" :value="o.id">{{ o.name }}</option>
-          </select>
-        </label>
-        <label>肤色
-          <select v-model="personaDraft.avatar.skin" aria-label="肤色">
-            <option v-for="o in AVATAR_SKINS" :key="o.id" :value="o.id">{{ o.name }}</option>
-          </select>
-        </label>
-        <label>服装
-          <select v-model="personaDraft.avatar.outfit" aria-label="服装">
-            <option v-for="o in AVATAR_OUTFITS" :key="o.id" :value="o.id">{{ o.name }}</option>
+            <option v-for="o in directorModels" :key="o.id" :value="o.id">{{ o.name }}</option>
           </select>
         </label>
       </div>
+      <div v-if="unknownModelHint" class="media-hint look-warn">{{ unknownModelHint }}</div>
       <div class="media-hint">和 3D 数字人共用同一份参数；保存后本场立即生效（舞台页得连着）。换模型要刷新舞台页才会重载骨架。</div>
     </div>
 
@@ -2048,6 +2042,9 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   color: var(--dim);
   line-height: 1.5;
   letter-spacing: 0.02em;
+}
+.look-warn {
+  color: var(--warn, #d97706);
 }
 .persona-sel {
   width: 100%;

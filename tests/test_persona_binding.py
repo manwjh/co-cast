@@ -46,13 +46,12 @@ class PersonaBindingTest(unittest.TestCase):
                              "# 老耿 · 耿直\n\n- 建议 voice_id：onyx\n\n> 我是老耿。", {
             "voice": "onyx",
             "rate": 1.25,
-            "avatar": {"body": "tall", "skin": "tan", "outfit": "formal"},
+            "avatar": {"model": "mpfb"},
         })
         p = self.card()
         self.assertEqual(p["voice"], "onyx")
         self.assertAlmostEqual(p["rate"], 1.25)
-        self.assertEqual(p["avatar"],
-                         {"body": "tall", "skin": "tan", "outfit": "formal"})
+        self.assertEqual(p["avatar"], {"model": "mpfb"})
         # 正文里的「建议 voice_id」只做提示，不和绑定混为一谈
         self.assertEqual(p["voice_hint"], "onyx")
 
@@ -64,18 +63,25 @@ class PersonaBindingTest(unittest.TestCase):
 
     def test_partial_avatar_is_kept_partial(self):
         compose.save_persona("laogeng", "# 老耿 · 耿直\n\n> 我是老耿。",
-                             {"avatar": {"outfit": "sport"}})
+                             {"avatar": {"model": "mpfb"}})
         self.assertEqual(compose.persona_binding("laogeng")["avatar"],
-                         {"outfit": "sport"})
+                         {"model": "mpfb"})
+
+    def test_legacy_dimensions_are_ignored(self):
+        # 旧 _bindings.json / state.json 里的 body/skin/outfit 直接丢，不回退不报错
+        cb = compose.clean_binding({
+            "avatar": {"model": "mpfb", "body": "tall", "skin": "tan", "outfit": "formal"},
+        })
+        self.assertEqual(cb["avatar"], {"model": "mpfb"})
 
     def test_bad_values_are_dropped_not_fatal(self):
         cb = compose.clean_binding({
             "voice": "bad id!", "rate": 9,
-            "avatar": {"body": "no/slash", "skin": "deep"},
+            "avatar": {"model": "no/slash", "skin": "deep"},
         })
         self.assertNotIn("voice", cb)
         self.assertEqual(cb["rate"], 1.4)          # 夹到上限
-        self.assertEqual(cb["avatar"], {"skin": "deep"})
+        self.assertNotIn("avatar", cb)              # model 非法、skin 不再收 → 整段丢
 
     def test_save_without_binding_keeps_old(self):
         compose.save_persona("laogeng", "# 老耿\n\n> 我是老耿。", {"voice": "echo"})

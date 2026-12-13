@@ -42,10 +42,11 @@ STUDIOS = ("talk", "listen")
 FLOORS = ("auto", "human")
 TRANSLATE_DIRS = ("en2zh", "zh2en")
 
-# 3D 主播形象。三个维度都是 id 而不是自由文本：舞台只认自己那几套预设。
-# 跟音色一样属于「人设卡」的属性，但落在这里 —— 舞台页只读场次状态。
-AVATAR_KEYS = ("model", "body", "skin", "outfit")  # model=换一个人；其余三个=换装
-DEFAULT_AVATAR = {"model": "default", "body": "standard", "skin": "natural", "outfit": "studio"}
+# 3D 主播形象。只认 model 一个槽位（id 而非自由文本）：体型/肤色/服装的差异
+# 已经由 119 个模型本身覆盖，不再单独程序化改。跟音色一样属于「人设卡」的属性，
+# 但落在这里 —— 舞台页只读场次状态。
+AVATAR_KEYS = ("model",)  # model=换一个数字人
+DEFAULT_AVATAR = {"model": "default"}
 
 DEFAULT = {
     "rev": 0,
@@ -71,7 +72,7 @@ DEFAULT = {
     # 声音：音色 ID（空 = 服务默认）+ 语速
     "voice": "",
     "rate": 1.0,
-    # 3D 主播形象：体型 / 肤色 / 服装（id 与 frontend/src/lib/avatar-presets.ts 对齐）。
+    # 3D 主播形象：model 槽位（id 与 frontend/src/lib/avatar-presets.ts 对齐）。
     # 和音色一样属于「人设卡」，但落在这里：舞台页只认场次状态，不读预设文件。
     "avatar": dict(DEFAULT_AVATAR),
     # 上行软件 AGC。真正的处理在 app/audio/enhance.py：
@@ -118,11 +119,13 @@ def clean_media(m) -> dict:
 
 
 def clean_avatar(a) -> dict:
-    """校验并归一化 3D 主播形象。缺的维度补默认值，非法字符拒收。
+    """校验并归一化 3D 主播形象。只认 model 槽位，非法字符拒收。
 
     这是 avatar 的唯一入口：HTTP / CLI / 人设绑定都走这里。
+    旧的 body/skin/outfit 直接丢弃（不回退、不报错），兼容旧 state.json / 旧 _bindings.json。
     不白名单具体 id（那会把前后端版本绑死），只挡字符形状：
-    舞台拿到不认识的 id 会安静回落，不会把场景弄坏。
+    前端拿到不认识的 id 会如实报错（resolveAvatarModel 返回 null、页面提示「模型不认识」），
+    不静默回落默认。
     """
     cur = dict(a or {})
     out = dict(DEFAULT_AVATAR)

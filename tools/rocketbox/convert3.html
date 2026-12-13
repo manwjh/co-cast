@@ -62,17 +62,20 @@ const srcRest = new Map()
 
 try {
   const obj = await new FBXLoader().loadAsync(`/${dir}/${fbx}`)
-  const holder = new THREE.Group(); holder.name = 'rocketbox'
+  // 根节点对齐 RPM 的 Armature。注意：下面仍有一层 0.01 缩放（inner）与 Bip01 位移，
+  // Hips 局部位置仍是 0——这两处要「bake 进几何/骨骼 + 重烘蒙皮」才能升 native，
+  // 当前未做，产出仍是 adapted（见 docs/avatar-onboarding.md §3/§4）。
+  const holder = new THREE.Group(); holder.name = 'Armature'
   const inner = new THREE.Group(); inner.scale.setScalar(0.01)
   inner.add(obj); holder.add(inner)
 
-  // 1) 骨名 + 骨朝向对齐到 Mixamo rest（这样运行时片段不用再 retarget）
-  let renamed = 0, aligned = 0
+  // 1) 骨名对齐 RPM 20 根（BONES 表）。rest 朝向没有重定向：只改骨名不动 bind pose，
+  //    靠运行时片段标定救场。要升 native 需重烘 bind pose（见 avatar-onboarding.md §4.4）。
+  let renamed = 0
   obj.traverse((o) => {
     if (!o.isBone) return
     const to = BONES[o.name]
     if (to) { o.name = to; renamed++ }
-    if (to) aligned++  // 只改名，不动 rest 朝向（重定向留给运行时标定）
   })
   obj.updateMatrixWorld(true)
 
@@ -114,7 +117,7 @@ try {
 
   const exporter = new GLTFExporter()
   const glb = await exporter.parseAsync(holder, { binary: true, onlyVisible: false, maxTextureSize: 512 })
-  log(`renamed=${renamed} aligned=${aligned} morphs=${kept} mats=${srcMats.join(' | ')} bytes=${glb.byteLength}`)
+  log(`renamed=${renamed} morphs=${kept} mats=${srcMats.join(' | ')} bytes=${glb.byteLength}`)
   const r = await fetch('/write?name=' + encodeURIComponent(name + '.glb'), { method: 'POST', body: glb })
   log('posted ' + r.status)
   window.__state = 'ready'

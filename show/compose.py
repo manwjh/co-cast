@@ -127,7 +127,7 @@ def clean_binding(raw) -> dict:
     a = raw.get("avatar")
     if isinstance(a, dict):
         av = {}
-        for k in ("body", "skin", "outfit"):
+        for k in ("model",):
             val = str(a.get(k) or "").strip()
             if val and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", val):
                 av[k] = val

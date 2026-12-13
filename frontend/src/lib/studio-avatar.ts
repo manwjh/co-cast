@@ -43,19 +43,16 @@ import {
 import { SEMANTICS, createSemanticRunner, isMotionSemantic, type MotionSemantic, type SemanticFrame, type SemanticPose } from '@/lib/studio-semantics'
 import { solveLegReach, swingToward } from '@/lib/studio-ik'
 
-/** 模型未加载时的眼睛高度（相对 root），只用于第一帧的俯仰估算。 */
-const EYE_HEIGHT_FALLBACK = 1.55
+/** 身高归一的统一目标：所有模型 Head 骨（视线高度）的世界 Y 都拉到这个值（米）。
+ *  对齐舞台自己的眼高参考：背景地平线 WALL_EYE_HEIGHT = 1.6、AI 机位盯脸 AI_TARGET_HEIGHT = 1.59。
+ *  默认模型「半拍」（brunette）自然眼高 1.5567 m，拉到 1.60 后约 1.82 m——比自然身高略高，
+ *  避免镜头往头顶拍导致看起来矮。换任意模型后头顶/眼高世界 Y 一致。 */
+const AVATAR_TARGET_HEAD_Y = 1.6
+/** 模型未加载时的眼睛高度（相对 root），只用于第一帧的俯仰估算；与归一目标一致。 */
+const EYE_HEIGHT_FALLBACK = AVATAR_TARGET_HEAD_Y
 
 export type { AvatarHead, AvatarMood, AvatarGesture, AvatarGaze, AvatarMotion, AvatarPhase } from '@/lib/studio-types'
 export type { MotionSemantic } from '@/lib/studio-semantics'
-
-/** 服装变体：程序化换色/图案，不改模型几何。 */
-export type OutfitVariant = 'studio' | 'classic' | 'jk' | 'scholar' | 'casual' | 'formal' | 'sport'
-
-/** 体型变体：程序化调整骨骼比例（身高/肩宽/躯干）。 */
-export type BodyShape = 'standard' | 'tall' | 'petite' | 'athletic'
-/** 肤色变体：程序化调整皮肤贴图色调（脸 + 身体）。 */
-export type SkinTone = 'fair' | 'natural' | 'tan' | 'deep'
 
 /**
  * 对外契约。单位与范围写在注释里，越界一律钳制、不抛错——
@@ -66,6 +63,8 @@ export type AvatarEventName = 'modeChange' | 'actionEnd'
 /** 生产可用的状态快照（?debug 之外的宿主也能读）。宿主据此编排，而不是猜时间。 */
 export interface AvatarStateSnapshot {
   ready: boolean
+  /** 加载/契约校验失败的原因；null = 没失败。失败时 ready 恒为 false，宿主据此提示而不是空转 loading。 */
+  loadError: string | null
   mode: 'stand' | 'walk' | 'act' | 'dance'
   pose: 'idle' | 'listen' | 'think' | 'speak'
   /** 正在播的一次性动作名（mode==='act' 时非空）。 */
@@ -102,9 +101,6 @@ export interface StudioAvatarHandle {
   setMotion: (motion: AvatarMotion | null) => void
   /** 暖场舞蹈：`beat` 是**连续拍数**（浮点，可跨小节）；`intensity` 0..1。null 平滑收回归位。 */
   setDance: (dance: AvatarDance | null) => void
-  setOutfit: (variant: OutfitVariant) => void
-  setBodyShape: (shape: BodyShape) => void
-  setSkinTone: (tone: SkinTone) => void
   update: (elapsed: number, delta: number) => void
   /** 摆放数字人（世界坐标 + 朝向）。位移的唯一写入点——宿主不再直接改 root。 */
   setTransform: (position: { x: number; y: number; z: number }, yaw: number) => void
@@ -193,79 +189,6 @@ const MOOD_ORDER: AutoMood[] = ['calm', 'curious', 'thoughtful', 'warm', 'engage
 
 // 说话嘴型循环序列（模块级常量，避免每帧重复创建数组）。
 const VOWELS = ['viseme_aa', 'viseme_E', 'viseme_O', 'viseme_U']
-
-// 服装调色板：hue/sat/light 用 CSS filter 语义；pattern 只作用于下装（裙/裤）。
-interface OutfitStyle {
-  top?: { hue: number; sat: number; light: number }
-  bottom?: { hue: number; sat: number; light: number }
-  footwear?: { hue: number; sat: number; light: number }
-  hair?: { hue: number; sat: number; light: number }
-  pattern?: 'none' | 'plaid' | 'stripe'
-  patternColor?: string
-}
-
-const OUTFITS: Record<OutfitVariant, OutfitStyle> = {
-  studio: {
-    top: { hue: 205, sat: 0.48, light: 0.68 },
-    bottom: { hue: 210, sat: 0.34, light: 0.58 },
-    footwear: { hue: 205, sat: 0.25, light: 0.42 },
-    pattern: 'none',
-  },
-  classic: {},
-  jk: {
-    top: { hue: -8, sat: 0.9, light: 1.12 },        // 亮白衬衫
-    bottom: { hue: -40, sat: 1.35, light: 0.9 },    // 深藏青格裙
-    footwear: { hue: 0, sat: 0.5, light: 0.75 },    // 深色鞋
-    pattern: 'plaid', patternColor: '#c0392b',      // 红格纹
-  },
-  scholar: {
-    top: { hue: 15, sat: 0.95, light: 0.98 },
-    bottom: { hue: -28, sat: 1.2, light: 0.86 },
-    footwear: { hue: 0, sat: 0.4, light: 0.7 },
-    pattern: 'plaid', patternColor: '#8e44ad',      // 紫格纹
-  },
-  casual: {
-    top: { hue: 190, sat: 0.8, light: 1.05 },       // 浅蓝 T
-    bottom: { hue: 200, sat: 1.5, light: 0.8 },     // 牛仔裤蓝
-    footwear: { hue: 0, sat: 0.3, light: 0.85 },
-    pattern: 'none',
-  },
-  formal: {
-    top: { hue: 0, sat: 0.25, light: 0.6 },         // 深灰西装
-    bottom: { hue: 0, sat: 0.2, light: 0.55 },
-    footwear: { hue: 0, sat: 0.2, light: 0.5 },
-    pattern: 'none',
-  },
-  sport: {
-    top: { hue: 120, sat: 1.4, light: 1.0 },        // 亮绿运动
-    bottom: { hue: 120, sat: 1.1, light: 0.82 },
-    footwear: { hue: 0, sat: 0.5, light: 0.9 },
-    pattern: 'stripe', patternColor: '#ffffff',
-  },
-}
-
-// 体型：骨骼 scale 编辑（相对 bind pose 的 scale）。Armature 整体缩放改身高（原点在脚底，脚位几乎不动）；
-// 肩/臂/躯干横向缩放改体宽。切换时先整体恢复 bind pose，再应用目标体型，避免叠加。
-const BODY_BONE_NAMES = ['Armature', 'LeftShoulder', 'RightShoulder', 'LeftArm', 'RightArm', 'Spine', 'Spine1', 'Spine2']
-
-const BODY_SHAPES: Record<BodyShape, Record<string, [number, number, number]>> = {
-  standard: {},
-  tall: { Armature: [1.045, 1.045, 1.045] },
-  petite: { Armature: [0.945, 0.945, 0.945] },
-  athletic: {
-    LeftShoulder: [1.14, 1, 1], RightShoulder: [1.14, 1, 1],
-    LeftArm: [1.06, 1, 1], RightArm: [1.06, 1, 1],
-    Spine: [1.05, 1, 1], Spine1: [1.05, 1, 1], Spine2: [1.03, 1, 1],
-  },
-}
-
-// 肤色：hue/sat/light（CSS filter 语义），作用于脸（Wolf3D_Head）与身体（Wolf3D_Body）两张皮肤贴图。
-const SKIN_TONES: Record<SkinTone, { hue: number; sat: number; light: number }> = {
-  fair: { hue: 0, sat: 0.82, light: 1.1 },     // 白皙
-  natural: { hue: 0, sat: 1, light: 1 },       // 自然（默认，恢复原贴图）
-  tan: { hue: 12, sat: 1.15, light: 0.9 },     // 小麦
-  deep: { hue: 16, sat: 1.3, light: 0.72 },    // 深肤色
-}
 
 /**
  * 各阶段在 idle 动画之上的「相位修正」（弧度，骨骼局部轴）。
@@ -466,11 +389,15 @@ export function mountStudioAvatar(
   let lastMode: AvatarStateSnapshot['mode'] | null = null
   let lastAction: string | null = null
   let lastReady = false
+  let lastLoadError: string | null = null
   let stateRevision = 0
+  /** 模型加载 / 契约校验失败的原因；null = 没失败。失败时 standReady 恒 false。 */
+  let loadError: string | null = null
 
   function snapshot(): AvatarStateSnapshot {
     return {
       ready: standReady,
+      loadError,
       mode: bodyMachine.mode,
       pose: bodyMachine.pose,
       action: bodyMachine.action,
@@ -507,6 +434,12 @@ export function mountStudioAvatar(
     // 少了这一条，页面刷新后 avatar.ready 会一直停在 false（模式没变就没有广播）。
     if (snap.ready !== lastReady) {
       lastReady = snap.ready
+      stateRevision += 1
+      emit('modeChange', snap)
+    }
+    // 加载失败也是一次状态变化：否则页面永远停在"布置中"，错误原因只在 console。
+    if (snap.loadError !== lastLoadError) {
+      lastLoadError = snap.loadError
       stateRevision += 1
       emit('modeChange', snap)
     }
@@ -630,6 +563,12 @@ export function mountStudioAvatar(
   let baseSpine1: THREE.Quaternion | null = null
   let baseHips: THREE.Quaternion | null = null
   let baseHipsPosition: THREE.Vector3 | null = null
+  /** 世界尺度下的髋高（Hips 世界位置 − root 舞台锚点；已含身高归一的模型缩放）。
+   *  初值 0 =「尚未测量」：任何在模型加载完成前读到它的代码都会触发髋高异常检查，
+   *  如实报错，而不是拿 1.55 这种假值硬算。 */
+  const hipsModelPos = new THREE.Vector3(0, 0, 0)
+  /** 测量世界髋高时复用：模型原点（root 舞台锚点）的世界位置。 */
+  const modelOrigin = new THREE.Vector3()
   let baseLeftArm: THREE.Quaternion | null = null
   let baseRightArm: THREE.Quaternion | null = null
   let baseLeftForeArm: THREE.Quaternion | null = null
@@ -648,7 +587,6 @@ export function mountStudioAvatar(
   let winkStarted = -1
 
   const morphIndices = new Map<string, { mesh: THREE.Mesh; index: number }[]>()
-  const outfitMeshes = new Map<string, THREE.Mesh>()
   const target = new THREE.Quaternion()
   const euler = new THREE.Euler()
   const eyeWorld = new THREE.Vector3()
@@ -659,26 +597,6 @@ export function mountStudioAvatar(
   const fingerBind: Record<string, THREE.Quaternion[]> = {}
   const FINGER_NAMES = ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky']
 
-  // 换装缓存：原贴图（每次从原图生成变体，避免反复叠加失真）。
-  const originalMaps = new Map<string, THREE.Texture>()
-  // 程序化生成的 CanvasTexture 集合：换装/换肤色替换贴图时，把旧的生成纹理 dispose，避免 GPU 显存泄漏。
-  const generatedMaps = new Set<THREE.Texture>()
-  let pendingOutfit: OutfitVariant = 'studio'
-  // 肤色缓存：皮肤原贴图（脸 + 身体），独立于服装贴图缓存。
-  const skinOriginalMaps = new Map<string, THREE.Texture>()
-  // 体型缓存：受控骨骼的 bind pose scale。
-  const boneBaseScales = new Map<string, THREE.Vector3>()
-  let pendingBodyShape: BodyShape = 'standard'
-  let pendingSkinTone: SkinTone = 'natural'
-
-  /** 释放程序化生成的贴图；原贴图（不在 generatedMaps 里）不受影响。 */
-  function releaseMap(texture: THREE.Texture | null | undefined) {
-    if (texture && generatedMaps.has(texture)) {
-      generatedMaps.delete(texture)
-      texture.dispose()
-    }
-  }
-
   function morph(name: string, value: number) {
     const targets = morphIndices.get(name)
     if (!targets) return
@@ -686,237 +604,6 @@ export function mountStudioAvatar(
       if (mesh.morphTargetInfluences) {
         mesh.morphTargetInfluences[index] = THREE.MathUtils.clamp(value, 0, 1)
       }
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // 材质细化：按 material.name 把关键材质升级为物理材质（皮肤光泽/眼睛高光/眼镜反光）。
-  // 用「找材质 → 升级 → 全模型替换引用」的方式，正确处理共享材质（如左右眼共用 Wolf3D_Eye）。
-  // -------------------------------------------------------------------------
-  function upgradeByMaterial(matName: string, makeMat: (old: THREE.MeshStandardMaterial) => THREE.MeshPhysicalMaterial) {
-    let old: THREE.MeshStandardMaterial | null = null
-    model?.traverse((item) => {
-      if (!old && item instanceof THREE.Mesh && (item.material as THREE.MeshStandardMaterial).name === matName) {
-        old = item.material as THREE.MeshStandardMaterial
-      }
-    })
-    if (!old) return
-    const mat = makeMat(old)
-    model?.traverse((item) => {
-      if (item instanceof THREE.Mesh && item.material === old) item.material = mat
-    })
-    ;(old as THREE.MeshStandardMaterial).dispose()
-  }
-
-  function copyTextures(dst: THREE.MeshPhysicalMaterial, src: THREE.MeshStandardMaterial) {
-    dst.name = src.name
-    dst.color.copy(src.color)
-    if (src.map) dst.map = src.map
-    if (src.normalMap) dst.normalMap = src.normalMap
-    if (src.roughnessMap) dst.roughnessMap = src.roughnessMap
-    if (src.metalnessMap) dst.metalnessMap = src.metalnessMap
-    if (src.aoMap) dst.aoMap = src.aoMap
-    dst.roughness = src.roughness
-    dst.metalness = src.metalness
-  }
-
-  function polishMaterials() {
-    // —— 皮肤（Wolf3D_Skin）：写实关键 ——
-    // 真人的皮肤不是不透明塑料，而是「半透明 + 次表面散射（SSS）」：
-    // 光打进表皮，在真皮层被血液吸收、再偏红地透出来，耳垂/鼻翼/指尖尤其明显。
-    // three 没有内置 BSSRDF，用 transmission(透射) + attenuationColor(衰减色) 做近似，
-    // 配合 sheen(表面绒毛散射) 柔化高光，去掉 CG 塑料感。
-    upgradeByMaterial('Wolf3D_Skin', (old) => {
-      const mat = new THREE.MeshPhysicalMaterial()
-      copyTextures(mat, old)
-      // 次表面散射近似：透射进来的光被血液「吃掉」后偏红地渗出。
-      mat.transmission = 0.18           // 透射强度：低值即可，太高会透出内部几何
-      mat.thickness = 1.0               // 表观厚度（皮肤薄，数值小）
-      mat.attenuationColor = new THREE.Color('#7d1118') // 深红：血液/真皮层吸收色
-      mat.attenuationDistance = 0.6     // 光在介质里的平均穿透距离，越小红得越重
-      // 表面绒毛散射：柔化高光、给皮肤一层暖调，是「真皮感」的主要来源。
-      mat.sheen = 0.75
-      mat.sheenColor = new THREE.Color('#ffe0d0')
-      mat.sheenRoughness = 0.5
-      // 皮肤 Fresnel：F0≈0.028，高光偏白、强度温和，不油腻。
-      mat.specularIntensity = 0.4
-      mat.specularColor = new THREE.Color('#ffffff')
-      mat.ior = 1.4
-      mat.roughness = Math.max(old.roughness, 0.62)
-      return mat
-    })
-    // —— 眼球（Wolf3D_Eye）：角膜是湿润的曲面，高光要锐、要有折射感。 ——
-    upgradeByMaterial('Wolf3D_Eye', (old) => {
-      const mat = new THREE.MeshPhysicalMaterial()
-      copyTextures(mat, old)
-      mat.ior = 1.4                  // 角膜折射率
-      mat.clearcoat = 1.0            // 覆盖一层「泪膜」清漆
-      mat.clearcoatRoughness = 0.06  // 更锐的高光（原 0.12 偏糊）
-      mat.roughness = 0.1
-      mat.specularIntensity = 0.95   // 眼球高光接近全反射
-      mat.specularColor = new THREE.Color('#ffffff')
-      return mat
-    })
-    upgradeByMaterial('Wolf3D_Glasses', (old) => {
-      const mat = new THREE.MeshPhysicalMaterial()
-      copyTextures(mat, old)
-      mat.clearcoat = 1.0
-      mat.clearcoatRoughness = 0.2
-      mat.roughness = 0.25
-      mat.metalness = 0.4
-      return mat
-    })
-    // —— 头发（Wolf3D_Hair）：发丝有各向异性的条状高光，标准材质没有 anisotropy，
-    // 用 sheen 模拟发丝的柔光 + 适度 specular 提升层次。 ——
-    upgradeByMaterial('Wolf3D_Hair', (old) => {
-      const mat = new THREE.MeshPhysicalMaterial()
-      copyTextures(mat, old)
-      mat.sheen = 0.7
-      mat.sheenColor = new THREE.Color('#ffffff')
-      mat.sheenRoughness = 0.35
-      mat.roughness = 0.45
-      mat.specularIntensity = 0.5
-      mat.specularColor = new THREE.Color('#ffffff')
-      return mat
-    })
-  }
-
-  // -------------------------------------------------------------------------
-  // 服装换装：程序化换色 + 图案（格纹/条纹）。
-  // -------------------------------------------------------------------------
-  function applyOutfit(variant: OutfitVariant) {
-    const style = OUTFITS[variant]
-    if (!style) return
-    const setMap = (meshName: string, tint: { hue: number; sat: number; light: number } | undefined, pattern: boolean) => {
-      const mesh = outfitMeshes.get(meshName)
-      if (!mesh) return
-      const mat = mesh.material as THREE.MeshStandardMaterial
-      if (!originalMaps.has(meshName)) originalMaps.set(meshName, mat.map as THREE.Texture)
-      const src = originalMaps.get(meshName)
-      if (!src?.image) return
-      // classic（无 tint 无 pattern）直接恢复原贴图，避免无谓的 canvas 重绘。
-      if (!tint && !pattern) {
-        releaseMap(mat.map)
-        mat.map = src
-        mat.needsUpdate = true
-        return
-      }
-      const tex = transformTexture(src, (ctx, w, h) => {
-        if (tint) recolor(ctx, w, h, tint.hue, tint.sat, tint.light)
-        if (pattern && style.pattern === 'plaid') drawPlaid(ctx, w, h, style.patternColor || '#c0392b')
-        if (pattern && style.pattern === 'stripe') drawStripes(ctx, w, h, style.patternColor || '#ffffff')
-      })
-      releaseMap(mat.map)
-      mat.map = tex
-      mat.needsUpdate = true
-    }
-    setMap('Wolf3D_Outfit_Top', style.top, false)
-    setMap('Wolf3D_Outfit_Bottom', style.bottom, true)
-    setMap('Wolf3D_Outfit_Footwear', style.footwear, false)
-    setMap('Wolf3D_Hair', style.hair, false)
-  }
-
-  function transformTexture(src: THREE.Texture, paint: (ctx: CanvasRenderingContext2D, w: number, h: number) => void): THREE.Texture {
-    const img = src.image as HTMLImageElement
-    const canvas = document.createElement('canvas')
-    canvas.width = img.width || 1024
-    canvas.height = img.height || 1024
-    const ctx = canvas.getContext('2d')!
-    ctx.drawImage(img, 0, 0)
-    paint(ctx, canvas.width, canvas.height)
-    const tex = new THREE.CanvasTexture(canvas)
-    tex.colorSpace = THREE.SRGBColorSpace
-    tex.flipY = src.flipY
-    tex.wrapS = src.wrapS
-    tex.wrapT = src.wrapT
-    tex.repeat.copy(src.repeat)
-    tex.offset.copy(src.offset)
-    tex.anisotropy = src.anisotropy
-    generatedMaps.add(tex)
-    return tex
-  }
-
-  function recolor(ctx: CanvasRenderingContext2D, w: number, h: number, hue: number, sat: number, light: number) {
-    if (hue === 0 && sat === 1 && light === 1) return
-    const tmp = document.createElement('canvas')
-    tmp.width = w
-    tmp.height = h
-    const tctx = tmp.getContext('2d')!
-    tctx.filter = `hue-rotate(${hue}deg) saturate(${sat}) brightness(${light})`
-    tctx.drawImage(ctx.canvas, 0, 0)
-    ctx.clearRect(0, 0, w, h)
-    ctx.drawImage(tmp, 0, 0)
-  }
-
-  function drawPlaid(ctx: CanvasRenderingContext2D, w: number, h: number, color: string) {
-    // 苏格兰格纹：粗细不一的横竖线，半透明叠加，保留原贴图明暗。
-    const cell = Math.max(24, Math.round(w / 22))
-    ctx.save()
-    ctx.globalAlpha = 0.42
-    ctx.fillStyle = color
-    for (let x = 0; x < w; x += cell) ctx.fillRect(x, 0, cell * 0.42, h)
-    for (let y = 0; y < h; y += cell) ctx.fillRect(0, y, w, cell * 0.42)
-    ctx.globalAlpha = 0.24
-    for (let x = 0; x < w; x += cell * 3) ctx.fillRect(x, 0, cell * 0.16, h)
-    for (let y = 0; y < h; y += cell * 3) ctx.fillRect(0, y, w, cell * 0.16)
-    ctx.restore()
-  }
-
-  function drawStripes(ctx: CanvasRenderingContext2D, w: number, h: number, color: string) {
-    const band = Math.max(18, Math.round(h / 16))
-    ctx.save()
-    ctx.globalAlpha = 0.28
-    ctx.fillStyle = color
-    for (let y = 0; y < h; y += band * 2) ctx.fillRect(0, y, w, band)
-    ctx.restore()
-  }
-
-  // -------------------------------------------------------------------------
-  // 体型：骨骼 scale（改身高/肩宽/躯干）。切换时先恢复 bind pose 再应用，避免叠加。
-  // -------------------------------------------------------------------------
-  function captureBodyBones() {
-    for (const name of BODY_BONE_NAMES) {
-      const bone = root.getObjectByName(name)
-      if (bone) boneBaseScales.set(name, bone.scale.clone())
-    }
-  }
-
-  function applyBodyShape(shape: BodyShape) {
-    for (const [name, base] of boneBaseScales) {
-      const bone = root.getObjectByName(name)
-      if (bone) bone.scale.copy(base)
-    }
-    const edits = BODY_SHAPES[shape]
-    for (const [name, s] of Object.entries(edits)) {
-      const bone = root.getObjectByName(name)
-      if (bone) bone.scale.set(s[0], s[1], s[2])
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // 肤色：对脸（Wolf3D_Head）+ 身体（Wolf3D_Body）两张皮肤贴图做色调调整。
-  // -------------------------------------------------------------------------
-  function applySkinTone(tone: SkinTone) {
-    const tint = SKIN_TONES[tone]
-    for (const meshName of ['Wolf3D_Head', 'Wolf3D_Body']) {
-      const mesh = outfitMeshes.get(meshName)
-      if (!mesh) continue
-      const mat = mesh.material as THREE.MeshStandardMaterial
-      if (!skinOriginalMaps.has(meshName)) skinOriginalMaps.set(meshName, mat.map as THREE.Texture)
-      const src = skinOriginalMaps.get(meshName)
-      if (!src?.image) continue
-      if (tone === 'natural') {
-        releaseMap(mat.map)
-        mat.map = src
-        mat.needsUpdate = true
-        continue
-      }
-      const tex = transformTexture(src, (ctx, w, h) => {
-        recolor(ctx, w, h, tint.hue, tint.sat, tint.light)
-      })
-      releaseMap(mat.map)
-      mat.map = tex
-      mat.needsUpdate = true
     }
   }
 
@@ -1172,6 +859,51 @@ export function mountStudioAvatar(
   // 髋骨父节点的局部单位，与 idle / walk 片段同一套约定；手指不烘焙，仍由程序化层负责。
   // -------------------------------------------------------------------------
   let ualState: { loaded: boolean; clips: string[]; error: string | null } = { loaded: false, clips: [], error: null }
+  /**
+   * UAL 烘焙目标（brunette）的站立髋骨基线，从 A_TPose 第一帧提取（T-pose 无位移，髋骨恒定）。
+   * 实测 (0, 1.0421, 0.0404)：是「bind 髋高 1.037 + 烘焙落地常量 ~0.005」——A_TPose 也过了一遍
+   * 贴地竖直平移。用它当基线会有 ~0.5% 系统偏差（下蹲位移差 <3mm），由足锁吸收，可接受。
+   * 两个 UAL 源烘焙到同一目标，值一致。
+   */
+  const ualHipRest = new THREE.Vector3()
+  let ualHipRestReady = false
+
+  /**
+   * UAL 片段按 brunette（RPM）模型烘焙：髋骨位置是「烘焙目标的绝对米制坐标」（站立约 1.0421 m）。
+   * 别的模型直接按局部写会「归一」到 brunette 身高 → 腿长没变，脚离地（Rocketbox 差约 12 cm）。
+   * 正确做法是保持本模型原生身高：把「相对烘焙基线的位移」按髋高比缩到本模型，再映射回
+   * Hips 局部坐标：局部 = 基线 + 髋高比 × (UAL 髋骨 − 烘焙基线) / 父链缩放。RPM 父链单位 →
+   * 恒等映射（髋高比 = 1 时）。
+   */
+  function remapUalHips(src: Float32Array): Float32Array {
+    if (!ualHipRestReady) {
+      // 烘焙基线缺失说明产物里没有 A_TPose——UAL 髋骨无法正确换算。不静默退回，如实报错。
+      throw new Error('UAL 片段缺少 A_TPose，无法确定烘焙髋骨基线')
+    }
+    if (!(ualHipRest.y > 1e-6)) {
+      throw new Error('UAL 烘焙髋骨基线异常（' + ualHipRest.y.toFixed(3) + ' m）')
+    }
+    if (!(hipsModelPos.y > 1e-6)) {
+      throw new Error('模型髋高异常（' + hipsModelPos.y.toFixed(3) + ' m），UAL 髋骨无法换算')
+    }
+    const out = new Float32Array(src.length)
+    root.updateWorldMatrix(true, true)
+    const parentScale = hips?.parent ? hips.parent.getWorldScale(new THREE.Vector3()) : null
+    const sx = parentScale?.x || 1
+    const sy = parentScale?.y || 1
+    const sz = parentScale?.z || 1
+    const bx = baseHipsPosition?.x ?? 0
+    const by = baseHipsPosition?.y ?? 0
+    const bz = baseHipsPosition?.z ?? 0
+    // 髋高比：本模型髋高 / 烘焙目标髋高。位移按它缩放，脚才能贴地（近似腿长比）。
+    const ratio = hipsModelPos.y / ualHipRest.y
+    for (let i = 0; i < src.length; i += 3) {
+      out[i] = bx + ratio * (src[i] - ualHipRest.x) / sx
+      out[i + 1] = by + ratio * (src[i + 1] - ualHipRest.y) / sy
+      out[i + 2] = bz + ratio * (src[i + 2] - ualHipRest.z) / sz
+    }
+    return out
+  }
 
   function buildUalClip(data: UalClipData, bones: string[], fps: number, prefix: string): THREE.AnimationClip {
     const times = ualClipTimes(data, fps)
@@ -1188,7 +920,7 @@ export function mountStudioAvatar(
       }
       tracks.push(new THREE.QuaternionKeyframeTrack(`${bones[b]}.quaternion`, times, values))
     }
-    tracks.push(new THREE.VectorKeyframeTrack('Hips.position', times, data.hipsPositions))
+    tracks.push(new THREE.VectorKeyframeTrack('Hips.position', times, remapUalHips(data.hipsPositions)))
     return new THREE.AnimationClip(prefix + data.name, data.duration, tracks)
   }
 
@@ -1204,6 +936,12 @@ export function mountStudioAvatar(
         const response = await fetch(url)
         if (!response.ok) throw new Error('HTTP ' + response.status)
         const set = parseUalClips(await response.arrayBuffer())
+        // 先取烘焙基线（A_TPose 第一帧 = 烘焙目标 bind 髋骨），再建片段：remapUalHips 依赖它。
+        const tpose = set.clips.find((clip) => clip.name === 'A_TPose')
+        if (tpose) {
+          ualHipRest.fromArray(tpose.hipsPositions, 0)
+          ualHipRestReady = true
+        }
         for (const data of set.clips) {
           registerBaseClip(set.prefix + data.name, buildUalClip(data, set.bones, set.fps, set.prefix), 0, data.loop)
         }
@@ -1237,12 +975,19 @@ export function mountStudioAvatar(
       for (const track of clip.tracks) track.name = track.name.replace(/^mixamorig/, '')
       // 髋部位移是厘米，而且带前向根运动（每周期约 1.6m）：换算到本模型单位，
       // 保留上下起伏与左右重心摆动，去掉前向位移（人物由场景代码移动）。
+      root.updateWorldMatrix(true, true)
       let strideDistance = 0
       const hipsTrack = clip.tracks.find((track) => track.name === 'Hips.position')
       if (hipsTrack) {
         const values = hipsTrack.values as Float32Array
         const frames = Math.max(1, values.length / 3)
         const restY = fbx.getObjectByName('mixamorigHips')?.position.y || 0
+        // 髋高异常（本模型髋骨塌地 / Mixamo 参考缺失）：算不出正确比例。不能静默用魔法
+        // 数字兜底——如实上报并放弃走路（站姿 / 表情 / 口型不受影响）。
+        if (!(hipsModelPos.y > 1e-6) || !(restY > 1e-6)) {
+          console.error('[avatar] 走路标定失败：髋高异常（本模型 ' + hipsModelPos.y.toFixed(3) + ' m，Mixamo 参考 ' + restY.toFixed(3) + '），走路片段未注册')
+          return
+        }
         let sumX = 0
         let minZ = Infinity
         let maxZ = -Infinity
@@ -1251,15 +996,21 @@ export function mountStudioAvatar(
           minZ = Math.min(minZ, values[i + 2])
           maxZ = Math.max(maxZ, values[i + 2])
         }
-        const scale = baseHipsPosition && restY > 1e-6 ? baseHipsPosition.y / restY : 0.01
+        // scale = 本模型米制髋高 / Mixamo 厘米制髋高：同时完成「厘米→米」与「身高归一」。
+        // 不能用 baseHipsPosition.y（Hips 局部 y）：Rocketbox 该值是 0（位移在父节点上）。
+        const scale = hipsModelPos.y / restY
         const avgX = sumX / frames
         strideDistance = (maxZ - minZ) * scale
+        // Hips 局部轨道写的是「相对父节点」的位置：父链带缩放（Rocketbox inner 0.01）时，
+        // 世界起伏要除以父链缩放，否则上下起伏/左右重心摆动会被再缩 100 倍成常量。
+        const parentScaleY = hips?.parent ? hips.parent.getWorldScale(new THREE.Vector3()).y : 1
+        const writeScale = parentScaleY > 1e-6 ? scale / parentScaleY : scale
         const baseX = baseHipsPosition?.x ?? 0
         const baseY = baseHipsPosition?.y ?? restY * scale
         const baseZ = baseHipsPosition?.z ?? 0
         for (let i = 0; i < values.length; i += 3) {
-          values[i] = baseX + (values[i] - avgX) * scale
-          values[i + 1] = baseY + (values[i + 1] - restY) * scale
+          values[i] = baseX + (values[i] - avgX) * writeScale
+          values[i + 1] = baseY + (values[i + 1] - restY) * writeScale
           values[i + 2] = baseZ
         }
       }
@@ -1323,6 +1074,10 @@ export function mountStudioAvatar(
     // 否则程序化层已经写进去的偏移会被当成原始值，权重 0 时会被叠加两次。
     // stride 已经换算到世界尺度（baseHipsPosition 取自骨骼，含模型缩放），
     // 这里不能再乘缩放——多乘一次会让片段被放慢，脚就拖在地上打滑。
+    // 步幅下限只是防「步幅为 0 → 走路卡死」的数值防御；步幅异常小是片段坏的信号，要上报。
+    if (stride < 0.6) {
+      console.warn('[avatar] 走路步幅异常小（' + stride.toFixed(3) + ' m），按 0.6 m 下限处理')
+    }
     walkStride = Math.max(stride, 0.6)
     walkCycleSpeed = clip.duration > 0 ? walkStride / clip.duration : 1.2
     // 时间缩放不在这里设：步态走里程驱动，每帧在 updateBaseLayer 里把它钉成 0。
@@ -1362,7 +1117,9 @@ export function mountStudioAvatar(
   const ready = gltfLoader.loadAsync(modelUrl).then(async (gltf) => {
     model = gltf.scene
     model.rotation.y = -0.08
-    root.add(model)
+    // 先收集 morph 通道 + 骨骼名，做接入契约校验：不合格直接抛错、不挂台。
+    // 缺骨/缺表情会让动画/口型/眨眼在台上静默失效，宁可拒收并给出明确原因。
+    const bones = new Set<string>()
     model.traverse((item) => {
       if (item instanceof THREE.Mesh) {
         item.castShadow = true
@@ -1374,17 +1131,13 @@ export function mountStudioAvatar(
             morphIndices.set(name, targets)
           }
         }
-        outfitMeshes.set(item.name, item)
+      } else if (item instanceof THREE.Bone) {
+        bones.add(item.name)
       }
     })
-    polishMaterials()
-
-    // 接入契约：换模型时先看骨架和表情齐不齐。不合格不阻止加载（人还在），
-    // 但必须留下可读清单——否则只会表现为「骨骼不动 / 嘴不动」。
-    const bones = new Set<string>()
-    gltf.scene.traverse((item) => { if (item instanceof THREE.Bone) bones.add(item.name) })
     const report = checkAvatarParts(bones, new Set(morphIndices.keys()))
-    if (!report.ok) console.warn('[avatar] 模型不满足接入契约：' + describeContractIssues(report))
+    if (!report.ok) throw new Error('模型不满足接入契约：' + describeContractIssues(report))
+    root.add(model)
 
     head = root.getObjectByName('Head') || null
     neck = root.getObjectByName('Neck') || null
@@ -1409,6 +1162,29 @@ export function mountStudioAvatar(
     baseSpine1 = spine1?.quaternion.clone() || null
     baseHips = hips?.quaternion.clone() || null
     baseHipsPosition = hips?.position.clone() || null
+    // —— 身高归一 ——
+    // 5 套来源髋高/眼高不一致（0.71~1.04 m），相机与视线按固定高度假设。这里整体等比缩放
+    // （绕模型原点，原点在脚底），把 Head 骨世界 Y 统一到 AVATAR_TARGET_HEAD_Y：换任意模型后
+    // 头顶/眼高世界 Y 一致。等比缩放不破坏 bind 姿态与动画绑定；步幅/起伏用下面的世界髋高反推。
+    // 注意要减模型原点：root 带舞台摆放（y 非 0），直接读 head 世界 Y 会混入舞台偏移。
+    root.updateWorldMatrix(true, true)
+    if (head && model) {
+      const headWorld = head.getWorldPosition(new THREE.Vector3())
+      const headHeight = headWorld.y - model.getWorldPosition(new THREE.Vector3()).y
+      if (headHeight > 1e-3) {
+        model.scale.setScalar(AVATAR_TARGET_HEAD_Y / headHeight)
+      } else {
+        throw new Error('模型 Head 骨高度异常（' + headHeight.toFixed(3) + ' m），无法做身高归一')
+      }
+    }
+    // 世界髋高：Hips 世界位置减模型原点（root 舞台锚点），等比缩放后即归一后的世界髋高。
+    // 走路标定 / UAL 髋骨换算都用它；不能再除以模型缩放（那会把归一因子抵消掉）。
+    root.updateWorldMatrix(true, true)
+    if (hips && model) {
+      hips.getWorldPosition(hipsModelPos)
+      model.getWorldPosition(modelOrigin)
+      hipsModelPos.sub(modelOrigin)
+    }
     baseLeftArm = leftArm?.quaternion.clone() || null
     baseRightArm = rightArm?.quaternion.clone() || null
     baseLeftForeArm = leftForeArm?.quaternion.clone() || null
@@ -1420,7 +1196,6 @@ export function mountStudioAvatar(
     baseLeftFoot = leftFoot?.quaternion.clone() || null
     baseRightFoot = rightFoot?.quaternion.clone() || null
     setupHands()
-    captureBodyBones()
     captureBind()
     collectLayers()
     captureStandPose()
@@ -1433,12 +1208,11 @@ export function mountStudioAvatar(
     setupWalkClip()
     await loadUalClips()
     rebindBaseClips()
-    if (pendingBodyShape !== 'standard') applyBodyShape(pendingBodyShape)
-    if (pendingSkinTone !== 'natural') applySkinTone(pendingSkinTone)
-    if (pendingOutfit !== 'classic') applyOutfit(pendingOutfit)
     return true
   }).catch((cause) => {
-    // 加载链里任何一步失败都不能静默：没有 mixer / 没有换装时页面看起来只是「姿势不对」。
+    // 加载链里任何一步失败都不能静默：模型没挂上时页面看起来只是「姿势不对」。
+    // 记录进快照并广播，宿主据此给出明确报错，而不是永远空转 loading。
+    loadError = cause instanceof Error ? cause.message : String(cause)
     console.error('[avatar] 加载失败：', cause)
     return false
   })
@@ -1966,21 +1740,6 @@ export function mountStudioAvatar(
     root.updateWorldMatrix(true, true)
     rigIssues = checkRigContract(RIG_CONTRACT, rigMeasurements)
     if (rigIssues.length) console.warn('[avatar] 骨骼契约与实测不符：\n' + rigIssues.join('\n'))
-  }
-
-  function setOutfit(variant: OutfitVariant) {
-    pendingOutfit = variant
-    if (model) applyOutfit(variant)
-  }
-
-  function setBodyShape(shape: BodyShape) {
-    pendingBodyShape = shape
-    if (model) applyBodyShape(shape)
-  }
-
-  function setSkinTone(tone: SkinTone) {
-    pendingSkinTone = tone
-    if (model) applySkinTone(tone)
   }
 
   // -------------------------------------------------------------------------
@@ -2930,5 +2689,5 @@ export function mountStudioAvatar(
     model = null
   }
 
-  return { root, ready, setTransform, setLevel, setPhase, setGaze, setGazePoint, setWalk, setGesture, setSemantic, setMotion, setDance, setOutfit, setBodyShape, setSkinTone, update, state: snapshot, on: subscribe, dispose }
+  return { root, ready, setTransform, setLevel, setPhase, setGaze, setGazePoint, setWalk, setGesture, setSemantic, setMotion, setDance, update, state: snapshot, on: subscribe, dispose }
 }

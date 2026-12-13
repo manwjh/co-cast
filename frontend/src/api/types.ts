@@ -24,9 +24,7 @@ export interface MediaState {
 
 /** 3D 主播形象。id 与 lib/avatar-presets.ts、舞台页的预设一一对应。 */
 export interface AvatarState {
-  body: string
-  skin: string
-  outfit: string
+  model: string
 }
 
 export interface StageState {
@@ -45,7 +43,7 @@ export interface StageState {
   voice: string
   rate: number
   agc: boolean
-  /** 3D 主播形象（人设卡上的体型/肤色/服装）。旧快照可能没有。 */
+  /** 3D 主播形象（人设卡上的模型）。旧快照可能没有。 */
   avatar?: AvatarState
   /** 导演台点名的音源（设备 label，空 = 没点名，由舞台页自动挑）。 */
   micDevice?: string
