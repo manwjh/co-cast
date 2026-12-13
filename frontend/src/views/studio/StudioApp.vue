@@ -1592,6 +1592,73 @@ async function toggleHostVideo() {
   await startHostVideo()
 }
 
+// ── 本地视觉感知：抓主播摄像头帧 → POST /__vision → Cactus 感知 → 注入半拍 ──
+// 只抓摄像头原始帧（hostVideoEl）—— 主播本人，Cactus 对真人识别最准。
+const visionOn = ref(false)
+const visionBusy = ref(false)
+let visionTimer: ReturnType<typeof setInterval> | null = null
+
+function captureCameraFrame(): string | null {
+  const v = hostVideoEl.value
+  if (!v || !v.videoWidth || !v.videoHeight) return null
+  const canvas = document.createElement('canvas')
+  canvas.width = v.videoWidth
+  canvas.height = v.videoHeight
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  ctx.drawImage(v, 0, 0, canvas.width, canvas.height)
+  return canvas.toDataURL('image/jpeg', 0.72)
+}
+
+async function sendVision(inject: boolean) {
+  if (visionBusy.value) return
+  const camDataUrl = captureCameraFrame()
+  if (!camDataUrl) {
+    notify('摄像头未接入 · 抓不到画面')
+    return
+  }
+  const body: Record<string, unknown> = {
+    image_b64: camDataUrl.split(',')[1] || '',
+    inject,
+  }
+  visionBusy.value = true
+  try {
+    const res = await fetch('/__vision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    const data = await res.json()
+    if (data.ok) {
+      notify(inject ? '半拍看到了：' + (data.text || '') : '视觉已更新：' + (data.text || ''))
+    } else {
+      notify('视觉失败：' + (data.why || '未启用（VISION_ENABLED=1 并起 worker）'))
+    }
+  } catch (e) {
+    notify('视觉失败：' + (e instanceof Error ? e.message : String(e)))
+  } finally {
+    visionBusy.value = false
+  }
+}
+
+function toggleVision() {
+  if (visionOn.value) {
+    visionOn.value = false
+    if (visionTimer) { clearInterval(visionTimer); visionTimer = null }
+    notify('视觉观察已关闭')
+    return
+  }
+  visionOn.value = true
+  void sendVision(false)
+  visionTimer = setInterval(() => void sendVision(false), 5000)
+  notify('视觉观察已开启 · 每 5 秒看一次镜头前的你')
+}
+
+function peekNow() {
+  if (!scene) { notify('演播室尚未就绪'); return }
+  void sendVision(true)
+}
+
 // 窗口槽位：任意应用窗口。浏览器只允许通过系统选择器选一个窗口，不能预置/记住；
 // 也不尝试自动恢复——getDisplayMedia 没有持久授权，刷新后必须人工重新接入。
 // 每个槽位独立一个窗口位：主屏右区 + 右侧屏左/中/右（右侧屏三块都可接信号），互不干扰。
@@ -2095,6 +2162,7 @@ onUnmounted(() => {
   for (const timer of [clockTimer, skyTimer]) {
     if (timer) clearInterval(timer)
   }
+  if (visionTimer) { clearInterval(visionTimer); visionTimer = null }
   for (const timer of [toastTimer, avatarTimer, prepCloseTimer, liveCloseTimer, deleteArmTimer]) {
     if (timer) clearTimeout(timer)
   }
@@ -2245,6 +2313,12 @@ onUnmounted(() => {
       <div class="top-actions">
         <button class="human-connect" :class="{ active: hostVideoOn }" type="button" :disabled="hostVideoBusy" @click="toggleHostVideo">
           <i></i>{{ hostVideoBusy ? '接入中' : hostVideoOn ? '人物已接入' : '人物接入' }}
+        </button>
+        <button class="human-connect vision-connect" :class="{ active: visionOn }" type="button" :disabled="visionBusy" title="本地 Cactus 感知：每 5 秒抓一次主播摄像头画面，把看到的内容注入半拍" @click="toggleVision">
+          <i></i>{{ visionBusy ? '识别中' : visionOn ? '视觉观察中' : '视觉观察' }}
+        </button>
+        <button class="human-connect vision-connect" type="button" :disabled="visionBusy" title="抓一帧主播摄像头画面让半拍看一眼，并让她说说看到了什么" @click="peekNow">
+          <i></i>让半拍看看
         </button>
         <button class="human-connect window-connect" :class="{ active: appWindowOn['main.right'] }" type="button" :disabled="appWindowBusy['main.right']" title="把任意应用窗口接到主大屏右区（在系统选择器里选窗口）" @click="toggleAppWindow('main.right')">
           <i></i>{{ appWindowBusy['main.right'] ? '选择中' : appWindowOn['main.right'] ? '主屏已接入' : '主屏窗口' }}

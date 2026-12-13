@@ -349,6 +349,17 @@ class Config:
         """天气缓存秒数：别每次页面刷新都打外网。"""
         return _float("LIVE_SKY_TTL", 600.0)
 
+    # ---- 本地视觉感知（Cactus Mirage worker，见 tools/vision_worker.py）----
+    @property
+    def vision_enabled(self) -> bool:
+        """是否启用本地视觉感知。worker 没起时 /__vision 会回 503。"""
+        return _bool("VISION_ENABLED", False)
+
+    @property
+    def vision_worker(self) -> str:
+        """Cactus worker 的基地址。"""
+        return os.environ.get("VISION_WORKER", "http://127.0.0.1:8766")
+
     # ---- 替身 ----
     @property
     def mock_api_key(self) -> str:

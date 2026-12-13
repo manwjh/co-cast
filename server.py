@@ -45,6 +45,7 @@ from app.http.voice import (
     push_jsonl_endpoint, push_wav_endpoint,
     nudge_endpoint, phase_endpoint, session_info, subtitle_endpoint,
 )
+from app.http.vision import vision_endpoint
 from app.turn import core as _core
 from app.turn.ws import ws_handler
 from show import recorder
@@ -85,6 +86,7 @@ def make_app():
     app.router.add_post("/__subtitle", subtitle_endpoint)
     app.router.add_post("/__mic", mic_endpoint)
     app.router.add_post("/__mic_device", mic_device_endpoint)
+    app.router.add_post("/__vision", vision_endpoint)
     app.router.add_get("/ws", ws_handler)
 
     # 舞台状态 / 数据（app/http/stage）
