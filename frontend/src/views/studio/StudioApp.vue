@@ -1556,6 +1556,7 @@ function stopHostVideo() {
   if (hostVideoEl.value) hostVideoEl.value.srcObject = null
   hostVideoOn.value = false
   scene?.setHostVideo(null)
+  stopVision()
 }
 
 async function startHostVideo(silent = false): Promise<boolean> {
@@ -1571,6 +1572,7 @@ async function startHostVideo(silent = false): Promise<boolean> {
     await hostVideoEl.value.play()
     scene?.setHostVideo(hostVideoEl.value)
     hostVideoOn.value = true
+    startVision()
     if (!silent) notify('人物视频已接入 · 左区显示人物画面')
     return true
   } catch (cause) {
@@ -1592,9 +1594,8 @@ async function toggleHostVideo() {
   await startHostVideo()
 }
 
-// ── 本地视觉感知：抓主播摄像头帧 → POST /__vision → Cactus 感知 → 注入半拍 ──
-// 只抓摄像头原始帧（hostVideoEl）—— 主播本人，Cactus 对真人识别最准。
-const visionOn = ref(false)
+// ── 本地视觉感知：摄像头接入后自动抓帧 → POST /__vision → Cactus 感知 → 注入半拍 ──
+// 后台自动：人物视频一接入就每 5 秒看一次，断开即停。不占界面、不强制发言。
 const visionBusy = ref(false)
 let visionTimer: ReturnType<typeof setInterval> | null = null
 
@@ -1610,53 +1611,31 @@ function captureCameraFrame(): string | null {
   return canvas.toDataURL('image/jpeg', 0.72)
 }
 
-async function sendVision(inject: boolean) {
+async function sendVision() {
   if (visionBusy.value) return
   const camDataUrl = captureCameraFrame()
-  if (!camDataUrl) {
-    notify('摄像头未接入 · 抓不到画面')
-    return
-  }
-  const body: Record<string, unknown> = {
-    image_b64: camDataUrl.split(',')[1] || '',
-    inject,
-  }
+  if (!camDataUrl) return
   visionBusy.value = true
   try {
-    const res = await fetch('/__vision', {
+    await fetch('/__vision', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ image_b64: camDataUrl.split(',')[1] || '' }),
     })
-    const data = await res.json()
-    if (data.ok) {
-      notify(inject ? '半拍看到了：' + (data.text || '') : '视觉已更新：' + (data.text || ''))
-    } else {
-      notify('视觉失败：' + (data.why || '未启用（VISION_ENABLED=1 并起 worker）'))
-    }
-  } catch (e) {
-    notify('视觉失败：' + (e instanceof Error ? e.message : String(e)))
+  } catch {
+    // 视觉是旁路感知，失败静默，不影响直播主链路
   } finally {
     visionBusy.value = false
   }
 }
 
-function toggleVision() {
-  if (visionOn.value) {
-    visionOn.value = false
-    if (visionTimer) { clearInterval(visionTimer); visionTimer = null }
-    notify('视觉观察已关闭')
-    return
-  }
-  visionOn.value = true
-  void sendVision(false)
-  visionTimer = setInterval(() => void sendVision(false), 5000)
-  notify('视觉观察已开启 · 每 5 秒看一次镜头前的你')
+function startVision() {
+  if (visionTimer) return
+  visionTimer = setInterval(() => void sendVision(), 5000)
 }
 
-function peekNow() {
-  if (!scene) { notify('演播室尚未就绪'); return }
-  void sendVision(true)
+function stopVision() {
+  if (visionTimer) { clearInterval(visionTimer); visionTimer = null }
 }
 
 // 窗口槽位：任意应用窗口。浏览器只允许通过系统选择器选一个窗口，不能预置/记住；
@@ -2162,7 +2141,6 @@ onUnmounted(() => {
   for (const timer of [clockTimer, skyTimer]) {
     if (timer) clearInterval(timer)
   }
-  if (visionTimer) { clearInterval(visionTimer); visionTimer = null }
   for (const timer of [toastTimer, avatarTimer, prepCloseTimer, liveCloseTimer, deleteArmTimer]) {
     if (timer) clearTimeout(timer)
   }
@@ -2313,12 +2291,6 @@ onUnmounted(() => {
       <div class="top-actions">
         <button class="human-connect" :class="{ active: hostVideoOn }" type="button" :disabled="hostVideoBusy" @click="toggleHostVideo">
           <i></i>{{ hostVideoBusy ? '接入中' : hostVideoOn ? '人物已接入' : '人物接入' }}
-        </button>
-        <button class="human-connect vision-connect" :class="{ active: visionOn }" type="button" :disabled="visionBusy" title="本地 Cactus 感知：每 5 秒抓一次主播摄像头画面，把看到的内容注入半拍" @click="toggleVision">
-          <i></i>{{ visionBusy ? '识别中' : visionOn ? '视觉观察中' : '视觉观察' }}
-        </button>
-        <button class="human-connect vision-connect" type="button" :disabled="visionBusy" title="抓一帧主播摄像头画面让半拍看一眼，并让她说说看到了什么" @click="peekNow">
-          <i></i>让半拍看看
         </button>
         <button class="human-connect window-connect" :class="{ active: appWindowOn['main.right'] }" type="button" :disabled="appWindowBusy['main.right']" title="把任意应用窗口接到主大屏右区（在系统选择器里选窗口）" @click="toggleAppWindow('main.right')">
           <i></i>{{ appWindowBusy['main.right'] ? '选择中' : appWindowOn['main.right'] ? '主屏已接入' : '主屏窗口' }}
