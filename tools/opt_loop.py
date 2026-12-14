@@ -7,7 +7,7 @@
   python3 tools/opt_loop.py evaluate --name state-cache --tier fast
   python3 tools/opt_loop.py gates --tier full
 
-判定规则（写在 docs/loop-methodology.md）：
+判定规则：
   · 门禁分层：fast（每轮必跑）/ full（接受前必跑）；
   · 质量门不过 → 否决；
   · 主指标改善必须超过**噪声地板**：gain ≥ max(min-gain, 2×spread)；
@@ -72,7 +72,7 @@ GATES_FULL = {
 
 TIERS = {"fast": GATES_FAST, "full": GATES_FULL}
 
-# 本机实测：wall 7 次 spread 8.9%（见 docs/loop-methodology.md §3）。
+# 本机实测：wall 7 次 spread 8.9%。
 # 5 次样本估不准噪声，取 5% 作下限：低于 2×噪声的“改善”只是机器抖动。
 NOISE_FACTOR = 3.0
 

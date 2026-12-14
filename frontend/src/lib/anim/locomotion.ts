@@ -7,7 +7,7 @@
 //
 // 为什么独立出来：走路以前散在三个文件里（位移在 performance、相位在
 // updateBaseLayer、垫步在 fillBodyDeltas），改一个点要同时想到三处。这个模块
-// 是"走路"的唯一计算主人，位移与足锁随后并入（见 docs/studio-3d-architecture.md P1）。
+// 是"走路"的唯一计算主人，位移与足锁随后并入。
 
 /** 一帧位移超过这个值只可能是瞬移，不推进相位。 */
 export const TELEPORT_GUARD_M = 0.5

@@ -12,7 +12,7 @@
   dropped   回答期间丢弃的上行毫秒数（日志）
 
 为什么不做成数值门槛：这段耗时由云端 ASR/LLM/TTS 主导，本地只能守
-「不回归 + 上限」，不能拿它当优化 KPI（见 docs/loop-methodology.md §3）。
+「不回归 + 上限」，不能拿它当优化 KPI。
 """
 
 from __future__ import annotations

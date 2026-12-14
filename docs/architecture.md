@@ -176,6 +176,23 @@ prompt 带过去（`view.slice_for()`，≤600 字，追加在准备记录之后
 前端渲染在 `frontend/src/lib/studio-holo-world.ts`：GLB 用统一的全息着色器；摆放/缩放参数
 `place`、`x/z`、`lift`、`yaw`、`scale`、`maxHeight`、`clips`；清空区只裁主持人前方的镜头走廊。
 
+### 1.9 动作与 MCP（当前契约）
+
+**作者语言（cue）**：`go` 走位（`center` / `arc(s 米)` / `along(米)` / `focus(id)`，可选
+`camera`、`speed`、`face`）、`act`（`posture`: bow/salute、`gesture`: point/wave/open、`emotion`、
+`duration`）、`wait {seconds}`、`stop`（前面的步骤照跑，之后的丢弃）。上限：8 步 / 单步位移 10 m /
+单步等待 10 s。走位沿墙走道（半径 10 m，`s=0` 在正后方大屏中心，`|s| ≤ 25.98`），`speed` 0.6–2.0 m/s。
+`camera`：`wide / ai / orbit / keep`；`face`：`audience / camera / {object:id} / keep`（缺省到位转向观众）。
+`posture` 是固定节奏，`duration` 只对 `gesture / emotion` 生效。权威定义在
+`app/turn/capabilities.py`、`app/turn/motion.py::normalize_cue`，DSH 的 cue 提示词在
+`prompts/tasks/director_motion.md`。
+
+**入口**：动作导演（回合尾一行 cue JSON，fire-and-forget）、HTTP `POST /__motion`（`normalize_cue` →
+SSE `motion`）、MCP `mcp/motion_server.py` 的四个工具：`avatar_cue`（受理即返回；可选 `wait` 等到
+终态，默认 20 s、上限 30 s）、`avatar_status`、`avatar_stop`、`holo_world`（走 `/__holo`，见 §1.8）。
+`GET /__motion/status` → `{running, feedback(最近终态), pending(turn_id/steps/source/age_s/settled), avatar}`；
+执行进度看 `pending.settled`。动作不按阶段门控，只有排练中 / 数字人未就绪会拒绝（返回 `reason`）。
+
 ---
 
 ## 2. 目录结构
@@ -453,11 +470,5 @@ Live/
 - [`audio-pipeline.md`](audio-pipeline.md) —— 音频链路与上行前处理
 - [`audio-e2e.md`](audio-e2e.md) —— 音频端到端回归（mock/真实引擎、场景与取证）
 - [`prep-pack.md`](prep-pack.md) —— 准备阶段的本场包：热词、开播校验、/rtc 提示词模块
-- [`loop-methodology.md`](loop-methodology.md) —— 测试 → 评估 → 优化 → 评审 Loop 方法论
-- [`loop-report.md`](loop-report.md) —— Loop 迭代执行记录（热路径 state 缓存等）
-- [`studio-3d-architecture.md`](studio-3d-architecture.md) —— 3D 演播室分层与唯一所有权（**目标态**，部分未落地）
 - [`animation-architecture.md`](animation-architecture.md) —— 数字人动画层栈、标定与足锁
-- [`stage-motion-redesign.md`](stage-motion-redesign.md) —— 走位/机位/聚焦的改造记录
-- [`drive-autonomy.md`](drive-autonomy.md) —— 导演自主驱动设计稿（**未排期**，代码未实现）
-- [`architecture-assessment.md`](architecture-assessment.md) —— 架构评估与路线（2026-12-12 快照）
 - [`avatar-onboarding.md`](avatar-onboarding.md) —— 数字人形象接入契约与验收
