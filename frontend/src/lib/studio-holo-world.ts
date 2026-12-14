@@ -672,22 +672,14 @@ uniform float uRadius;
 uniform float uFloorY;
 uniform float uCeilY;
 uniform float uContour;
-uniform float uZoneFalloff;
+uniform float uLaneFalloff;
 uniform vec2 uCenter;
-uniform vec4 uZoneSeg[2];
-uniform vec2 uZoneRadius;
+uniform vec2 uHome;
+uniform float uLane;
 uniform vec3 uBase;
 uniform vec3 uEdge;
 varying vec3 vWorld;
 varying vec3 vNormal;
-
-float zoneDistance(vec2 p, vec4 seg) {
-  vec2 a = seg.xy;
-  vec2 ab = seg.zw - a;
-  float len2 = dot(ab, ab);
-  float t = len2 > 1e-6 ? clamp(dot(p - a, ab) / len2, 0.0, 1.0) : 0.0;
-  return distance(p, a + ab * t);
-}
 
 void main() {
   vec3 n = normalize(vNormal);
@@ -704,32 +696,27 @@ void main() {
   float radial = length(vWorld.xz - uCenter);
   float edgeFade = 1.0 - smoothstep(uRadius * 0.80, uRadius, radial);
   float topFade = 1.0 - smoothstep(uCeilY - 1.6, uCeilY, vWorld.y);
-  // 数字人站位与镜头走廊：影像在这里淡掉，不盖住人。
-  float zone = min(
-    smoothstep(uZoneRadius.x, uZoneRadius.x + uZoneFalloff, zoneDistance(vWorld.xz, uZoneSeg[0])),
-    smoothstep(uZoneRadius.y, uZoneRadius.y + uZoneFalloff, zoneDistance(vWorld.xz, uZoneSeg[1]))
-  );
+  // 镜头走廊：只裁「主持人前面」这条通道（+z 朝观众），影像不能挡在人和镜头之间。
+  // 主持人身后的部分由深度测试挡住，不再用透明度挖一圈洞，免得把场景切出缺口。
+  float forward = smoothstep(uHome.y - 0.2, uHome.y + 0.6, vWorld.z);
+  float lateral = smoothstep(uLane, uLane + uLaneFalloff, abs(vWorld.x - uHome.x));
+  float zone = mix(1.0, lateral, forward);
   // 显形：自下而上「打印」出来。
   float revealY = uReveal * uRevealTop;
   float reveal = 1.0 - smoothstep(revealY, revealY + 0.35, vWorld.y - uFloorY);
-  // 越高越淡：像从地面投出来的影像。
-  float tall = clamp((vWorld.y - uFloorY) / max(uRevealTop, 0.1), 0.0, 1.0);
-  float heightFade = mix(1.0, 0.6, tall);
-
-  float alpha = (0.12 + rim * 0.32 + layer * 0.22 + sweep * 0.14)
-    * edgeFade * topFade * zone * reveal * heightFade;
-  vec3 color = mix(uBase, uEdge, clamp(rim * 0.8 + layer * 0.5 + sweep * 0.6, 0.0, 1.0));
+  float alpha = (0.9 + rim * 0.08 + layer * 0.04 + sweep * 0.02)
+    * edgeFade * topFade * zone * reveal;
+  vec3 color = mix(uBase, uEdge, clamp(rim * 0.4 + layer * 0.2 + sweep * 0.15, 0.0, 1.0));
   gl_FragColor = vec4(color, alpha * uOpacity);
 }
 `
 
-/** 站位与镜头走廊：着色器在这两块里把影像淡掉。 */
+/** 主持人前方的镜头走廊：只裁这条通道，身后交给深度测试。 */
 function zoneUniforms(spec: HoloWorldSpec) {
-  const zones = clearZones(spec)
   return {
-    uZoneSeg: { value: zones.map((zone) => new THREE.Vector4(zone.ax, zone.az, zone.bx, zone.bz)) },
-    uZoneRadius: { value: new THREE.Vector2(zones[0].radius, zones[1].radius) },
-    uZoneFalloff: { value: ZONE_FALLOFF },
+    uHome: { value: new THREE.Vector2(spec.home.x, spec.home.z) },
+    uLane: { value: clearZones(spec)[1].radius },
+    uLaneFalloff: { value: ZONE_FALLOFF },
   }
 }
 
@@ -763,6 +750,7 @@ async function buildGlbLayer(spec: HoloWorldSpec, entry: HoloGlbEntry): Promise<
     },
     { x: targetX, z: targetZ, radius: spotRadius, floorY: spec.floorY },
     entry.maxHeight ?? DEFAULT_GLB_MAX_HEIGHT,
+    entry.scale ?? 1,
   )
   const shared = sharedUniforms(spec, GLB_BASE_COLOR, entry.edge ?? GLB_EDGE_COLOR)
   const uniforms = {
@@ -835,7 +823,7 @@ async function buildGlbLayer(spec: HoloWorldSpec, entry: HoloGlbEntry): Promise<
 
   const holder = new THREE.Group()
   holder.add(model)
-  holder.scale.setScalar(fit.scale * (entry.scale ?? 1))
+  holder.scale.setScalar(fit.scale)
   holder.position.set(fit.offset.x, fit.offset.y + (entry.lift ?? 0), fit.offset.z)
   if (typeof entry.yaw === 'number') holder.rotation.y = entry.yaw * Math.PI / 180
   const group = new THREE.Group()

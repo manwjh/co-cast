@@ -39,7 +39,7 @@ LIVE_SAFE_KEYS = ("holo",)
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # 画框 id 来自场景布局（art.portrait 这种带点号的），单独放宽。
 _ART_KEY_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
-_HOLO_RE = re.compile(r"(?:[a-z]{1,16}|glb:[A-Za-z0-9._:-]{1,64}|world:[A-Za-z0-9_-]{1,48})")
+_HOLO_RE = re.compile(r"world:[A-Za-z0-9_-]{1,48}")
 
 _CACHE: dict = {"key": None, "d": None}
 
@@ -189,6 +189,14 @@ def _read_raw() -> dict:
     presets = data.get("presets")
     if not isinstance(presets, list) or not presets:
         presets = [_default_preset()]
+    # 旧数据里的内置世界 id（city / desert / glb:*）已经不存在：读的时候就清掉，
+    # 别让一个失效引用拖住整份预设。
+    for preset in presets:
+        if not isinstance(preset, dict):
+            continue
+        holo = preset.get("holo")
+        if holo is not None and not (isinstance(holo, str) and _HOLO_RE.fullmatch(holo)):
+            preset["holo"] = None
     return {"rev": int(data.get("rev") or 0), "presets": presets}
 
 

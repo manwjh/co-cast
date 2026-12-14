@@ -51,7 +51,8 @@ TOOLS = [
                     "enum": list(ACTIONS),
                     "description": (
                         "list 只读；create 新建（要 world）；update 改（要 id + patch，或 id + world 整体覆盖）；"
-                        "delete 从世界库里删掉（要 id；引用它的预设会自动回落成关闭）；"
+                        "delete 从世界库里删掉（要 id；引用它的预设会自动回落成关闭；"
+                        "GLB 世界删掉后，重导也不会再自动登记回来，除非再手动建一次）；"
                         "apply 摆到台上（要 id；传 null 或省略 = 关掉内层世界）。"
                     ),
                 },
@@ -64,7 +65,7 @@ TOOLS = [
                     "type": "object",
                     "description": "create 的世界规格：{name, hint, kind, params, palette}。",
                     "properties": {
-                        "name": {"type": "string", "description": "世界名，≤24 字。"},
+                        "name": {"type": "string", "description": "世界名，≤40 字。"},
                         "hint": {"type": "string", "description": "一句话说明，≤40 字。"},
                         "kind": {
                             "type": "string",
@@ -141,10 +142,8 @@ def call_tool(name: str, arguments: dict | None) -> dict:
         world = args.get("world")
         if not isinstance(world, dict):
             return {"ok": False, "error": "create 要传 world（{name, kind, params, palette}）"}
-        try:
-            holo_worlds.clean_world(world)   # 先在这里挑一遍毛病，别等 HTTP 400
-        except ValueError as e:
-            return {"ok": False, "error": str(e)}
+        # 校验只在服务端一处做（app/holo_worlds.py）：MCP 进程是长驻的，
+        # 这里再抄一份范围表会随代码更新过期，反而挡住合法参数。
         return {"ok": True, "method": "POST", "path": "/__holo/world",
                 "body": {"action": "create", "world": world, "apply": bool(args.get("apply"))}}
 

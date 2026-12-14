@@ -33,12 +33,13 @@ check('没有存储就是空的', legacyIsEmpty(readLegacyState(null)) && legacy
 const full = readLegacyState(storage({
   [LEGACY_KEYS.shots]: JSON.stringify([goodShot, { id: 'bad', name: 'x', view: { position: [0], target: [0, 0, 0], fov: 40 } }]),
   [LEGACY_KEYS.wall]: JSON.stringify({ id: 'dusk', yaw: 1.25 }),
-  [LEGACY_KEYS.holo]: 'city',
+  [LEGACY_KEYS.holo]: 'world:neon-rain',
   [LEGACY_KEYS.art]: JSON.stringify({ 'art.portrait': 'data:image/png;base64,AAA', 'art.ink': '/media/b.png', 'bad id': '/media/c.png' }),
 }))
 check('好机位留下、坏机位丢掉', full.shots.length === 1 && full.shots[0].id === 'custom-1')
 check('墙面旋转归一到一圈内', full.wall && full.wall.id === 'dusk' && full.wall.yaw === 0.25)
-check('内层世界读出来', full.holo === 'city')
+check('内层世界（世界库 id）读出来', full.holo === 'world:neon-rain')
+check('旧内置 id 不再当世界读', readLegacyState(storage({ [LEGACY_KEYS.holo]: 'city' })).holo === null)
 check('画框：DataURL 与站内地址都留、坏 id 丢', Object.keys(full.art).join(',') === 'art.portrait,art.ink')
 check('不是空的', !legacyIsEmpty(full))
 
@@ -64,7 +65,7 @@ console.log('收尾')
 const s = storage({
   [LEGACY_KEYS.shots]: '[]',
   [LEGACY_KEYS.wall]: '{}',
-  [LEGACY_KEYS.holo]: 'city',
+  [LEGACY_KEYS.holo]: 'world:neon-rain',
   [LEGACY_KEYS.art]: '{}',
 })
 check('一开始没迁移过', !legacyDone(s))

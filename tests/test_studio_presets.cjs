@@ -33,7 +33,7 @@ const preset = {
   name: '暖场',
   light: 'warm',
   wall: { id: 'dusk', yaw: 0.25 },
-  holo: 'city',
+  holo: 'world:neon-rain',
   shots: [shot],
   art: { 'art.portrait': '/media/a.png' },
 }
@@ -77,10 +77,11 @@ check('墙面旋转越界不收', sanitizePreset({ ...preset, wall: { id: 'dusk'
 check('墙面自定义图收站内地址', sanitizePreset({ ...preset, wall: { id: 'custom', yaw: 0, url: '/media/w.jpg' } }).wall.url === '/media/w.jpg')
 check('墙面图是脚本不收', sanitizePreset({ ...preset, wall: { id: 'custom', yaw: 0, url: 'javascript:alert(1)' } }) === null)
 check('内层世界可关', sanitizePreset({ ...preset, holo: null }).holo === null && sanitizePreset({ ...preset, holo: '' }).holo === null)
-check('内层世界可带 glb:', sanitizePreset({ ...preset, holo: 'glb:auto-demo' }).holo === 'glb:auto-demo')
-check('内层世界大写不收', sanitizePreset({ ...preset, holo: 'CITY' }) === null)
+check('内层世界只认世界库 id', sanitizePreset({ ...preset, holo: 'world:neon-rain' }).holo === 'world:neon-rain')
+check('旧内置 id 清成关闭不拖垮预设', sanitizePreset({ ...preset, holo: 'city' }).holo === null)
+check('大写非法世界 id 也清成关闭', sanitizePreset({ ...preset, holo: 'WORLD:X' }).holo === null)
 check('内层世界可带作者世界', sanitizePreset({ ...preset, holo: 'world:neon-rain' }).holo === 'world:neon-rain')
-check('作者世界 id 不合规不收', sanitizePreset({ ...preset, holo: 'world:bad id' }) === null)
+check('作者世界 id 不合规清成关闭', sanitizePreset({ ...preset, holo: 'world:bad id' }).holo === null)
 check('缺 shots / art 按空算', (() => { const p = sanitizePreset({ id: 'p', name: 'x', light: 'neutral', wall: { id: 'default', yaw: 0 }, holo: null }); return p && p.shots.length === 0 && Object.keys(p.art).length === 0 })())
 check('名字为空不收', sanitizePreset({ ...preset, name: ' ' }) === null)
 

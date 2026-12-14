@@ -1,10 +1,5 @@
-// 内层全息世界的 GLB 清单与摆放计算：纯数据 + 纯计算，不碰 three（单测编译后直接跑）。
-//
-// 模型有两个来源：
-//   1. 仓库固定目录：文件放进 public/models/holo/，在 HOLO_GLB_ENTRIES 里加一行；
-//   2. 后端自动导出：.blend 放进仓库根的 holo-src/，后端导出成 GLB 并给出清单
-//      （app/holo_export.py），页面拉回来用 setRemoteGlbEntries 登记。
-// 两者都进设置面板的「内层世界」。加载与全息材质在 studio-holo-world 里。
+// GLB 世界的适配与摆放计算（纯数据 + 纯计算，不碰 three，单测编译后直接跑）。
+// 世界本体在服务端世界库里；模型由 /models/ 下的 GLB 或 holo-src 自动导出提供。
 
 import { segmentDistance, type HoloCapsule } from './studio-holo-layout'
 
@@ -35,100 +30,8 @@ export interface HoloGlbEntry {
   yaw?: number
 }
 
-/** 仓库里的 GLB 模型清单；清单为空时「内层世界」只有程序化世界。 */
-export const HOLO_GLB_ENTRIES = [
-  {
-    id: 'glb:demo-right',
-    name: '演示模型 · 右侧',
-    hint: '自转的环与晶体，摆在走廊右侧空地',
-    url: '/models/holo/demo.glb',
-    place: 'right',
-    edge: '#ffd9a0',
-  },
-  {
-    id: 'glb:demo-left',
-    name: '演示模型 · 左侧',
-    hint: '同一个模型，摆在走廊左侧空地',
-    url: '/models/holo/demo.glb',
-    place: 'left',
-    edge: '#ffd9a0',
-  },
-] as const satisfies readonly HoloGlbEntry[]
-
-// 清单里出现过的世界 id。仓库清单为空时只剩后端自动导出的 glb: 前缀 id。
-export type HoloGlbId = (typeof HOLO_GLB_ENTRIES)[number]['id'] | `glb:${string}`
-
-// 后端自动导出的清单项（运行时登记）。
-let remoteEntries: HoloGlbEntry[] = []
-
-/**
- * 校验后端给的一条清单项；不合规返回 null。
- * 宁可少一个选项，也不去加载来路不明的地址：id 必须是 glb: 前缀、地址必须在 /models/ 下且是 .glb。
- */
-export function sanitizeGlbEntry(raw: unknown): HoloGlbEntry | null {
-  if (!raw || typeof raw !== 'object') return null
-  const item = raw as Record<string, unknown>
-  const id = typeof item.id === 'string' ? item.id : ''
-  const url = typeof item.url === 'string' ? item.url : ''
-  const name = typeof item.name === 'string' ? item.name.trim() : ''
-  const hint = typeof item.hint === 'string' ? item.hint.trim() : ''
-  // glb:custom 是调试钩子占用的 id，不能被清单项顶掉。
-  if (!id.startsWith('glb:') || id === 'glb:custom' || !name || !hint) return null
-  if (!url.startsWith('/models/') || !url.endsWith('.glb') || url.includes('..')) return null
-  const entry: HoloGlbEntry = { id, name, hint, url }
-  if (item.place !== undefined) {
-    if (item.place !== 'center' && item.place !== 'left' && item.place !== 'right') return null
-    entry.place = item.place
-  }
-  if (item.edge !== undefined) {
-    if (typeof item.edge !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(item.edge)) return null
-    entry.edge = item.edge
-  }
-  if (item.maxHeight !== undefined) {
-    if (typeof item.maxHeight !== 'number' || !Number.isFinite(item.maxHeight) || item.maxHeight <= 0) return null
-    entry.maxHeight = item.maxHeight
-  }
-  if (item.clips !== undefined) {
-    if (!Array.isArray(item.clips) || !item.clips.every((clip) => typeof clip === 'string' && clip.length > 0)) return null
-    entry.clips = item.clips as string[]
-  }
-  return entry
-}
-
-/** 登记后端自动导出的清单项：坏条目丢掉，重名（与仓库清单或彼此）丢掉。返回真正登记上的。 */
-export function setRemoteGlbEntries(raw: unknown): HoloGlbEntry[] {
-  const list = Array.isArray(raw) ? raw : []
-  const seen = new Set<string>(HOLO_GLB_ENTRIES.map((entry) => entry.id))
-  const next: HoloGlbEntry[] = []
-  for (const item of list) {
-    const entry = sanitizeGlbEntry(item)
-    if (!entry || seen.has(entry.id)) continue
-    seen.add(entry.id)
-    next.push(entry)
-  }
-  remoteEntries = next
-  return next
-}
-
-/** 后端自动导出的清单项（只读）。 */
-export function remoteGlbEntries(): readonly HoloGlbEntry[] {
-  return remoteEntries
-}
-
-/** 全部清单项：仓库清单在前，后端自动导出的接在后面。 */
-export function holoGlbEntries(): readonly HoloGlbEntry[] {
-  // 清单为空时元素类型是 never；这里按清单项的接口取，条目加进来也不用改。
-  const entries: readonly HoloGlbEntry[] = HOLO_GLB_ENTRIES
-  return [...entries, ...remoteEntries]
-}
-
-/** 按 id 取清单项；不是 GLB 世界就返回 null。 */
-export function holoGlbEntry(id: string): HoloGlbEntry | null {
-  const entries: readonly HoloGlbEntry[] = HOLO_GLB_ENTRIES
-  return entries.find((entry) => entry.id === id)
-    ?? remoteEntries.find((entry) => entry.id === id)
-    ?? null
-}
+/** GLB 世界的 id 前缀（世界库里的 id 形如 world:*，这里只用于类型收窄）。 */
+export type HoloGlbId = `glb:${string}`
 
 /** 适配后的最大高度（米）：影像别顶到天花板，也别把大屏挡得太满。 */
 export const DEFAULT_GLB_MAX_HEIGHT = 4.2
@@ -242,6 +145,8 @@ export function fitGlb(
   box: GlbBox,
   target: GlbSpot & { floorY: number },
   maxHeight: number = DEFAULT_GLB_MAX_HEIGHT,
+  /** 贴合之后的整体倍率：中心/贴地/显形高度都按最终 scale 算，不能只乘模型本身。 */
+  factor: number = 1,
 ): GlbFit {
   const sizeX = box.max.x - box.min.x
   const sizeY = box.max.y - box.min.y
@@ -253,6 +158,8 @@ export function fitGlb(
   let scale = Math.min(radiusFit, heightFit)
   // 退化模型（没有尺寸）不缩放，至少别算出 NaN / 0。
   if (!Number.isFinite(scale) || scale <= 0) scale = 1
+  const ratio = Number.isFinite(factor) && factor > 0 ? factor : 1
+  scale *= ratio
   const centerX = (box.min.x + box.max.x) / 2
   const centerZ = (box.min.z + box.max.z) / 2
   return {

@@ -89,19 +89,19 @@ shot = {"id": "custom-1", "name": "特写", "view": {"position": [0, 1, 2], "tar
 updated = sp.update(base["id"], {
     "light": "warm",
     "wall": {"id": "dusk", "yaw": 0.25},
-    "holo": "city",
+    "holo": "world:city",
     "shots": [shot],
     "art": {"art.portrait": "/media/a.png"},
 })
 case("五类字段都写进去了", updated["light"] == "warm" and updated["wall"]["yaw"] == 0.25
-     and updated["holo"] == "city" and len(updated["shots"]) == 1
+     and updated["holo"] == "world:city" and len(updated["shots"]) == 1
      and updated["art"]["art.portrait"] == "/media/a.png")
 case("改了之后 rev 往前走", sp.snapshot()["rev"] != rev0)
 case("视角被规范化成浮点", isinstance(updated["shots"][0]["view"]["fov"], float))
 long_id = "custom-" + "0123456789abcdef" * 2 + "-abcd"
 case("页面生成的 custom-<uuid> 长 id 能存", sp.update(base["id"], {"shots": [dict(shot, id=long_id)]})["shots"][0]["id"] == long_id)
 case("画框 id 允许点号", "art.portrait" in sp.list_presets()[1]["art"])
-case("内层世界可以是 glb:", sp.update(base["id"], {"holo": "glb:auto-demo"})["holo"] == "glb:auto-demo")
+case("内层世界只能是世界库 id:", sp.clean_patch({"holo": "world:neon-rain"})["holo"] == "world:neon-rain")
 case("内层世界可以关", sp.update(base["id"], {"holo": None})["holo"] is None)
 case("墙面自定义图收站内地址",
      sp.update(base["id"], {"wall": {"id": "custom", "yaw": 0, "url": "/media/w.jpg"}})["wall"]["url"] == "/media/w.jpg")
@@ -159,9 +159,9 @@ resp = call(http.post_studio_preset(FakeRequest({"action": "update", "id": targe
 case("直播中改在用预设的墙面被拒", resp.status == 409)
 resp = call(http.post_studio_preset(FakeRequest({"action": "update", "id": target["id"], "patch": {"shots": []}})))
 case("直播中改在用预设的机位表被拒", resp.status == 409)
-resp = call(http.post_studio_preset(FakeRequest({"action": "update", "id": target["id"], "patch": {"holo": "desert"}})))
-case("直播中改在用预设的内层世界放行", resp.status == 200 and body_of(resp)["preset"]["holo"] == "desert")
-case("放行之后库里的值也变了", sp.list_presets()[-1]["holo"] == "desert")
+resp = call(http.post_studio_preset(FakeRequest({"action": "update", "id": target["id"], "patch": {"holo": "world:neon-rain"}})))
+case("直播中改在用预设的内层世界放行", resp.status == 200 and body_of(resp)["preset"]["holo"] == "world:neon-rain")
+case("放行之后库里的值也变了", sp.list_presets()[-1]["holo"] == "world:neon-rain")
 idle = sp.create("没在用")
 resp = call(http.post_studio_preset(FakeRequest({"action": "update", "id": idle["id"], "patch": {"light": "cool"}})))
 case("直播中改没在用的预设照常", resp.status == 200 and body_of(resp)["preset"]["light"] == "cool")

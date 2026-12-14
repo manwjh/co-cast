@@ -60,6 +60,11 @@ def city(**over) -> dict:
 
 
 def main():
+    # 真实存在性检查要模型文件真的在：测试自备一个小夹具，别依赖仓库里某个模型资产。
+    fixture = ROOT / "frontend" / "public" / "models" / "holo" / "__fixture__.glb"
+    fixture.parent.mkdir(parents=True, exist_ok=True)
+    fixture.write_bytes(b"glTF" + b"\x00" * 32)
+
     print("== 1. 校验：能写的和不能写的 ==")
     world = hw.create(city())
     case("create 分配 world:<slug>", world["id"].startswith("world:"), world["id"])
@@ -134,7 +139,7 @@ def main():
         case("GLB 清单 id 也不再是独立来源", True)
     case("快照没有 hidden 字段", "hidden" not in sp.snapshot())
     glb = hw.create({"name": "我的模型", "kind": "glb",
-                     "params": {"url": "/models/holo/demo.glb", "place": "right"},
+                     "params": {"url": "/models/holo/__fixture__.glb", "place": "right"},
                      "palette": {"edge": "#ffd9a0"}})
     case("glb 是世界的一种 kind", glb["kind"] == "glb" and glb["params"]["url"].endswith(".glb"))
     try:
@@ -143,7 +148,7 @@ def main():
     except ValueError as e:
         case("glb url 只收 /models/ 下的 .glb", "/models/" in str(e))
     scaled = hw.create({"name": "缩放测试", "kind": "glb",
-                        "params": {"url": "/models/holo/demo.glb", "scale": 0.6}})
+                        "params": {"url": "/models/holo/__fixture__.glb", "scale": 0.6}})
     case("glb 世界可带 scale", scaled["params"]["scale"] == 0.6)
     try:
         hw.update(scaled["id"], {"params": {"scale": 9}})
@@ -152,7 +157,7 @@ def main():
         case("scale 超范围拒收", "scale" in str(e))
     hw.delete(scaled["id"])
     placed = hw.create({"name": "摆放测试", "kind": "glb",
-                        "params": {"url": "/models/holo/demo.glb",
+                        "params": {"url": "/models/holo/__fixture__.glb",
                                    "x": -2.5, "z": 1.2, "lift": 0.8, "yaw": 45}})
     p = placed["params"]
     case("可写 x/z/lift/yaw", p["x"] == -2.5 and p["z"] == 1.2 and p["lift"] == 0.8 and p["yaw"] == 45)
@@ -188,6 +193,31 @@ def main():
          and again[0]["name"] == "导出模型 II", str(again)[:120])
     hw.delete(first_id)
 
+    print("== 3d. 删除后重导不会复活（墓碑）+ 模型存在性 ==")
+    from app import holo_export as he2
+    ghost = hw.create({"name": "幽灵", "kind": "glb",
+                       "params": {"url": "/models/holo/auto/ghost.glb"}})
+    hw.delete(ghost["id"])
+    case("删 GLB 世界记墓碑", hw.is_suppressed("/models/holo/auto/ghost.glb"))
+    case("快照带 suppressed", "/models/holo/auto/ghost.glb" in hw.snapshot()["suppressed"])
+    he2._register_world("ghost", {"name": "幽灵重来"})
+    case("重导不再自动登记回来",
+         not [w for w in hw.list_worlds() if (w.get("params") or {}).get("url") == "/models/holo/auto/ghost.glb"])
+    again = hw.create({"name": "幽灵", "kind": "glb",
+                       "params": {"url": "/models/holo/auto/ghost.glb"}})
+    case("手动重建取消墓碑", not hw.is_suppressed("/models/holo/auto/ghost.glb"))
+    hw.delete(again["id"])
+    try:
+        hw.dispatch({"action": "create", "world": {"name": "悬空", "kind": "glb",
+                                                   "params": {"url": "/models/holo/nope.glb"}}})
+        case("悬空模型地址拒收", False)
+    except ValueError as e:
+        case("悬空模型地址拒收", "找不到模型文件" in str(e), str(e))
+    okw = hw.dispatch({"action": "create", "world": {"name": "存在的模型", "kind": "glb",
+                                                     "params": {"url": "/models/holo/__fixture__.glb"}}})
+    case("存在的模型可建", okw.get("ok") is True)
+    hw.delete(okw["world"]["id"])
+
     print("== 4. 快照跟着 state 走（rev 会推高） ==")
     snap = sp.snapshot()
     case("快照带 holoWorlds", isinstance(snap.get("holoWorlds"), list) and len(snap["holoWorlds"]) == 1)
@@ -221,8 +251,8 @@ def main():
          and plan["path"] == "/__holo/world" and plan["body"]["apply"] is False)
     plan = holo_tools.call_tool("holo_world", {"action": "list"})
     case("list 计划 → GET /__holo/worlds", plan["ok"] and plan["method"] == "GET")
-    bad = holo_tools.call_tool("holo_world", {"action": "create", "world": city(params={"maxHeight": 99})})
-    case("非法参数在 MCP 侧就挡下（不用等 HTTP 400）", not bad["ok"] and "maxHeight" in bad["error"])
+    plan = holo_tools.call_tool("holo_world", {"action": "create", "world": city(params={"maxHeight": 99})})
+    case("参数范围交给服务端单一校验（MCP 不重复判）", plan["ok"] is True and plan["path"] == "/__holo/world")
     bad = holo_tools.call_tool("holo_world", {"action": "update", "id": "nope", "patch": {"name": "x"}})
     case("update 缺 world: id → 拒", not bad["ok"] and "world:" in bad["error"])
     plan = holo_tools.call_tool("holo_world", {"action": "apply", "id": None})
@@ -230,6 +260,7 @@ def main():
     bad = holo_tools.call_tool("holo_world", {"action": "dance"})
     case("未知动作 → 拒", not bad["ok"] and "action" in bad["error"])
 
+    fixture.unlink(missing_ok=True)
     st.update(phase="idle")
     passed = sum(1 for ok in OK if ok)
     print("-" * 46)

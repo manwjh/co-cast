@@ -69,7 +69,7 @@ export const LIVE_SAFE_SECTIONS = ['holo', 'avatar'] as const
 const TOKEN = /^[A-Za-z0-9_-]{1,64}$/
 /** 画框 id 来自场景布局（art.portrait 这种带点号的），单独放宽。 */
 const ART_KEY = /^[A-Za-z0-9_.-]{1,64}$/
-const HOLO = /^(?:[a-z]{1,16}|glb:[A-Za-z0-9._:-]{1,64}|world:[A-Za-z0-9_-]{1,48})$/
+const HOLO = /^world:[A-Za-z0-9_-]{1,48}$/
 const WORLD_ID = /^world:[A-Za-z0-9_-]{1,48}$/
 const HEX = /^#[0-9a-fA-F]{6}$/
 
@@ -130,11 +130,9 @@ export function sanitizePreset(raw: unknown): StudioPreset | null {
     wall.url = wallRaw.url
   }
 
+  // 失效的 holo（旧内置 id、被删的世界）不拖垮整份预设：只把这一项清掉。
   let holo: string | null = null
-  if (item.holo !== null && item.holo !== undefined && item.holo !== '') {
-    if (typeof item.holo !== 'string' || !HOLO.test(item.holo)) return null
-    holo = item.holo
-  }
+  if (typeof item.holo === 'string' && HOLO.test(item.holo)) holo = item.holo
 
   const shots: StudioShot[] = []
   if (item.shots === undefined) {

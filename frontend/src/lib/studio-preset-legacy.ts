@@ -43,7 +43,8 @@ export interface LegacyState {
 
 const TOKEN = /^[A-Za-z0-9_-]{1,32}$/
 const ART_KEY = /^[A-Za-z0-9_.-]{1,32}$/
-const HOLO = /^(?:[a-z]{1,16}|glb:[A-Za-z0-9._:-]{1,64})$/
+// 旧的内置世界 id 已经不存在了：只有世界库里的 world:* 能迁移过来。
+const HOLO = /^world:[A-Za-z0-9_-]{1,48}$/
 /** 单张 DataURL 上限：超过就不导入（多半是坏数据）。 */
 const MAX_DATA_URL = 6 * 1024 * 1024
 

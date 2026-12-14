@@ -24,13 +24,13 @@ import os
 import re
 import time
 
-from .config import cfg
+from .config import ROOT, cfg
 
 STORE = cfg.state_file.parent / "holo-worlds.json"
 LOCK = cfg.state_file.parent / "holo-worlds.lock"
 
 MAX_WORLDS = 16
-MAX_NAME = 24
+MAX_NAME = 40
 MAX_HINT = 40
 
 # 房间半径 12；内层世界外沿最多 11.4（和前端 HoloWorldSpec.radius 一致）。
@@ -230,7 +230,7 @@ def clean_world(spec) -> dict:
 # ---------------------------------------------------------------- 存取
 
 def _default_data() -> dict:
-    return {"rev": 0, "worlds": []}
+    return {"rev": 0, "worlds": [], "suppressed": []}
 
 
 def _read_raw() -> dict:
@@ -241,6 +241,9 @@ def _read_raw() -> dict:
     if not isinstance(data, dict) or not isinstance(data.get("worlds"), list):
         return _default_data()
     data.setdefault("rev", 0)
+    data.setdefault("suppressed", [])
+    if not isinstance(data["suppressed"], list):
+        data["suppressed"] = []
     return data
 
 
@@ -320,9 +323,68 @@ def list_worlds() -> list:
     return json.loads(json.dumps(_read_cached()["worlds"]))
 
 
+def list_suppressed() -> list:
+    """被删掉、不再被自动导出重新登记回来的 GLB 地址。"""
+    return [str(u) for u in (_read_cached().get("suppressed") or [])]
+
+
+def is_suppressed(url) -> bool:
+    return str(url or "") in set(list_suppressed())
+
+
+def _suppress(data: dict, url: str) -> None:
+    if url and url not in data["suppressed"]:
+        data["suppressed"].append(url)
+
+
+def _unsuppress(data: dict, url: str) -> None:
+    if url:
+        data["suppressed"] = [u for u in data["suppressed"] if u != url]
+
+
 def snapshot() -> dict:
-    """给快照用：世界列表 + rev（rev 变化会推动 state 事件，页面据此重建）。"""
-    return {"rev": rev(), "worlds": list_worlds()}
+    """给快照用：世界列表 + 正在生效的删除墓碑 + rev。"""
+    return {"rev": rev(), "worlds": list_worlds(), "suppressed": list_suppressed()}
+
+
+def _glb_file(url: str):
+    """/models/ 地址在磁盘上的实际文件；自动导出的走 holo_export 的输出目录。"""
+    if url.startswith("/models/holo/auto/"):
+        from . import holo_export
+        path = holo_export.OUT_DIR / url.rsplit("/", 1)[-1]
+        return path if path.is_file() else None
+    for base in (ROOT / "frontend" / "dist", ROOT / "frontend" / "public"):
+        cand = (base / url.lstrip("/")).resolve()
+        if base.resolve() in cand.parents and cand.is_file():
+            return cand
+    return None
+
+
+def _require_glb(url: str) -> int:
+    """验证模型文件真实存在，返回字节数；不存在就拒绝，别造一个加载不出来的悬空世界。"""
+    path = _glb_file(url)
+    if path is None:
+        raise ValueError("找不到模型文件：%s（应放在 /models/ 下，或放进 holo-src/ 等自动导出）" % url)
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+BIG_GLB_BYTES = 80 * 1024 * 1024
+
+
+def _glb_notes(url: str) -> list:
+    path = _glb_file(url)
+    if path is None:
+        return []
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return []
+    if size <= BIG_GLB_BYTES:
+        return []
+    return ["模型 %s 有 %.0f MB，浏览器加载会比较慢；考虑减面或只导出需要的集合" % (url, size / 1048576)]
 
 
 def get(wid) -> dict:
@@ -339,6 +401,8 @@ def create(spec) -> dict:
         world = {"id": _new_id(data["worlds"], clean["name"]),
                  "createdAt": now, "updatedAt": now, **clean}
         data["worlds"].append(world)
+        if clean.get("kind") == "glb":
+            _unsuppress(data, str((clean.get("params") or {}).get("url") or ""))
         return world
     return _locked(fn)
 
@@ -367,6 +431,8 @@ def update(wid, patch) -> dict:
         world = _find(data["worlds"], wid)
         world.update(clean)
         world["updatedAt"] = int(time.time())
+        if clean.get("kind") == "glb":
+            _unsuppress(data, str((clean.get("params") or {}).get("url") or ""))
         return world
     return _locked(fn)
 
@@ -381,7 +447,14 @@ def delete(wid) -> dict:
         target = _find(data["worlds"], key)
         data["worlds"] = [w for w in data["worlds"] if w.get("id") != key]
         return target
-    gone = _locked(fn)
+    def fn_with_tombstone(data):
+        target = _find(data["worlds"], key)
+        data["worlds"] = [w for w in data["worlds"] if w.get("id") != key]
+        if target.get("kind") == "glb":
+            _suppress(data, str((target.get("params") or {}).get("url") or ""))
+        return target
+
+    gone = _locked(fn_with_tombstone)
     # 引用它的预设回落成「关闭」，别让这一场挂着一个不存在的 id。
     try:
         from . import studio_presets as sp
@@ -405,6 +478,14 @@ def apply(wid) -> dict:
     return {"holo": key}
 
 
+def _with_notes(world: dict, out: dict) -> dict:
+    if world.get("kind") == "glb":
+        notes = _glb_notes(str((world.get("params") or {}).get("url") or ""))
+        if notes:
+            out["notes"] = notes
+    return out
+
+
 def dispatch(payload: dict) -> dict:
     """HTTP 与 MCP 共用的动作分发；返回 {ok, ...}，错误抛出由调用方转中文。"""
     if not isinstance(payload, dict):
@@ -413,17 +494,26 @@ def dispatch(payload: dict) -> dict:
     if action == "list":
         return {"ok": True, **snapshot()}
     if action == "create":
-        world = create(payload.get("world"))
+        spec = payload.get("world")
+        if isinstance(spec, dict) and str(spec.get("kind") or "") == "glb":
+            _require_glb(str((spec.get("params") or {}).get("url") or ""))
+        world = create(spec)
         applied = None
         if payload.get("apply"):
             applied = apply(world["id"])["holo"]
-        return {"ok": True, "world": world, "applied": applied, **snapshot()}
+        return _with_notes(world, {"ok": True, "world": world, "applied": applied, **snapshot()})
     if action == "update":
-        world = update(payload.get("id"), payload.get("patch") or payload.get("world") or {})
+        patch = payload.get("patch") or payload.get("world") or {}
+        current = get(payload.get("id")) if isinstance(patch, dict) else None
+        if isinstance(current, dict) and current.get("kind") == "glb":
+            url = ((patch.get("params") or {}) if isinstance(patch, dict) else {}).get("url") \
+                or (current.get("params") or {}).get("url") or ""
+            _require_glb(str(url))
+        world = update(payload.get("id"), patch)
         applied = None
         if payload.get("apply"):
             applied = apply(world["id"])["holo"]
-        return {"ok": True, "world": world, "applied": applied, **snapshot()}
+        return _with_notes(world, {"ok": True, "world": world, "applied": applied, **snapshot()})
     if action == "delete":
         gone = delete(payload.get("id"))
         return {"ok": True, "deleted": gone, **snapshot()}

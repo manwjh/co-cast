@@ -98,7 +98,7 @@ v2 才是 DSH。循环、感知、规则、执行一行不用改——这就是�
 
 | 源 | 获取方式 | 字段 | 用途 |
 | --- | --- | --- | --- |
-| 场次态 | `GET /__state` + SSE `state` | `phase/scene/muted/studio/floor/media/rundownIndex/avatar` | 硬门控（只有 live 才动） |
+| 场次态 | `GET /__state` + SSE `state` | `phase/scene/muted/studio/floor/media/rundownIndex/avatar` | 感知与自主策略；动作本身不按 phase 门控 |
 | 王哥说话 | SSE `asr`（有 `final=false` 的中间结果） | `text/final/filler/who` | 是否在说、说了多久、最后一句 |
 | 回合 | SSE `turn` / `phase` / `ai_done` | `turn_id/state/phase` | 自己是否在说、上一轮何时结束 |
 | 半拍说话 | SSE `ai_text` / `ai_done` / `ai_cut` | 文本 | 别在她说话时抢动作 |
@@ -279,8 +279,8 @@ driver ──POST /__nudge──────────────────
 1. `/__motion` 落的 `source` 是 `"mcp"`；如果希望日志/观测台区分「自主」和「外部」，
    给 `post_motion` 加一个 `source` 白名单字段（`mcp|drive`），前端 `acceptExternal`
    同步认 `drive`。**这是全套里唯一可选的、非 `/rtc` 的改动**（约 6 行）。
-2. `/__motion` 在前端只认 `phase === 'live'`；`prep/pause/end` 下调用会静默无效。
-   想让准备阶段也有活人感，要单独放开（建议先不做）。
+2. `/__motion` 不再按 `phase` 门控；`prep/pause/end` 下调用也会执行。
+   自主驱动若希望只在直播阶段动作，由它自己的规则决定。
 3. `/__nudge` 自己已经做了门控：没常开流、`busy`、`gated`、`muted`、`watching`、
    `hold` 都会返回 `ok:false`。**驱动重用它，不要在外面再写一遍判断**——两套判断
    迟早会打架。
@@ -361,7 +361,7 @@ driver/
    `/__motion/status` 会有 100–300 ms 窗口；更稳的做法是 P2 之后把
    `motion.py::spawn` 收进 driver（让 driver 成为唯一动作出口），但这会动
    `app/turn/motion.py`——**单独一片，别和自主一起做**。
-3. **准备阶段动不了**。前端 `phase !== 'live'` 直接 return；想动要先决定是否放开。
+3. **准备阶段也能动**。动作门禁已不再按 `phase` 拦截；只有排练占用或未就绪会挡。
 4. **DSH 的工具/审批**。headless 会话是带工具的 agent；一旦它决定去读文件或联网，
    这一拍就从「判断」变成「干活」，还可能卡在审批上直到超时。
    驱动调用要显式限权（`--approval-policy never`）、prompt 里写死「不要调用工具」，

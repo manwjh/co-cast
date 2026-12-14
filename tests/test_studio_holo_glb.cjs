@@ -2,12 +2,6 @@
 // 断言都对着参数算，不写死模型尺寸；换清单或改适配口径就该在这里重新对一遍。
 const path = require('path')
 const {
-  HOLO_GLB_ENTRIES,
-  holoGlbEntry,
-  holoGlbEntries,
-  remoteGlbEntries,
-  sanitizeGlbEntry,
-  setRemoteGlbEntries,
   glbSpot,
   fitGlb,
   pickGlbClips,
@@ -48,18 +42,6 @@ function placed(b, maxHeight, place = 'center') {
 }
 const halfDiagonalOf = (p) => Math.hypot(p.hi.x - p.lo.x, p.hi.z - p.lo.z) / 2
 
-console.log('清单')
-// 清单可以为空（还没有模型）；条目一旦加进来，下面这些必须成立。
-check('id 唯一', new Set(HOLO_GLB_ENTRIES.map((entry) => entry.id)).size === HOLO_GLB_ENTRIES.length)
-check('id 都带 glb: 前缀', HOLO_GLB_ENTRIES.every((entry) => entry.id.startsWith('glb:')))
-check('id 不和程序化世界撞', HOLO_GLB_ENTRIES.every((entry) => entry.id !== 'city' && entry.id !== 'desert'))
-check('地址都在 /models/ 下且是 .glb', HOLO_GLB_ENTRIES.every((entry) => entry.url.startsWith('/models/') && entry.url.endsWith('.glb')))
-check('名字与说明齐全', HOLO_GLB_ENTRIES.every((entry) => entry.name && entry.hint))
-check('写了 maxHeight 必须是正数', HOLO_GLB_ENTRIES.every((entry) => entry.maxHeight === undefined || entry.maxHeight > 0))
-check('写了 place 只能是 center / left / right', HOLO_GLB_ENTRIES.every((entry) => entry.place === undefined || ['center', 'left', 'right'].includes(entry.place)))
-check('按 id 能取到清单项', HOLO_GLB_ENTRIES.every((entry) => holoGlbEntry(entry.id) === entry))
-check('程序化世界与未知 id 都不是 GLB', holoGlbEntry('city') === null && holoGlbEntry('desert') === null && holoGlbEntry('nope') === null)
-
 console.log('摆放适配')
 const center = spotOf('center')
 check('居中：圆心、占地收到圆圈半径的比例', near(center.x, spec.center.x) && near(center.z, spec.center.z) && near(center.radius, spec.radius * GLB_FIT_RATIO))
@@ -67,6 +49,21 @@ check('居中：圆心、占地收到圆圈半径的比例', near(center.x, spec
 const cube = placed(box([-0.5, 0, -0.5], [0.5, 1, 0.5]))
 check('单位立方体：高度顶到上限', near(cube.hi.y - cube.lo.y, DEFAULT_GLB_MAX_HEIGHT))
 check('单位立方体：底面贴地、占地居中', near(cube.lo.y, spec.floorY) && near((cube.lo.x + cube.hi.x) / 2, spec.center.x) && near((cube.lo.z + cube.hi.z) / 2, spec.center.z))
+
+// factor（世界参数 scale）必须同时作用到居中、贴地与高度上：
+// 只乘模型本身会让中心/底面算歪、显形上限也还是旧高度。
+{
+  const b = box([-2, 0.5, -1], [4, 2.5, 3])
+  const target = { ...center, floorY: spec.floorY }
+  const one = fitGlb(b, target, DEFAULT_GLB_MAX_HEIGHT)
+  const half = fitGlb(b, target, DEFAULT_GLB_MAX_HEIGHT, 0.5)
+  const cx = (b.min.x + b.max.x) / 2
+  const cz = (b.min.z + b.max.z) / 2
+  check('factor：缩放后中心仍在目标点', near(half.offset.x + cx * half.scale, target.x) && near(half.offset.z + cz * half.scale, target.z))
+  check('factor：缩放后底面仍贴地', near(half.offset.y + b.min.y * half.scale, spec.floorY))
+  check('factor：高度同步缩放', near(half.height, one.height * 0.5) && near(half.scale, one.scale * 0.5))
+  check('factor 缺省等于 1', near(one.scale, fitGlb(b, target, DEFAULT_GLB_MAX_HEIGHT, 1).scale))
+}
 
 const flat = placed(box([-5, 0, -5], [5, 0.2, 5]))
 check('扁宽模型：占地刚好收到圆圈内', near(halfDiagonalOf(flat), center.radius))
@@ -214,56 +211,6 @@ check('点名命中只播点名的', same(pickGlbClips(['Idle', 'Walk', 'Run'], 
 check('点名多段按点的顺序播', same(pickGlbClips(['Idle', 'Walk', 'Run'], ['Run', 'Idle']), ['Run', 'Idle']))
 check('点名全不中退回第一段', same(pickGlbClips(['Idle', 'Walk'], ['Nope']), ['Idle']))
 check('点名空数组等同没点名', same(pickGlbClips(['Idle'], []), ['Idle']))
-
-console.log('后端自动导出的清单')
-// 后端（app/holo_export.py）给的条目：登记前逐条校验，坏条目宁可丢掉也不进面板。
-const good = {
-  id: 'glb:auto-yuanmingyuan',
-  name: '圆明园 · 远瀛观',
-  hint: '长春园西洋楼',
-  url: '/models/holo/auto/yuanmingyuan.glb',
-  place: 'right',
-  edge: '#ffd9a0',
-  maxHeight: 3,
-  clips: ['spin'],
-}
-const registered = setRemoteGlbEntries([good])
-check('合规条目登记得上', registered.length === 1 && registered[0].id === good.id && registered[0].url === good.url)
-check('登记后按 id 能取到', holoGlbEntry('glb:auto-yuanmingyuan') === registered[0])
-check('登记的字段原样带过来', registered[0].place === 'right' && registered[0].edge === '#ffd9a0' && registered[0].maxHeight === 3 && same(registered[0].clips, ['spin']))
-check('仓库清单不受影响', HOLO_GLB_ENTRIES.every((entry) => holoGlbEntry(entry.id) === entry))
-check('全部清单 = 仓库清单在前、自动导出在后', same(holoGlbEntries().map((e) => e.id), [...HOLO_GLB_ENTRIES.map((e) => e.id), 'glb:auto-yuanmingyuan']))
-
-const bad = [
-  ['不是对象', null],
-  ['id 没有 glb: 前缀', { ...good, id: 'auto-x' }],
-  ['id 占用调试钩子的 glb:custom', { ...good, id: 'glb:custom' }],
-  ['地址不在 /models/ 下', { ...good, url: 'https://example.com/a.glb' }],
-  ['地址不是 .glb', { ...good, url: '/models/holo/a.gltf' }],
-  ['地址带路径穿越', { ...good, url: '/models/../../etc/a.glb' }],
-  ['缺名字', { ...good, name: '  ' }],
-  ['缺说明', { ...good, hint: '' }],
-  ['place 非法', { ...good, place: 'up' }],
-  ['edge 不是 #rrggbb', { ...good, edge: 'red' }],
-  ['maxHeight 不是正数', { ...good, maxHeight: 0 }],
-  ['maxHeight 不是数', { ...good, maxHeight: '3' }],
-  ['clips 不是字符串数组', { ...good, clips: [1] }],
-]
-check('坏条目全部丢掉', bad.every(([, raw]) => sanitizeGlbEntry(raw) === null))
-check('不带可选字段的条目也合规', sanitizeGlbEntry({ id: 'glb:auto-a', name: 'A', hint: 'a', url: '/models/holo/auto/a.glb' })?.id === 'glb:auto-a')
-
-// 重名：和仓库清单撞、和彼此撞，都只留一个。
-const dup = setRemoteGlbEntries([
-  { id: HOLO_GLB_ENTRIES[0]?.id ?? 'glb:demo-right', name: '顶掉仓库条目', hint: 'x', url: '/models/holo/auto/x.glb' },
-  { id: 'glb:auto-b', name: 'B1', hint: 'b', url: '/models/holo/auto/b.glb' },
-  { id: 'glb:auto-b', name: 'B2', hint: 'b', url: '/models/holo/auto/b.glb' },
-  { id: 'glb:auto-c', name: 'C', hint: 'c', url: '/models/holo/auto/c.glb' },
-])
-check('重名条目只留一个', dup.length === 2 && dup[0].name === 'B1' && dup[1].id === 'glb:auto-c')
-check('登记不顶掉仓库清单', HOLO_GLB_ENTRIES.every((entry) => holoGlbEntry(entry.id) === entry))
-check('重新登记会替换上一批', setRemoteGlbEntries([{ id: 'glb:auto-d', name: 'D', hint: 'd', url: '/models/holo/auto/d.glb' }]).length === 1
-  && remoteGlbEntries().length === 1 && holoGlbEntry('glb:auto-b') === null)
-check('不是数组就等于清空', setRemoteGlbEntries(null).length === 0 && remoteGlbEntries().length === 0 && holoGlbEntries().length === HOLO_GLB_ENTRIES.length)
 
 console.log('----------------------------------------------')
 console.log(pass + '/' + (pass + fail) + ' 通过')

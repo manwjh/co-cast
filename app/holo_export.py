@@ -33,6 +33,7 @@ frames / apply / keepUv / keepImages）转给 tools/blender/export_holo.py。
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import os
 import re
@@ -280,11 +281,12 @@ def scan() -> list[dict]:
 
 
 def snapshot() -> dict:
-    """给前端的清单：就绪的条目 + 每个工程的导出状态。"""
+    """给外部的清单：就绪的条目 + 每个工程的导出状态；paused 说明直播中暂停了 Blender。"""
     items = scan()
     return {
         "ok": True,
         "blender": bool(find_blender()),
+        "paused": _is_live(),
         "src": str(SRC_DIR),
         "entries": [i["entry"] for i in items if i["state"] == "ready" and i["entry"]],
         "jobs": [{k: i[k] for k in ("id", "stem", "name", "state", "error", "bytes", "finished")}
@@ -355,6 +357,8 @@ def _register_world(stem: str, cfg: dict) -> None:
         return
     try:
         from app import holo_worlds as hw
+        if hw.is_suppressed(entry["url"]):
+            return   # 用户删过这个世界：重导不再自动把它加回来（手动写进库会取消墓碑）
         params = {"url": entry["url"]}
         for key in ("place", "maxHeight", "clips"):
             if entry.get(key) is not None:
@@ -426,6 +430,18 @@ async def _run_export(item: dict, blender: str) -> None:
         _JOBS.pop(stem, None)
 
 
+def _try_export_lock():
+    """跨进程导出互斥：偶发的双 server 实例不能同时跑 Blender（会重复导出/抢登记）。"""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    fh = open(STATE_DIR / "export.lock", "w")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
+
+
 async def _tick() -> None:
     if _JOBS:
         return  # 一次只跑一个：Blender 很吃 CPU
@@ -439,7 +455,16 @@ async def _tick() -> None:
         return
     if _is_live():
         return  # 直播中不开新的导出，等这一场结束
-    await _run_export(pending[0], blender)
+    lock = _try_export_lock()
+    if lock is None:
+        return  # 另一个进程正在导
+    try:
+        await _run_export(pending[0], blender)
+    finally:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        finally:
+            lock.close()
 
 
 def wake() -> None:

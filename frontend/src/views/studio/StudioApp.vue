@@ -417,10 +417,12 @@ function applyPresetToScene(preset: StudioPreset) {
   wallCustomUrl.value = preset.wall.url ?? ''
   wallCustomName.value = ''
   applyWallChoice()
-  const holo = (preset.holo ?? null) as HoloWorldId | null
+  // 预设指向一个不在世界库里的世界（被删、或旧内置 id）：清场，别让上一个世界留在台上。
+  const wanted = (preset.holo ?? null) as HoloWorldId | null
+  const holo = wanted && holoOptions.value.some((item) => item.id === wanted) ? wanted : null
   holoWorldId.value = holo
   holoWorldError.value = ''
-  if (!holo || holoOptions.value.some((item) => item.id === holo)) scene?.setHoloWorld(holo)
+  scene?.setHoloWorld(holo)
   customShots.value = preset.shots.map((shot) => ({ id: shot.id, name: shot.name, view: { ...shot.view } }))
   if (activeCustomShotId.value && !customShots.value.some((shot) => shot.id === activeCustomShotId.value)) {
     activeCustomShotId.value = null
@@ -596,8 +598,8 @@ async function migrateLegacyOnce(): Promise<void> {
  */
 const commandGate = createCommandGate()
 watch(
-  [phase, rehearsalActive],
-  () => commandGate.update({ phase: phase.value, rehearsal: rehearsalActive.value }),
+  rehearsalActive,
+  () => commandGate.update({ rehearsal: rehearsalActive.value }),
   { immediate: true },
 )
 const phaseLabel = computed(() => {
@@ -1451,7 +1453,7 @@ function startFocusWalk(target: FocusTarget) {
   focusWalkDoneAt = 0
   scene.showFocusRing(target.anchor, 1)
   // 直播中点击物件 = 一次「去找它」的镜头：切到环视跟拍，人在画面里始终有位置。
-  // 准备阶段不切（悬浮对词屏是按 wide 构图摆的），保持 wide。
+  // 其他阶段只走位、不切机位（准备阶段的悬浮对词屏按 wide 构图摆的，保持 wide）。
   if (phase.value === 'live' && activeShot.value !== 'orbit') setShot('orbit')
   performance.execute([
     { action: 'walk_focus', focus: target.id },
@@ -1495,12 +1497,7 @@ function onScenePointerUp(event: PointerEvent) {
     endFocus()
     return
   }
-  // 准备阶段保持中心站立：只转头看，不走过去。
-  if (phase.value !== 'live') {
-    focus.focus(hit.id, window.performance.now())
-    return
-  }
-  // 直播中点物件：走过去 → 面向 → 站住。
+  // 任何阶段点物件：走过去 → 面向 → 站住（机位切换仍只在直播阶段自动发生）。
   startFocusWalk(hit)
 }
 
