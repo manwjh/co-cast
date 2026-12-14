@@ -12,8 +12,9 @@
    心跳是**评估时钟**，不是动作时钟。真人也大部分时间不动。
 2. **规则管「要不要」，LLM 管「做什么、为什么」。**
    每一拍都过 LLM 既贵又会变成抽卡；规则先把 95% 的拍子关掉，只把开闸的那几拍交给 DSH。
-3. **执行面只有两个端点**：`POST /__motion`（身体）和 `POST /__nudge`（开口）。
+3. **动作执行面只有两个端点**：`POST /__motion`（身体）和 `POST /__nudge`（开口）。
    开口的内容仍由 `/rtc` 决定——驱动只决定「该不该把话头递给她」。
+   （另有场景/演播室接口：`/__holo/*` 世界库、`/__studio/*` 预设，不属于动作执行面。）
 4. **驱动是独立进程**，不 import 任何运行时模块（`app.turn` / `app.http` / `app.state`）。
    唯一可借的是 `app/brain/dsh.py` 那个约 40 行的 subprocess 壳——它本身就没有
    运行时耦合；真要抽走时把那 40 行复制走即可。
@@ -32,7 +33,7 @@
 | `/rtc` 对话 | `app/turn/rtc.py` | 王哥说话 / 服务端开轮 | 反应式；它决定说、说什么、何时打断 |
 | 动作导演 | `app/turn/motion.py::spawn` | 回合收尾 | 绑在对话上，一次 DSH 一行 JSON，fire-and-forget |
 | 操作员点击 | `frontend/src/lib/studio-focus.ts` | 点物件 | 只看/只走，人工 |
-| 外部 agent | `mcp/motion_server.py` → `/__motion` | 外部调用 | 边界，不是自治 |
+| 外部 agent | `mcp/motion_server.py` → `/__motion`（`holo_world` 走 `/__holo`） | 外部调用 | 边界，不是自治 |
 | 阶段 | `prep/live/pause/end` | 切阶段 | 归位/停住 |
 
 **缺的是第一行之外的那一层**：没有任何外部事件时，她自己为什么动。
@@ -102,7 +103,7 @@ v2 才是 DSH。循环、感知、规则、执行一行不用改——这就是�
 | 王哥说话 | SSE `asr`（有 `final=false` 的中间结果） | `text/final/filler/who` | 是否在说、说了多久、最后一句 |
 | 回合 | SSE `turn` / `phase` / `ai_done` | `turn_id/state/phase` | 自己是否在说、上一轮何时结束 |
 | 半拍说话 | SSE `ai_text` / `ai_done` / `ai_cut` | 文本 | 别在她说话时抢动作 |
-| 动作回执 | `GET /__motion/status` | `running/status/index/position/reason/ts` | 本体感觉：上一段走到哪、完成没 |
+| 动作回执 | `GET /__motion/status` | `running/feedback{status,turn_id,position,...}/pending{turn_id,steps,age_s,settled}/avatar` | 本体感觉：上一段走到哪、完成没 |
 | 电平 | SSE `levels`（10 Hz） | `spk/up/gate…` | 可选；只用来判「真的有人声」 |
 | 全场时钟 | `GET /__state.clock` | `t0/live_ms` | 「安静 23 秒」「开播 14 分钟」 |
 | 天空/环境 | `GET /__sky` | 天气/日出日落 | 可选，开场寒暄用 |
@@ -394,6 +395,6 @@ driver/
 ## 附：和现有文档的关系
 
 - `app/turn/motion.py`：回合动作导演保留，**P2 之前它是唯一动作出口**；driver 只在它空闲时补位。
-- `mcp/motion_server.py`：外部 MCP 是另一个入口，和 driver 共用 `/__motion`；两者不要同时驱动。
+- `mcp/motion_server.py`：外部 MCP 是另一个入口，和 driver 共用 `/__motion`；两者不要同时驱动。内层世界的 `holo_world` 走 `/__holo`，不在动作队列里。
 - `docs/stage-motion-redesign.md` §4「不做定时器」：本设计的心跳是评估时钟，默认产出为空，不冲突。
 - `docs/architecture.md` §5.5「DSH 每次调用是新会话」：driver 无状态方案正是顺着这条约束设计的。

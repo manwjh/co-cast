@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MCP 定义面：内层世界的「作者世界」——AI 即兴写一个世界，摆到台上。
+"""MCP 定义面：内层世界库——AI 即兴写一个世界，摆到台上。
 
 和 motion_tools 的分工一样：这里只有数据（name / description / inputSchema）
 和一次调用的合法性检查，真正的 IO 在 mcp/motion_server.py（POST /__holo/world）。

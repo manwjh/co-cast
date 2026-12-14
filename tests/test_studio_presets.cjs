@@ -80,8 +80,8 @@ check('内层世界可关', sanitizePreset({ ...preset, holo: null }).holo === n
 check('内层世界只认世界库 id', sanitizePreset({ ...preset, holo: 'world:neon-rain' }).holo === 'world:neon-rain')
 check('旧内置 id 清成关闭不拖垮预设', sanitizePreset({ ...preset, holo: 'city' }).holo === null)
 check('大写非法世界 id 也清成关闭', sanitizePreset({ ...preset, holo: 'WORLD:X' }).holo === null)
-check('内层世界可带作者世界', sanitizePreset({ ...preset, holo: 'world:neon-rain' }).holo === 'world:neon-rain')
-check('作者世界 id 不合规清成关闭', sanitizePreset({ ...preset, holo: 'world:bad id' }).holo === null)
+check('内层世界可带世界库 id', sanitizePreset({ ...preset, holo: 'world:neon-rain' }).holo === 'world:neon-rain')
+check('世界 id 不合规清成关闭', sanitizePreset({ ...preset, holo: 'world:bad id' }).holo === null)
 check('缺 shots / art 按空算', (() => { const p = sanitizePreset({ id: 'p', name: 'x', light: 'neutral', wall: { id: 'default', yaw: 0 }, holo: null }); return p && p.shots.length === 0 && Object.keys(p.art).length === 0 })())
 check('名字为空不收', sanitizePreset({ ...preset, name: ' ' }) === null)
 
@@ -95,19 +95,19 @@ const authorWorld = {
   id: 'world:neon-rain', name: '霓虹雨夜', hint: '高密度', kind: 'city',
   params: { seed: 7, maxHeight: 4.2 }, palette: { base: '#101a2a', edge: '#5ee7ff' },
 }
-check('快照带作者世界', (() => {
+check('快照带世界库', (() => {
   const out = sanitizeSnapshot({ ...snap, holoWorlds: [authorWorld] })
   return out.holoWorlds.length === 1 && out.holoWorlds[0].id === 'world:neon-rain'
     && out.holoWorlds[0].params.maxHeight === 4.2 && out.holoWorlds[0].palette.edge === '#5ee7ff'
 })())
 check('glb 也是一种世界 kind', (() => {
   const out = sanitizeSnapshot({ ...snap, holoWorlds: [
-    { id: 'world:my-model', name: '我的模型', kind: 'glb', params: { url: '/models/holo/demo.glb', place: 'right' } },
+    { id: 'world:my-model', name: '我的模型', kind: 'glb', params: { url: '/models/holo/x.glb', place: 'right' } },
   ] })
   return out.holoWorlds.length === 1 && out.holoWorlds[0].kind === 'glb'
-    && out.holoWorlds[0].params.url === '/models/holo/demo.glb'
+    && out.holoWorlds[0].params.url === '/models/holo/x.glb'
 })())
-check('坏作者世界整条丢掉（不连累别的）', (() => {
+check('坏世界整条丢掉（不连累别的）', (() => {
   const out = sanitizeSnapshot({ ...snap, holoWorlds: [authorWorld, { id: 'city', kind: 'city', name: 'x' },
     { id: 'world:x', kind: 'space', name: 'x' }, { id: 'world:y', kind: 'city', name: '' }] })
   return out.holoWorlds.length === 1 && out.holoWorlds[0].id === 'world:neon-rain'

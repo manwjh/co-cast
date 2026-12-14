@@ -155,6 +155,27 @@ prompt 带过去（`view.slice_for()`，≤600 字，追加在准备记录之后
 下行 24k。帧内都没有元数据位，时间轴走同一条 WS 的控制帧，细节见
 [`rtc-protocol.md`](rtc-protocol.md) §4.1 / §4.2 / §10。
 
+### 1.8 演播室预设与内层世界
+
+**演播室预设**是全局一份的 L1 真源（`.private/studio-presets.json`）：灯光 / 墙面 / 内层世界 /
+机位表 / 画框；场次状态只记 `studioPreset`（选了哪套）。两个页面读同一份快照（`GET /__studio`
+与 state 事件里的 `studioPresets`，rev 由预设库与内层世界库合成）。直播中（`live`/`pause`）
+不换预设、不删在用的那套；正在用的那套只放行 `holo`，服务端强制；没在用的预设照常编辑。
+
+**内层世界**只有一个库（`.private/holo-worlds.json`）：每条记录的 `kind` 是 `city`（程序化
+天际线）/ `desert`（程序化沙丘）/ `glb`（模型，`/models/**.glb`），参数与配色都在记录上；
+没有内置世界、没有隐藏表——删了就是没有，引用它的预设自动回落成关闭。三个入口：
+
+- 设置面板「内层世界」下拉：选项来自世界快照（`studioPresets.holoWorlds`）；预设字段 `holo` 只认 `world:*`；
+- HTTP：`GET /__holo/worlds`（含 `suppressed`）、`POST /__holo/world`（list/create/update/delete/apply）；
+- MCP：`holo_world`（`app/turn/holo_tools.py` → `/__holo/world`，不在动作链路里）。
+
+`holo-src/*.blend`（gitignore）+ 同名 `.json` 由 `app/holo_export.py` 用 Blender 无头导出到
+`frontend/public/models/holo/auto/`，成功后自动登记/更新世界库里同 url 那条；GLB 世界删掉会记
+`suppressed` 墓碑，重导不再自动复活；直播中不跑导出（`/__holo/glb` 的 `paused`）。
+前端渲染在 `frontend/src/lib/studio-holo-world.ts`：GLB 用统一的全息着色器；摆放/缩放参数
+`place`、`x/z`、`lift`、`yaw`、`scale`、`maxHeight`、`clips`；清空区只裁主持人前方的镜头走廊。
+
 ---
 
 ## 2. 目录结构
@@ -165,6 +186,8 @@ Live/
 ├── live.py                # CLI（导演/运维命令行，全走 HTTP）
 ├── audit.py               # 静态自检（语法/未定义/死代码/关键入口/端点/日志）
 │
+├── mcp/motion_server.py   # MCP stdio 服务（avatar_cue/status/stop + holo_world）
+├── tools/blender/         # .blend 生成/导出脚本（export_holo / make_chip / make_pyramid）
 ├── agentic_rtc/           # ★ /rtc 智能对话引擎适配层
 │   ├── ports.py           #   VoiceEngine 端口协议 + 事件流 dataclass
 │   ├── protocol.py        #   /rtc wire 常量（事件名/finish code/features/相位）
@@ -194,13 +217,17 @@ Live/
 │   │   ├── session.py     #   回合状态 Session + gated()
 │   │   ├── engine.py      #   引擎实例按场次常驻
 │   │   ├── core.py        #   emit/广播/字幕等共用
+│   │   ├── holo_tools.py  #   MCP 的 holo_world 工具（世界库 CRUD/apply）
 │   │   └── hub.py         #   会话 lane 路由：进程内所有引擎连接唯一出口
 │   ├── brain/             # 主 agent 抽象（导演）
 │   │   ├── dsh.py         #   DSH headless（主，自带搜索/抓取）
 │   │   ├── rtc_plan.py    #   RTC PLAN 模式兜底
 │   │   └── local.py       #   纯本地兜底（材料/笔记/记忆/时间）
 │   ├── director/          # 导演编排（准备阶段展开）
-│   └── http/              # 路由：stage.py（状态/素材/场次）· voice.py（语音控制端点）
+│   ├── studio_presets.py  # 演播室预设库（灯光/墙面/内层世界/机位表/画框，全局一份）
+│   ├── holo_worlds.py     # 内层世界库（单库：city/desert/glb；校验/CRUD/墓碑）
+│   ├── holo_export.py     # holo-src/*.blend → GLB 自动导出（Blender 无头）并登记世界库
+│   ├── http/              # 路由：stage.py（状态/素材/场次）· voice.py（语音）· holo.py/studio.py（世界库/预设）
 │
 ├── show/                  # 数据与 prompt 侧：recorder/clock/speech/brief/knowledge/memory/…
 ├── prompts/               # 人设/任务/skill（措辞改文件，不碰代码）
@@ -432,3 +459,5 @@ Live/
 - [`animation-architecture.md`](animation-architecture.md) —— 数字人动画层栈、标定与足锁
 - [`stage-motion-redesign.md`](stage-motion-redesign.md) —— 走位/机位/聚焦的改造记录
 - [`drive-autonomy.md`](drive-autonomy.md) —— 导演自主驱动设计稿（**未排期**，代码未实现）
+- [`architecture-assessment.md`](architecture-assessment.md) —— 架构评估与路线（2026-12-12 快照）
+- [`avatar-onboarding.md`](avatar-onboarding.md) —— 数字人形象接入契约与验收

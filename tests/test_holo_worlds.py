@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""内层世界「作者世界」自测（app/holo_worlds.py + app/http/holo.py + MCP 定义面）。
+"""内层世界库自测（app/holo_worlds.py + app/http/holo.py + MCP 定义面）。
 
   python3 tests/test_holo_worlds.py
 

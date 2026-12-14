@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""内层全息世界 · 自动导出的 GLB + 作者世界（AI 写的参数世界）。
+"""内层全息世界：世界库 + 自动导出的 GLB。
 
-  GET  /__holo/glb             清单（前端启动时拉一次，合并进「内层世界」选项）
+  GET  /__holo/glb             导出清单（holo-src 里的工程与导出状态）
   POST /__holo/export          催一次扫描；带 {"stem": "xxx"} 则把那个工程重导一遍
   GET  /models/holo/auto/{name}  自动导出的 GLB（开发时 Vite 也直接托管同一目录）
-  GET  /__holo/worlds          作者世界列表
+  GET  /__holo/worlds          世界库列表（含 suppressed 墓碑）
   POST /__holo/world           {action: list|create|update|delete|apply, ...}
 
-队列与导出在 app/holo_export.py；作者世界的校验与存档在 app/holo_worlds.py。
+自动导出在 app/holo_export.py；世界的校验与存档在 app/holo_worlds.py。
 """
 
 from __future__ import annotations

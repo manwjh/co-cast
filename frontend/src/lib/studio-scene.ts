@@ -159,9 +159,9 @@ export interface StudioSceneHandle {
   /** 内层全息世界（圆圈内部叠加的 3D 影像）：null 关闭；数字人留在演播室。 */
   setHoloWorld: (id: HoloWorldId | null) => void
   getHoloWorld: () => HoloWorldId | null
-  /** 作者世界改了参数：丢掉缓存按新定义重建。 */
+  /** 世界改了参数：丢掉缓存按新定义重建。 */
   refreshHoloWorld: (id?: string) => void
-  /** 调试用：直接加载任意地址的 GLB（不进清单、不持久化）；null 收起。 */
+  /** 调试用：直接加载任意地址的 GLB（不写进世界库、不持久化）；null 收起。 */
   setHoloWorldGlb: (url: string | null, options?: HoloGlbDebugOptions) => void
   /** 内层世界的 GLB 加载失败：返回取消订阅。 */
   onHoloWorldError: (listener: (id: string, message: string) => void) => () => void
@@ -1247,7 +1247,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   }
   const glassScreen = mountGlassScreen(glassDeps, GLASS_SCREEN_SPEC)
 
-  // ===== 内层全息世界：圆圈内部再虚拟出来的一层 3D 影像（程序化城市 / 沙漠 + 清单里的 GLB） =====
+  // ===== 内层全息世界：圆圈内部再虚拟出来的一层 3D 影像（程序化城市 / 沙漠 / GLB 模型） =====
   // 原始 3D 世界全部保留；影像收在房间半径内，数字人站位周围与镜头走廊留空。
   const holoErrorListeners = new Set<(id: string, message: string) => void>()
   const holoWorld = mountHoloWorld({

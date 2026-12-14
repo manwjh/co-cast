@@ -43,11 +43,11 @@ export interface StudioPresetSnapshot {
   presets: StudioPreset[]
   selected: string
   live: boolean
-  /** 作者世界（AI 即兴写的参数世界）；空数组 = 只有内置的 city / desert 与 GLB。 */
+  /** 世界库里的世界；空数组 = 没有可选世界。 */
   holoWorlds: HoloWorldDef[]
 }
 
-/** 内层世界的「作者世界」：同一个程序化引擎，换参数就是另一个地方。 */
+/** 内层世界的一条记录：kind 决定用哪个引擎（city / desert / glb）。 */
 export interface HoloWorldDef {
   id: string
   name: string
@@ -167,7 +167,7 @@ export function sanitizePreset(raw: unknown): StudioPreset | null {
 }
 
 /** 整份快照校验；有一条不合规就整份不认（宁可退回默认，也不半新半旧）。 */
-/** 作者世界：只认 world:<slug> + 两种引擎；认不出的整条丢掉，不让页面崩在参数上。 */
+/** 内层世界：只认 world:<slug> 与 city / desert / glb 三类；认不出的整条丢掉，不让页面崩在参数上。 */
 export function sanitizeHoloWorld(raw: unknown): HoloWorldDef | null {
   if (!raw || typeof raw !== 'object') return null
   const item = raw as Record<string, unknown>

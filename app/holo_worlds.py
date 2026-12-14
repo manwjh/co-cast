@@ -294,7 +294,7 @@ def _find(worlds: list, wid) -> dict:
 
 
 def is_world_id(v) -> bool:
-    """是不是一个作者世界 id（world:<slug>）。"""
+    """是不是一个世界 id（world:<slug>）。"""
     return bool(_ID_RE.fullmatch(str(v or "").strip()))
 
 

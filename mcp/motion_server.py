@@ -85,7 +85,7 @@ def _get_status() -> dict:
 
 
 def _holo_call(name: str, arguments: dict) -> dict:
-    """作者世界工具：按 holo_tools 给的 method/path/body 发一次请求。"""
+    """内层世界工具：按 holo_tools 给的 method/path/body 发一次请求。"""
     from app.turn.holo_tools import call_tool
     plan = call_tool(name, arguments)
     if not plan.get("ok"):
@@ -144,7 +144,7 @@ def handle(message: dict) -> dict | None:
         name = str(params.get("name") or "")
         arguments = params.get("arguments") or {}
         # avatar_status 是只读 GET；avatar_* 都 POST 到 /__motion；
-        # holo_world 走 /__holo（作者世界），不能混进动作那条链路。
+        # holo_world 走 /__holo（内层世界库），不能混进动作那条链路。
         if name == "avatar_status":
             result = _get_status()
         elif name == "holo_world":

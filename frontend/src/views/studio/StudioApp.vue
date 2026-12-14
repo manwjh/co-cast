@@ -220,7 +220,7 @@ const holoOptions = ref<HoloWorldOption[]>(holoWorldOptions())
 // 自动导出的状态（排队 / 导出中 / 失败原因）；holo-src/ 里没有工程时是空数组。
 
 const holoWorldId = ref<HoloWorldId | null>(null)
-// 上一次登记过的作者世界（JSON 串比对）：参数变了才重建，普通状态推送不重建。
+// 上一次登记过的世界（JSON 串比对）：参数变了才重建，普通状态推送不重建。
 let appliedWorldsKey = '[]'
 // GLB 加载失败时的提示（模型地址写错、文件不是 GLB 等）。
 const holoWorldError = ref('')
@@ -442,7 +442,7 @@ function adoptSnapshot(raw: unknown): boolean {
   const snapshot = sanitizeSnapshot(raw)
   if (!snapshot) return false
   presetSnapshot.value = snapshot
-  // 作者世界先登记再判 holo：新建/改过参数的世界，这一帧就要能被认出来。
+  // 世界先登记再判 holo：新建/改过参数的世界，这一帧就要能被认出来。
   const worldsKey = JSON.stringify(snapshot.holoWorlds)
   const worldsChanged = worldsKey !== appliedWorldsKey
   setCustomWorlds(snapshot.holoWorlds)

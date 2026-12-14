@@ -19,14 +19,14 @@
 2. **三个阶段三种默认**：准备 = 中心站立；直播 = 按 cue 走弧线、环视自动跟；结束 = 停住。
 3. **DSH 只出意图，不出帧**。走多久、什么时候停、相机怎么跟，全部由舞台端算；
    DSH 在一次 cue 里把「走 → 看 → 等 → 说」写清楚，下一轮拿回执。
-4. **MCP 是外部边界，不是 DSH 的必经之路**。MCP 现在能通，但没有完成/等待语义；
-   要「聪明地等」得补 `status`，且只在排练/外部 agent 场景阻塞等待。
+4. **MCP 是外部边界，不是 DSH 的必经之路**。外部调用走 `avatar_cue` 下发、`avatar_status` 读状态
+   （`pending.settled` 判断做完没有）；`avatar_cue` 可带 `wait` 等到终态再返回（默认 20 s、上限 30 s）。
 
 一句话：**把「动作导演」降级成「写 cue 的人」，把时间和身体还给舞台。**
 
 **收掉的东西一张表：**
 
-| 维度 | 现在 | 简化后 |
+| 维度 | 改造前 | 简化后 |
 | --- | --- | --- |
 | 动作词表 | 10 种 action + 5 种 semantic | 4 种：`go / act / wait / stop` |
 | 位置 | `host / human` 两个离散站位 | `center` + `arc(s)` + `focus(id)` |
@@ -329,7 +329,7 @@ pointerup（位移 < 5px、< 300ms）
 | cue 内部「走完再鞠躬」 | 队列天然串行，`go` 的下一步在到位后才开始 | 舞台知道到位时刻，不需要任何等待指令 |
 | cue 内部「站住停一拍」 | `{ "wait": { "seconds": 1.5 } }`，舞台端计时 | 不占 DSH 调用，不受网络抖动影响 |
 | 跨 cue「等它走完再决定下一句」 | **不在直播里做**。DSH 下一轮拿 `feedback` 再决定 | 直播等 LLM 秒级往返会冷场；动作是增强，不是对话的前置条件 |
-| 排练 / 外部 agent「等它到」 | MCP 的 `avatar_status`（可带 `wait:true`，超时 60 s） | 这里可以慢，需要确定性 |
+| 排练 / 外部 agent「等它到」 | MCP 的 `avatar_status`（或 `avatar_cue` 的 `wait`：默认 20 s、上限 30 s） | 这里可以慢，需要确定性 |
 
 **结论**：DSH 的「等待」= 写进 cue 的 `wait` + 下一轮读 `feedback`。
 不要给 DSH 一个阻塞的 `sleep` 工具，也不要在直播热路径里 `await` 动作完成。
@@ -374,8 +374,10 @@ S6 之后装好，工具名是 `mcp__cocast__avatar_cue` 等。**但不要让 DS
 
 ---
 
-## 8. 数字人 MCP 实测（2026-12-11）
+## 8. 数字人 MCP 实测（2026-12-11，历史记录）
 
+> 本节记录的是 2026-12-11 当时的工具面（`avatar_semantic` / `avatar_perform`）；这两个工具已删除，
+> 当前工具面见 §8.5 / §8.6 与 `app/turn/motion_tools.py`、`app/turn/holo_tools.py`。
 > 测试时舞台正处于 `live`（正在直播），所以**没有发任何会让人动起来的指令**。
 > 真实舞台只做了非法调用校验（不产生 motion 事件，`rev` 不变）；完整调用链用 mock 舞台验证。
 
@@ -428,9 +430,8 @@ ping        → {}                                                           ✓
 - 对外主工具收敛成 3 个动作工具：`avatar_cue`、`avatar_status`、`avatar_stop`；
   `avatar_semantic` / `avatar_perform` 已删除。另有一个场景工具 `holo_world`
   （内层世界：list / create / update / delete / apply），不混进动作链路。
-- 服务端缓存最近一次 cue 的 `status/index/position/arc_s`，提供
-  `GET /__motion/status`；MCP 的 `avatar_cue` 增加可选 `wait`（轮询到 `done`，超时 60 s）。
-  注意 `mcp_server.py` 现在 `urlopen` 超时是 5 s，带 `wait` 后要按等待上限单独调大。
+- 服务端提供 `GET /__motion/status`（`feedback` 终态 + `pending{settled,age_s}`）；MCP 的
+  `avatar_cue` 已支持 `wait`（`true` = 20 s，数字 ≤ 30 s；stdio 端 `urlopen` 超时按 `5 + wait` 放宽）。
 - 外部 cue 也要发 `performanceContext`，或者单独发 `source=mcp` 的 ack；
   至少让 MCP 能拿到终态。
 - 动作不再按阶段门控（已落地）：非 `live` 阶段也照常执行；拒绝时统一回报 `reason`。
@@ -446,8 +447,9 @@ ping        → {}                                                           ✓
 | S2 弧线走位 + 环视跟拍 | ✅ | 无头 Chrome：沿墙 5 m 终点误差 < 1 cm；环视看向点移动 5.57 m、机位不位移 |
 | S3 点击物件走过去 | ✅ | 无头 Chrome：走到 `art.slow` 站位误差 < 1 mm，面向观众误差 0.018 rad，红点可见 |
 | S4 阶段：prep reset / pause stop | ✅ | 无头 Chrome：切 prep 后回中心 `(0.03, -3.33)` |
-| S5 DSH cue 解析 + prompt | ✅ | `test_motion.py` 12/12；cue 归一化 / 解析 / 反馈有单测 |
-| S8 内层世界库（AI 即兴写 → 落盘 → 摆到台上；只有一套：库） | ✅ | `test_holo_worlds.py` 35/35；真浏览器端到端 11/11（创建 → `__holoWorld()` 一致 → 编辑 → 删除回落） |
+| S5 DSH cue 解析 + prompt | ✅ | `test_motion.py` 28/28；cue 归一化 / 解析 / 反馈有单测 |
+| S8 内层世界库（AI 即兴写 → 落盘 → 摆到台上；只有一套：库） | ✅ | `test_holo_worlds.py` 59/59；真浏览器端到端 11/11（创建 → `__holoWorld()` 一致 → 编辑 → 删除回落） |
+| S9 设置项：灯光 / 形象模型 / 内层世界统一为下拉 | ✅ | 无头 Chrome：灯光 7 项、形象 114 项、内层世界来自世界库 |
 | S6 MCP v2 `avatar_cue` / `avatar_status` + ack | ✅（wait / notes / pending 已补） | `test_motion.py` 28/28；真实舞台验证：`wait:8` 1.5 s 带终态返回、`notes` 回报钳位、`pending.settled` 由 false 翻 true |
 | S7 删除 host/human、旧 10 action、自动导播、旧 human/content 机位 | ✅ | 旧 MCP 工具、`walk_to/return_home/gaze/idle`、`avatar_semantic/avatar_perform` 全部删除；低层语义层保留（stand/bow/salute 仍在用） |
 
@@ -460,10 +462,9 @@ ping        → {}                                                           ✓
    走到墙边的人留在画面左缘，切环视后人始终在画面中心；准备阶段不能切，因为
    悬浮对词屏是按 wide 构图摆的。
 
-**没做的**：MCP 的阻塞 `wait:true`。现在 `avatar_status` 让外部 agent 自己轮询；
-直播不建议阻塞等待，排练需要再加。
-
-复现无头验证：`python3 .vc-test/verify_stage_cue.py`（假后端 + 无头 Chrome，不碰 8765）。
+**后续已完成**：MCP 的 `wait`（见 S6）；世界库、导出管线与设置的当前行为见 `docs/architecture.md` §1.8。
+无头 Chrome 的端到端验证脚本当时在临时目录跑，未入库；回归以 `tests/test_motion.py`、
+`node tests/test_studio_holo_glb.cjs` 等为准。
 
 ---
 

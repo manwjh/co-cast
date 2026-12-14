@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""内层全息世界的 GLB 自动导出：holo-src/ 里的 .blend → GLB → 前端清单。
+"""内层全息世界的 GLB 自动导出：holo-src/ 里的 .blend → GLB → 登记进世界库。
 
 用法：把工程文件放进仓库根的 holo-src/（不进版本控制），后端每几秒扫一遍，
 发现新的或改过的 .blend 就用 Blender 无头导出一份 GLB，落在
-frontend/public/models/holo/auto/，前端「内层世界」面板自动多出一个选项。
+frontend/public/models/holo/auto/；导出成功后自动登记/更新世界库里同 url 那条（删掉的世界记
+在 suppressed 里，重导不会自动复活；世界库是「内层世界」的唯一列表）。
 
-每个 .blend 可以配一个同名 .json（导出参数 + 清单项），例如：
+每个 .blend 可以配一个同名 .json（导出参数 + 世界字段），例如：
 
     holo-src/yuanmingyuan.blend
     holo-src/yuanmingyuan.json
@@ -17,10 +18,9 @@ frontend/public/models/holo/auto/，前端「内层世界」面板自动多出�
       "collection": ["远瀛观与大水法"]
     }
 
-不给 json 就导出整个场景、名字用文件名。清单项字段（name / hint / place /
-edge / maxHeight / clips）直接进前端清单；导出字段（collection / object /
-frames / apply / keepUv / keepImages）转给 tools/blender/export_holo.py。
-
+不给 json 就导出整个场景、名字用文件名。世界字段（name / hint / place / edge / maxHeight /
+clips）写进世界库记录；导出字段（collection / object / frames / apply / keepUv / keepImages）
+转给 tools/blender/export_holo.py。
 安全口径（.blend 里可以带脚本）：
   * 一律 --disable-autoexec + --factory-startup，工程里的脚本不执行；
   * 只读打开，全程不保存用户的工程文件；
@@ -121,7 +121,7 @@ def load_sidecar(path: Path) -> tuple[dict, str]:
 
 
 def clean_entry(stem: str, cfg: dict) -> tuple[dict | None, str]:
-    """清单项（前端直接用）；配置里有不合规的字段就整条不认，免得带着错值进面板。"""
+    """一条世界的规格（登记进世界库用）；配置里有不合规的字段就整条不认，免得带着错值进库。"""
     name = cfg.get("name")
     name = name.strip() if isinstance(name, str) else ""
     hint = cfg.get("hint")
@@ -231,7 +231,7 @@ def write_stamp(stem: str, sig: dict, ok: bool, error: str = "", size: int = 0) 
 
 
 def scan() -> list[dict]:
-    """扫一遍 holo-src/，给出每个工程的清单项与导出状态。"""
+    """扫一遍 holo-src/，给出每个工程的世界规格与导出状态。"""
     items: list[dict] = []
     try:
         blends = sorted(p for p in SRC_DIR.iterdir()
@@ -281,7 +281,7 @@ def scan() -> list[dict]:
 
 
 def snapshot() -> dict:
-    """给外部的清单：就绪的条目 + 每个工程的导出状态；paused 说明直播中暂停了 Blender。"""
+    """给外部的导出状态：就绪的世界规格 + 每个工程的状态；paused 说明直播中暂停了 Blender。"""
     items = scan()
     return {
         "ok": True,
@@ -353,7 +353,7 @@ def _register_world(stem: str, cfg: dict) -> None:
     """
     entry, why = clean_entry(stem, cfg)
     if entry is None:
-        _log("导出成功但清单项不合法（%s）：不登记世界" % why)
+        _log("导出成功但世界配置不合法（%s）：不登记世界" % why)
         return
     try:
         from app import holo_worlds as hw

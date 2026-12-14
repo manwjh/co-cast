@@ -3,7 +3,7 @@
 
 import { segmentDistance, type HoloCapsule } from './studio-holo-layout'
 
-/** 清单里的一项：一个放进圆圈的 GLB 模型。 */
+/** 一个放进圆圈的 GLB 世界（适配与摆放参数）。 */
 export interface HoloGlbEntry {
   /** 世界 id：带 glb: 前缀，和程序化世界（city / desert）区分开。 */
   id: string
@@ -211,7 +211,7 @@ export function glbTint(
 }
 
 /**
- * 选出要播放的动画片段：清单点名优先；没点名、或者点的名字模型里没有，就播第一段。
+ * 选出要播放的动画片段：世界指定的片段名优先；没指定、或者指定名不存在，就播第一段。
  * 一次播好几段动作（待机 + 走路叠在一起）姿态会花，所以默认只播一段。
  */
 export function pickGlbClips(names: readonly string[], wanted?: readonly string[]): string[] {

@@ -24,7 +24,7 @@ import {
  * 点击拾取；先写一遍深度再上色，每个像素只叠一层，叠多少栋楼都不会把墙遮死。
  *
  * 舞台层（L1）模块：不碰 avatar，不解释命令。场景组装在 studio-scene。
- * 世界分三类：程序化城市、程序化沙漠，以及清单里的 GLB 模型（清单见 studio-holo-glb）。
+ * 世界分三类：程序化城市、程序化沙漠、GLB 模型；定义在服务端世界库（app/holo_worlds.py）。
  * GLB 自带的网格、骨骼和动画照常用，材质一律换成同一套全息着色器。
  */
 
@@ -74,7 +74,7 @@ export interface HoloWorldSpec {
   /** 数字人站位（世界 x / z）：周围留空，不让影像盖住人。 */
   home: { x: number; z: number }
   seed: number
-  /** 作者世界写的参数（覆盖默认值）；内置世界不传。 */
+  /** 世界参数（city / desert 覆盖默认值）。 */
   params?: Record<string, unknown>
   /** 配色覆盖（#rrggbb）：city 认 base/edge/window，desert 认 base/edge/sun。 */
   palette?: Record<string, string>
@@ -99,9 +99,9 @@ export interface HoloWorldHandle {
   setWorld: (id: HoloWorldId | null) => void
   /** 当前选中的世界（null = 关闭）。 */
   getWorld: () => HoloWorldId | null
-  /** 调试用：直接加载任意地址的 GLB（不进清单、不持久化）；null 收起。 */
+  /** 调试用：直接加载任意地址的 GLB（不写进世界库、不持久化）；null 收起。 */
   setGlbUrl: (url: string | null, options?: HoloGlbDebugOptions) => void
-  /** 作者世界改了参数：丢掉缓存、按新定义重建（正在展示的那个立刻重建）。 */
+  /** 世界改了参数：丢掉缓存、按新定义重建（正在展示的那个立刻重建）。 */
   invalidate: (id?: string) => void
   /** 每帧推进时间与显形进度。 */
   update: (elapsed: number, delta: number) => void
@@ -637,7 +637,7 @@ function buildDesert(spec: HoloWorldSpec, camera: THREE.PerspectiveCamera): Holo
 
 // ===== GLB 模型：自带网格 / 骨骼 / 动画，材质一律换成全息着色器 =====
 
-// GLB 世界默认走全息青；清单项可以指定自己的轮廓色。
+// GLB 世界默认走全息青；世界可以指定自己的轮廓色（palette.edge）。
 const GLB_BASE_COLOR = '#0f6f96'
 const GLB_EDGE_COLOR = '#8ef0ff'
 // 水平层线间距（米）。
@@ -731,7 +731,7 @@ async function buildGlbLayer(spec: HoloWorldSpec, entry: HoloGlbEntry): Promise<
   const box = new THREE.Box3().setFromObject(model, true)
   if (box.isEmpty()) throw new Error('模型里没有可显示的网格')
 
-  // 摆在哪：居中填满圆圈，或摆到走廊一侧的空地上（清单项指定）。
+  // 摆在哪：居中填满圆圈，或摆到走廊一侧的空地上（世界参数 place）。
   const spot = glbSpot(spec, clearZones(spec), ZONE_FALLOFF, entry.place ?? 'center')
   if (spot.radius <= 0) throw new Error('这一侧没有能放下模型的空间')
   // 显式 x/z 时，可用半径按离圆心多远自己收：摆到边缘就不能再按中心的大半径撑满。
@@ -852,7 +852,7 @@ export function mountHoloWorld(deps: HoloWorldDeps, spec: HoloWorldSpec): HoloWo
   root.visible = false
   deps.world.add(root)
 
-  // 调试用的临时世界：地址由 setGlbUrl 给，不在清单里。
+  // 调试用的临时世界：地址由 setGlbUrl 给，不写进世界库。
   const CUSTOM_ID = 'glb:custom'
   type LayerId = HoloWorldId | typeof CUSTOM_ID
 
