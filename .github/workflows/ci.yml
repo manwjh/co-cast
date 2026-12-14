@@ -63,6 +63,10 @@ jobs:
           python tests/test_rtc_config.py
           python tests/test_studio_route.py
           python tests/test_motion.py
+          python tests/test_holo_worlds.py
+          python tests/test_holo_export.py
+          python tests/test_studio_presets.py
+          python tests/test_weak_speech.py
           python tests/test_stage_lane.py
           python tests/test_peaks.py
           python tests/test_prompts.py

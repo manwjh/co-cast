@@ -75,6 +75,9 @@ DEFAULT = {
     # 3D 主播形象：model 槽位（id 与 frontend/src/lib/avatar-presets.ts 对齐）。
     # 和音色一样属于「人设卡」，但落在这里：舞台页只认场次状态，不读预设文件。
     "avatar": dict(DEFAULT_AVATAR),
+    # 演播室预设：这一场选了预设库里的哪一套（灯光 / 墙面 / 内层世界 / 机位表 / 画框）。
+    # 预设库本身是全局的（app/studio_presets.py），场次只记这个 id。
+    "studioPreset": "preset-default",
     # 上行软件 AGC。真正的处理在 app/audio/enhance.py：
     # VAD 先判原始信号，再 AGC，底噪不会被放大成「有人在说话」。
     "agc": True,

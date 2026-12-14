@@ -4,6 +4,10 @@ const path = require('path')
 const {
   HOLO_GLB_ENTRIES,
   holoGlbEntry,
+  holoGlbEntries,
+  remoteGlbEntries,
+  sanitizeGlbEntry,
+  setRemoteGlbEntries,
   glbSpot,
   fitGlb,
   pickGlbClips,
@@ -210,6 +214,56 @@ check('点名命中只播点名的', same(pickGlbClips(['Idle', 'Walk', 'Run'], 
 check('点名多段按点的顺序播', same(pickGlbClips(['Idle', 'Walk', 'Run'], ['Run', 'Idle']), ['Run', 'Idle']))
 check('点名全不中退回第一段', same(pickGlbClips(['Idle', 'Walk'], ['Nope']), ['Idle']))
 check('点名空数组等同没点名', same(pickGlbClips(['Idle'], []), ['Idle']))
+
+console.log('后端自动导出的清单')
+// 后端（app/holo_export.py）给的条目：登记前逐条校验，坏条目宁可丢掉也不进面板。
+const good = {
+  id: 'glb:auto-yuanmingyuan',
+  name: '圆明园 · 远瀛观',
+  hint: '长春园西洋楼',
+  url: '/models/holo/auto/yuanmingyuan.glb',
+  place: 'right',
+  edge: '#ffd9a0',
+  maxHeight: 3,
+  clips: ['spin'],
+}
+const registered = setRemoteGlbEntries([good])
+check('合规条目登记得上', registered.length === 1 && registered[0].id === good.id && registered[0].url === good.url)
+check('登记后按 id 能取到', holoGlbEntry('glb:auto-yuanmingyuan') === registered[0])
+check('登记的字段原样带过来', registered[0].place === 'right' && registered[0].edge === '#ffd9a0' && registered[0].maxHeight === 3 && same(registered[0].clips, ['spin']))
+check('仓库清单不受影响', HOLO_GLB_ENTRIES.every((entry) => holoGlbEntry(entry.id) === entry))
+check('全部清单 = 仓库清单在前、自动导出在后', same(holoGlbEntries().map((e) => e.id), [...HOLO_GLB_ENTRIES.map((e) => e.id), 'glb:auto-yuanmingyuan']))
+
+const bad = [
+  ['不是对象', null],
+  ['id 没有 glb: 前缀', { ...good, id: 'auto-x' }],
+  ['id 占用调试钩子的 glb:custom', { ...good, id: 'glb:custom' }],
+  ['地址不在 /models/ 下', { ...good, url: 'https://example.com/a.glb' }],
+  ['地址不是 .glb', { ...good, url: '/models/holo/a.gltf' }],
+  ['地址带路径穿越', { ...good, url: '/models/../../etc/a.glb' }],
+  ['缺名字', { ...good, name: '  ' }],
+  ['缺说明', { ...good, hint: '' }],
+  ['place 非法', { ...good, place: 'up' }],
+  ['edge 不是 #rrggbb', { ...good, edge: 'red' }],
+  ['maxHeight 不是正数', { ...good, maxHeight: 0 }],
+  ['maxHeight 不是数', { ...good, maxHeight: '3' }],
+  ['clips 不是字符串数组', { ...good, clips: [1] }],
+]
+check('坏条目全部丢掉', bad.every(([, raw]) => sanitizeGlbEntry(raw) === null))
+check('不带可选字段的条目也合规', sanitizeGlbEntry({ id: 'glb:auto-a', name: 'A', hint: 'a', url: '/models/holo/auto/a.glb' })?.id === 'glb:auto-a')
+
+// 重名：和仓库清单撞、和彼此撞，都只留一个。
+const dup = setRemoteGlbEntries([
+  { id: HOLO_GLB_ENTRIES[0]?.id ?? 'glb:demo-right', name: '顶掉仓库条目', hint: 'x', url: '/models/holo/auto/x.glb' },
+  { id: 'glb:auto-b', name: 'B1', hint: 'b', url: '/models/holo/auto/b.glb' },
+  { id: 'glb:auto-b', name: 'B2', hint: 'b', url: '/models/holo/auto/b.glb' },
+  { id: 'glb:auto-c', name: 'C', hint: 'c', url: '/models/holo/auto/c.glb' },
+])
+check('重名条目只留一个', dup.length === 2 && dup[0].name === 'B1' && dup[1].id === 'glb:auto-c')
+check('登记不顶掉仓库清单', HOLO_GLB_ENTRIES.every((entry) => holoGlbEntry(entry.id) === entry))
+check('重新登记会替换上一批', setRemoteGlbEntries([{ id: 'glb:auto-d', name: 'D', hint: 'd', url: '/models/holo/auto/d.glb' }]).length === 1
+  && remoteGlbEntries().length === 1 && holoGlbEntry('glb:auto-b') === null)
+check('不是数组就等于清空', setRemoteGlbEntries(null).length === 0 && remoteGlbEntries().length === 0 && holoGlbEntries().length === HOLO_GLB_ENTRIES.length)
 
 console.log('----------------------------------------------')
 console.log(pass + '/' + (pass + fail) + ' 通过')

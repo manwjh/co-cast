@@ -84,6 +84,35 @@ def _get_status() -> dict:
         return {"ok": False, "error": "连不上舞台服务（%s）：%s" % (_base_url(), e)}
 
 
+def _holo_call(name: str, arguments: dict) -> dict:
+    """作者世界工具：按 holo_tools 给的 method/path/body 发一次请求。"""
+    from app.turn.holo_tools import call_tool
+    plan = call_tool(name, arguments)
+    if not plan.get("ok"):
+        return {"ok": False, "error": plan.get("error") or "非法调用"}
+    url = _base_url() + plan["path"]
+    try:
+        if plan["method"] == "GET":
+            req = urllib.request.Request(url)
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return json.loads(resp.read().decode("utf-8") or "{}")
+        body = json.dumps(plan.get("body") or {}, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=body,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as e:
+        # 4xx 是校验失败，舞台已经把「为什么」写在 body 里了，原样交给调用方。
+        try:
+            return json.loads(e.read().decode("utf-8") or "{}")
+        except Exception:
+            return {"ok": False, "error": "舞台服务返回 %s" % e.code}
+    except (socket.timeout, TimeoutError):
+        return {"ok": False, "error": "等舞台服务超时：世界可能已经改好，用 list 确认一下"}
+    except Exception as e:
+        return {"ok": False, "error": "连不上舞台服务（%s）：%s" % (_base_url(), e)}
+
+
 def _result(request_id, payload: dict) -> dict:
     return {"jsonrpc": "2.0", "id": request_id, "result": payload}
 
@@ -108,14 +137,20 @@ def handle(message: dict) -> dict | None:
     if method == "ping":
         return _result(request_id, {})
     if method == "tools/list":
+        from app.turn.holo_tools import list_tools as holo_tools
         from app.turn.motion_tools import list_tools
-        return _result(request_id, {"tools": list_tools()})
+        return _result(request_id, {"tools": list_tools() + holo_tools()})
     if method == "tools/call":
         name = str(params.get("name") or "")
         arguments = params.get("arguments") or {}
-        # avatar_status 是只读 GET；其余工具都 POST 到 /__motion。
-        result = (_get_status() if name == "avatar_status"
-                  else _post_motion(name, arguments, _call_timeout(arguments)))
+        # avatar_status 是只读 GET；avatar_* 都 POST 到 /__motion；
+        # holo_world 走 /__holo（作者世界），不能混进动作那条链路。
+        if name == "avatar_status":
+            result = _get_status()
+        elif name == "holo_world":
+            result = _holo_call(name, arguments)
+        else:
+            result = _post_motion(name, arguments, _call_timeout(arguments))
         text = json.dumps(result, ensure_ascii=False)
         return _result(request_id, {
             "content": [{"type": "text", "text": text}],

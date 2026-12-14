@@ -12,6 +12,10 @@ prompts/personas/_bindings.json.tmp
 # 本机 agent 配置（绑定了本机路径）
 .dsh/
 
+# 内层全息世界的自动导出：源工程（很大）与导出产物都不入库
+holo-src/
+frontend/public/models/holo/auto/
+
 # 运行产物
 __pycache__/
 *.pyc

@@ -10,6 +10,14 @@ import {
   visibleAvatarModels,
   type AvatarLook,
 } from '@/lib/avatar-presets'
+import { WALL_BACKDROPS } from '@/lib/studio-backdrop'
+import {
+  activePresetOf,
+  isLivePhase,
+  sanitizeSnapshot,
+  MAX_PRESETS,
+  type StudioPresetSnapshot,
+} from '@/lib/studio-presets'
 
 const S = reactive<Partial<StageState>>({
   scene: '',
@@ -1376,6 +1384,209 @@ function onDragEnd() {
   clearDropMarks()
 }
 
+// ---------------------------------------------------------------- 演播室与元素（L1）
+// 演播室的长效设置都从这里进：预设库（全局）+ 场次选用、素材导入、内层世界工程转换。
+// 画面上的具体调法（灯光 / 墙面 / 机位 / 画框）留在演播室页；这里只管「有哪几套、这一场用哪套」。
+const studioSnap = ref<StudioPresetSnapshot | null>(null)
+const studioPresets = computed(() => studioSnap.value?.presets ?? [])
+const studioActive = computed(() => activePresetOf(studioSnap.value))
+const studioLocked = computed(() => isLivePhase(S.phase))
+const studioBusy = ref(false)
+const studioNewName = ref('')
+const studioRenameId = ref('')
+const studioRenameText = ref('')
+const studioDeleteArmed = ref('')
+let studioDeleteTimer: ReturnType<typeof setTimeout> | null = null
+// 灯光名只用于显示（studio-scene 带 three，这里不引）：未知 id 直接显示 id。
+const STUDIO_LIGHT_NAMES: Record<string, string> = {
+  neutral: '标准白',
+  warm: '暖金',
+  cool: '冷蓝',
+  violet: '紫罗兰',
+  cyan: '青蓝',
+}
+
+const studioElements = computed(() => {
+  const preset = studioActive.value
+  if (!preset) return []
+  const wall = preset.wall.id === 'custom'
+    ? '自定义上传'
+    : preset.wall.id === 'default'
+      ? '默认灰墙'
+      : (WALL_BACKDROPS.find((item) => item.id === preset.wall.id)?.name ?? preset.wall.id)
+  const holo = preset.holo
+    ? (holoJobs.value.find((job) => job.id === preset.holo)?.name ?? preset.holo)
+    : '关闭'
+  const artCount = Object.keys(preset.art).length
+  return [
+    { key: 'light', label: '灯光', value: STUDIO_LIGHT_NAMES[preset.light] ?? preset.light },
+    { key: 'wall', label: '墙面氛围', value: preset.wall.id === 'default' ? wall : `${wall} · ${Math.round(preset.wall.yaw * 360)}°` },
+    { key: 'holo', label: '内层世界', value: holo },
+    { key: 'shots', label: '机位表', value: preset.shots.length ? `${preset.shots.length} 个自定义机位` : '只有内置三机位' },
+    { key: 'art', label: '画框', value: artCount ? `${artCount} 幅已换图` : '默认画心' },
+  ]
+})
+
+function adoptStudioSnap(raw: unknown) {
+  const snap = sanitizeSnapshot(raw)
+  if (snap) studioSnap.value = snap
+}
+
+async function loadStudio() {
+  try {
+    const r = await fetch('/__studio', { cache: 'no-store' })
+    if (r.ok) adoptStudioSnap(await r.json())
+  } catch {
+    /* ignore */
+  }
+}
+
+async function studioPost(path: string, body: unknown, okMsg: string) {
+  if (studioBusy.value) return
+  studioBusy.value = true
+  try {
+    const r = await post(path, body)
+    if (r && r.ok) {
+      adoptStudioSnap(r)
+      toast(okMsg)
+    } else {
+      toast('没成：' + ((r && r.why) || '服务没应'))
+    }
+  } finally {
+    studioBusy.value = false
+  }
+}
+
+function studioSelect(id: string) {
+  if (studioLocked.value) {
+    toast('直播中不能换预设')
+    return
+  }
+  void studioPost('/__studio/select', { id }, '本场已换预设')
+}
+
+function studioCreate() {
+  const name = studioNewName.value.trim()
+  if (!name) {
+    toast('先给新预设起个名字')
+    return
+  }
+  studioNewName.value = ''
+  void studioPost('/__studio/preset', { action: 'create', name, from: studioActive.value?.id }, '新预设已建好（复制当前这套）')
+}
+
+function studioStartRename(id: string, name: string) {
+  studioRenameId.value = id
+  studioRenameText.value = name
+}
+
+function studioRename() {
+  const id = studioRenameId.value
+  const name = studioRenameText.value.trim()
+  if (!id || !name) return
+  studioRenameId.value = ''
+  void studioPost('/__studio/preset', { action: 'rename', id, name }, '已改名')
+}
+
+function studioRequestDelete(id: string) {
+  if (studioDeleteArmed.value === id) {
+    studioDeleteArmed.value = ''
+    if (studioDeleteTimer) {
+      clearTimeout(studioDeleteTimer)
+      studioDeleteTimer = null
+    }
+    void studioPost('/__studio/preset', { action: 'delete', id }, '已删除')
+    return
+  }
+  studioDeleteArmed.value = id
+  if (studioDeleteTimer) clearTimeout(studioDeleteTimer)
+  studioDeleteTimer = setTimeout(() => {
+    studioDeleteArmed.value = ''
+    studioDeleteTimer = null
+  }, 3000)
+}
+
+// 素材导入：文件 → /__media → 站内地址；再由人决定要不要放上主画面。
+const studioMedia = ref<{ url: string; name: string; kind: string }[]>([])
+const studioUploadBusy = ref(false)
+const studioUploadEl = ref<HTMLInputElement | null>(null)
+
+function studioPickFile() {
+  studioUploadEl.value?.click()
+}
+
+async function studioOnUpload(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (file.size > 60 * 1024 * 1024) {
+    toast('文件太大（上限 80MB）')
+    return
+  }
+  studioUploadBusy.value = true
+  try {
+    const base64 = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '')
+      reader.onerror = () => reject(new Error('读文件失败'))
+      reader.readAsDataURL(file)
+    })
+    const r = await post('/__media', { name: file.name, type: file.type, data: base64 })
+    if (!r || !r.ok || !r.url) {
+      toast('没导入：' + ((r && r.why) || '服务没应'))
+      return
+    }
+    studioMedia.value = [{ url: r.url, name: file.name, kind: r.kind || 'image' }, ...studioMedia.value].slice(0, 12)
+    toast('已导入：' + file.name)
+  } catch (e) {
+    toast('没导入：' + (e instanceof Error ? e.message : '读文件失败'))
+  } finally {
+    studioUploadBusy.value = false
+  }
+}
+
+function studioShowMedia(item: { url: string; name: string; kind: string }) {
+  void setStage({ media: { kind: item.kind, url: item.url, title: item.name, sound: false, mute_ai: true } }, '主画面已换')
+}
+
+function studioClearMedia() {
+  void setStage({ media: { kind: 'none', url: '', title: '', sound: false, mute_ai: true } }, '主画面已撤')
+}
+
+// 内层世界工程：holo-src/ 里的 .blend 由后端自动导成 GLB，这里只负责看状态与重导。
+const holoJobs = ref<{ id: string; stem: string; name: string; state: string; error: string }[]>([])
+let holoTimer: ReturnType<typeof setTimeout> | null = null
+
+async function loadHoloJobs() {
+  if (holoTimer) {
+    clearTimeout(holoTimer)
+    holoTimer = null
+  }
+  try {
+    const r = await fetch('/__holo/glb', { cache: 'no-store' })
+    if (!r.ok) return
+    const d = await r.json()
+    holoJobs.value = Array.isArray(d.jobs) ? d.jobs : []
+    if (holoJobs.value.some((job) => job.state === 'pending' || job.state === 'running')) {
+      holoTimer = setTimeout(() => { void loadHoloJobs() }, 3000)
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+async function studioReexport(stem: string) {
+  const r = await post('/__holo/export', { stem })
+  toast(r && r.ok ? '已排队重导' : '没排上：' + ((r && r.why) || '服务没应'))
+  void loadHoloJobs()
+}
+
+// 预设快照跟着场次状态走：演播室页或别的窗口改了库，这里立刻跟上。
+watch(() => S.studioPresets, (raw) => {
+  if (raw) adoptStudioSnap(raw)
+})
+
 // ---------------------------------------------------------------- 生命周期
 onMounted(() => {
   window.addEventListener('resize', onWinResize)
@@ -1383,6 +1594,8 @@ onMounted(() => {
   loadPrep()
   loadHist()
   loadPersonas()
+  loadStudio()
+  loadHoloJobs()
   loadRtcConnection()
   loadRtcCfg()
 
@@ -1486,6 +1699,8 @@ onUnmounted(() => {
   if (rtcTimer) clearInterval(rtcTimer)
   if (toastTimer) clearTimeout(toastTimer)
   if (restartArmTimer) clearTimeout(restartArmTimer)
+  if (studioDeleteTimer) clearTimeout(studioDeleteTimer)
+  if (holoTimer) clearTimeout(holoTimer)
 })
 </script>
 
@@ -1721,7 +1936,60 @@ onUnmounted(() => {
   </div>
 
   <div class="col col-c">
-  <!-- 右列：配置（准备 / 场次 / 人设） -->
+  <!-- 右列：配置（演播室与元素 / 准备 / 场次 / 人设） -->
+  <div class="block" data-block-id="studio" data-order="5">
+    <div class="sec-h"><span>演播室与元素</span><span>{{ studioActive ? studioActive.name : '—' }}</span></div>
+
+    <div class="studio-preset" v-for="item in studioPresets" :key="item.id">
+      <button class="ph studio-pick" :class="{ on: studioActive?.id === item.id }" :disabled="studioBusy || studioLocked" @click="studioSelect(item.id)">
+        {{ item.name }} <small>{{ studioActive?.id === item.id ? '本场在用' : '选用' }}</small>
+      </button>
+      <button class="studio-mini" type="button" :disabled="studioBusy" @click="studioStartRename(item.id, item.name)">改名</button>
+      <button
+        class="studio-mini"
+        type="button"
+        :disabled="studioBusy || studioPresets.length <= 1 || (studioLocked && studioActive?.id === item.id)"
+        @click="studioRequestDelete(item.id)"
+      >{{ studioDeleteArmed === item.id ? '确认删除' : '删除' }}</button>
+    </div>
+    <div class="studio-new">
+      <input v-model="studioNewName" maxlength="24" placeholder="新预设名字（复制当前这套）" aria-label="新预设名字" />
+      <button class="studio-mini" type="button" :disabled="studioBusy || studioPresets.length >= MAX_PRESETS" @click="studioCreate">新建</button>
+    </div>
+    <div v-if="studioRenameId" class="studio-new">
+      <input v-model="studioRenameText" maxlength="24" aria-label="改名为" />
+      <button class="studio-mini" type="button" @click="studioRename">确定</button>
+      <button class="studio-mini" type="button" @click="studioRenameId = ''">取消</button>
+    </div>
+    <div v-if="studioLocked" class="media-hint">直播中：不能换预设、不能删在用的这套；改内容去演播室页（只放行内层世界）。</div>
+
+    <div class="studio-elements">
+      <div v-for="el in studioElements" :key="el.key" class="studio-el"><span>{{ el.label }}</span><b>{{ el.value }}</b></div>
+    </div>
+
+    <button class="ph" type="button" :disabled="studioUploadBusy" @click="studioPickFile">{{ studioUploadBusy ? '导入中…' : '导入素材（图片 / 视频）' }}</button>
+    <input ref="studioUploadEl" class="studio-file" type="file" accept="image/*,video/*" @change="studioOnUpload" />
+    <div v-for="item in studioMedia" :key="item.url" class="studio-media">
+      <span>{{ item.name }}</span>
+      <button class="studio-mini" type="button" @click="studioShowMedia(item)">放主画面</button>
+    </div>
+    <div v-if="S.media && S.media.url" class="studio-media">
+      <span>主画面：{{ S.media.title || '当前素材' }}</span>
+      <button class="studio-mini" type="button" @click="studioClearMedia">撤下</button>
+    </div>
+
+    <template v-if="holoJobs.length">
+      <div v-for="job in holoJobs" :key="job.id" class="studio-media">
+        <span>{{ job.name }} · {{ job.state === 'ready' ? '已就绪' : job.state === 'failed' ? '导出失败' : '排队 / 导出中' }}</span>
+        <button class="studio-mini" type="button" @click="studioReexport(job.stem)">重导</button>
+      </div>
+      <div v-if="holoJobs.some((j) => j.state === 'failed')" class="media-hint">失败的工程看 .private/holo-export/ 里的日志；改完工程点「重导」。</div>
+    </template>
+    <div v-else class="media-hint">内层世界工程：把 .blend 放进 holo-src/，后端自动导成 GLB。</div>
+
+    <a class="studio-jump" href="/studio" target="_blank" rel="noopener">去舞台看 ↗</a>
+  </div>
+
   <div class="sec" data-block-id="prep" data-order="6">
     <div class="sec-h"><span>准备 · 导演</span><span id="prepCnt">{{ prepCnt }}</span></div>
     <div id="prepLog" class="prep-log" ref="prepLogEl" @scroll.passive="onPrepScroll">
@@ -3315,5 +3583,96 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
 }
 .ns-reuse:hover {
   color: var(--ink, #e8dfd0);
+}
+
+/* ---------------------------------------------------------------- 演播室与元素 */
+.studio-preset {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.studio-pick {
+  flex: 1;
+  text-align: left;
+}
+.studio-mini {
+  font: inherit;
+  font-size: 11.5px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: var(--dim, #8e887b);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.studio-mini:hover:not(:disabled) {
+  color: var(--ink, #e8dfd0);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+.studio-mini:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.studio-new {
+  display: flex;
+  gap: 6px;
+  margin: 6px 0;
+}
+.studio-new input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ink, #e8dfd0);
+}
+.studio-elements {
+  margin: 10px 0;
+  display: grid;
+  gap: 4px;
+}
+.studio-el {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+.studio-el span {
+  color: var(--dim, #8e887b);
+}
+.studio-el b {
+  font-weight: 500;
+  text-align: right;
+}
+.studio-media {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  margin-top: 6px;
+}
+.studio-media span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio-file {
+  display: none;
+}
+.studio-jump {
+  display: inline-block;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--warm, #ff7a45);
+  text-decoration: none;
+}
+.studio-jump:hover {
+  text-decoration: underline;
 }
 </style>

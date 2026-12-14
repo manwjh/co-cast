@@ -221,11 +221,17 @@ DSH / 点击 / 阶段 / MCP
 - 目标点 = 数字人当前位置 + 前向 `0.35 m` 预判 + 高度 `1.25 m`（构图留头）。
 - 用阻尼追 yaw / pitch：`lambda ≈ 2.5 /s`；pitch 夹在 ±0.55 rad（现有 `ORBIT_PITCH_LIMIT`）。
 - 切到 `orbit` 时，初值取数字人当前方位，不要先归零再甩过去。
-- **只在 cue 正在走、且当前机位是 `orbit` 时自动跟**；手动拖拽临时接管，
-  松手 2 s 后恢复自动。站着不动时保持当前朝向，不自己乱扫。
-- `ai` 现有的「跟着人平移」保留（特写跟拍）；`wide` 固定。
-- 视角：`orbit` 横屏 fov 50 / 竖屏 60 保持不变；如果觉得人在 13 m 外太小，
-  可在跟踪时把 fov 收到 42（一行参数，先不做）。
+- **只在 cue 正在走、且当前机位是 `orbit` 时自动跟**；操作员一拖，镜头就归他
+  （不再自动跟，也不回弹），重新点「环视」才恢复跟拍并回正。站着不动时保持当前朝向，不自己乱扫。
+- `ai` 特写 = 绕人的一条虚拟导轨：相对正前方的偏角 / 俯仰 / 推拉距离由操作员调，
+  跟着人走位、转身，但不回弹；重新点「AI 主播特写」才回正。`wide` 固定。
+- 输入统一成「选了机位就能转、能放大缩小」：左键拖 = 转视角；滚轮 / 触控板捏合 /
+  触屏两指捏合 = 放大缩小（`wide` 推拉机位，`orbit` 收放视场角 12°–75°，`ai` 推拉 1.2–9.5 m）。
+  这三个机位的 wheel 由场景自己消费，不能落到浏览器整页缩放：
+  `CameraControls` 的 `mouseButtons.wheel` 设成 `ACTION.NONE` 时它连 `preventDefault`
+  都不做，浏览器会把 macOS 的捏合（ctrl + wheel）当整页缩放，整页糊成位图。
+- 特写的机位必须用 `setLookAt` 同步回 `CameraControls`：直接改 `camera.position` 会让
+  `getView()`（保存机位 / 更新视角）读到旧的球形状态，画面动了但存下来的还是旧视角。
 
 **不做轨道车/摇臂**：那需要新的机位实体、碰撞和导播规则，成本远高于「固定点转头」。
 现在这套在 300° 的房间里足够用。
@@ -416,8 +422,9 @@ ping        → {}                                                           ✓
 
 ### 8.5 建议
 
-- 对外主工具收敛成 3 个：`avatar_cue`、`avatar_status`、`avatar_stop`；
-  `avatar_semantic` / `avatar_perform` 已删除。
+- 对外主工具收敛成 3 个动作工具：`avatar_cue`、`avatar_status`、`avatar_stop`；
+  `avatar_semantic` / `avatar_perform` 已删除。另有一个场景工具 `holo_world`
+  （内层世界：list / create / update / delete / apply），不混进动作链路。
 - 服务端缓存最近一次 cue 的 `status/index/position/arc_s`，提供
   `GET /__motion/status`；MCP 的 `avatar_cue` 增加可选 `wait`（轮询到 `done`，超时 60 s）。
   注意 `mcp_server.py` 现在 `urlopen` 超时是 5 s，带 `wait` 后要按等待上限单独调大。
@@ -438,6 +445,7 @@ ping        → {}                                                           ✓
 | S3 点击物件走过去 | ✅ | 无头 Chrome：走到 `art.slow` 站位误差 < 1 mm，面向观众误差 0.018 rad，红点可见 |
 | S4 阶段：prep reset / pause stop | ✅ | 无头 Chrome：切 prep 后回中心 `(0.03, -3.33)` |
 | S5 DSH cue 解析 + prompt | ✅ | `test_motion.py` 12/12；cue 归一化 / 解析 / 反馈有单测 |
+| S8 内层世界库（AI 即兴写 → 落盘 → 摆到台上；只有一套：库） | ✅ | `test_holo_worlds.py` 35/35；真浏览器端到端 11/11（创建 → `__holoWorld()` 一致 → 编辑 → 删除回落） |
 | S6 MCP v2 `avatar_cue` / `avatar_status` + ack | ✅（wait / notes / pending 已补） | `test_motion.py` 28/28；真实舞台验证：`wait:8` 1.5 s 带终态返回、`notes` 回报钳位、`pending.settled` 由 false 翻 true |
 | S7 删除 host/human、旧 10 action、自动导播、旧 human/content 机位 | ✅ | 旧 MCP 工具、`walk_to/return_home/gaze/idle`、`avatar_semantic/avatar_perform` 全部删除；低层语义层保留（stand/bow/salute 仍在用） |
 

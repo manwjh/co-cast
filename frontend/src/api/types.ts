@@ -45,6 +45,8 @@ export interface StageState {
   agc: boolean
   /** 3D 主播形象（人设卡上的模型）。旧快照可能没有。 */
   avatar?: AvatarState
+  /** 演播室预设库快照（全局库 + 场次选中的那套）。形状见 lib/studio-presets.ts。 */
+  studioPresets?: unknown
   /** 导演台点名的音源（设备 label，空 = 没点名，由舞台页自动挑）。 */
   micDevice?: string
   media: MediaState

@@ -2614,15 +2614,30 @@ a:focus-visible {
   box-shadow: 0 0 8px rgba(18, 184, 134, 0.7);
 }
 
-/* 实时字幕：正在说的那句话（原底部字幕带收拢到这里），常驻在历史记录上方。 */
-.live-screen-live {
-  flex: none;
+/* 历史区外层：自己占满剩余高度，实时字幕absolute盖在底部，不参与排版。 */
+.live-screen-logwrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
   margin: 12px -8px 6px;
+  display: flex;
+}
+
+/* 实时字幕：正在说的那句话。覆盖在历史区底部，历史内容不会被顶动。 */
+.live-screen-live {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  box-sizing: border-box;
   padding: 8px 10px;
   border-left: 2px solid #0a8fb0;
-  background: rgba(255, 255, 255, 0.40);
+  background: linear-gradient(180deg, rgba(243, 252, 255, 0.86), rgba(234, 247, 255, 0.95));
+  box-shadow: 0 -10px 18px rgba(235, 250, 255, 0.75);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
+  pointer-events: none;
 }
 
 .live-screen-speaker {
@@ -2648,7 +2663,7 @@ a:focus-visible {
 .live-screen-log {
   flex: 1;
   min-height: 0;
-  margin: 12px -8px 6px;
+  width: 100%;
   padding: 0 8px;
   display: flex;
   flex-direction: column;
@@ -2891,4 +2906,77 @@ a:focus-visible {
 
 .prep-reopen:hover {
   background: rgba(255, 255, 255, 0.85);
+}
+
+/* ---------------------------------------------------------------- 快捷层：暂停 / 收播 */
+.dock-meta-actions .quick-phase {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 10px;
+  border: 1px solid rgba(0, 60, 80, 0.18);
+  background: rgba(255, 255, 255, 0.55);
+  color: var(--studio-ink);
+  font-family: inherit;
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+}
+
+.dock-meta-actions .quick-phase:hover {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.dock-meta-actions .quick-phase:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+.dock-meta-actions .quick-phase.danger {
+  border-color: rgba(180, 35, 24, 0.28);
+  color: #b42318;
+}
+
+.dock-meta-actions .quick-phase.danger.armed {
+  border-color: #b42318;
+  background: #b42318;
+  color: #fff;
+}
+
+/* ---------------------------------------------------------------- 设置面板：预设栏与直播锁 */
+.preset-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.preset-row select {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid rgba(0, 60, 80, 0.18);
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--studio-ink);
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.preset-count {
+  color: var(--studio-dim);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+
+.settings-note.preset-lock {
+  color: #b42318;
+}
+
+.settings-panel button:disabled,
+.settings-panel input:disabled,
+.settings-panel select:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }

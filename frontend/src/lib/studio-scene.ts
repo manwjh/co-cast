@@ -147,6 +147,8 @@ export interface StudioSceneHandle {
   getWallBackdrop: () => WallBackdropSnapshot
   /** 更换某幅画框的画心：传 DataURL，按图片比例重算画框宽度（中心沿弧长不动）。 */
   setWallArtImage: (id: string, dataUrl: string) => void
+  /** 画框回到默认画心（换预设时撤掉上一套留下的自定义画）。 */
+  resetWallArt: (id: string) => void
   /** 画框清单（只读）：id / 名字 / 当前宽高比。外部用它持久化 + 恢复已换图。 */
   getWallArt: () => WallArtSnapshot[]
   /** 拖拽悬停高亮：命中画框时点亮其边框；null / false 全部熄灭。 */
@@ -157,6 +159,8 @@ export interface StudioSceneHandle {
   /** 内层全息世界（圆圈内部叠加的 3D 影像）：null 关闭；数字人留在演播室。 */
   setHoloWorld: (id: HoloWorldId | null) => void
   getHoloWorld: () => HoloWorldId | null
+  /** 作者世界改了参数：丢掉缓存按新定义重建。 */
+  refreshHoloWorld: (id?: string) => void
   /** 调试用：直接加载任意地址的 GLB（不进清单、不持久化）；null 收起。 */
   setHoloWorldGlb: (url: string | null, options?: HoloGlbDebugOptions) => void
   /** 内层世界的 GLB 加载失败：返回取消订阅。 */
@@ -316,9 +320,22 @@ const ORBIT_FOV = 50
 // 竖屏更窄，环视不追求整面大屏入画，只把中心区留在画面里。
 const ORBIT_FOV_PORTRAIT = 60
 const ORBIT_PITCH_LIMIT = 0.55
+// 环视的视场角可调范围：滚轮 / 双指捏合在里面缩放（基准 50°/60°）。
+// 放大走视场角，机位点仍钉在观众席 —— 环视是「站在台下转头看台」，不是推轨道车。
+const ORBIT_FOV_MIN = 12
+const ORBIT_FOV_MAX = 75
+// 滚轮 / 捏合按 exp(delta × k) 缩放：一档滚轮（约 100 px）≈ 17%，手势里不跳档。
+// 环视拿它收放视场角，AI 特写拿它收放推拉距离。
+const CAMERA_ZOOM_PER_PX = 0.0016
 
 // 主播特写对准的高度（相对数字人脚下，米）：脸的位置。相机比这再高 0.1 m 左右，基本平视。
 const AI_TARGET_HEIGHT = 1.59
+// AI 特写的推拉范围（米）：1.2 m 贴脸，9.5 m 能装下跳舞全身再留一点空地。
+const AI_ZOOM_MIN = 1.2
+const AI_ZOOM_MAX = 9.5
+// AI 机位的俯仰边界按当前距离现算：镜头别钻到地板下（下限），也别顶穿天花板（上限）。
+const AI_CAMERA_Y_MIN = 0.35
+const AI_CAMERA_Y_MAX = STUDIO_LAYOUT.ceiling.y - 1.1
 
 // 机位只有三档：空间全局 / 主播特写 / 环视跟拍。
 const SHOTS: Record<StudioShot, ShotView> = {
@@ -1055,6 +1072,33 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     createWallArt(item, STUDIO_LAYOUT.wallArt.arcStart + index * STUDIO_LAYOUT.wallArt.spacing)
   })
 
+  /**
+   * 画框回到默认画心（预设里没有这一幅时用）：默认图重新加载，没有默认图的回占位。
+   * 换预设时靠它把上一套留下的自定义画撤掉，否则两套预设的画面会叠在一起。
+   */
+  function resetWallArt(id: string) {
+    const entry = wallArtById.get(id)
+    if (!entry) return
+    const spec = STUDIO_LAYOUT.wallArt.items.find((item) => item.id === id)
+    entry.customized = false
+    if (spec?.src) {
+      loadArtTexture(spec.src, (texture, aspect) => {
+        if (entry.customized) { texture.dispose(); return }
+        if (Math.abs(aspect - entry.aspect) > 0.001) resizeWallArt(entry, aspect)
+        const previous = entry.material.map
+        entry.material.map = texture
+        entry.material.needsUpdate = true
+        if (previous && previous !== texture) previous.dispose()
+      })
+      return
+    }
+    if (spec && Math.abs(spec.aspect - entry.aspect) > 0.001) resizeWallArt(entry, spec.aspect)
+    const previous = entry.material.map
+    entry.material.map = makeAwaitingTexture(entry.aspect)
+    entry.material.needsUpdate = true
+    if (previous) previous.dispose()
+  }
+
   function setWallArtImage(id: string, dataUrl: string) {
     const entry = wallArtById.get(id)
     if (!entry) return
@@ -1151,9 +1195,10 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   // 环视机位：机位钉在中轴观众点，拖动只改 yaw / pitch，不位移。
   let orbitYaw = 0
   let orbitPitch = 0
-  // 环视自动跟拍：人在走时把镜头对过去；手动拖拽后暂停 2 秒再恢复。
+  // 环视自动跟拍：人走位时把镜头对过去。操作员一拖，镜头就归他 —— 不再自己抢回来，
+  // 重新点「环视」才恢复跟拍并回正。
   let orbitLastMoveAt = 0
-  let orbitManualUntil = 0
+  let orbitManual = false
   const orbitLastPos = new THREE.Vector3()
   let orbitDrag: {
     id: number
@@ -1162,16 +1207,24 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     yaw: number
     pitch: number
   } | null = null
+  // 触屏两指捏合：手势开始时的两指间距 + 当时的环视 fov / 特写推拉距离。
+  let cameraPinch: { spread: number; fov: number; distance: number } | null = null
   const DEFAULT_MIN_POLAR = Math.PI * 0.16
   const DEFAULT_MAX_POLAR = Math.PI * 0.48
   // AI 机位盯的高度：平时盯脸（见 AI_TARGET_HEIGHT），跳舞时降到腰腿之间好让全身入画。
   let aiTargetHeight = AI_TARGET_HEIGHT
-  // 相机相对数字人的偏移：setShot('ai') 时从机位定义反推，之后按数字人朝向旋转，始终正面拍。
-  let aiSideOffset = 0
-  let aiForwardOffset = 0
-  let aiCameraY = 0
-  // 用户手动拖拽后，暂停自动朝向跟随的截止时间（毫秒）。
-  let aiManualUntil = 0
+  // AI 特写 = 绕数字人的一台「虚拟导轨」：推拉距离 + 相对正前方的偏角 + 俯仰。
+  // 三个量都由机位定义推出来，之后归操作员：跟着人走位、转身，但不会被自动构图改回去。
+  let aiDistance = 0
+  let aiOrbitYaw = 0
+  let aiOrbitPitch = 0
+  let aiDrag: {
+    id: number
+    startX: number
+    startY: number
+    yaw: number
+    pitch: number
+  } | null = null
   let alive = true
   let frame = 0
   let lastRenderAt = 0
@@ -1222,22 +1275,28 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     return activeShot === 'orbit' && !customViewActive
   }
 
+  function isAiView() {
+    return activeShot === 'ai' && !customViewActive
+  }
+
   function restorePolarLimits() {
     controls.minPolarAngle = DEFAULT_MIN_POLAR
     controls.maxPolarAngle = DEFAULT_MAX_POLAR
   }
 
   function syncCameraMode() {
-    // wide / 环视的左键交给自定义旋转；特写/自定义机位仍交给 CameraControls 绕被摄对象转。
+    // wide / 环视 / AI 特写的转动和缩放都由我们自己接管（调完就停住，不回弹、不被抢回去）；
+    // 只有自定义机位仍交给 CameraControls 绕被摄对象转。
     const wide = activeShot === 'wide' && !customViewActive
+    const manual = wide || isOrbitView() || isAiView()
     const orbit = isOrbitView()
-    controls.mouseButtons.left = wide || orbit ? CameraControls.ACTION.NONE : CameraControls.ACTION.ROTATE
-    controls.mouseButtons.right = orbit ? CameraControls.ACTION.NONE : CameraControls.ACTION.TRUCK
-    controls.mouseButtons.middle = orbit ? CameraControls.ACTION.NONE : CameraControls.ACTION.DOLLY
-    controls.mouseButtons.wheel = orbit ? CameraControls.ACTION.NONE : CameraControls.ACTION.DOLLY
-    controls.touches.one = wide || orbit ? CameraControls.ACTION.NONE : CameraControls.ACTION.TOUCH_ROTATE
-    controls.touches.two = orbit ? CameraControls.ACTION.NONE : CameraControls.ACTION.TOUCH_DOLLY_TRUCK
-    controls.touches.three = orbit ? CameraControls.ACTION.NONE : CameraControls.ACTION.TOUCH_TRUCK
+    controls.mouseButtons.left = manual ? CameraControls.ACTION.NONE : CameraControls.ACTION.ROTATE
+    controls.mouseButtons.right = manual ? CameraControls.ACTION.NONE : CameraControls.ACTION.TRUCK
+    controls.mouseButtons.middle = manual ? CameraControls.ACTION.NONE : CameraControls.ACTION.DOLLY
+    controls.mouseButtons.wheel = manual ? CameraControls.ACTION.NONE : CameraControls.ACTION.DOLLY
+    controls.touches.one = manual ? CameraControls.ACTION.NONE : CameraControls.ACTION.TOUCH_ROTATE
+    controls.touches.two = manual ? CameraControls.ACTION.NONE : CameraControls.ACTION.TOUCH_DOLLY_TRUCK
+    controls.touches.three = manual ? CameraControls.ACTION.NONE : CameraControls.ACTION.TOUCH_TRUCK
     // 环视机位与 target 等高，极角到 90°，先放开限制；离开环视的过渡结束后再收回。
     if (orbit) {
       controls.minPolarAngle = 0.02
@@ -1248,6 +1307,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   function applyViewInternal(view: ShotView, animate = true, custom = false) {
     cancelWideDrag()
     cancelOrbitDrag()
+    cancelAiDrag()
     customViewActive = custom
     syncCameraMode()
     targetFov = view.fov
@@ -1439,18 +1499,22 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     }
   }
 
-  /** 按数字人当前朝向，把 AI 机位的相机摆到其正面（右侧 aiSideOffset、前方 aiForwardOffset）。 */
+  /** 按「绕人的虚拟导轨」摆 AI 机位：中心是人脸高度，偏角/俯仰/距离由操作员控制。 */
   function computeAiView(fov: number): ShotView {
     const yaw = avatar.root.rotation.y
     const rightX = Math.cos(yaw), rightZ = -Math.sin(yaw)
     const fwdX = Math.sin(yaw), fwdZ = Math.cos(yaw)
+    const targetX = avatar.root.position.x
+    const targetY = avatar.root.position.y + aiTargetHeight
+    const targetZ = avatar.root.position.z
+    const horizontal = aiDistance * Math.cos(aiOrbitPitch)
     return {
       position: [
-        avatar.root.position.x + rightX * aiSideOffset + fwdX * aiForwardOffset,
-        aiCameraY,
-        avatar.root.position.z + rightZ * aiSideOffset + fwdZ * aiForwardOffset,
+        targetX + (rightX * Math.sin(aiOrbitYaw) + fwdX * Math.cos(aiOrbitYaw)) * horizontal,
+        targetY + aiDistance * Math.sin(aiOrbitPitch),
+        targetZ + (rightZ * Math.sin(aiOrbitYaw) + fwdZ * Math.cos(aiOrbitYaw)) * horizontal,
       ],
-      target: [avatar.root.position.x, avatar.root.position.y + aiTargetHeight, avatar.root.position.z],
+      target: [targetX, targetY, targetZ],
       fov,
     }
   }
@@ -1459,10 +1523,11 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     activeShot = shot
     let definition: ShotView = (portrait ? PORTRAIT_SHOTS : SHOTS)[shot]
     if (shot === 'orbit') {
-      // 切到环视时直接对准数字人当前方位，不要先归零再甩过去。
+      // 切到环视时直接对准数字人当前方位，不要先归零再甩过去；同时把镜头交回自动跟拍。
       const bearing = orbitBearing()
       orbitYaw = bearing.yaw
       orbitPitch = bearing.pitch
+      orbitManual = false
       orbitLastPos.copy(avatar.root.position)
       const point = orbitTarget()
       definition = { ...definition, target: [point.x, point.y, point.z] }
@@ -1470,12 +1535,15 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     if (shot === 'ai') {
       if (danceFraming) definition = portrait ? DANCE_AI_SHOT_PORTRAIT : DANCE_AI_SHOT
       aiTargetHeight = danceFraming ? definition.target[1] : AI_TARGET_HEIGHT
-      // 相机相对数字人的偏移：definition.position 是数字人在 CENTER、面向观众(yaw=0)
-      // 时的绝对位置，减 CENTER 得到右侧/前方偏移；之后按数字人朝向旋转，始终正面拍。
-      aiSideOffset = definition.position[0] - CENTER.x
-      aiForwardOffset = definition.position[2] - CENTER.z
-      aiCameraY = definition.position[1]
-      aiManualUntil = 0
+      // 机位定义是「数字人站在 CENTER、面向观众」时的绝对位置，换成绕人的偏角 + 俯仰 + 距离。
+      // 之后这三个量归操作员：跟着人走位/转身，但不再被机位定义改回去（重新点特写才回正）。
+      const dx = definition.position[0] - CENTER.x
+      const dz = definition.position[2] - CENTER.z
+      const dy = definition.position[1] - (CENTER.y + aiTargetHeight)
+      aiDistance = Math.hypot(dx, dy, dz)
+      aiOrbitYaw = Math.atan2(dx, dz)
+      aiOrbitPitch = Math.asin(Math.max(-1, Math.min(1, dy / Math.max(aiDistance, 0.001))))
+      clampAiPitch()
       definition = computeAiView(definition.fov)
     }
     applyViewInternal(definition, animate, false)
@@ -1768,6 +1836,14 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     window.removeEventListener('pointercancel', onOrbitPointerUp)
   }
 
+  function cancelAiDrag() {
+    if (!aiDrag) return
+    aiDrag = null
+    window.removeEventListener('pointermove', onAiPointerMove)
+    window.removeEventListener('pointerup', onAiPointerUp)
+    window.removeEventListener('pointercancel', onAiPointerUp)
+  }
+
   /** 当前数字人在环视机位里的方位：只跟水平 yaw，俯仰恒为 0（平视，机位与屏幕中心等高）。 */
   function orbitBearing(): { yaw: number; pitch: number } {
     const dx = avatar.root.position.x - ORBIT_POSITION[0]
@@ -1793,11 +1869,91 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     controls.setLookAt(ORBIT_POSITION[0], ORBIT_POSITION[1], ORBIT_POSITION[2], target.x, target.y, target.z, animate)
   }
 
+  /** 环视缩放：只改视场角，机位不动；render loop 阻尼追 targetFov，所以手感是连续的。 */
+  function zoomOrbit(fov: number) {
+    targetFov = Math.min(ORBIT_FOV_MAX, Math.max(ORBIT_FOV_MIN, fov))
+  }
+
+  /** AI 特写缩放：沿虚拟导轨推拉，跟 wide 的滚轮推拉同一套手感。 */
+  function zoomAi(distance: number) {
+    aiDistance = Math.min(AI_ZOOM_MAX, Math.max(AI_ZOOM_MIN, distance))
+    clampAiPitch()
+  }
+
+  /** AI 机位俯仰边界：按当前距离现算，镜头别钻到地板下，也别顶穿天花板。 */
+  function clampAiPitch() {
+    const pivotY = avatar.root.position.y + aiTargetHeight
+    const reach = Math.max(0.3, aiDistance)
+    const lo = Math.asin(Math.max(-1, Math.min(1, (AI_CAMERA_Y_MIN - pivotY) / reach)))
+    const hi = Math.asin(Math.max(-1, Math.min(1, (AI_CAMERA_Y_MAX - pivotY) / reach)))
+    aiOrbitPitch = Math.max(Math.min(lo, hi), Math.min(Math.max(lo, hi), aiOrbitPitch))
+  }
+
+  /**
+   * 立刻把相机摆到当前导轨位（拖拽 / 缩放的即时反馈；渲染循环里也会每帧摆一次）。
+   * 必须走 setLookAt 而不是直接改 camera.position + setTarget：CameraControls 的
+   * getPosition/getTarget（保存机位、getView）读的是它自己那份球形状态，直接改相机
+   * 会让这两份状态脱节 —— 画面上动了，导出来的视角还是旧的。
+   */
+  function applyAiLook() {
+    const view = computeAiView(targetFov)
+    controls.setLookAt(view.position[0], view.position[1], view.position[2], view.target[0], view.target[1], view.target[2], false)
+  }
+
+  /**
+   * 环视 / 特写的滚轮是「3D 世界放大」，不是浏览器整页放大。
+   * CameraControls 的 mouseButtons.wheel 在这两个机位是 ACTION.NONE，它会直接 return、
+   * 连 preventDefault 都不做 —— 浏览器于是把 macOS 触控板的捏合（ctrl + wheel）当成
+   * 页面缩放，画面糊成一张位图。所以这两个机位自己收滚轮：环视收放视场角，特写收放距离。
+   */
+  function onCameraWheel(event: WheelEvent) {
+    const orbit = isOrbitView()
+    const ai = isAiView()
+    if (!orbit && !ai) return
+    event.preventDefault()
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1
+    const delta = Math.max(-240, Math.min(240, event.deltaY * unit))
+    if (!delta) return
+    // 向上滚 / 捏合张开（deltaY < 0）= 放大：环视收窄视场角，特写往前推。
+    const factor = Math.exp(delta * CAMERA_ZOOM_PER_PX)
+    if (orbit) zoomOrbit(targetFov * factor)
+    else zoomAi(aiDistance * factor)
+  }
+
+  /** 触屏两指间距（px）：捏合用它算比例。 */
+  function touchSpread(touches: TouchList) {
+    const dx = touches[0].clientX - touches[1].clientX
+    const dy = touches[0].clientY - touches[1].clientY
+    return Math.hypot(dx, dy) || 1
+  }
+
+  function onCameraTouchStart(event: TouchEvent) {
+    if ((!isOrbitView() && !isAiView()) || event.touches.length !== 2) return
+    // 第二根手指落下 = 改捏合：先收掉单指拖动，免得同一个手势里又转又缩。
+    cancelOrbitDrag()
+    cancelAiDrag()
+    cameraPinch = { spread: touchSpread(event.touches), fov: targetFov, distance: aiDistance }
+  }
+
+  function onCameraTouchMove(event: TouchEvent) {
+    if (!cameraPinch || event.touches.length !== 2) return
+    const orbit = isOrbitView()
+    if (!orbit && !isAiView()) return
+    event.preventDefault()
+    // 两指张开（当前间距更大）= 放大。
+    const ratio = cameraPinch.spread / touchSpread(event.touches)
+    if (orbit) zoomOrbit(cameraPinch.fov * ratio)
+    else zoomAi(cameraPinch.distance * ratio)
+  }
+
+  function onCameraTouchEnd() {
+    cameraPinch = null
+  }
+
   function onCameraPointerDown(event: PointerEvent) {
-    if (event.button !== 0 || wideDrag || orbitDrag) return
+    if (event.button !== 0 || wideDrag || orbitDrag || aiDrag) return
     if (customViewActive || viewTransitioning) return
     if (activeShot === 'orbit') {
-      orbitManualUntil = performance.now() + 2000
       orbitDrag = {
         id: event.pointerId,
         startX: event.clientX,
@@ -1808,6 +1964,19 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
       window.addEventListener('pointermove', onOrbitPointerMove, { passive: false })
       window.addEventListener('pointerup', onOrbitPointerUp)
       window.addEventListener('pointercancel', onOrbitPointerUp)
+      return
+    }
+    if (activeShot === 'ai') {
+      aiDrag = {
+        id: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        yaw: aiOrbitYaw,
+        pitch: aiOrbitPitch,
+      }
+      window.addEventListener('pointermove', onAiPointerMove, { passive: false })
+      window.addEventListener('pointerup', onAiPointerUp)
+      window.addEventListener('pointercancel', onAiPointerUp)
       return
     }
     if (activeShot !== 'wide') return
@@ -1825,6 +1994,8 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   function onOrbitPointerMove(event: PointerEvent) {
     if (!orbitDrag || event.pointerId !== orbitDrag.id) return
     event.preventDefault()
+    // 操作员一动手，环视就不再自动跟人（直到重新点「环视」）。
+    orbitManual = true
     const height = renderer.domElement.clientHeight || 1
     // 抓画面：向右拖看左边，向下拖抬头；yaw 不设限可以转满一圈，pitch 夹在 ±31°。
     orbitYaw = orbitDrag.yaw - ((event.clientX - orbitDrag.startX) / height) * Math.PI * 1.6
@@ -1837,8 +2008,23 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
 
   function onOrbitPointerUp(event: PointerEvent) {
     if (!orbitDrag || event.pointerId !== orbitDrag.id) return
-    orbitManualUntil = performance.now() + 2000
     cancelOrbitDrag()
+  }
+
+  function onAiPointerMove(event: PointerEvent) {
+    if (!aiDrag || event.pointerId !== aiDrag.id) return
+    event.preventDefault()
+    const height = renderer.domElement.clientHeight || 1
+    // 抓画面：向右拖绕到右前方看，向下拖把镜头压低（抬眼看人）。
+    aiOrbitYaw = aiDrag.yaw - ((event.clientX - aiDrag.startX) / height) * Math.PI * 1.6
+    aiOrbitPitch = aiDrag.pitch - ((event.clientY - aiDrag.startY) / height) * Math.PI * 0.8
+    clampAiPitch()
+    applyAiLook()
+  }
+
+  function onAiPointerUp(event: PointerEvent) {
+    if (!aiDrag || event.pointerId !== aiDrag.id) return
+    cancelAiDrag()
   }
 
   function onWidePointerMove(event: PointerEvent) {
@@ -1929,10 +2115,12 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   resize()
   setShot('wide', false)
   renderer.domElement.addEventListener('pointerdown', onCameraPointerDown)
-  // AI 特写下用户手动拖拽，暂停自动朝向跟随 2s，让手动角度保持一会儿。
-  controls.addEventListener('controlstart', () => {
-    if (activeShot === 'ai') aiManualUntil = performance.now() + 2000
-  })
+  // 滚轮 / 捏合：环视拿来缩放（见 onCameraWheel），其余机位由 CameraControls 消费。
+  renderer.domElement.addEventListener('wheel', onCameraWheel, { passive: false })
+  renderer.domElement.addEventListener('touchstart', onCameraTouchStart, { passive: false })
+  renderer.domElement.addEventListener('touchmove', onCameraTouchMove, { passive: false })
+  renderer.domElement.addEventListener('touchend', onCameraTouchEnd)
+  renderer.domElement.addEventListener('touchcancel', onCameraTouchEnd)
 
   function animate(now = 0) {
     if (!alive) return
@@ -1948,8 +2136,8 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
         orbitLastMoveAt = now
         orbitLastPos.copy(avatar.root.position)
       }
-      // 走位期间跟人；停住 1.5 s 后保持最后朝向，不自己乱扫。
-      if (now - orbitLastMoveAt < 1500 && now >= orbitManualUntil) {
+      // 走位期间跟人；操作员自己拖过之后镜头就归他，不再抢回来。
+      if (!orbitManual && now - orbitLastMoveAt < 1500) {
         const bearing = orbitBearing()
         const factor = 1 - Math.exp(-2.5 * delta)
         const deltaYaw = Math.atan2(Math.sin(bearing.yaw - orbitYaw), Math.cos(bearing.yaw - orbitYaw))
@@ -1958,11 +2146,10 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
         applyOrbitLook(false)
       }
     }
-    if (activeShot === 'ai' && !viewTransitioning && performance.now() >= aiManualUntil) {
-      // 相机钉在数字人朝向正前方：移动跟位、转身跟向；用户拖拽后暂停 2s 再恢复。
-      const view = computeAiView(targetFov)
-      camera.position.set(view.position[0], view.position[1], view.position[2])
-      controls.setTarget(view.target[0], view.target[1], view.target[2], false)
+    if (isAiView() && !viewTransitioning) {
+      // 机位 = 人脸 + 操作员调出来的偏角/推拉距离：人走位、转身都跟，
+      // 但角度和距离一直是他调的那份，不会过两秒自己弹回默认构图。
+      applyAiLook()
     }
     if (Math.abs(camera.fov - targetFov) > 0.01) {
       camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 8, delta)
@@ -2022,6 +2209,11 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     cancelOrbitDrag()
     disposeCameraGuides()
     renderer.domElement.removeEventListener('pointerdown', onCameraPointerDown)
+    renderer.domElement.removeEventListener('wheel', onCameraWheel)
+    renderer.domElement.removeEventListener('touchstart', onCameraTouchStart)
+    renderer.domElement.removeEventListener('touchmove', onCameraTouchMove)
+    renderer.domElement.removeEventListener('touchend', onCameraTouchEnd)
+    renderer.domElement.removeEventListener('touchcancel', onCameraTouchEnd)
     resizeObserver.disconnect()
     controls.dispose()
     clearMedia()
@@ -2049,5 +2241,5 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setGlassScreen, getGlassScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarModel, memory, avatarState, onAvatarEvent, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, setHoloWorld: holoWorld.setWorld, getHoloWorld: holoWorld.getWorld, setHoloWorldGlb: holoWorld.setGlbUrl, onHoloWorldError: (listener) => { holoErrorListeners.add(listener); return () => { holoErrorListeners.delete(listener) } }, setFloorText, destroy }
+  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setGlassScreen, getGlassScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarModel, memory, avatarState, onAvatarEvent, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, resetWallArt, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, setHoloWorld: holoWorld.setWorld, getHoloWorld: holoWorld.getWorld, refreshHoloWorld: holoWorld.invalidate, setHoloWorldGlb: holoWorld.setGlbUrl, onHoloWorldError: (listener) => { holoErrorListeners.add(listener); return () => { holoErrorListeners.delete(listener) } }, setFloorText, destroy }
 }

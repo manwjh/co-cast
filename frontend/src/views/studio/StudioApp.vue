@@ -5,13 +5,32 @@ import {
   mountStudioScene,
   WINDOW_SLOTS,
   type WindowSlot,
-  type ShotView,
   type StudioLight,
   type StudioSceneHandle,
   type StudioShot,
 } from '@/lib/studio-scene'
 import { WALL_BACKDROPS } from '@/lib/studio-backdrop'
-import { HOLO_WORLD_OPTIONS, type HoloWorldId } from '@/lib/studio-holo-world'
+import { holoWorldOptions, setCustomWorlds, type HoloWorldId, type HoloWorldOption } from '@/lib/studio-holo-world'
+import {
+  activePresetOf,
+  isLiveLocked,
+  isLivePhase,
+  isPresetUntouched,
+  sanitizeSnapshot,
+  MAX_NAME,
+  MAX_SHOTS,
+  type StudioPreset,
+  type StudioPresetPatch,
+  type StudioPresetSnapshot,
+  type StudioShot as PresetShot,
+  type StudioWall,
+} from '@/lib/studio-presets'
+import {
+  legacyDone,
+  legacyIsEmpty,
+  markLegacyDone,
+  readLegacyState,
+} from '@/lib/studio-preset-legacy'
 import { createStudioDirector } from '@/lib/studio-director'
 import { createMotionGate } from '@/lib/studio-motion'
 import AvatarDemoPanel from '@/views/studio/AvatarDemoPanel.vue'
@@ -51,48 +70,7 @@ const lightModes: { id: StudioLight; name: string; color: string }[] =
   }))
 interface LiveLine { id: number; speaker: string; text: string }
 
-interface CustomShot {
-  id: string
-  name: string
-  view: ShotView
-}
-
-const CUSTOM_SHOTS_KEY = 'studio.customShots'
-const MAX_CUSTOM_SHOTS = 32
-
-function isFiniteVec3(value: unknown): value is [number, number, number] {
-  return Array.isArray(value) && value.length === 3 &&
-    value.every((n) => typeof n === 'number' && Number.isFinite(n))
-}
-
-/** 存盘/读盘共用的视角校验：坏数据不能把相机带到 NaN 或离谱的焦段。 */
-function isShotView(value: unknown): value is ShotView {
-  const view = value as ShotView | null
-  return !!view && isFiniteVec3(view.position) && isFiniteVec3(view.target) &&
-    typeof view.fov === 'number' && Number.isFinite(view.fov) && view.fov >= 5 && view.fov <= 150
-}
-
-function loadCustomShots(): CustomShot[] {
-  try {
-    const raw = localStorage.getItem(CUSTOM_SHOTS_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed)) return []
-    const seen = new Set<string>()
-    const shots: CustomShot[] = []
-    for (const item of parsed) {
-      const shot = item as Partial<CustomShot> | null
-      const name = typeof shot?.name === 'string' ? shot.name.trim() : ''
-      if (!shot || typeof shot.id !== 'string' || !shot.id || !name || seen.has(shot.id) || !isShotView(shot.view)) continue
-      seen.add(shot.id)
-      shots.push({ id: shot.id, name: name.slice(0, 24), view: shot.view })
-      if (shots.length >= MAX_CUSTOM_SHOTS) break
-    }
-    return shots
-  } catch {
-    return []
-  }
-}
+// 自定义机位（视角 + 名字）现在存在预设库里，类型与校验都在 lib/studio-presets.ts。
 
 const store = useStageStore()
 const voice = useVoice(false)
@@ -218,7 +196,7 @@ if (new URLSearchParams(location.search).has('debug')) {
 const sceneEl = ref<HTMLElement | null>(null)
 const hostVideoEl = ref<HTMLVideoElement | null>(null)
 const activeShot = ref<StudioShot>('wide')
-const customShots = ref<CustomShot[]>(loadCustomShots())
+const customShots = ref<PresetShot[]>([])
 const activeCustomShotId = ref<string | null>(null)
 // 删除自定义机位是两段式：第一次点只是「上膛」，3 秒内再点才真删，避免直播里误触。
 const deleteArmedId = ref<string | null>(null)
@@ -230,63 +208,26 @@ const shotNameDialog = ref<ShotNameDialog | null>(null)
 const shotNameInput = ref('')
 const shotNameInputEl = ref<HTMLInputElement | null>(null)
 const lightMode = ref<StudioLight>('neutral')
-// 墙面氛围：贴图选择随页面记在 localStorage；上传的文件只在本次会话里有效
-// （object URL 刷新即失效，所以自定义项不落盘）。
-const WALL_BACKDROP_KEY = 'studio.wallBackdrop'
+// 墙面氛围：贴图与旋转都在预设里（全局预设库 + 场次选用），页面只拿当前值。
 const wallPresets = WALL_BACKDROPS
-const wallPresetIds = new Set(WALL_BACKDROPS.map((preset) => preset.id))
+const wallId = ref('default')
+const wallYaw = ref(0)
+// 自定义上传的墙面图：先传 /__media 换站内地址，预设里只存地址（刷新、换机器都在）。
+const wallCustomUrl = ref('')
+// 内层世界：圆圈内部叠加的一层全息影像（原始 3D 世界全部保留）。选哪一套由预设决定。
+// 选项现算：后端自动导出的模型是运行时登记的，登记完要刷新这份表。
+const holoOptions = ref<HoloWorldOption[]>(holoWorldOptions())
+// 自动导出的状态（排队 / 导出中 / 失败原因）；holo-src/ 里没有工程时是空数组。
 
-function loadWallChoice(): { id: string; yaw: number } {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(WALL_BACKDROP_KEY) || '') as { id?: unknown; yaw?: unknown }
-    const id = typeof parsed?.id === 'string' && wallPresetIds.has(parsed.id) ? parsed.id : 'default'
-    const yaw = typeof parsed?.yaw === 'number' && Number.isFinite(parsed.yaw) ? (parsed.yaw % 1 + 1) % 1 : 0
-    return { id, yaw }
-  } catch {
-    return { id: 'default', yaw: 0 }
-  }
-}
-
-const wallChoice = loadWallChoice()
-const wallId = ref(wallChoice.id)
-const wallYaw = ref(wallChoice.yaw)
-// 内层世界：圆圈内部叠加的一层全息影像（原始 3D 世界全部保留）。选择随页面记在 localStorage。
-const HOLO_WORLD_KEY = 'studio.holoWorld'
-const holoWorldOptions = HOLO_WORLD_OPTIONS
-
-function loadHoloWorldChoice(): HoloWorldId | null {
-  try {
-    const id = localStorage.getItem(HOLO_WORLD_KEY)
-    return HOLO_WORLD_OPTIONS.some((item) => item.id === id) ? id as HoloWorldId : null
-  } catch {
-    return null
-  }
-}
-
-const holoWorldId = ref<HoloWorldId | null>(loadHoloWorldChoice())
+const holoWorldId = ref<HoloWorldId | null>(null)
+// 上一次登记过的作者世界（JSON 串比对）：参数变了才重建，普通状态推送不重建。
+let appliedWorldsKey = '[]'
 // GLB 加载失败时的提示（模型地址写错、文件不是 GLB 等）。
 const holoWorldError = ref('')
 const wallCustomName = ref('')
 const wallUploadEl = ref<HTMLInputElement | null>(null)
-let wallObjectUrl: string | null = null
-// 墙面挂画：拖拽本地图片替换画框画心；换过的图以 DataURL 落 localStorage（刷新保留）。
-const WALL_ART_KEY = 'studio.wallArt'
-const wallArtImages: Record<string, string> = (() => {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(WALL_ART_KEY) || '{}')
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, string> : {}
-  } catch {
-    return {}
-  }
-})()
-
-function persistWallArtImages() {
-  try {
-    localStorage.setItem(WALL_ART_KEY, JSON.stringify(wallArtImages))
-  } catch {
-    // 图片太大超出 localStorage 配额时静默失败，不影响当前会话里的显示。
-  }
-}
+// 墙面挂画：拖拽本地图片替换画框画心；换过的图存站内地址（预设里），刷新保留。
+const wallArtImages = ref<Record<string, string>>({})
 const avatarModels = AVATAR_MODELS
 // 形象模型：整份 GLB。热换会重载骨架与动画，有 1~2s 空窗（setAvatarModel）。
 const avatarModel = ref<AvatarModel>('default')
@@ -450,6 +391,205 @@ const readout = computed(() => {
   return { ...currentShot.value, total: shots.length }
 })
 const phase = computed(() => signalConnected.value ? store.state?.phase || 'prep' : 'demo')
+
+// ---------------------------------------------------------------- 演播室预设（L1 真源在服务端）
+// 灯光 / 墙面氛围 / 内层世界 / 机位表 / 画框都不再存在浏览器里：真源是全局预设库，
+// 场次只记「选了哪一套」。页面改一处就写回库；SSE 把新快照推回来时再对齐一次，
+// 所以导演台改的、别的窗口改的，这里都会跟上。
+const presetSnapshot = ref<StudioPresetSnapshot | null>(null)
+const activePreset = computed(() => activePresetOf(presetSnapshot.value))
+const presetOptions = computed(() => presetSnapshot.value?.presets ?? [])
+/** 直播中（含暂停）锁住的分区：只放行内层世界与主播形象。服务端也强制同一口径。 */
+function sectionLocked(section: string): boolean {
+  return signalConnected.value && isLiveLocked(phase.value, section)
+}
+const presetsLocked = computed(() => signalConnected.value && isLivePhase(phase.value))
+const presetNote = computed(() => (presetsLocked.value
+  ? '直播中：只允许改内层世界与主播形象，其余已锁；换预设要等收播。'
+  : ''))
+let appliedPresetKey = ''
+
+function applyPresetToScene(preset: StudioPreset) {
+  lightMode.value = preset.light as StudioLight
+  scene?.setLight(lightMode.value)
+  wallId.value = preset.wall.id
+  wallYaw.value = preset.wall.yaw
+  wallCustomUrl.value = preset.wall.url ?? ''
+  wallCustomName.value = ''
+  applyWallChoice()
+  const holo = (preset.holo ?? null) as HoloWorldId | null
+  holoWorldId.value = holo
+  holoWorldError.value = ''
+  if (!holo || holoOptions.value.some((item) => item.id === holo)) scene?.setHoloWorld(holo)
+  customShots.value = preset.shots.map((shot) => ({ id: shot.id, name: shot.name, view: { ...shot.view } }))
+  if (activeCustomShotId.value && !customShots.value.some((shot) => shot.id === activeCustomShotId.value)) {
+    activeCustomShotId.value = null
+  }
+  wallArtImages.value = { ...preset.art }
+  // 上一套留下的自定义画要撤掉，否则两套预设的画会叠在一起。
+  for (const item of scene?.getWallArt() ?? []) {
+    const url = wallArtImages.value[item.id]
+    if (url) scene?.setWallArtImage(item.id, url)
+    else scene?.resetWallArt(item.id)
+  }
+  applyCameraGuides()
+}
+
+/** 收下一份快照：校验不过就当没收到（宁可停在上一套，也不半新半旧）。 */
+function adoptSnapshot(raw: unknown): boolean {
+  const snapshot = sanitizeSnapshot(raw)
+  if (!snapshot) return false
+  presetSnapshot.value = snapshot
+  // 作者世界先登记再判 holo：新建/改过参数的世界，这一帧就要能被认出来。
+  const worldsKey = JSON.stringify(snapshot.holoWorlds)
+  const worldsChanged = worldsKey !== appliedWorldsKey
+  setCustomWorlds(snapshot.holoWorlds)
+  holoOptions.value = holoWorldOptions()
+  if (worldsChanged) {
+    appliedWorldsKey = worldsKey
+    scene?.refreshHoloWorld()
+  }
+  const preset = activePresetOf(snapshot)
+  if (!preset) return false
+  const key = JSON.stringify(preset)
+  if (key === appliedPresetKey) return true
+  appliedPresetKey = key
+  applyPresetToScene(preset)
+  return true
+}
+
+async function refreshPresets(): Promise<void> {
+  try {
+    const response = await fetch('/__studio', { cache: 'no-store' })
+    if (!response.ok) return
+    adoptSnapshot(await response.json())
+  } catch {
+    // 后端没起（纯前端开发）：保持出厂设置，不提示。
+  }
+}
+
+async function savePresetPatch(patch: StudioPresetPatch): Promise<boolean> {
+  const preset = activePreset.value
+  if (!preset) {
+    notify('预设库还没连上，先等一下')
+    return false
+  }
+  try {
+    const response = await fetch('/__studio/preset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'update', id: preset.id, patch }),
+    })
+    const data = await response.json().catch(() => ({} as Record<string, unknown>))
+    if (!response.ok || data.ok !== true) {
+      notify(typeof data.why === 'string' ? data.why : '没存上')
+      void refreshPresets()
+      return false
+    }
+    adoptSnapshot(data)
+    return true
+  } catch {
+    notify('没存上：服务没应')
+    return false
+  }
+}
+
+/** 场次改选一套（直播中服务端会拒）。 */
+async function selectPreset(id: string) {
+  if (presetsLocked.value) {
+    notify('直播中不能换预设')
+    return
+  }
+  try {
+    const response = await fetch('/__studio/select', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    })
+    const data = await response.json().catch(() => ({} as Record<string, unknown>))
+    if (!response.ok || data.ok !== true) {
+      notify(typeof data.why === 'string' ? data.why : '没换成')
+      return
+    }
+    adoptSnapshot(data)
+    notify('已换预设：' + (activePreset.value?.name ?? id))
+  } catch {
+    notify('没换成：服务没应')
+  }
+}
+
+function onPresetChange(event: Event) {
+  const id = (event.target as HTMLSelectElement).value
+  if (id) void selectPreset(id)
+}
+
+function onHoloChange(event: Event) {
+  const id = (event.target as HTMLSelectElement).value
+  selectHoloWorld(id ? (id as HoloWorldId) : null)
+}
+
+/** 图片先落站内 /media/，预设里只存地址（不再往 localStorage 塞 DataURL）。 */
+async function uploadImage(dataUrl: string, name: string): Promise<string | null> {
+  const comma = dataUrl.indexOf(',')
+  const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl
+  try {
+    const response = await fetch('/__media', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, type: 'image/jpeg', data: base64 }),
+    })
+    const data = await response.json().catch(() => ({} as Record<string, unknown>))
+    if (!response.ok || data.ok !== true || typeof data.url !== 'string') {
+      notify(typeof data.why === 'string' ? data.why : '图片没传上去')
+      return null
+    }
+    return data.url
+  } catch {
+    notify('图片没传上去：服务没应')
+    return null
+  }
+}
+
+/**
+ * 一次性导入：重构前这些设置存在浏览器里。服务端这套预设还是出厂状态时导一次，
+ * 导入完删掉旧键；服务端已经有人动过就不覆盖。
+ */
+async function migrateLegacyOnce(): Promise<void> {
+  let storage: Storage | null = null
+  try {
+    storage = window.localStorage
+  } catch {
+    storage = null
+  }
+  if (!storage || legacyDone(storage)) return
+  const preset = activePreset.value
+  if (!preset) return // 预设库还没到：下次再试
+  if (!isPresetUntouched(preset)) {
+    markLegacyDone(storage)
+    return
+  }
+  const legacy = readLegacyState(storage)
+  if (legacyIsEmpty(legacy)) {
+    markLegacyDone(storage)
+    return
+  }
+  const art: Record<string, string> = {}
+  for (const [id, value] of Object.entries(legacy.art)) {
+    if (!value.startsWith('data:image/')) {
+      art[id] = value
+      continue
+    }
+    const url = await uploadImage(value, id.replace(/[^A-Za-z0-9_.-]/g, '_') + '.jpg')
+    if (url) art[id] = url
+  }
+  const patch: StudioPresetPatch = {}
+  if (legacy.shots.length) patch.shots = legacy.shots
+  if (legacy.wall) patch.wall = legacy.wall
+  if (legacy.holo) patch.holo = legacy.holo
+  if (Object.keys(art).length) patch.art = art
+  if (Object.keys(patch).length) await savePresetPatch(patch)
+  markLegacyDone(storage)
+}
 /**
  * 命令边界：动作指令的唯一入口。来源只说明自己是谁，策略只有一份；
  * 被门禁挡下的指令会回报，不会出现「拿到 ok 却没有发生任何事」。
@@ -532,14 +672,11 @@ function toggleCameraGuides() {
   applyCameraGuides()
 }
 
-function persistCustomShots(): boolean {
-  try {
-    localStorage.setItem(CUSTOM_SHOTS_KEY, JSON.stringify(customShots.value))
-    return true
-  } catch {
-    notify('机位没存上：本地存储不可用')
-    return false
-  }
+/** 机位表写回预设库（真源在服务端，不再落 localStorage）。 */
+function commitShots(): Promise<boolean> {
+  return savePresetPatch({
+    shots: customShots.value.map((shot) => ({ id: shot.id, name: shot.name, view: { ...shot.view } })),
+  })
 }
 
 function newCustomShotId(): string {
@@ -557,6 +694,10 @@ function clearDeleteArm() {
 
 // 两段式删除：第一次点只上膛，3 秒内再点才真删。
 function requestDeleteShot(id: string) {
+  if (sectionLocked('shots')) {
+    notify('直播中机位表已锁')
+    return
+  }
   if (deleteArmedId.value === id) {
     deleteCustomShot(id)
     return
@@ -572,6 +713,10 @@ function requestDeleteShot(id: string) {
 // 新增机位：先弹命名框，确定后再抓取当前视角存档。
 function openCreateShot() {
   if (!scene) return
+  if (sectionLocked('shots')) {
+    notify('直播中机位表已锁')
+    return
+  }
   clearDeleteArm()
   shotNameDialog.value = { mode: 'create', name: `自定义视角 ${customShots.value.length + 1}` }
   shotNameInput.value = shotNameDialog.value.name
@@ -585,6 +730,10 @@ function openCreateShot() {
 function openRenameShot(id: string) {
   const shot = customShots.value.find((s) => s.id === id)
   if (!shot) return
+  if (sectionLocked('shots')) {
+    notify('直播中机位表已锁')
+    return
+  }
   clearDeleteArm()
   shotNameDialog.value = { mode: 'rename', id, name: shot.name }
   shotNameInput.value = shot.name
@@ -600,7 +749,7 @@ function updateShotView(id: string) {
   if (!shot || !scene) return
   const view = scene.getView()
   customShots.value = customShots.value.map((s) => (s.id === id ? { ...s, view } : s))
-  persistCustomShots()
+  void commitShots()
   clearDeleteArm()
   notify(`已用当前视角更新机位「${shot.name}」`)
 }
@@ -608,24 +757,29 @@ function updateShotView(id: string) {
 function confirmShotName() {
   const dialog = shotNameDialog.value
   if (!dialog) return
-  const name = (shotNameInput.value.trim() || dialog.name).slice(0, 24)
+  if (sectionLocked('shots')) {
+    notify('直播中机位表已锁')
+    shotNameDialog.value = null
+    return
+  }
+  const name = (shotNameInput.value.trim() || dialog.name).slice(0, MAX_NAME)
   if (dialog.mode === 'create') {
     if (!scene) return
-    if (customShots.value.length >= MAX_CUSTOM_SHOTS) {
-      notify(`最多保存 ${MAX_CUSTOM_SHOTS} 个自定义机位`)
+    if (customShots.value.length >= MAX_SHOTS) {
+      notify(`最多保存 ${MAX_SHOTS} 个自定义机位`)
       shotNameDialog.value = null
       return
     }
     const view = scene.getView()
     const id = newCustomShotId()
     customShots.value = [...customShots.value, { id, name, view }]
-    persistCustomShots()
+    void commitShots()
     activeCustomShotId.value = id
     clearDeleteArm()
     notify(`已保存机位「${name}」`)
   } else if (dialog.id) {
     customShots.value = customShots.value.map((s) => (s.id === dialog.id ? { ...s, name } : s))
-    persistCustomShots()
+    void commitShots()
     notify(`机位已改名「${name}」`)
   }
   shotNameDialog.value = null
@@ -651,7 +805,7 @@ function deleteCustomShot(id: string) {
   const fallback = activeShot.value
   customShots.value = customShots.value.filter((s) => s.id !== id)
   clearDeleteArm()
-  persistCustomShots()
+  void commitShots()
   if (wasActive) {
     // 删掉的只是自定义视角：镜头要回落到删除前选中的内置机位，不能停在已删除的构图上。
     activeCustomShotId.value = null
@@ -926,6 +1080,59 @@ async function startLive() {
   }
 }
 
+// ---------------------------------------------------------------- 快捷层：暂停 / 收播
+// 机位之外，直播中只留两件安全的事：暂停/继续、收播。
+// 收播要跑一次总结（实测 9~14 秒），所以做成两段式上膛：3 秒内再点一次才真收。
+const phaseBusy = ref(false)
+const endArmed = ref(false)
+let endArmTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearEndArm() {
+  endArmed.value = false
+  if (endArmTimer) {
+    clearTimeout(endArmTimer)
+    endArmTimer = null
+  }
+}
+
+async function postPhase(next: 'live' | 'pause' | 'end') {
+  if (phaseBusy.value) return
+  phaseBusy.value = true
+  try {
+    const response = await fetch('/__phase', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phase: next }),
+    })
+    const data = await response.json().catch(() => ({} as { ok?: boolean; why?: string }))
+    if (!response.ok || !data.ok) notify(data.why || '没切成')
+  } catch (cause) {
+    notify('没切成：' + (cause instanceof Error ? cause.message : '服务没应'))
+  } finally {
+    phaseBusy.value = false
+  }
+}
+
+function togglePause() {
+  if (phase.value === 'live') void postPhase('pause')
+  else if (phase.value === 'pause') void postPhase('live')
+}
+
+function requestEnd() {
+  if (phaseBusy.value) return
+  if (endArmed.value) {
+    clearEndArm()
+    void postPhase('end')
+    return
+  }
+  endArmed.value = true
+  if (endArmTimer) clearTimeout(endArmTimer)
+  endArmTimer = setTimeout(() => {
+    endArmed.value = false
+    endArmTimer = null
+  }, 3000)
+}
+
 function startPrepPoll() {
   if (prepTimer) return
   prepTimer = setInterval(() => {
@@ -1141,7 +1348,10 @@ function submitLiveInput() {
 }
 
 watch([() => liveLog.value.length], () => {
-  if (liveScreenOn.value) void liveToBottom()
+  if (!liveScreenOn.value) return
+  // 新内容固化后永远停在最底（即使刚才往上翻过历史）。
+  liveStick = true
+  void liveToBottom(true)
 })
 
 function restoreDemoState() {
@@ -1404,74 +1614,95 @@ function performanceLoop(now: number) {
 }
 
 function selectLight(id: StudioLight) {
+  if (sectionLocked('light')) {
+    notify('直播中灯光已锁')
+    return
+  }
   lightMode.value = id
   scene?.setLight(id)
+  void savePresetPatch({ light: id })
 }
 
-function persistWallChoice() {
-  try {
-    localStorage.setItem(WALL_BACKDROP_KEY, JSON.stringify({ id: wallId.value, yaw: wallYaw.value }))
-  } catch {
-    // 隐私模式下 localStorage 会抛；记不住不影响本次操作。
-  }
+/** 墙面写回预设库（真源在服务端，不再落 localStorage）。 */
+function commitWall(): Promise<boolean> {
+  const wall: StudioWall = { id: wallId.value, yaw: wallYaw.value }
+  if (wallId.value === 'custom' && wallCustomUrl.value) wall.url = wallCustomUrl.value
+  return savePresetPatch({ wall })
 }
 
-function releaseWallObjectUrl() {
-  if (!wallObjectUrl) return
-  URL.revokeObjectURL(wallObjectUrl)
-  wallObjectUrl = null
-}
-
-// 场景建好后把已选氛围贴回去（预设走静态路径，刷新后仍然有效）。
+// 场景建好后把当前氛围贴回去（预设走静态路径，刷新后仍然有效）。
 function applyWallChoice() {
   const preset = wallPresets.find((item) => item.id === wallId.value)
-  scene?.setWallBackdrop(preset?.url ?? null, { yaw: wallYaw.value })
+  const url = wallId.value === 'custom' ? (wallCustomUrl.value || null) : (preset?.url ?? null)
+  scene?.setWallBackdrop(url, { yaw: wallYaw.value })
 }
 
 function selectWall(id: string) {
+  if (sectionLocked('wall')) {
+    notify('直播中墙面已锁')
+    return
+  }
   wallId.value = id
   wallCustomName.value = ''
-  releaseWallObjectUrl()
+  if (id !== 'custom') wallCustomUrl.value = ''
   applyWallChoice()
-  persistWallChoice()
+  void commitWall()
 }
 
 function selectHoloWorld(id: HoloWorldId | null) {
   holoWorldId.value = id
   holoWorldError.value = ''
   scene?.setHoloWorld(id)
-  try {
-    if (id) localStorage.setItem(HOLO_WORLD_KEY, id)
-    else localStorage.removeItem(HOLO_WORLD_KEY)
-  } catch {
-    // 隐私模式下 localStorage 会抛；记不住不影响本次操作。
-  }
+  // 内层世界是直播中唯一放行的演播室项：换它不会让画面跳。
+  void savePresetPatch({ holo: id })
 }
 
+let wallYawTimer: ReturnType<typeof setTimeout> | null = null
+
 function onWallYawInput(event: Event) {
+  if (sectionLocked('wall')) return
   const degrees = Number((event.target as HTMLInputElement).value)
   wallYaw.value = ((degrees % 360) / 360 + 1) % 1
   scene?.setWallYaw(wallYaw.value)
-  persistWallChoice()
+  // 拖滑杆时先只动画面，停下来再写回预设库。
+  if (wallYawTimer) clearTimeout(wallYawTimer)
+  wallYawTimer = setTimeout(() => {
+    wallYawTimer = null
+    void commitWall()
+  }, 500)
 }
 
 function openWallUpload() {
+  if (sectionLocked('wall')) {
+    notify('直播中墙面已锁')
+    return
+  }
   wallUploadEl.value?.click()
 }
 
-function onWallUpload(event: Event) {
+async function onWallUpload(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   // 清空 value，同一张图连选两次也会触发 change。
   input.value = ''
   if (!file) return
-  releaseWallObjectUrl()
-  wallObjectUrl = URL.createObjectURL(file)
-  wallId.value = 'custom'
-  wallCustomName.value = file.name
-  // 贴法由场景按图片比例判断，这里只负责把图递过去。
-  scene?.setWallBackdrop(wallObjectUrl, { yaw: wallYaw.value })
-  persistWallChoice()
+  if (sectionLocked('wall')) {
+    notify('直播中墙面已锁')
+    return
+  }
+  try {
+    const dataUrl = await compressImage(file)
+    const url = await uploadImage(dataUrl, file.name.replace(/[^A-Za-z0-9_.-]/g, '_') || 'wall.jpg')
+    if (!url) return
+    wallId.value = 'custom'
+    wallCustomUrl.value = url
+    wallCustomName.value = file.name
+    // 贴法由场景按图片比例判断，这里只负责把图递过去。
+    applyWallChoice()
+    void commitWall()
+  } catch {
+    notify('图片读取失败')
+  }
 }
 
 // 拖拽换图：把文件压成 DataURL（localStorage 有配额，最长边压到 1400px）。
@@ -1515,11 +1746,17 @@ async function onWallArtDrop(event: DragEvent) {
   if (!file || !file.type.startsWith('image/')) return
   const hit = scene?.pickFocus(event.clientX, event.clientY)
   if (!hit || hit.kind !== 'art') return
+  if (sectionLocked('art')) {
+    notify('直播中画框已锁')
+    return
+  }
   try {
     const dataUrl = await compressImage(file)
-    scene?.setWallArtImage(hit.id, dataUrl)
-    wallArtImages[hit.id] = dataUrl
-    persistWallArtImages()
+    const url = await uploadImage(dataUrl, file.name.replace(/[^A-Za-z0-9_.-]/g, '_') || 'art.jpg')
+    if (!url) return
+    scene?.setWallArtImage(hit.id, url)
+    wallArtImages.value = { ...wallArtImages.value, [hit.id]: url }
+    void savePresetPatch({ art: { ...wallArtImages.value } })
   } catch {
     // 图片读取失败静默忽略。
   }
@@ -1796,6 +2033,16 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+/**
+ * 演播室整页不跟着浏览器缩放。触控板捏合在 Chrome 里是 ctrl + wheel，落在这页任何地方
+ * （包括底部机位条和顶栏）都会把整页连同 3D 画面一起放大成位图 —— 看上去就像「镜头放大坏了」。
+ * 这里只拦 ctrl + wheel：环视机位的放大由 scene 自己接（改视场角），普通滚动照旧；
+ * 键盘 ⌘+ / ⌘- 以及菜单里的缩放仍然归浏览器。
+ */
+function blockPageZoom(event: WheelEvent) {
+  if (event.ctrlKey) event.preventDefault()
+}
+
 watch(() => [store.state?.title, store.state?.subtitle], syncProgram)
 watch(() => store.state?.rate, (rate) => voice.client.setRate(Number(rate) || 1), { immediate: true })
 watch(() => store.state?.title, () => void refreshSessionMeta())
@@ -1805,6 +2052,10 @@ watch(activeShot, () => {
 })
 watch(customShots, () => {
   if (cameraGuidesOn.value) applyCameraGuides()
+})
+// 预设快照跟着场次状态走：导演台或别的窗口改了库，这里立刻对齐。
+watch(() => store.state?.studioPresets, (raw) => {
+  if (raw) adoptSnapshot(raw)
 })
 watch(() => store.state?.media, () => {
   syncMedia()
@@ -1908,8 +2159,9 @@ watch(signalConnected, () => {
 watch([phase, signalConnected], () => syncPrepScreen())
 watch(phase, (next) => {
   if (next === 'prep') void prepToBottom(true)
-  // 离开直播阶段，对话屏自动收起。
+  // 离开直播阶段，对话屏自动收起；收播上膛也作废。
   if (next !== 'live') closeLiveScreen()
+  if (next !== 'live' && next !== 'pause') clearEndArm()
 })
 watch(
   [() => prepLines.value.length, () => voice.prepStream.value, () => prepPending.value],
@@ -1956,16 +2208,16 @@ onMounted(async () => {
     if (new URLSearchParams(location.search).has('debug')) {
       ;(window as unknown as Record<string, unknown>).__scene = scene
     }
-    applyWallChoice()
     stopHoloError = scene.onHoloWorldError((id, message) => {
-      const name = HOLO_WORLD_OPTIONS.find((item) => item.id === id)?.name ?? id
+      const name = holoOptions.value.find((item) => item.id === id)?.name ?? id
       holoWorldError.value = `「${name}」加载失败：${message}`
     })
-    scene.setHoloWorld(holoWorldId.value)
-    // 恢复已拖拽换过的画框（DataURL 直接喂回场景，刷新后保留）。
-    for (const [id, dataUrl] of Object.entries(wallArtImages)) {
-      scene.setWallArtImage(id, dataUrl)
+    // 预设可能在场景建好之前就到了：建好后再贴一次；没到就拉一次，拿到后做一次性导入。
+    if (presetSnapshot.value) {
+      appliedPresetKey = ''
+      adoptSnapshot(presetSnapshot.value)
     }
+    void refreshPresets().then(() => migrateLegacyOnce())
     void fetchSky()
     // 适配器：表演的机位切换必须同步到导播读数（activeShot）。
     performance = createStudioPerformance({
@@ -2007,8 +2259,13 @@ onMounted(async () => {
     asr: (event) => {
       if (rehearsalActive.value) return
       if (!event.text || event.filler) return
-      liveCaption.value = event.text
-      if (event.final) pushLiveLine('王哥', event.text)
+      if (event.final) {
+        // 定稿：字幕划入历史最底，覆盖层立即收掉。
+        liveCaption.value = ''
+        pushLiveLine('王哥', event.text)
+      } else {
+        liveCaption.value = event.text
+      }
     },
     turn: (event) => {
       if (rehearsalActive.value || event.state !== 'start') return
@@ -2127,6 +2384,7 @@ onMounted(async () => {
   // 天气 10 分钟一刷（/__sky 后端缓存 LIVE_SKY_TTL 秒），太阳随本地时间推进。
   skyTimer = setInterval(() => { void fetchSky() }, 600000)
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('wheel', blockPageZoom, { passive: false })
 })
 
 onUnmounted(() => {
@@ -2135,7 +2393,6 @@ onUnmounted(() => {
   stopVoiceSync?.()
   stopHostVideo()
   for (const slot of WINDOW_SLOTS) stopAppWindow(slot, false)
-  releaseWallObjectUrl()
   stopControlStart?.()
   stopHoloError?.()
   focusSurface?.removeEventListener('pointerdown', onScenePointerDown)
@@ -2149,10 +2406,11 @@ onUnmounted(() => {
   for (const timer of [clockTimer, skyTimer]) {
     if (timer) clearInterval(timer)
   }
-  for (const timer of [toastTimer, avatarTimer, prepCloseTimer, liveCloseTimer, deleteArmTimer]) {
+  for (const timer of [toastTimer, avatarTimer, prepCloseTimer, liveCloseTimer, deleteArmTimer, endArmTimer, wallYawTimer]) {
     if (timer) clearTimeout(timer)
   }
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('wheel', blockPageZoom)
 })
 </script>
 
@@ -2246,24 +2504,27 @@ onUnmounted(() => {
           <button class="screen-close" type="button" title="关闭对话屏" aria-label="关闭对话屏" @click="closeLiveScreen">×</button>
         </div>
       </header>
-      <!-- 实时字幕：王哥正在说的那句话（原底部字幕带收拢到这里）。 -->
-      <div v-if="caption" class="live-screen-live" aria-live="polite">
-        <span class="live-screen-speaker">王哥</span>
-        <p>{{ caption }}</p>
-      </div>
-      <div ref="liveLogEl" class="live-screen-log" role="log" aria-live="polite" @scroll.passive="onLiveScroll">
-        <div v-if="!liveLog.length" class="live-empty">
-          <b>点数字人，打字跟她聊</b>
-          <span>你说的每句话，她都会接。</span>
+      <!-- 实时字幕：王哥正在说的那句话，绝对定位盖在历史区底部，不占排版高度。
+           定稿后进历史列表并强制滚到最底（见 pushLiveLine / watch）。 -->
+      <div class="live-screen-logwrap">
+        <div ref="liveLogEl" class="live-screen-log" role="log" aria-live="polite" @scroll.passive="onLiveScroll">
+          <div v-if="!liveLog.length" class="live-empty">
+            <b>点数字人，打字跟她聊</b>
+            <span>你说的每句话，她都会接。</span>
+          </div>
+          <div
+            v-for="line in liveLog"
+            :key="line.id"
+            class="live-line"
+            :class="{ ai: line.speaker === '半拍', host: line.speaker !== '半拍' }"
+          >
+            <span class="live-who">{{ line.speaker }}</span>
+            <p>{{ line.text }}</p>
+          </div>
         </div>
-        <div
-          v-for="line in liveLog"
-          :key="line.id"
-          class="live-line"
-          :class="{ ai: line.speaker === '半拍', host: line.speaker !== '半拍' }"
-        >
-          <span class="live-who">{{ line.speaker }}</span>
-          <p>{{ line.text }}</p>
+        <div v-if="caption" class="live-screen-live" aria-live="polite">
+          <span class="live-screen-speaker">王哥</span>
+          <p>{{ caption }}</p>
         </div>
       </div>
       <form class="live-screen-form" autocomplete="off" @submit.prevent="submitLiveInput">
@@ -2341,7 +2602,22 @@ onUnmounted(() => {
           对词
         </button>
         <div class="dock-meta-actions">
-          <button class="save-view-button" type="button" title="将当前视角保存为自定义机位" @click="openCreateShot">
+          <button
+            v-if="signalConnected && (phase === 'live' || phase === 'pause')"
+            class="quick-phase"
+            type="button"
+            :disabled="phaseBusy"
+            @click="togglePause"
+          >{{ phase === 'pause' ? '继续' : '暂停' }}</button>
+          <button
+            v-if="signalConnected && (phase === 'live' || phase === 'pause')"
+            class="quick-phase danger"
+            :class="{ armed: endArmed }"
+            type="button"
+            :disabled="phaseBusy"
+            @click="requestEnd"
+          >{{ endArmed ? '再点一次收播' : '收播' }}</button>
+          <button class="save-view-button" type="button" :disabled="sectionLocked('shots')" title="将当前视角保存为自定义机位" @click="openCreateShot">
             ＋ 保存机位
           </button>
           <button class="settings-toggle" type="button" @click="settingsOpen = true">
@@ -2367,7 +2643,7 @@ onUnmounted(() => {
             <span class="shot-copy"><b>{{ shot.name }}</b><small>CUSTOM</small></span>
           </button>
           <div class="shot-actions">
-            <button class="shot-edit" type="button" :aria-label="`重命名机位 ${shot.name}`" title="改名" @click.stop="openRenameShot(shot.id)">✎</button>
+            <button class="shot-edit" type="button" :disabled="sectionLocked('shots')" :aria-label="`重命名机位 ${shot.name}`" title="改名" @click.stop="openRenameShot(shot.id)">✎</button>
             <button class="shot-edit shot-delete" :class="{ armed: deleteArmedId === shot.id }" type="button" :aria-label="deleteArmedId === shot.id ? `再点一次删除机位 ${shot.name}` : `删除机位 ${shot.name}`" :title="deleteArmedId === shot.id ? '再点一次确认删除' : '删除机位'" @click.stop="requestDeleteShot(shot.id)">{{ deleteArmedId === shot.id ? '确认' : '删' }}</button>
           </div>
         </div>
@@ -2376,11 +2652,11 @@ onUnmounted(() => {
       <div class="dock-foot">
         <span class="dock-readout"><b>{{ readout.number }}</b> {{ readout.name }}</span>
         <div v-if="activeCustomShot" class="custom-shot-ops">
-          <button type="button" @click="openRenameShot(activeCustomShot.id)">改名</button>
-          <button type="button" @click="updateShotView(activeCustomShot.id)">更新视角</button>
-          <button type="button" class="danger" @click="requestDeleteShot(activeCustomShot.id)">{{ deleteArmedId === activeCustomShot.id ? '确认删除' : '删除' }}</button>
+          <button type="button" :disabled="sectionLocked('shots')" @click="openRenameShot(activeCustomShot.id)">改名</button>
+          <button type="button" :disabled="sectionLocked('shots')" @click="updateShotView(activeCustomShot.id)">更新视角</button>
+          <button type="button" class="danger" :disabled="sectionLocked('shots')" @click="requestDeleteShot(activeCustomShot.id)">{{ deleteArmedId === activeCustomShot.id ? '确认删除' : '删除' }}</button>
         </div>
-        <span v-else-if="activeShot === 'orbit'" class="dock-hint">拖动画面旋转环视 · 再点「环视」回正前方</span>
+        <span v-else-if="activeShot === 'orbit'" class="dock-hint">拖动环视 · 滚轮 / 双指捏合缩放 · 再点「环视」回正</span>
         <span v-else class="dock-hint">左右滑动查看更多机位</span>
         <span class="render-status"><i></i>{{ signalConnected ? 'LOCAL 3D · LINKED' : 'LOCAL 3D · DEMO' }}</span>
       </div>
@@ -2389,10 +2665,26 @@ onUnmounted(() => {
     <div v-if="settingsOpen" class="settings-veil interface-layer" @click.self="settingsOpen = false">
       <aside class="settings-panel" aria-label="演播室设置">
         <header><div><span>演播室设置</span><em>STUDIO CONTROLS</em></div><button type="button" aria-label="关闭设置" @click="settingsOpen = false">×</button></header>
+        <section class="preset-bar">
+          <h3>演播室预设</h3>
+          <div class="preset-row">
+            <select
+              :value="activePreset?.id || ''"
+              :disabled="presetsLocked || !presetOptions.length"
+              aria-label="本场用哪一套预设"
+              @change="onPresetChange"
+            >
+              <option v-for="item in presetOptions" :key="item.id" :value="item.id">{{ item.name }}</option>
+            </select>
+            <span class="preset-count">{{ presetOptions.length }} 套</span>
+          </div>
+          <p class="settings-note">灯光 / 墙面 / 内层世界 / 机位表 / 画框都存在这套预设里，全局共用；新增、改名、删除在导演台「演播室与元素」。</p>
+          <p v-if="presetNote" class="settings-note preset-lock">{{ presetNote }}</p>
+        </section>
         <section>
           <h3>灯光颜色</h3>
           <div class="secondary-shots light-grid">
-            <button v-for="item in lightModes" :key="item.id" type="button" :class="{ active: lightMode === item.id }" @click="selectLight(item.id)">
+            <button v-for="item in lightModes" :key="item.id" type="button" :disabled="sectionLocked('light')" :class="{ active: lightMode === item.id }" @click="selectLight(item.id)">
               <i class="light-swatch" :style="{ background: item.color }" aria-hidden="true"></i>
               <span>{{ item.name }}</span>
             </button>
@@ -2401,36 +2693,39 @@ onUnmounted(() => {
         <section>
           <h3>墙面氛围</h3>
           <div class="wall-grid">
-            <button type="button" class="wall-default" :class="{ active: wallId === 'default' }" @click="selectWall('default')">
+            <button type="button" class="wall-default" :disabled="sectionLocked('wall')" :class="{ active: wallId === 'default' }" @click="selectWall('default')">
               <i class="wall-thumb is-default" aria-hidden="true"></i>
               <span>默认灰墙</span>
             </button>
-            <button v-for="preset in wallPresets" :key="preset.id" type="button" :class="{ active: wallId === preset.id }" @click="selectWall(preset.id)">
+            <button v-for="preset in wallPresets" :key="preset.id" type="button" :disabled="sectionLocked('wall')" :class="{ active: wallId === preset.id }" @click="selectWall(preset.id)">
               <i class="wall-thumb" :style="{ backgroundImage: `url(${preset.thumb})` }" aria-hidden="true"></i>
               <span>{{ preset.name }}</span>
               <em>{{ preset.hint }}</em>
             </button>
           </div>
-          <button class="wall-upload" type="button" @click="openWallUpload">
+          <button class="wall-upload" type="button" :disabled="sectionLocked('wall')" @click="openWallUpload">
             <span>{{ wallId === 'custom' ? wallCustomName || '已上传贴图' : '上传全景 / 贴图' }}</span>
             <em>2:1 全景 · 宽幅全景 · 普通图片</em>
           </button>
           <label v-if="wallId !== 'default'" class="wall-yaw">
             <span>水平旋转</span>
-            <input type="range" min="0" max="355" step="5" :value="Math.round(wallYaw * 360)" @input="onWallYawInput" />
+            <input type="range" min="0" max="355" step="5" :disabled="sectionLocked('wall')" :value="Math.round(wallYaw * 360)" @input="onWallYawInput" />
             <b>{{ Math.round(wallYaw * 360) }}°</b>
           </label>
           <input ref="wallUploadEl" class="wall-file" type="file" accept="image/*" @change="onWallUpload" />
         </section>
         <section>
           <h3>内层世界</h3>
-          <div class="secondary-shots">
-            <button type="button" :class="{ active: holoWorldId === null }" @click="selectHoloWorld(null)">
-              <span>关闭</span>
-            </button>
-            <button v-for="item in holoWorldOptions" :key="item.id" type="button" :class="{ active: holoWorldId === item.id }" @click="selectHoloWorld(item.id)">
-              <span>{{ item.name }}</span>
-            </button>
+          <div class="preset-row">
+            <select
+              :value="holoWorldId ?? ''"
+              aria-label="内层世界"
+              @change="onHoloChange"
+            >
+              <option value="">关闭</option>
+              <option v-for="item in holoOptions" :key="item.id" :value="item.id">{{ item.name }}</option>
+            </select>
+            <span class="preset-count">{{ holoOptions.length }} 个</span>
           </div>
           <p class="settings-note">圆圈内部叠加一层全息影像；墙、地面和数字人保持原样，人留在演播室。</p>
           <p v-if="holoWorldError" class="settings-note" style="color: #b42318">{{ holoWorldError }}</p>

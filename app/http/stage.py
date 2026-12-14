@@ -128,12 +128,21 @@ def _snapshot() -> dict:
         for k in ("phase", "muted", "work", "title", "subtitle", "scene",
                   "studio", "translate", "translateDir", "subtitle_ext", "floor",
                   "voice", "rate", "agc", "micDevice", "avatar",
-                  "media", "rundown", "rundownIndex", "live_at"):
+                  "studioPreset", "media", "rundown", "rundownIndex", "live_at"):
             if k in ss:
                 body[k] = ss[k]
         rev = max(int(STATE["rev"]), int(ss.get("rev") or 0))
     except Exception:
         rev = int(STATE["rev"])
+    # 演播室预设（全局库 + 场次选中的那套）跟着 state 事件一起推：两页面同一份，
+    # 改一处两处一起变。字段名不能叫 studio —— 那是「对话 / 聆听」的工作状态。
+    try:
+        from app import studio_presets as _sp
+        presets = _sp.snapshot()
+        body["studioPresets"] = presets
+        rev = max(rev, int(presets.get("rev") or 0))
+    except Exception:
+        pass
     try:
         nprep = len(_prep_rows())
     except Exception:
@@ -238,6 +247,7 @@ async def get_state(request):
             # 导演台点名的音源：舞台页刷新后先按它开麦，别被自动挑法换掉。
             "micDevice": ss.get("micDevice") or "",
             "avatar": ss.get("avatar") or dict(DEFAULT_AVATAR),
+            "studioPreset": ss.get("studioPreset") or "preset-default",
             "muted": ss["muted"],
             "work": ss["work"],
             "title": ss["title"],
@@ -245,6 +255,14 @@ async def get_state(request):
         })
         from show.version import VERSION
         body["state"]["version"] = VERSION
+    except Exception:
+        pass
+    # 演播室预设：和 SSE 那条路同一份快照（见 _snapshot）。
+    try:
+        from app import studio_presets as _sp
+        presets = _sp.snapshot()
+        body["state"]["studioPresets"] = presets
+        body["rev"] = max(int(body["rev"]), int(presets.get("rev") or 0))
     except Exception:
         pass
     if body["rev"] <= since:

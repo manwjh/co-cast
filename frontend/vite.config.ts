@@ -6,6 +6,10 @@ import { defineConfig } from 'vite'
 // 仓库没有 index.html，dev 根路径 / 是 404，请直接开 /studio.html）。
 // 开发代理：把后端专属前缀打到 127.0.0.1:8765（aiohttp 单进程），
 // 前端静态资源仍由 Vite 自己服务。
+// 后端地址可用 LIVE_API 改（验收时指向隔离实例，不动正在直播的 8765）。
+const API_HTTP = process.env.LIVE_API || 'http://127.0.0.1:8765'
+const API_WS = API_HTTP.replace(/^http/, 'ws')
+
 export default defineConfig({
   plugins: [vue()],
   resolve: {
@@ -33,13 +37,13 @@ export default defineConfig({
     port: 5173,
     proxy: {
       // 语音 WebSocket 通道
-      '/ws': { target: 'ws://127.0.0.1:8765', ws: true },
+      '/ws': { target: API_WS, ws: true },
       // 后端 API 统一以 __ 开头（/__state /__events /__prep ...）
-      '/__': 'http://127.0.0.1:8765',
+      '/__': API_HTTP,
       // 上传 / 媒体文件
-      '/media': 'http://127.0.0.1:8765',
+      '/media': API_HTTP,
       // 后端静态资源
-      '/static': 'http://127.0.0.1:8765',
+      '/static': API_HTTP,
     },
   },
 })

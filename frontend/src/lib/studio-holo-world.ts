@@ -3,13 +3,13 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { cityLayout, DEFAULT_CITY_PARAMS, type CityLot, type CityParams } from './studio-holo-city'
 import { duneSample, DEFAULT_DESERT_PARAMS, type DesertParams } from './studio-holo-desert'
+import type { HoloWorldDef } from './studio-presets'
 import {
   DEFAULT_GLB_MAX_HEIGHT,
-  HOLO_GLB_ENTRIES,
+  GLB_FIT_RATIO,
   fitGlb,
   glbSpot,
   glbTint,
-  holoGlbEntry,
   pickGlbClips,
   type GlbPlace,
   type HoloGlbEntry,
@@ -28,7 +28,7 @@ import {
  * GLB 自带的网格、骨骼和动画照常用，材质一律换成同一套全息着色器。
  */
 
-export type HoloWorldId = 'city' | 'desert' | HoloGlbId
+export type HoloWorldId = 'city' | 'desert' | HoloGlbId | `world:${string}`
 
 export interface HoloWorldOption {
   id: HoloWorldId
@@ -36,19 +36,31 @@ export interface HoloWorldOption {
   hint: string
 }
 
-/** 清单里的 GLB 变成选项；清单为空时返回空数组。 */
-function glbWorldOptions(): HoloWorldOption[] {
-  // 清单为空时元素类型是 never；按清单项的接口取，条目加进来也不用改。
-  const entries: readonly HoloGlbEntry[] = HOLO_GLB_ENTRIES
-  return entries.map((entry) => ({ id: entry.id as HoloWorldId, name: entry.name, hint: entry.hint }))
+export function holoWorldOptions(): HoloWorldOption[] {
+  // 只有一套：世界库里有什么就列什么。没有内置世界，没有清单项。
+  return CUSTOM_WORLDS.map((world) => ({
+    id: world.id as HoloWorldId,
+    name: world.name,
+    hint: world.hint || (world.kind === 'glb' ? '模型' : world.kind === 'desert' ? '沙丘' : '天际线'),
+  }))
 }
 
-/** 可选的内层世界（控制台开关按这份表渲染）：程序化世界 + 清单里的 GLB。 */
-export const HOLO_WORLD_OPTIONS: HoloWorldOption[] = [
-  { id: 'city', name: '城市', hint: '程序化天际线' },
-  { id: 'desert', name: '沙漠', hint: '程序化沙丘与平顶山' },
-  ...glbWorldOptions(),
-]
+/**
+ * 世界库登记表：由 StudioApp 从快照喂进来（服务端是唯一真源）。
+ * 模块级而不是塞进 mount 的 spec：设置面板、调试钩子和挂载点读的是同一份。
+ */
+let CUSTOM_WORLDS: HoloWorldDef[] = []
+
+export function setCustomWorlds(list: readonly HoloWorldDef[] | null | undefined): void {
+  CUSTOM_WORLDS = Array.isArray(list)
+    ? list.filter((world) => world && world.id.startsWith('world:')
+      && (world.kind === 'city' || world.kind === 'desert' || world.kind === 'glb'))
+    : []
+}
+
+export function customWorldOf(id: string): HoloWorldDef | undefined {
+  return CUSTOM_WORLDS.find((world) => world.id === id)
+}
 
 export interface HoloWorldSpec {
   /** 圆心（世界 x / z）。 */
@@ -62,6 +74,10 @@ export interface HoloWorldSpec {
   /** 数字人站位（世界 x / z）：周围留空，不让影像盖住人。 */
   home: { x: number; z: number }
   seed: number
+  /** 作者世界写的参数（覆盖默认值）；内置世界不传。 */
+  params?: Record<string, unknown>
+  /** 配色覆盖（#rrggbb）：city 认 base/edge/window，desert 认 base/edge/sun。 */
+  palette?: Record<string, string>
 }
 
 export interface HoloWorldDeps {
@@ -85,6 +101,8 @@ export interface HoloWorldHandle {
   getWorld: () => HoloWorldId | null
   /** 调试用：直接加载任意地址的 GLB（不进清单、不持久化）；null 收起。 */
   setGlbUrl: (url: string | null, options?: HoloGlbDebugOptions) => void
+  /** 作者世界改了参数：丢掉缓存、按新定义重建（正在展示的那个立刻重建）。 */
+  invalidate: (id?: string) => void
   /** 每帧推进时间与显形进度。 */
   update: (elapsed: number, delta: number) => void
   dispose: () => void
@@ -432,15 +450,18 @@ function buildCity(spec: HoloWorldSpec): HoloWorldLayer {
   const params: CityParams = {
     ...DEFAULT_CITY_PARAMS,
     radius: spec.radius,
-    clear: clearZones(spec),
     seed: spec.seed,
+    ...(spec.params as Partial<CityParams> | undefined),
+    // 清空区永远按几何算：站位和镜头走廊不能被"楼再密一点"埋掉。
+    clear: clearZones(spec),
   }
   const lots = cityLayout(params)
-  const shared = sharedUniforms(spec, BASE_COLOR, EDGE_COLOR)
+  const palette = spec.palette || {}
+  const shared = sharedUniforms(spec, palette.base || BASE_COLOR, palette.edge || EDGE_COLOR)
   const buildingUniforms = {
     ...shared,
     uRevealTop: { value: params.maxHeight + 0.4 },
-    uWindow: { value: rgb(WINDOW_COLOR) },
+    uWindow: { value: rgb(palette.window || WINDOW_COLOR) },
   }
   const groundUniforms = {
     ...shared,
@@ -534,18 +555,21 @@ function buildDesert(spec: HoloWorldSpec, camera: THREE.PerspectiveCamera): Holo
   const params: DesertParams = {
     ...DEFAULT_DESERT_PARAMS,
     radius: spec.radius,
-    clear: clearZones(spec),
     seed: spec.seed,
+    ...(spec.params as Partial<DesertParams> | undefined),
+    clear: clearZones(spec),
   }
   const top = Math.max(params.maxHeight, ...params.mesas.map((mesa) => mesa.height))
-  const shared = sharedUniforms(spec, DESERT_BASE_COLOR, DESERT_EDGE_COLOR)
+  const palette = spec.palette || {}
+  const shared = sharedUniforms(spec, palette.base || DESERT_BASE_COLOR,
+    palette.edge || DESERT_EDGE_COLOR)
   const terrainUniforms = {
     ...shared,
     uRevealTop: { value: top + 0.4 },
     uContour: { value: 0.15 },
     uWind: { value: new THREE.Vector2(Math.cos(params.windAngle), Math.sin(params.windAngle)) },
   }
-  const sunUniforms = { ...shared, uSun: { value: rgb(DESERT_SUN_COLOR) } }
+  const sunUniforms = { ...shared, uSun: { value: rgb(palette.sun || DESERT_SUN_COLOR) } }
 
   const terrainMaterial = new THREE.ShaderMaterial({
     uniforms: terrainUniforms,
@@ -723,12 +747,21 @@ async function buildGlbLayer(spec: HoloWorldSpec, entry: HoloGlbEntry): Promise<
   // 摆在哪：居中填满圆圈，或摆到走廊一侧的空地上（清单项指定）。
   const spot = glbSpot(spec, clearZones(spec), ZONE_FALLOFF, entry.place ?? 'center')
   if (spot.radius <= 0) throw new Error('这一侧没有能放下模型的空间')
+  // 显式 x/z 时，可用半径按离圆心多远自己收：摆到边缘就不能再按中心的大半径撑满。
+  const hasPos = typeof entry.x === 'number' || typeof entry.z === 'number'
+  const targetX = typeof entry.x === 'number' ? entry.x : spot.x
+  const targetZ = typeof entry.z === 'number' ? entry.z : spot.z
+  const spotRadius = hasPos
+    ? Math.max(1.2, spec.radius * GLB_FIT_RATIO
+      - Math.hypot(targetX - spec.center.x, targetZ - spec.center.z))
+    : spot.radius
+  // 显式 x/z 覆盖默认落点（仍沿用这个落点的可用半径来算贴合大小）。
   const fit = fitGlb(
     {
       min: { x: box.min.x, y: box.min.y, z: box.min.z },
       max: { x: box.max.x, y: box.max.y, z: box.max.z },
     },
-    { ...spot, floorY: spec.floorY },
+    { x: targetX, z: targetZ, radius: spotRadius, floorY: spec.floorY },
     entry.maxHeight ?? DEFAULT_GLB_MAX_HEIGHT,
   )
   const shared = sharedUniforms(spec, GLB_BASE_COLOR, entry.edge ?? GLB_EDGE_COLOR)
@@ -802,8 +835,9 @@ async function buildGlbLayer(spec: HoloWorldSpec, entry: HoloGlbEntry): Promise<
 
   const holder = new THREE.Group()
   holder.add(model)
-  holder.scale.setScalar(fit.scale)
-  holder.position.set(fit.offset.x, fit.offset.y, fit.offset.z)
+  holder.scale.setScalar(fit.scale * (entry.scale ?? 1))
+  holder.position.set(fit.offset.x, fit.offset.y + (entry.lift ?? 0), fit.offset.z)
+  if (typeof entry.yaw === 'number') holder.rotation.y = entry.yaw * Math.PI / 180
   const group = new THREE.Group()
   group.add(holder)
 
@@ -847,8 +881,31 @@ export function mountHoloWorld(deps: HoloWorldDeps, spec: HoloWorldSpec): HoloWo
   function ensureLayer(id: LayerId, entry: HoloGlbEntry | null) {
     if (layers.has(id) || loading.has(id)) return
     if (!entry) {
-      layers.set(id, id === 'city' ? buildCity(spec) : buildDesert(spec, deps.camera))
-      return
+      // 只有世界库这一套：kind 决定用哪个引擎，参数和配色都在库里那条记录上。
+      const world = customWorldOf(id)
+      if (!world) {
+        deps.onError?.(id, '世界库里没有这个世界')
+        return
+      }
+      if (world.kind === 'glb') {
+        entry = {
+          id: world.id, name: world.name, hint: world.hint,
+          url: String(world.params?.url || ''),
+          place: world.params?.place as GlbPlace | undefined,
+          maxHeight: typeof world.params?.maxHeight === 'number' ? world.params.maxHeight as number : undefined,
+          clips: Array.isArray(world.params?.clips) ? world.params.clips as string[] : undefined,
+          scale: typeof world.params?.scale === 'number' ? world.params.scale as number : undefined,
+          x: typeof world.params?.x === 'number' ? world.params.x as number : undefined,
+          z: typeof world.params?.z === 'number' ? world.params.z as number : undefined,
+          lift: typeof world.params?.lift === 'number' ? world.params.lift as number : undefined,
+          yaw: typeof world.params?.yaw === 'number' ? world.params.yaw as number : undefined,
+          edge: world.palette?.edge,
+        }
+      } else {
+        const built = { ...spec, params: world.params, palette: world.palette }
+        layers.set(id, world.kind === 'desert' ? buildDesert(built, deps.camera) : buildCity(built))
+        return
+      }
     }
     const pending = buildGlbLayer(spec, entry).then(
       (layer) => {
@@ -873,7 +930,25 @@ export function mountHoloWorld(deps: HoloWorldDeps, spec: HoloWorldSpec): HoloWo
   function setWorld(id: HoloWorldId | null) {
     if (id === desired) return
     desired = id
-    if (id !== null) ensureLayer(id, holoGlbEntry(id))
+    if (id !== null) ensureLayer(id, null)
+  }
+
+  function invalidate(id?: string) {
+    const target = id ?? desired
+    if (!target || target === CUSTOM_ID) return
+    const layer = layers.get(target)
+    if (!layer) return
+    // 正在展示的那个：先摘下来，重建之后由 update() 重新挂上，避免闪一帧旧几何。
+    if (shown === layer) {
+      layer.group.removeFromParent()
+      shown = null
+      shownId = null
+      root.visible = false
+      fade = 0
+    }
+    layer.dispose()
+    layers.delete(target)
+    if (desired === target) ensureLayer(target, null)
   }
 
   function getWorld(): HoloWorldId | null {
@@ -943,5 +1018,5 @@ export function mountHoloWorld(deps: HoloWorldDeps, spec: HoloWorldSpec): HoloWo
     desired = null
   }
 
-  return { setWorld, getWorld, setGlbUrl, update, dispose }
+  return { setWorld, getWorld, setGlbUrl, invalidate, update, dispose }
 }

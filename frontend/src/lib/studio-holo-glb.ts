@@ -1,7 +1,10 @@
 // 内层全息世界的 GLB 清单与摆放计算：纯数据 + 纯计算，不碰 three（单测编译后直接跑）。
 //
-// 模型从仓库固定目录来：文件放进 public/models/holo/，在 HOLO_GLB_ENTRIES 里加一行，
-// 设置面板的「内层世界」就会多出一个选项。加载与全息材质在 studio-holo-world 里。
+// 模型有两个来源：
+//   1. 仓库固定目录：文件放进 public/models/holo/，在 HOLO_GLB_ENTRIES 里加一行；
+//   2. 后端自动导出：.blend 放进仓库根的 holo-src/，后端导出成 GLB 并给出清单
+//      （app/holo_export.py），页面拉回来用 setRemoteGlbEntries 登记。
+// 两者都进设置面板的「内层世界」。加载与全息材质在 studio-holo-world 里。
 
 import { segmentDistance, type HoloCapsule } from './studio-holo-layout'
 
@@ -21,6 +24,15 @@ export interface HoloGlbEntry {
   clips?: readonly string[]
   /** 摆在哪：居中填满圆圈（默认），或摆到镜头走廊左 / 右侧的空地上。 */
   place?: GlbPlace
+  /** 贴合之后的整体倍率：0.3 缩到三分之一，2 放大一倍。 */
+  scale?: number
+  /** 显式摆放位置（世界坐标，米）；不写用 place 的默认落点。 */
+  x?: number
+  z?: number
+  /** 离地高度（米）。 */
+  lift?: number
+  /** 绕竖轴旋转（度）。 */
+  yaw?: number
 }
 
 /** 仓库里的 GLB 模型清单；清单为空时「内层世界」只有程序化世界。 */
@@ -43,14 +55,79 @@ export const HOLO_GLB_ENTRIES = [
   },
 ] as const satisfies readonly HoloGlbEntry[]
 
-// 清单里出现过的世界 id；清单为空时这个类型是 never：没有任何 GLB 世界可选。
-export type HoloGlbId = (typeof HOLO_GLB_ENTRIES)[number]['id']
+// 清单里出现过的世界 id。仓库清单为空时只剩后端自动导出的 glb: 前缀 id。
+export type HoloGlbId = (typeof HOLO_GLB_ENTRIES)[number]['id'] | `glb:${string}`
+
+// 后端自动导出的清单项（运行时登记）。
+let remoteEntries: HoloGlbEntry[] = []
+
+/**
+ * 校验后端给的一条清单项；不合规返回 null。
+ * 宁可少一个选项，也不去加载来路不明的地址：id 必须是 glb: 前缀、地址必须在 /models/ 下且是 .glb。
+ */
+export function sanitizeGlbEntry(raw: unknown): HoloGlbEntry | null {
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Record<string, unknown>
+  const id = typeof item.id === 'string' ? item.id : ''
+  const url = typeof item.url === 'string' ? item.url : ''
+  const name = typeof item.name === 'string' ? item.name.trim() : ''
+  const hint = typeof item.hint === 'string' ? item.hint.trim() : ''
+  // glb:custom 是调试钩子占用的 id，不能被清单项顶掉。
+  if (!id.startsWith('glb:') || id === 'glb:custom' || !name || !hint) return null
+  if (!url.startsWith('/models/') || !url.endsWith('.glb') || url.includes('..')) return null
+  const entry: HoloGlbEntry = { id, name, hint, url }
+  if (item.place !== undefined) {
+    if (item.place !== 'center' && item.place !== 'left' && item.place !== 'right') return null
+    entry.place = item.place
+  }
+  if (item.edge !== undefined) {
+    if (typeof item.edge !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(item.edge)) return null
+    entry.edge = item.edge
+  }
+  if (item.maxHeight !== undefined) {
+    if (typeof item.maxHeight !== 'number' || !Number.isFinite(item.maxHeight) || item.maxHeight <= 0) return null
+    entry.maxHeight = item.maxHeight
+  }
+  if (item.clips !== undefined) {
+    if (!Array.isArray(item.clips) || !item.clips.every((clip) => typeof clip === 'string' && clip.length > 0)) return null
+    entry.clips = item.clips as string[]
+  }
+  return entry
+}
+
+/** 登记后端自动导出的清单项：坏条目丢掉，重名（与仓库清单或彼此）丢掉。返回真正登记上的。 */
+export function setRemoteGlbEntries(raw: unknown): HoloGlbEntry[] {
+  const list = Array.isArray(raw) ? raw : []
+  const seen = new Set<string>(HOLO_GLB_ENTRIES.map((entry) => entry.id))
+  const next: HoloGlbEntry[] = []
+  for (const item of list) {
+    const entry = sanitizeGlbEntry(item)
+    if (!entry || seen.has(entry.id)) continue
+    seen.add(entry.id)
+    next.push(entry)
+  }
+  remoteEntries = next
+  return next
+}
+
+/** 后端自动导出的清单项（只读）。 */
+export function remoteGlbEntries(): readonly HoloGlbEntry[] {
+  return remoteEntries
+}
+
+/** 全部清单项：仓库清单在前，后端自动导出的接在后面。 */
+export function holoGlbEntries(): readonly HoloGlbEntry[] {
+  // 清单为空时元素类型是 never；这里按清单项的接口取，条目加进来也不用改。
+  const entries: readonly HoloGlbEntry[] = HOLO_GLB_ENTRIES
+  return [...entries, ...remoteEntries]
+}
 
 /** 按 id 取清单项；不是 GLB 世界就返回 null。 */
 export function holoGlbEntry(id: string): HoloGlbEntry | null {
-  // 清单为空时元素类型是 never；这里按清单项的接口取，条目加进来也不用改。
   const entries: readonly HoloGlbEntry[] = HOLO_GLB_ENTRIES
-  return entries.find((entry) => entry.id === id) ?? null
+  return entries.find((entry) => entry.id === id)
+    ?? remoteEntries.find((entry) => entry.id === id)
+    ?? null
 }
 
 /** 适配后的最大高度（米）：影像别顶到天花板，也别把大屏挡得太满。 */

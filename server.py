@@ -47,6 +47,10 @@ from app.http.voice import (
     nudge_endpoint, phase_endpoint, session_info, subtitle_endpoint,
 )
 from app.http.vision import vision_endpoint
+from app.http.holo import (get_holo_glb, get_holo_worlds, holo_model_file,
+                           post_holo_export, post_holo_world)
+from app.http.studio import get_studio, post_studio_preset, post_studio_select
+from app import holo_export
 from app.turn import core as _core
 from app.turn.ws import ws_handler
 from show import recorder
@@ -134,6 +138,19 @@ def make_app():
     # 天空状态（开口处天气/时间联动，见 app/http/sky.py）
     app.router.add_get("/__sky", get_sky)
 
+    # 演播室预设库（全局）+ 场次选用：导演台与演播室页共用同一份
+    app.router.add_get("/__studio", get_studio)
+    app.router.add_post("/__studio/preset", post_studio_preset)
+    app.router.add_post("/__studio/select", post_studio_select)
+
+    # 内层全息世界 · 自动导出的 GLB（清单 + 模型文件；队列在 app/holo_export.py）
+    app.router.add_get("/__holo/glb", get_holo_glb)
+    app.router.add_post("/__holo/export", post_holo_export)
+    app.router.add_get("/models/holo/auto/{name}", holo_model_file)
+    # 内层世界的「作者世界」：AI 即兴写的参数世界，CRUD + 摆到台上
+    app.router.add_get("/__holo/worlds", get_holo_worlds)
+    app.router.add_post("/__holo/world", post_holo_world)
+
     # 静态文件兜底（优先 frontend/dist，回退仓库根）
     app.router.add_get("/{name:.*}", static_file)
     return app
@@ -149,6 +166,9 @@ def _selfcheck():
             "post_yield",
             "post_voice_preview",
             "studio_page",
+            "get_holo_glb", "post_holo_export", "holo_model_file",
+            "get_holo_worlds", "post_holo_world",
+            "get_studio", "post_studio_preset", "post_studio_select",
             "events", "_watch_loop")
     missing = [n for n in need if n not in globals()]
 
@@ -181,6 +201,8 @@ async def main():
 
     spawn(_watch_loop())
     spawn(levels_push_loop())
+    # holo-src/ 里的 .blend → GLB → 「内层世界」选项（直播中不开新的导出）。
+    spawn(holo_export.watch_loop())
 
     # 带外凭据（live.py tell/hush 用）。路径跟 state_file 走：沙盒测试指到
     # 临时目录时凭据也一并隔离，不会覆盖真实 .private/rtc.json。
