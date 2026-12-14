@@ -11,6 +11,7 @@ import {
   type StudioShot,
 } from '@/lib/studio-scene'
 import { WALL_BACKDROPS } from '@/lib/studio-backdrop'
+import { HOLO_WORLD_OPTIONS, type HoloWorldId } from '@/lib/studio-holo-world'
 import { createStudioDirector } from '@/lib/studio-director'
 import { createMotionGate } from '@/lib/studio-motion'
 import AvatarDemoPanel from '@/views/studio/AvatarDemoPanel.vue'
@@ -177,6 +178,20 @@ if (new URLSearchParams(location.search).has('debug')) {
     scene: scene?.getWallBackdrop() ?? null,
   })
   ;(window as unknown as Record<string, unknown>).__wallSet = (id: string) => selectWall(id)
+  // 内层世界自检：读当前世界，并支持程序化切换（截图脚本用）。
+  ;(window as unknown as Record<string, unknown>).__holoWorld = () => scene?.getHoloWorld() ?? null
+  ;(window as unknown as Record<string, unknown>).__holoWorldSet = (id: HoloWorldId | null) => {
+    selectHoloWorld(id)
+    return scene?.getHoloWorld() ?? null
+  }
+  // 调试：直接加载任意地址的 GLB（不进清单、不持久化），用来先看效果再决定要不要进清单。
+  ;(window as unknown as Record<string, unknown>).__holoWorldGlb = (
+    url: string | null,
+    options?: { clips?: string[]; place?: 'center' | 'left' | 'right' },
+  ) => {
+    scene?.setHoloWorldGlb(url, options)
+    return scene?.getHoloWorld() ?? null
+  }
   // 挂画自检：读画框清单（id/名字/宽高比），并支持程序化换图验证。
   ;(window as unknown as Record<string, unknown>).__wallArt = () => scene?.getWallArt() ?? []
   ;(window as unknown as Record<string, unknown>).__wallArtSet = (id: string, dataUrl: string) => scene?.setWallArtImage(id, dataUrl)
@@ -235,6 +250,22 @@ function loadWallChoice(): { id: string; yaw: number } {
 const wallChoice = loadWallChoice()
 const wallId = ref(wallChoice.id)
 const wallYaw = ref(wallChoice.yaw)
+// 内层世界：圆圈内部叠加的一层全息影像（原始 3D 世界全部保留）。选择随页面记在 localStorage。
+const HOLO_WORLD_KEY = 'studio.holoWorld'
+const holoWorldOptions = HOLO_WORLD_OPTIONS
+
+function loadHoloWorldChoice(): HoloWorldId | null {
+  try {
+    const id = localStorage.getItem(HOLO_WORLD_KEY)
+    return HOLO_WORLD_OPTIONS.some((item) => item.id === id) ? id as HoloWorldId : null
+  } catch {
+    return null
+  }
+}
+
+const holoWorldId = ref<HoloWorldId | null>(loadHoloWorldChoice())
+// GLB 加载失败时的提示（模型地址写错、文件不是 GLB 等）。
+const holoWorldError = ref('')
 const wallCustomName = ref('')
 const wallUploadEl = ref<HTMLInputElement | null>(null)
 let wallObjectUrl: string | null = null
@@ -375,6 +406,7 @@ let focusTurn: StudioTurnController | null = null
 let focusWalkTarget: FocusTarget | null = null
 let focusWalkDoneAt = 0
 let stopControlStart: (() => void) | null = null
+let stopHoloError: (() => void) | null = null
 const danceRoutines = DANCE_ROUTINES
 const danceActive = computed(() => rehearsalKind.value === 'dance')
 const danceStatus = ref<{ name: string; move: string; index: number; total: number; bpm: number } | null>(null)
@@ -1404,6 +1436,18 @@ function selectWall(id: string) {
   persistWallChoice()
 }
 
+function selectHoloWorld(id: HoloWorldId | null) {
+  holoWorldId.value = id
+  holoWorldError.value = ''
+  scene?.setHoloWorld(id)
+  try {
+    if (id) localStorage.setItem(HOLO_WORLD_KEY, id)
+    else localStorage.removeItem(HOLO_WORLD_KEY)
+  } catch {
+    // 隐私模式下 localStorage 会抛；记不住不影响本次操作。
+  }
+}
+
 function onWallYawInput(event: Event) {
   const degrees = Number((event.target as HTMLInputElement).value)
   wallYaw.value = ((degrees % 360) / 360 + 1) % 1
@@ -1913,6 +1957,11 @@ onMounted(async () => {
       ;(window as unknown as Record<string, unknown>).__scene = scene
     }
     applyWallChoice()
+    stopHoloError = scene.onHoloWorldError((id, message) => {
+      const name = HOLO_WORLD_OPTIONS.find((item) => item.id === id)?.name ?? id
+      holoWorldError.value = `「${name}」加载失败：${message}`
+    })
+    scene.setHoloWorld(holoWorldId.value)
     // 恢复已拖拽换过的画框（DataURL 直接喂回场景，刷新后保留）。
     for (const [id, dataUrl] of Object.entries(wallArtImages)) {
       scene.setWallArtImage(id, dataUrl)
@@ -2088,6 +2137,7 @@ onUnmounted(() => {
   for (const slot of WINDOW_SLOTS) stopAppWindow(slot, false)
   releaseWallObjectUrl()
   stopControlStart?.()
+  stopHoloError?.()
   focusSurface?.removeEventListener('pointerdown', onScenePointerDown)
   focusSurface?.removeEventListener('pointerup', onScenePointerUp)
   focus?.abort()
@@ -2371,6 +2421,19 @@ onUnmounted(() => {
             <b>{{ Math.round(wallYaw * 360) }}°</b>
           </label>
           <input ref="wallUploadEl" class="wall-file" type="file" accept="image/*" @change="onWallUpload" />
+        </section>
+        <section>
+          <h3>内层世界</h3>
+          <div class="secondary-shots">
+            <button type="button" :class="{ active: holoWorldId === null }" @click="selectHoloWorld(null)">
+              <span>关闭</span>
+            </button>
+            <button v-for="item in holoWorldOptions" :key="item.id" type="button" :class="{ active: holoWorldId === item.id }" @click="selectHoloWorld(item.id)">
+              <span>{{ item.name }}</span>
+            </button>
+          </div>
+          <p class="settings-note">圆圈内部叠加一层全息影像；墙、地面和数字人保持原样，人留在演播室。</p>
+          <p v-if="holoWorldError" class="settings-note" style="color: #b42318">{{ holoWorldError }}</p>
         </section>
         <section>
           <h3>一体化大屏 · 固定三区</h3>

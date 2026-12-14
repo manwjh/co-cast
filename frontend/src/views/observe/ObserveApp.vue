@@ -705,8 +705,7 @@ async function pollHealth() {
     else badge('vmic', '', '', '')
 
     // 音源：这一排里最容易被忽略、又最能毁掉人声的一项。
-    // iPhone/Continuity/蓝牙麦是无线接力，包间隔不匀，Chrome 会补零帧
-    // （本次故障就是 51% 数字静音 + 电平 -97dB）。名字里带这些词就标红，
+    // 无线/接力类设备包间隔不匀，Chrome 会补零帧。名字里带这些词就标红，
     // 别让人对着「VAD 有问题」猜半天。
     const dev = String(mic.device || cl.device || '')
     const devShort = dev.replace(/[“”"]/g, '').replace(/的麦克风$/, '') || '—'

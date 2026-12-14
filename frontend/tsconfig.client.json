@@ -54,6 +54,10 @@
     "src/lib/studio-math.ts",
     "src/lib/studio-turn.ts",
     "src/lib/studio-head.ts",
-    "src/lib/studio-backdrop.ts"
+    "src/lib/studio-backdrop.ts",
+    "src/lib/studio-holo-layout.ts",
+    "src/lib/studio-holo-city.ts",
+    "src/lib/studio-holo-desert.ts",
+    "src/lib/studio-holo-glb.ts"
   ]
 }

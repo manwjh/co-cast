@@ -24,7 +24,7 @@
 L4 接口层   studio-avatar/handle · state/events · studio-command
 L3 表演层   studio-performance（cue → 目标）· studio-turn（朝向）· studio-focus（焦点）
 L2 演员层   studio-avatar/*（外观 · 动画层栈 · IK · 表情）
-L1 舞台层   studio-scene（场景组装）· environment/*（地面 · 屏 · 天空 · holo）
+L1 舞台层   studio-scene（场景组装）· environment/*（地面 · 屏 · 天空）
 L0 平台     渲染器 · 相机 · 指针 · 时钟
 ```
 
@@ -43,7 +43,7 @@ L0 平台     渲染器 · 相机 · 指针 · 时钟
 |---|---|---|---|
 | L0 | `scene/renderer` | 渲染器、时钟、尺寸、dispose | 不懂角色 |
 | L0 | `scene/camera` | 机位（wide/ai/orbit）、跟随、拖拽 | 不懂动作 |
-| L1 | `environment/floor`·`screens`·`sky`·`holo` | 各自的几何与材质 | 不碰 avatar |
+| L1 | `environment/floor`·`screens`·`sky` | 各自的几何与材质 | 不碰 avatar |
 | L1 | `studio-scene` | 组装 L0+L1+L2，对外只暴露门面 | 不写 avatar 内部状态 |
 | L2 | `avatar/mount` | 加载 GLB、契约校验、bind、装配 | 不含行为 |
 | L2 | `avatar/appearance` | 服装、肤色、体型 | 不碰动画 |
@@ -208,7 +208,7 @@ else settleFeet(/* 站姿落平 */)
 |---|---|---|
 | **P1（优先）** | 提取 `avatar/locomotion`：位移、相位、踏步、足锁归一处；`performance` 改调 `moveTo()` | 52 条姿态验收 + 新增「支撑脚滑移 ≤0.02 m/s」 |
 | **P2** | 能力表单一来源：`capabilities.json` → 前端 TS + 后端 Python 各自生成 | 两侧数值一致的单测 |
-| **P3** | 拆 `studio-scene` 的 environment（屏/天空/holo/地面） | 场景视觉无变化 + destroy 清单收敛 |
+| **P3** | 拆 `studio-scene` 的 environment（屏/天空/地面） | 场景视觉无变化 + destroy 清单收敛 |
 | **P4** | 拆 `avatar/mount` 与 `avatar/animation` | 行数下降，行为不变 |
 | 不做 | 重写渲染层、引入 ECS、换动画引擎 | — |
 

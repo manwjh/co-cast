@@ -31,9 +31,8 @@ import type { StudioLight, StudioShot, AvatarPoint, AvatarDance } from '@/lib/st
 import type { FocusTarget } from '@/lib/studio-focus'
 
 import { mountGlassScreen, type GlassScreenQuad, type GlassScreenSpec } from '@/lib/studio-glass-screen'
-import { mountHoloStage, type HoloKinematics, type HoloStagePlacement } from '@/lib/studio-holo-stage'
-import microduckKinematics from '@/assets/models/kinematics.json'
 import { mountStudioSky, type SkyData } from '@/lib/studio-sky'
+import { mountHoloWorld, type HoloGlbDebugOptions, type HoloWorldId } from '@/lib/studio-holo-world'
 
 CameraControls.install({ THREE })
 
@@ -155,6 +154,13 @@ export interface StudioSceneHandle {
   /** 开口处天空：按 /__sky 的「时间+天气」驱动太阳/云。 */
   setSky: (data: SkyData) => void
   getSky: () => SkyData | null
+  /** 内层全息世界（圆圈内部叠加的 3D 影像）：null 关闭；数字人留在演播室。 */
+  setHoloWorld: (id: HoloWorldId | null) => void
+  getHoloWorld: () => HoloWorldId | null
+  /** 调试用：直接加载任意地址的 GLB（不进清单、不持久化）；null 收起。 */
+  setHoloWorldGlb: (url: string | null, options?: HoloGlbDebugOptions) => void
+  /** 内层世界的 GLB 加载失败：返回取消订阅。 */
+  onHoloWorldError: (listener: (id: string, message: string) => void) => () => void
   /** 地面贴字：数组前两项（主行 / 副行）；传 null 或空数组隐藏。 */
   setFloorText: (lines: string[] | null) => void
   /** 相机拖拽开始：返回取消订阅。用于把拖拽和点击区分开。 */
@@ -164,29 +170,6 @@ export interface StudioSceneHandle {
 
 // 房间半径 ROOM_RADIUS 来自 studio-capabilities.ts（与后端能力契约共用同一口径）。
 const ROOM_FLOOR_Y = -0.28
-
-// 全息激光展台：数组里每一项都是一个独立实例（位置 / 盘面 / 内容 / 焦点）。
-// 现在只放一台；要加第二台，复制一项、改 id 和 x/z 即可。
-const HOLO_STAGES: HoloStagePlacement[] = [
-  {
-    id: 'holo.stage',
-    label: '全息展示台',
-    stage: {
-      x: -1.9,
-      z: -1.4,
-      floorY: ROOM_FLOOR_Y,
-      deckHeight: 1.0,
-      deckRadius: 0.4,
-      textHeight: 0.42,
-      modelUrl: '/models/microduck.glb',
-      modelHeight: 1.15,
-      modelFootprint: 0.7,
-      kinematics: microduckKinematics as unknown as HoloKinematics,
-    },
-    // 人站在展台右侧、面向观众；展台在左手边。
-    approach: { x: -0.75, z: -1.35 },
-  },
-]
 
 // 环形墙开口：前方（+z，观众/相机侧）去掉 60°（1/6 圆周），剩 300° 墙。
 // CylinderGeometry 的 theta=0 在 +z（逆时针增大），所以让开口中心对准 +z：
@@ -393,7 +376,9 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
 
   const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100)
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' })
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))
+  // 满 Retina 像素比渲染（不设上限）：舞台是主播形象展示面，锐度优先；
+  // 若日后在高 dpr（3x/4x）设备上掉帧，再考虑按设备分档钳制。
+  renderer.setPixelRatio(window.devicePixelRatio || 1)
   renderer.outputColorSpace = THREE.SRGBColorSpace
   renderer.toneMapping = THREE.ACESFilmicToneMapping
   renderer.toneMappingExposure = 1.02
@@ -605,27 +590,6 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     false,
   )
   floorText.rotation.x = -Math.PI / 2
-
-  // 全息展台：一台一个实例；各实例独立挂载、独立登记焦点。
-  // 走位不参与碰撞，但点击拾取和普通物件走同一套 registerFocus。
-  const holoStages = HOLO_STAGES.map((placement) => {
-    const stage = mountHoloStage({ world, makeTexture }, placement.stage)
-    const { stage: spec } = placement
-    registerFocus({
-      id: placement.id,
-      label: placement.label,
-      kind: 'stage',
-      anchor: {
-        x: spec.x,
-        y: spec.floorY + spec.deckHeight + (placement.focusHeight ?? 0.62),
-        z: spec.z,
-      },
-      approach: placement.approach
-        ? { x: placement.approach.x, y: CENTER.y, z: placement.approach.z }
-        : undefined,
-    }, [stage.root])
-    return stage
-  })
 
   // 更换地面贴字：数组前两项（主行 / 副行）；传 null 或空数组隐藏。
   function setFloorText(lines: readonly string[] | null) {
@@ -1229,6 +1193,22 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     }),
   }
   const glassScreen = mountGlassScreen(glassDeps, GLASS_SCREEN_SPEC)
+
+  // ===== 内层全息世界：圆圈内部再虚拟出来的一层 3D 影像（程序化城市 / 沙漠 + 清单里的 GLB） =====
+  // 原始 3D 世界全部保留；影像收在房间半径内，数字人站位周围与镜头走廊留空。
+  const holoErrorListeners = new Set<(id: string, message: string) => void>()
+  const holoWorld = mountHoloWorld({
+    world,
+    camera,
+    onError: (id, message) => { for (const listener of holoErrorListeners) listener(id, message) },
+  }, {
+    center: { x: 0, z: 0 },
+    radius: ROOM_RADIUS - 0.6,
+    floorY: ROOM_FLOOR_Y,
+    ceilingY: STUDIO_LAYOUT.ceiling.y,
+    home: { x: CENTER.x, z: CENTER.z },
+    seed: 20261214,
+  })
 
   function setGlassScreen(visible: boolean, immediate = false) {
     glassScreen.setVisible(visible, immediate)
@@ -1995,7 +1975,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     })
     // 屏跟随数字人走位；收放进度用阻尼，别让 3D 屏和 DOM 内容脱节。
     glassScreen.update(elapsed, delta)
-    for (const stage of holoStages) stage.update(elapsed, delta)
+    holoWorld.update(elapsed, delta)
     sky.update(elapsed, delta)
     // 相机自己所在的机位不画：标记就在镜头里，会糊住画面。
     if (cameraGuides) {
@@ -2048,7 +2028,7 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     setHostVideo(null)
     for (const slot of WINDOW_SLOTS) setAppScreen(slot, null)
     glassScreen.dispose()
-    for (const stage of holoStages) stage.dispose()
+    holoWorld.dispose()
     sky.dispose()
     programTexture?.dispose()
     scene.traverse((item) => {
@@ -2069,5 +2049,5 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
     renderer.domElement.remove()
   }
 
-  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setGlassScreen, getGlassScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarModel, memory, avatarState, onAvatarEvent, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, setFloorText, destroy }
+  return { setShot, getView, applyView, setCameraGuides, getCameraGuides, setLight, setProgram, setGlassScreen, getGlassScreenQuad, pickAvatar, setMedia, setHostVideo, setAppScreen, refreshAppScreen, setAvatarLevel, setAvatarPhase, setAvatarGaze, setAvatarLookAt, setAvatarWalk, setAvatarGesture, setAvatarSemantic, setAvatarTransform, setAvatarMotion, setAvatarDance, setDanceFraming, setAvatarModel, memory, avatarState, onAvatarEvent, pickFocus, getFocusTargets, getAvatarPose, showFocusRing, getFocusRingState, onControlStart, setWallBackdrop, setWallYaw, getWallBackdrop, setWallArtImage, getWallArt, setWallArtHighlight, setSky: sky.setSky, getSky: sky.getSky, setHoloWorld: holoWorld.setWorld, getHoloWorld: holoWorld.getWorld, setHoloWorldGlb: holoWorld.setGlbUrl, onHoloWorldError: (listener) => { holoErrorListeners.add(listener); return () => { holoErrorListeners.delete(listener) } }, setFloorText, destroy }
 }

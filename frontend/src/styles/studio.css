@@ -372,6 +372,8 @@ a:focus-visible {
 /* 底部机位栏：磨砂透明玻璃。低不透明度 + 大半径模糊，让地面光和场景色透上来，
    靠 1px 白边、顶部高光和斜向反光把“玻璃”读出来；不用纯白实底。 */
 .director-dock {
+  /* 固定到视口底部：无论容器怎么变，这行菜单始终贴在屏幕下方。 */
+  position: fixed;
   bottom: 20px;
   left: 50%;
   width: min(920px, calc(100vw - 80px));
@@ -382,6 +384,8 @@ a:focus-visible {
   background:
     linear-gradient(115deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0) 30%, rgba(255, 255, 255, 0) 68%, rgba(255, 255, 255, 0.16)),
     linear-gradient(180deg, rgba(240, 249, 255, 0.30), rgba(202, 228, 251, 0.14) 52%, rgba(236, 246, 255, 0.24));
+  /* 兜底底色：WebGL 画布之上 backdrop-filter 常失效，没有这层底色菜单会糊进亮背景里看不清。 */
+  background-color: rgba(243, 247, 251, 0.82);
   box-shadow:
     0 20px 55px rgba(16, 27, 44, 0.20),
     0 2px 8px rgba(16, 27, 44, 0.06),
