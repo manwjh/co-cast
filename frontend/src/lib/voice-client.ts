@@ -218,8 +218,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   const BUILTIN_RE = /内置|Built-?in/i
   let deviceLabel = ''
   // 导演台点名的设备：开了就压过「USB 优先」那套自动挑法。
-  // 自动挑法在这台机器上选中的是「王军辉的iPhone」——无线接力麦，包不匀，
-  // Chrome 会补零帧，整条上行一半是数字静音。人一旦明确选过，就别再替他猜。
+  // 人一旦明确选过，就别再替他猜。
   let deviceWant = ''
 
   async function openMic(base: MediaTrackConstraints): Promise<MediaStream> {
@@ -292,6 +291,14 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     } catch {
       /* 拿不到列表不影响采集，下次开麦再报 */
     }
+  }
+
+  // 导演台点了「刷新设备」：重新枚举并上报。新插的 USB/蓝牙麦要重新
+  // enumerateDevices 才会出现；label 需要麦克风权限，这一页握着权限，
+  // 所以由这里扫完再 post 回服务端，导演台的下拉才能刷新。
+  async function rescanDevices(): Promise<void> {
+    log('重新枚举输入设备')
+    await postDevices()
   }
 
   // 导演台换音源：关一次再开，让 openMic 按 deviceWant 重挑。
@@ -550,6 +557,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         else if (t === 'stop_play') stopPlayback()
         else if (t === 'mic') setMic(!!m.on)
         else if (t === 'mic_device') void switchInput(String(m.label || ''))
+        else if (t === 'mic_rescan') void rescanDevices()
         else if (t === 'turn' && o.onTurn) o.onTurn(m as unknown as TurnEvent)
         else if (t === 'phase' && o.onPhase) o.onPhase(m as unknown as PhaseEvent)
         else if (t === 'decide' && o.onDecide) o.onDecide(m as unknown as DecideEvent)

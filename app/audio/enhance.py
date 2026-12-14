@@ -75,39 +75,48 @@ class Agc:
     """上行软件 AGC：只在 VAD 判为人声时抬增益，静音时缓慢回落。
 
     这就是「VAD 放 AGC 前」：底噪永远不会被放大成人声。增益只放大（≥1）、
-    上限 30 dB、限速滑动，目标电平 -20 dBFS。浏览器侧 autoGainControl
-    必须关掉，否则两端同时放大，VAD 看到的就不是原始信号。
+    上限 30 dB，目标电平 -20 dBFS。浏览器侧 autoGainControl 必须关掉，
+    否则两端同时放大，VAD 看到的就不是原始信号。
+
+    时间常数（一阶 dB 域平滑，按 20ms 帧换算）：
+      · attack 60ms —— 一句短话的起音就能跟上。旧实现用线性步进
+        （0.008/帧），从 1 爬到 30 dB 要 76 秒，对实时对话等于没开。
+      · release 800ms —— 音节间不 pumping，也不像旧版把增益粘住一分钟。
+
+    floor（VoiceChain 传入的自适应噪声底）决定「抬不抬」：人声包络要明显
+    高于底噪（默认 +6dB）才抬，弱人声不再被写死的 -55dBFS 误拒。
     """
 
-    TARGET = 0.1     # -20 dBFS
-    MAX_GAIN = 31.6  # 30 dB
-    FLOOR = 0.0018   # 约 -55 dBFS
-    # 线性增益步进/帧。unity 处约 0.07 dB/帧；增益越高，同样的线性步进
-    # 对应的 dB 越小（1→10 在 -40dBFS 下约 1126 帧 = 22.5s）。
-    STEP = 0.008
+    TARGET = 0.1        # -20 dBFS
+    MAX_GAIN = 31.6     # +30 dB
+    ATTACK_S = 0.06     # 人声段抬增益的时间常数（秒）
+    RELEASE_S = 0.8     # 静音段回落的时间常数（秒）
+    FLOOR_MARGIN = 2.0  # 高于噪声底多少倍（≈ +6dB）才算「有人声」
+    HOP_S = 0.02        # 每帧 20ms
 
     def __init__(self) -> None:
         self.env = 0.0
         self.gain = 1.0
 
-    def apply(self, x: np.ndarray, speech: bool) -> np.ndarray:
-        """x：HOP 个 float32 样本（-1~1）。返回处理后的数组；gain ≤ 1 时原样返回。"""
+    def apply(self, x: np.ndarray, speech: bool, floor: float = 0.0) -> np.ndarray:
+        """x：HOP 个 float32 样本（-1~1）；floor：自适应噪声底（RMS）。
+
+        返回处理后的数组；gain ≤ 1 时原样返回（AGC 只放大，不衰减）。
+        """
         level = float(np.sqrt(np.mean(np.square(x)) + 1e-12))
         if speech:
-            # 人声：正常跟踪包络、逼近目标增益。
-            self.env = level if level > self.env else self.env * 0.995 + level * 0.005
-            if self.env > self.FLOOR:
+            # 包络：峰值保持 + 缓释，跟上音节起伏又不逐帧抖。
+            self.env = level if level > self.env else self.env * 0.9
+            if self.env > float(floor) * self.FLOOR_MARGIN + 1e-9:
                 want = min(self.MAX_GAIN, max(1.0, self.TARGET / self.env))
-                d = want - self.gain
-                self.gain += min(d, self.STEP) if d > 0 else max(d, -self.STEP)
-                if self.gain < 1.0:
-                    self.gain = 1.0
-                elif self.gain > self.MAX_GAIN:
-                    self.gain = self.MAX_GAIN
+                a = 1.0 - math.exp(-self.HOP_S / self.ATTACK_S)
+                self.gain += (want - self.gain) * a
         else:
             # 静音：增益缓慢回落，别把房间底噪长期放大成「人声」。
-            self.gain = max(1.0, self.gain * 0.999)
+            a = 1.0 - math.exp(-self.HOP_S / self.RELEASE_S)
+            self.gain += (1.0 - self.gain) * a
             self.env = self.env * 0.99
+        self.gain = max(1.0, min(self.MAX_GAIN, self.gain))
         if self.gain <= 1.0:
             return x
         return x * self.gain
@@ -220,7 +229,7 @@ class VoiceChain:
         self._agc = Agc()
         self._agc_on = bool(self._cfg.agc)
         self._buf = bytearray()
-        self._floor = 0.004              # 噪声底（RMS），起手给个房间底噪量级
+        self._floor = 0.0003             # 噪声底（RMS），起手按安静房间（-70dBFS）
         self._hang = 0
         self._frames = 0
         self._gated = 0
@@ -278,7 +287,7 @@ class VoiceChain:
             # gate 增益（VAD 放 AGC 前）。speaking 是 silero/energy 的端点态，
             # rise 补上句首 100ms 的起音迟滞，二者缺一不可。
             if self._agc_on:
-                x = self._agc.apply(x, speaking or rise)
+                x = self._agc.apply(x, speaking or rise, floor=self._floor)
 
             if speaking or rise:
                 self._hang = max(1, cfg.hangover_ms // FRAME_MS)
@@ -306,7 +315,7 @@ class VoiceChain:
         self._det.reset()
         self._agc.reset()
         self._buf.clear()
-        self._floor = 0.004
+        self._floor = 0.0003
         self._hang = 0
         self._frames = 0
         self._gated = 0

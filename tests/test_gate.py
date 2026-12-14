@@ -18,7 +18,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.audio.dsp import NoiseGate, frame_dbfs, noise_gate
+from app.audio.dsp import NoiseGate, frame_dbfs
 
 HOP = 320
 TH = -42.0
@@ -83,13 +83,7 @@ def main():
                  "threshold_db"} <= set(st), str(st))
     ok &= check("gate_now 在 0~1", 0.0 <= st["gate_now"] <= 1.0, str(st["gate_now"]))
 
-    # 7 无状态版本仍按单帧判决（离线工具用）
-    out, gated = noise_gate(quiet, TH)
-    ok &= check("无状态门：静音填零", gated and out == bytes(len(quiet)))
-    out, gated = noise_gate(speech, TH)
-    ok &= check("无状态门：语音透传", (not gated) and out == speech)
-
-    # 8 帧长不变（等长是下游协议时序的前提）
+    # 7 帧长不变（等长是下游协议时序的前提）
     g3 = NoiseGate(TH)
     same = all(len(g3.process(tone(-60 + i).tobytes())[0]) == HOP * 2 for i in range(20))
     ok &= check("任意电平输出等长", same)

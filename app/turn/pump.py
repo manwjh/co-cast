@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import time
 
-from app.turn.core import ACT, KIND_STREAM, log
+from app.turn.core import ACT, KIND_ALERT, KIND_STREAM, log
 
 # 预卷：判到说话前的几帧也要送上去。只按时间留最近 400ms —— 按帧数会把
 # 上一段的老音频留在队首，下一段开口时当成预卷发上去，t0/t1 会跨过整个空档。
@@ -74,22 +74,27 @@ class AudioPump:
         try:
             while True:
                 item = await self.q.get()
-                # 队列里是 (pcm, t_ms)；老路径/兜底可能还是裸 bytes，兼容掉。
-                if isinstance(item, tuple):
-                    data, t_ms = item
+                # 队列三元组 (engine_pcm, vad_pcm, t_ms)：engine_pcm 已过静音门（填零），
+                # vad_pcm 是静音门之前的干净信号。端点 VAD 看 vad_pcm —— 静音门填零
+                # 只该影响送引擎，不该污染「说没说完」的判断。老路径/兜底兼容裸 bytes。
+                if isinstance(item, tuple) and len(item) == 3:
+                    data, vad_data, t_ms = item
+                elif isinstance(item, tuple):
+                    data, vad_data, t_ms = item[0], item[0], item[1]
                 else:
-                    data, t_ms = item, None
+                    data = vad_data = item
+                    t_ms = None
                 if t_ms is None:
                     try:
                         from show import clock as _clock
                         t_ms = _clock.t_ms()
                     except Exception:
                         t_ms = 0
-                events = list(self.vad.feed(data)) if self.vad is not None else []
+                events = list(self.vad.feed(vad_data)) if self.vad is not None else []
                 started = "speech_started" in events
                 stopped = "speech_stopped" in events
-                # 用户在说话时，下行本来就该停（features=hold）。看门狗要认这个
-                # 事实，否则「用户插话超过 TURN_STALL 秒」会被误判成引擎卡死。
+                # 用户在说话时，看门狗要认这个事实，否则「用户插话超过
+                # TURN_STALL 秒」会被误判成引擎卡死（就算下行不 hold，也照样记）。
                 if self.vad is not None and (started or stopped or self.vad.in_speech):
                     ACT["last_user_speech"] = time.monotonic()
                 if self.vad is None:
@@ -107,8 +112,9 @@ class AudioPump:
                                 "vad_t0": t_ms, "last_t": t_ms, "frames": 0,
                                 "seg": next_seg(), "meta": False}
                         # ★ VAD 一判开口，**这一帧立刻发 audio.meta start**，
-                        #   先于任何 PCM。服务端收到就暂停下行（features=hold），
-                        #   不需要等预卷、ASR 或语义判定。
+                        #   先于任何 PCM。带 seg/t0/played_ms 供服务端做时钟域
+                        #   对齐与语义 barge-in 的切点；不再触发「开口即暂停
+                        #   下行」（hold 已移除）。
                         played = int(self.sess.played_or_last() or 0)
                         # 检测延迟 = 这一帧采集到现在。>300ms 说明泵/网络在
                         # 排队，这正是「开口了但停不下来」的根因。
@@ -178,3 +184,68 @@ class AudioPump:
                     await asyncio.wait_for(self._close_seg(_seg), 1.5)
                 except Exception:
                     pass
+
+
+class ListenPump:
+    """聆听/翻译会话的音频泵：VAD 段落 → finish_audio（无预卷、无 audio.meta）。
+
+    和 AudioPump（主对话）共用同一条「端点 VAD → 触发」语义，但更简单：
+
+      · 无预卷 —— 聆听 lane 不参与 barge-in，不用留「开口前几帧」；
+      · 无 audio.meta —— 翻译会话不进主对话的 hold/打断流程；
+      · 无 cut —— turn.answering 直接就是状态。
+
+    VAD 关断（vad=None）时只 push、不触发，等价直通。
+    """
+
+    def __init__(self, queue, vad, eng, sess, *, turn, note_speech) -> None:
+        self.q = queue
+        self.vad = vad
+        self.eng = eng
+        self.sess = sess
+        self.turn = turn
+        self.note_speech = note_speech
+
+    async def run(self) -> None:
+        _seg = None
+        while True:
+            item = await self.q.get()
+            # 队列三元组 (engine_pcm, vad_pcm, t_ms)，和 AudioPump 同一约定：
+            # push 用 engine_pcm（已填零），端点 VAD 用 vad_pcm（静音门前）。
+            if isinstance(item, tuple) and len(item) == 3:
+                data, vad_data, t_ms = item
+            elif isinstance(item, tuple):
+                data, vad_data, t_ms = item[0], item[0], item[1]
+            else:
+                data = vad_data = item
+                t_ms = None
+            if t_ms is None:
+                try:
+                    from show import clock as _clock
+                    t_ms = _clock.t_ms()
+                except Exception:
+                    t_ms = 0
+            try:
+                await self.eng.push_audio(data)
+                self.sess.up_pushed += 1
+                self.sess.up_last_push = time.monotonic()
+                if _seg is not None:
+                    _seg["frames"] += 1
+            except Exception:
+                return
+            if self.vad is None:
+                continue
+            for ev_name in self.vad.feed(vad_data):
+                if ev_name == "speech_started":
+                    self.turn.answering = False
+                    _seg = {"t0": t_ms, "vad_t0": t_ms, "frames": 1}
+                elif ev_name == "speech_stopped" and not self.turn.answering:
+                    self.turn.answering = True
+                    try:
+                        await self.eng.trigger()
+                    except Exception as e:
+                        self.turn.answering = False
+                        log("开轮失败（语音说完）：%s", e,
+                            kind=KIND_ALERT, warn=True)
+                    self.note_speech(self.sess, _seg, t_ms, data)
+                    _seg = None

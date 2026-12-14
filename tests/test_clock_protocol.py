@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""features=clock,hold 的端侧回归（对 mock 网关）。
+"""features=clock 的端侧回归（对 mock 网关）。
 
 验的是「协议新增的这几帧，我们真的发对了」：
-  · 连接声明 clock/hold，服务端回显 → 端侧发 clock.hello，拿到 clock.ack；
+  · 连接声明 clock，服务端回显 → 端侧发 clock.hello，拿到 clock.ack；
   · 每 15s 的 clock.ping/pong（重连立即一次，这里只等第一拍）；
   · 每段本地 VAD：第一帧 PCM 之前发 audio.meta start，finish_audio 之前发 end；
     两帧同 seg，t1 > t0，frames 和区间对得上，start 带 played_ms；
@@ -54,12 +54,12 @@ async def mock_clock(port: int) -> dict:
 
 async def main():
     sandbox = Path(tempfile.mkdtemp(prefix="clock-proto-"))
-    svc = Services({"id": "clock-proto", "title": "时钟协议", "subtitle": "clock/hold"},
+    svc = Services({"id": "clock-proto", "title": "时钟协议", "subtitle": "clock"},
                    sandbox, engine="mock")
     c = None
     try:
         svc.start()
-        st, d = await svc.post("/__newshow", {"title": "时钟协议", "subtitle": "clock/hold"})
+        st, d = await svc.post("/__newshow", {"title": "时钟协议", "subtitle": "clock"})
         if st != 200 or not d.get("ok"):
             bad("建场", str(d)[:80])
             return 1

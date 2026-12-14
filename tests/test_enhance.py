@@ -153,6 +153,14 @@ def main():
     ok &= check("AGC 人声抬增益", agc.gain > 1.0, "gain=%.2f (%.1f dB)" % (agc.gain, agc.db))
     ok &= check("AGC 增益有上限", agc.gain <= 31.6 + 1e-6, "gain=%.2f" % agc.gain)
 
+    # 8b attack 要快：一句话的起音（600ms）就得有明显增益。
+    # 旧线性步进（0.008/帧）这里只能到 1.24，等于没开；一阶平滑 60ms 应接近目标。
+    agc2 = Agc()
+    for _ in range(30):   # 30 帧 = 600ms
+        agc2.apply(soft, speech=True)
+    ok &= check("AGC attack 快（600ms 明显抬）", agc2.gain >= 2.0,
+                "gain=%.2f (%.1f dB)" % (agc2.gain, agc2.db))
+
     print("----------------------------------------------")
     print("通过" if ok else "不通过")
     return 0 if ok else 1

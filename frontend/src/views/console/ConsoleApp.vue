@@ -106,10 +106,10 @@ const directorModels = visibleAvatarModels()
 // 换供应商时新 id 不用改前端也能试。
 const VOICE_IDS = ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer']
 // 音源：当前用的是哪个输入 + 本机能选哪些。文件名/标签都在服务端 /__health 里，
-// 这里只负责显示和「换」。自动挑法会挑到无线接力麦（iPhone/AirPods），
-// 那种麦一半帧是零，人得能一眼看见、一手换掉。
+// 这里只负责显示和「换」。
 const micDevs = ref<string[]>([])
 const micDevNow = ref('')
+const micRefreshBusy = ref(false)
 
 // 音频健康：慢信号走 /__health（2 秒），快信号走 SSE levels（100ms）。
 // 两边分开记：电平回答「设备有没有出声」，识别龄回答「引擎听没听见」——
@@ -1070,6 +1070,28 @@ async function onPickMic(e: Event) {
   }
 }
 
+async function onRefreshMic() {
+  if (micRefreshBusy.value) return
+  micRefreshBusy.value = true
+  try {
+    const r = await fetch('/__mic_refresh', { method: 'POST' })
+    const d = await r.json().catch(() => ({}))
+    if (r.ok && d.ok) {
+      toast('正在重扫输入设备…')
+      // 舞台页重扫 + 报回要一小会儿；等它把 mic_devices 推回来再刷下拉。
+      await sleep(600)
+      await loadRtcCfg()
+      toast('设备列表已刷新')
+    } else {
+      toast('没刷新：' + (d.why || '服务没应'))
+    }
+  } catch {
+    toast('没刷新：服务没应')
+  } finally {
+    micRefreshBusy.value = false
+  }
+}
+
 const nowStrip = computed(() => {
   const parts: string[] = []
   if (S.phase === 'live') {
@@ -1652,11 +1674,16 @@ onUnmounted(() => {
     <div class="sec-h"><span>音频 · 采集与识别</span><span>{{ audioModeLabel }}</span></div>
 
     <div class="audio-h"><span>采集</span><span>{{ micStateLabel }}</span></div>
-    <select class="voice-id mic-sel" :value="micDevNow" aria-label="输入音源" @change="onPickMic">
-      <option v-if="!micDevs.length" :value="micDevNow">{{ micDevNow ? shortDev(micDevNow) : '舞台页还没报设备' }}</option>
-      <option v-else-if="micDevNow && !micDevs.includes(micDevNow)" :value="micDevNow">{{ shortDev(micDevNow) }}（当前）</option>
-      <option v-for="d in micDevs" :key="d" :value="d">{{ micOptionLabel(d) }}</option>
-    </select>
+    <div class="mic-sel-row">
+      <select class="voice-id mic-sel" :value="micDevNow" aria-label="输入音源" @change="onPickMic">
+        <option v-if="!micDevs.length" :value="micDevNow">{{ micDevNow ? shortDev(micDevNow) : '舞台页还没报设备' }}</option>
+        <option v-else-if="micDevNow && !micDevs.includes(micDevNow)" :value="micDevNow">{{ shortDev(micDevNow) }}（当前）</option>
+        <option v-for="d in micDevs" :key="d" :value="d">{{ micOptionLabel(d) }}</option>
+      </select>
+      <button class="mic-refresh" type="button" :disabled="micRefreshBusy" :aria-pressed="micRefreshBusy"
+              title="重扫输入设备：新插的 USB/蓝牙麦要重扫才会出现在列表里"
+              @click="onRefreshMic">{{ micRefreshBusy ? '…' : '⟳' }}</button>
+    </div>
 
     <div class="mic-meter" :class="{ quiet: !micHasSignal, low: micLowNow }" role="img" :aria-label="'麦克风电平 ' + micDbLabel">
       <i :style="{ width: micPct + '%' }"></i>
@@ -2301,8 +2328,41 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.mic-sel-row {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
 .mic-sel {
   margin: 0 0 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.mic-refresh {
+  flex: 0 0 auto;
+  width: 34px;
+  margin: 0 0 8px;
+  padding: 0;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line-hi);
+  border-radius: 9px;
+  cursor: pointer;
+  transition: border-color 0.2s, box-shadow 0.2s, color 0.2s;
+}
+.mic-refresh:hover:not(:disabled) {
+  border-color: var(--cool);
+  box-shadow: 0 0 0 1px rgba(63, 224, 255, 0.25);
+}
+.mic-refresh:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.mic-refresh:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 /* 音频块：采集段标题 + 一根电平条。电平条是 100ms 刷新的纯展示，不承载交互。 */
 .audio-h {

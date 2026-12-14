@@ -28,7 +28,7 @@ from app.turn.core import (
 )
 from app.turn.assist import AssistManager
 from app.turn.engine import get_show_engine
-from app.turn.pump import AudioPump
+from app.turn.pump import AudioPump, ListenPump
 from app.turn.turnstate import TurnState
 from app.turn.watchdog import TICK_S, stall_reason
 from app.turn.hub import HUB
@@ -1297,46 +1297,8 @@ async def translate_loop(ws, sess, emit, R):
                 sess.vad_hop_ms = vad.hop_ms
             # 聆听 lane 自己的回合状态，和主对话互不影响。
             turn = TurnState()
-
-            async def pump():
-                _seg = None
-                while True:
-                    item = await q.get()
-                    # 队列里是 (pcm, t_ms)：聆听/翻译会话同样按全场时钟记段落。
-                    if isinstance(item, tuple):
-                        data, t_ms = item
-                    else:
-                        data, t_ms = item, None
-                    if t_ms is None:
-                        try:
-                            from show import clock as _clock
-                            t_ms = _clock.t_ms()
-                        except Exception:
-                            t_ms = 0
-                    try:
-                        await eng.push_audio(data)
-                        sess.up_pushed += 1
-                        sess.up_last_push = time.monotonic()
-                        if _seg is not None:
-                            _seg["frames"] += 1
-                    except Exception:
-                        return
-                    for ev_name in vad.feed(data) if vad is not None else ():
-                        if ev_name == "speech_started":
-                            turn.answering = False
-                            _seg = {"t0": t_ms, "vad_t0": t_ms, "frames": 1}
-                        elif ev_name == "speech_stopped" and not turn.answering:
-                            turn.answering = True
-                            try:
-                                await eng.trigger()
-                            except Exception as e:
-                                turn.answering = False
-                                log("开轮失败（语音说完）：%s", e,
-                                    kind=KIND_ALERT, warn=True)
-                            _note_speech(sess, _seg, t_ms, data)
-                            _seg = None
-
-            pump_task = asyncio.create_task(pump())
+            _lp = ListenPump(q, vad, eng, sess, turn=turn, note_speech=_note_speech)
+            pump_task = asyncio.create_task(_lp.run())
             if bypass:
                 log("聆听会话已开（只记，不翻译）", kind=KIND_SESSION)
             else:

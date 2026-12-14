@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from app.audio.vad import rms  # noqa: F401  归一化 RMS 的唯一实现
+from app.audio.vad import rms
 
-__all__ = ["rms", "resample", "frame_dbfs", "NoiseGate", "noise_gate"]
+__all__ = ["resample", "frame_dbfs", "NoiseGate"]
 
 
 def resample(x, num, den):
@@ -48,17 +48,6 @@ def frame_dbfs(pcm: bytes) -> float:
     if not a.size:
         return -120.0
     return 20.0 * float(np.log10(max(rms(a), 1e-8)))
-
-
-def noise_gate(pcm: bytes, threshold_db: float) -> tuple[bytes, bool]:
-    """无状态噪声门：低于阈值的帧填零。返回 (处理后的 PCM, 是否被门控)。
-
-    离线检查 / 一次性工具用这个；实时链路用 NoiseGate（带迟滞，防门槛抖动）。
-    填零（而非丢帧）保住了本地 VAD 的静音检测和协议时序。
-    """
-    if frame_dbfs(pcm) < threshold_db:
-        return bytes(len(pcm)), True
-    return pcm, False
 
 
 class NoiseGate:

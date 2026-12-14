@@ -67,8 +67,9 @@ def static() -> None:
         "rtc_loop 发 clock.hello")
     (ok if "audio_meta_start" in pump and "audio_meta_end" in pump else bad)(
         "音频泵发 audio.meta start/end")
-    (ok if "assist,assist.pull,clock,hold" in feats else bad)(
-        "默认协商 clock,hold")
+    (ok if "assist,assist.pull,clock" in feats and "features_remove" in feats
+     and "VOICE_FEATURES_REMOVE" in feats else bad)(
+        "默认协商 clock（hold 已移除，features_remove 兜底）")
 
 
 async def main() -> int:
@@ -100,7 +101,7 @@ async def main() -> int:
         health = await svc.wait_stream(timeout=30)
         feats = (health.get("engine_protocol") or {}).get("features") or []
         (ok if "clock" in feats else bad)("真网关回显 clock", str(feats))
-        (ok if "hold" in feats else bad)("真网关回显 hold", str(feats))
+        (ok if "hold" not in feats else bad)("真网关不再回显 hold（已移除）", str(feats))
 
         await c.stream(pcm, tail_ms=800)
         got = await c.wait_for(

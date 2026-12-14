@@ -206,6 +206,15 @@ async def ws_handler(request):
                         await asyncio.wait_for(asyncio.shield(task), 1.0)
                     except asyncio.TimeoutError:
                         pass
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        # rtc_loop 在等待窗口内就崩了（握手超时/403/网关拒绝）：
+                        # wait_for(shield(task)) 会把 task 的异常重新抛出来，
+                        # 这里若不接住，它会逃逸出 supervisor 把整个重连循环
+                        # 炸掉，之后只能靠手动刷新页面才能恢复。跳出，交给
+                        # 下面的 await task 统一收尸 + 记账 + 退避重连。
+                        break
                     if ACT.get("leader") is not ws:
                         task.cancel()
                         break
@@ -433,6 +442,10 @@ async def ws_handler(request):
                     except Exception as e:
                         log("上行前处理失败，改直通：%s", e, kind=KIND_ALERT, warn=True)
                         sess.enhancer = None
+                # 静音门之前的信号：这是「谱减+AGC 之后、填零之前」的干净人声。
+                # 端点 VAD 必须看这份 —— 静音门填零只该影响「送引擎」，不该污染
+                # 「这个人说没说完」的判断，否则弱人声被门掉后端点 VAD 会误判断句。
+                pre_gate = pcm
                 # 静音门控：低于阈值的帧填零再送引擎。没人说话时麦克风收进来的
                 # 是 -45~-54 dBFS 底噪，服务端 VAD 会把它判成"语音"→断句→ASR 脑补
                 # 乱码（幽灵）。填零（而非丢帧）保住了本地 VAD 的静音检测和协议时序。
@@ -462,14 +475,14 @@ async def ws_handler(request):
                         try:
                             sess.push_tap.add(pcm, "tr_" + kind, raw_db, out_db,
                                               seq=getattr(sess.mic, "last_seq", None))
-                            sess.tr_q.put_nowait((pcm, t_ms))
+                            sess.tr_q.put_nowait((pcm, pre_gate, t_ms))
                             sess.up_queued = getattr(sess, "up_queued", 0) + 1
                         except asyncio.QueueFull:
                             sess.up_drops += 1     # 静默丢帧：一定要记账
                         continue
                     if not hasattr(sess, "tr_pre"):
                         sess.tr_pre = []
-                    sess.tr_pre.append((pcm, t_ms))
+                    sess.tr_pre.append((pcm, pre_gate, t_ms))
                     if len(sess.tr_pre) > 90:
                         sess.tr_pre.pop(0)
                     continue
@@ -477,7 +490,7 @@ async def ws_handler(request):
                     try:
                         sess.push_tap.add(pcm, kind, raw_db, out_db,
                                           seq=getattr(sess.mic, "last_seq", None))
-                        sess.rtc_q.put_nowait((pcm, t_ms))
+                        sess.rtc_q.put_nowait((pcm, pre_gate, t_ms))
                         sess.up_queued = getattr(sess, "up_queued", 0) + 1
                     except asyncio.QueueFull:
                         sess.up_drops += 1
@@ -489,7 +502,7 @@ async def ws_handler(request):
                     # 不走无热词、无委托、不过滤语气词的断句路径。
                     if not hasattr(sess, "rtc_pre"):
                         sess.rtc_pre = []
-                    sess.rtc_pre.append((pcm, t_ms))
+                    sess.rtc_pre.append((pcm, pre_gate, t_ms))
                     if len(sess.rtc_pre) > 250:       # 250 * 20ms ≈ 5 秒
                         sess.rtc_pre.pop(0)
                     continue

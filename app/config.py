@@ -152,7 +152,18 @@ class Config:
         """连接时协商的 features（逗号分隔）。"""
         return os.environ.get(
             "VOICE_FEATURES",
-            "assist,assist.pull,clock,hold").strip()
+            "assist,assist.pull,clock").strip()
+
+    @property
+    def features_remove(self) -> str:
+        """强制移除的 features（逗号分隔），优先级高于一切来源。
+
+        `hold` 的语义是「用户开口即暂停下行音频」——表现为一采集到语音就
+        立刻打断 AI。rtc.json 的 base 里可能硬编码了 `features=…,hold`，
+        光改 `features` 默认值不够；这里显式移除，且可被环境变量覆盖。
+        要恢复 hold 就设 VOICE_FEATURES_REMOVE=""。
+        """
+        return os.environ.get("VOICE_FEATURES_REMOVE", "hold").strip()
 
     @property
     def rtc_codec(self) -> str:

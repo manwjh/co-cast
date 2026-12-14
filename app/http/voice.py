@@ -547,6 +547,19 @@ async def mic_device_endpoint(request):
     return web.json_response({"ok": True, "label": label, "heard": bool(heard)})
 
 
+async def mic_refresh_endpoint(request):
+    """导演台「刷新设备」：让持有麦克风权限的那一页重新枚举输入设备。
+
+    只有握着麦克风权限的舞台页拿得到完整 label（服务端枚举不了麦克风），
+    所以这里不自查，只广播一句；页面收到后重新 enumerateDevices 并把最新的
+    mic_devices 报回来（见 app/turn/ws.py 的 mic_devices），/__health 的下拉随之更新。
+    """
+    heard = await _broadcast({"type": "mic_rescan"})
+    log("刷新输入设备：%s", "已通知舞台页重扫" if heard else "现在没有舞台页在跑",
+        kind=KIND_SESSION)
+    return web.json_response({"ok": True, "heard": bool(heard)})
+
+
 async def subtitle_endpoint(request):
     """字幕：含外部音源 / 仅对话。"""
     try:

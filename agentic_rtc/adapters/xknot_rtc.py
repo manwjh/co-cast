@@ -123,12 +123,17 @@ def _uri_param(uri: str, name: str) -> str:
 
 def _with_features(uri: str) -> str:
     features = _cfg.features
-    if not features:
+    remove = getattr(_cfg, "features_remove", "") or ""
+    if not features and not remove:
         return uri
     parts = urlsplit(uri)
     q = dict(parse_qsl(parts.query))
     have = {x for x in (q.get("features") or "").split(",") if x}
     have.update(x for x in features.split(",") if x)
+    # 强制移除（默认去掉 hold：不再「开口即暂停下行」）。rtc.json 的 base
+    # 里可能硬编码了 hold，光改 features 默认值不够，这里显式减掉。
+    for x in remove.split(","):
+        have.discard(x.strip())
     q["features"] = ",".join(sorted(have))
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(q), parts.fragment))
 
@@ -166,10 +171,12 @@ class XknotRTC(VoiceEngine):
         # speech_text:true，下行 speech.text 事件只记录日志、不参与业务。
         self.speech_text = bool(speech_text)
         self.timeout = timeout
-        # WSS 握手单独设 3s 超时，避免偶发 TLS 挂起拖住重连。
+        # WSS 握手单独设超时，避免偶发 TLS 挂起拖住重连。实测引擎网关握手
+        # 约 2.5s（TLS + upgrade + 网关处理），3s 太紧——网关一忙就误判超时，
+        # 反复打断重连。给 8s 留出余量，仍远小于 20s 的整连接超时。
         self.open_timeout = float(
             open_timeout if open_timeout is not None
-            else (os.environ.get("RTC_OPEN_TIMEOUT") or 3.0))
+            else (os.environ.get("RTC_OPEN_TIMEOUT") or 8.0))
         self._ws = None
         self._streamed = False
         self.session_id = ""
