@@ -1610,6 +1610,22 @@ function performanceLoop(now: number) {
   performanceFrame = requestAnimationFrame(performanceLoop)
 }
 
+function lightSwatchOf(id: StudioLight): string {
+  return lightModes.find((item) => item.id === id)?.color ?? 'transparent'
+}
+
+function onLightChange(event: Event) {
+  const id = (event.target as HTMLSelectElement).value as StudioLight
+  if (id) selectLight(id)
+}
+
+const avatarModelHint = computed(() => avatarModels.find((item) => item.id === avatarModel.value)?.hint ?? '')
+
+function onAvatarModelChange(event: Event) {
+  const id = (event.target as HTMLSelectElement).value as AvatarModel
+  if (id) setAvatarModel(id)
+}
+
 function selectLight(id: StudioLight) {
   if (sectionLocked('light')) {
     notify('直播中灯光已锁')
@@ -2680,11 +2696,16 @@ onUnmounted(() => {
         </section>
         <section>
           <h3>灯光颜色</h3>
-          <div class="secondary-shots light-grid">
-            <button v-for="item in lightModes" :key="item.id" type="button" :disabled="sectionLocked('light')" :class="{ active: lightMode === item.id }" @click="selectLight(item.id)">
-              <i class="light-swatch" :style="{ background: item.color }" aria-hidden="true"></i>
-              <span>{{ item.name }}</span>
-            </button>
+          <div class="preset-row">
+            <select
+              :value="lightMode"
+              :disabled="sectionLocked('light')"
+              aria-label="灯光颜色"
+              @change="onLightChange"
+            >
+              <option v-for="item in lightModes" :key="item.id" :value="item.id">{{ item.name }}</option>
+            </select>
+            <i class="light-swatch" :style="{ background: lightSwatchOf(lightMode) }" aria-hidden="true"></i>
           </div>
         </section>
         <section>
@@ -2789,11 +2810,17 @@ onUnmounted(() => {
           <h3>主播形象</h3>
           <p class="settings-note">形象跟人设卡走：这里改了会同步到场次状态；导演台保存那张卡时，以卡上的形象为准。</p>
           <h4 class="sub-head">形象模型</h4>
-          <div class="secondary-shots outfit-grid model-grid">
-            <button v-for="item in avatarModels" :key="item.id" type="button" :class="{ active: avatarModel === item.id }" @click="setAvatarModel(item.id)">
-              <span>{{ item.name }}</span><em>{{ item.hint }}</em>
-            </button>
+          <div class="preset-row">
+            <select
+              :value="avatarModel"
+              aria-label="形象模型"
+              @change="onAvatarModelChange"
+            >
+              <option v-for="item in avatarModels" :key="item.id" :value="item.id">{{ item.name }}</option>
+            </select>
+            <span class="preset-count">{{ avatarModels.length }} 个</span>
           </div>
+          <p v-if="avatarModelHint" class="settings-note">{{ avatarModelHint }}</p>
           <p class="settings-note">{{ avatarModels.length }} 个模型都验过契约（20 骨 + 9 表情），切换是热换不刷新。体型/肤色/服装的差异已由模型本身覆盖，这里只换模型。</p>
         </section>
       </aside>

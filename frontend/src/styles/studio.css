@@ -1360,33 +1360,6 @@ a:focus-visible {
 }
 
 /* 主播形象：身体/肤色/服装，两列排布，名字 + 说明。 */
-.outfit-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.outfit-grid button em {
-  color: #b0b0b5;
-  font-style: normal;
-  font-size: 9px;
-  line-height: 1.3;
-}
-
-.outfit-grid button.active em {
-  color: rgba(10, 132, 255, 0.75);
-}
-
-/* 形象模型有 120 个（Rocketbox 115 + 5），两列会拉得比整页还长：三列 + 限高滚动。 */
-.model-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  max-height: 236px;
-  overflow-y: auto;
-  padding-right: 4px;
-}
-
-.model-grid button em {
-  display: none;
-}
-
 /* 主播形象子分组标题：身体 / 肤色 / 服装。 */
 .settings-panel .sub-head {
   margin: 13px 0 7px;
@@ -1399,24 +1372,6 @@ a:focus-visible {
 
 .settings-panel .sub-head:first-of-type {
   margin-top: 0;
-}
-
-/* 灯光颜色：带色块圆点的网格。 */
-.light-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.light-grid button {
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-  min-height: 40px;
-}
-
-.light-grid button span {
-  font-family: inherit;
-  font-size: 10px;
-  color: var(--studio-ink-soft);
 }
 
 .light-swatch {
