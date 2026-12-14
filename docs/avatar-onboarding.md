@@ -9,11 +9,11 @@
 
 程序化姿态、IK、语义动作全部**按骨骼名**找节点，表情**按 morph 名**找通道，走路标定**按髋骨世界高度**换算步幅。名字/单位对不上时 three 不报错，只会表现为「骨骼不动」「嘴不动」「走路没起伏」——线上看起来像动画坏了，其实是模型不合格。所以宁可加载时拒收并给出明确原因，也不要一个人站桩。
 
-当前模型库共 5 个来源 119 个模型：
+当前模型库共 5 个来源 118 个模型：
 
 | 来源 | 根节点 | 髋高（米制） | 分级 |
 |---|---|---|---|
-| RPM（brunette / brunette-t） | `Armature` | 1.037 m | `native` |
+| RPM（brunette） | `Armature` | 1.037 m | `native` |
 | MakeHuman（mpfb） | `Armature` | 0.971 m | `native` |
 | Avaturn | `Armature` | 1.010 m | `native` |
 | MetaPerson（avatarsdk） | `Armature` | 0.934 m | `native` |
@@ -56,7 +56,7 @@ browInnerUp
 
 | 档 | 判定 | 含义 | 示例 |
 |---|---|---|---|
-| `native` | 骨架/朝向/髋骨/表情全部对齐 RPM 约定 | 动画零换算直接复用 | 5 个 RPM 系模型 |
+| `native` | 骨架/朝向/髋骨/表情全部对齐 RPM 约定 | 动画零换算直接复用 | 4 个 RPM 系模型 |
 | `adapted` | 契约通过，但 rest 朝向或髋骨单位没对齐 | 靠运行时换算救场，极端动作不自然 | Rocketbox × 114 |
 | `experimental` | 契约不全或未验证 | 默认不展示；契约校验会拒收，不会真上台 | （预留） |
 

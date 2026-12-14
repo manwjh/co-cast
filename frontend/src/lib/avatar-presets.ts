@@ -13,7 +13,7 @@ import { ROCKETBOX_MODELS } from './rocketbox-presets'
  * 不刷新页面。换异骨架的模型要重跑 frontend/scripts/bake_ual_clips.py，否则动画绑不上。
  */
 export type AvatarModel =
-  | 'default' | 'brunette-t' | 'mpfb' | 'avaturn' | 'avatarsdk'
+  | 'default' | 'mpfb' | 'avaturn' | 'avatarsdk'
   | (typeof ROCKETBOX_MODELS)[number]['id']
 
 /**
@@ -60,22 +60,13 @@ export const AVATAR_MODELS: AvatarModelOption[] = [
     capabilities: NATIVE_CAPS,
     hint: 'ReadyPlayerMe 骨架 · 现有动画可直接复用',
   },
-  // 以下四个是 TalkingHead 仓库（MIT）带的示例形象，骨架同为 ReadyPlayerMe 系，
+  // 以下三个是 TalkingHead 仓库（MIT）带的示例形象，骨架同为 ReadyPlayerMe 系，
   // 契约（20 骨 + 9 表情）逐项验过，拷进来即可热换。授权各不相同，仅作本机研究用：
-  //   brunette-t / avaturn / avatarsdk = 出品方非商用授权
+  //   avaturn / avatarsdk = 出品方非商用授权
   //   mpfb = Blender+MPFB，CC0（唯一可商用的一个）
   // vroid.glb 没有列进来：它要 meshopt 解码，实测在无头环境里会卡住不返回，
   // 换成它会得到一个永不上场的空台。要试就单独把 meshopt 链路修好再加。
   // 对外发布前按各自条款替换（见 docs 里对形象来源的评估）。
-  {
-    id: 'brunette-t',
-    name: '半拍（T-pose）',
-    url: '/avatars/brunette-t.glb',
-    rig: 'rpm',
-    tier: 'native',
-    capabilities: NATIVE_CAPS,
-    hint: '同一张脸的 T-pose 版 · 2.8 MB，最轻',
-  },
   {
     id: 'mpfb',
     name: 'MakeHuman 女',

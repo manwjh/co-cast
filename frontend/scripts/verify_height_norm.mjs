@@ -19,7 +19,7 @@ function loadGlb(p) {
 }
 
 const files = [
-  'brunette.glb', 'brunette-t.glb', 'mpfb.glb', 'avaturn.glb', 'avatarsdk.glb',
+  'brunette.glb', 'mpfb.glb', 'avaturn.glb', 'avatarsdk.glb',
   'rocketbox/rb-male-adult-09.glb', 'rocketbox/rb-female-adult-01.glb',
 ]
 
