@@ -138,14 +138,14 @@ def main():
     mcp_stop = motion_body.find("} else if (event.stop) {")
     case("MCP stop 先过来源闸门且不吞前置步骤",
          accept_ext >= 0 and mcp_stop > accept_ext
-         and motion_body.find("performance?.execute(steps)") >= 0
-         and motion_body.find("performance?.execute(steps)") < mcp_stop)
+         and motion_body.find("startPerformance(steps,") >= 0
+         and motion_body.find("startPerformance(steps,") < mcp_stop)
     accept_idx = motion_body.find("if (!motionGate.accept(event)) return")
     dsh_stop_idx = motion_body.find("if (event.stop && !event.sequence?.length)")
     case("DSH stop 先过回合闸门",
          accept_idx >= 0 and dsh_stop_idx > accept_idx)
     dsh_part = motion_body[accept_idx:] if accept_idx >= 0 else ""
-    dsh_exec = dsh_part.find("performance?.execute(event.sequence)")
+    dsh_exec = dsh_part.find("startPerformance(event.sequence,")
     case("DSH stop 带前置步骤时照常执行",
          dsh_exec >= 0 and dsh_stop_idx >= 0
          and dsh_part.find("if (event.stop && !event.sequence?.length)") >= 0
@@ -173,6 +173,29 @@ def main():
          and "avatar.setPhase(avatarPhase)" in scene_lib)
     case("热换显式广播 ready=false",
          "notifyAvatarEvent('modeChange', avatar.state())" in scene_lib)
+
+    # M4-F5-01：抢占旧序列前必须先停旧序列（让旧 stopped 按旧 context 回执），
+    # 不能让新请求的 context 被旧终态错误清掉。
+    preempt_fn = re.search(
+        r"function preemptPerformance\(\) \{(.*?)\n\}", studio_vue, re.S)
+    start_fn = re.search(
+        r"function startPerformance\(actions: PerformanceAction\[\],"
+        r"(.*?)\n\}", studio_vue, re.S)
+    preempt_body = preempt_fn.group(1) if preempt_fn else ""
+    start_body = start_fn.group(1) if start_fn else ""
+    case("开新序列前先停旧序列",
+         "performance.stop()" in preempt_body
+         and "preemptPerformance()" in start_body
+         and "performanceContext = context" in start_body)
+    case("MCP/DSH 序列都经过统一抢占入口",
+         "startPerformance(steps," in studio_vue
+         and "startPerformance(event.sequence," in studio_vue
+         and "performance?.execute(steps)" not in studio_vue
+         and "performance?.execute(event.sequence)" not in studio_vue)
+    case("MCP 空序列 stop 也先停旧序列再挂新回执",
+         bool(re.search(
+             r"else if \(event\.stop\) \{\s*preemptPerformance\(\)\s*"
+             r"performanceContext =", studio_vue)))
 
     print("-" * 56)
     print("%d/%d 通过" % (sum(OK), len(OK)))

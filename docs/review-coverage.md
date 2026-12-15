@@ -10,6 +10,7 @@
 - CI 门禁：本轮 P0/P1 回归均在现有 CI 步骤内；`tests/test_loop_manifest.py` 校验 69 个 `test_*.py`（63 个进 CI、6 个豁免），并新增 console/UI 隔离与 prompt 计数守卫。
 - 审查后变更：F-041–F-046 及测试/文档漂移修复是在逐行审查之后落地的；修改的 diff 已复核并补回归。文件记录为审查时覆盖范围，行号可能随修复略有偏移；最终工作树全量回归结果见 `docs/milestones.md`。
 - M4 后延续修复：收口后继续修了 44 条 P2（B1-01、B2-01、B2-03、B2-04、B2-05、B3-02、B4-01、B4-02、B4-03、B4-04、B5-02、B6-01、B6-02、B6-03、B7-02、B7-06、B8-02、F1-01、F1-02、F1-03、F1-04、F2-02、F2-03、F2-04、F3-01、F4-01、F4-02、F4-03、F5-01、F6-01、F6-02、F7-01、T2-02、T2-03、T3-02、T4-01、T4-02、U1-01、U1-03、U2-01、U2-02、U2-07、U2-08、U2-09），逐条处置已在本表中更新；隔离全量回归仍为 71/71。
+- 历史 P2：F-010 / F-011 / F-012 / F-022 / F-029 / F-030 / F-032（7 条，非本轮 M4 新发现）也在 M4 后修复，见 `docs/milestones.md` 的“历史 P2 收口”。
 - 批次：22 个；文件覆盖 **339/339**；审查新发现 **238** 条（P0 1 / P1 5 / P2 51 / P3 181）。
 - 处置结果（截至 M4 后延续修复）：已修 **74** 条；剩余 P2 **0** 条；剩余 P3 **164** 条接受为已知限制；P0/P1 待处理 **0** 条。M4 的发布阻断项为 0（逐条见“审查发现”）。
 
@@ -79,7 +80,7 @@
 - **M4-F4-01**（P2，`frontend/src/lib/studio-avatar.ts:1215`）：GLB 加载失败时 loadError 不广播，宿主错误界面不会出现；回归 `tests/test_studio_route.py`。
 - **M4-F4-02**（P2，`frontend/src/lib/studio-avatar.ts:1257`）：setSemantic(null) 不打断正在播的一次性动作，stop 后仍继续鞠躬/行礼；回归 `tests/test_studio_semantics.cjs`。
 - **M4-F4-03**（P2，`frontend/src/lib/studio-scene.ts:2180`）：热换形象丢弃当前体态/语义/表情状态，且不广播新实例的 ready=false；回归 `tests/test_studio_route.py`。
-- **M4-F5-01**（P2，`frontend/src/lib/studio-performance.ts:296`）：execute 抢占上一段序列时不清理语义/行走状态，新走位会被旧语义层压成滑步；回归 `tests/test_studio_performance.cjs`。
+- **M4-F5-01**（P2，`frontend/src/lib/studio-performance.ts:296`）：execute 抢占上一段序列时不清理语义/行走状态，新走位会被旧语义层压成滑步；回归 `tests/test_studio_performance.cjs + tests/test_studio_route.py`。
 - **M4-F6-01**（P2，`frontend/src/lib/studio-sky.ts:184`）：/__sky 下发的云量字段是 cloud_cover，前端按 cloudCover 读取，云量变 NaN、云层永远不渲染；回归 `tests/test_flow.py`。
 - **M4-F6-02**（P2，`frontend/src/lib/voice-client.ts:387`）：并发开麦时旧 doStart 会停止并清空新采集的 stream，MediaStreamTrack 失去引用后关麦/stop 无法停止麦克风；回归 `tests/test_client.cjs`。
 - **M4-F7-01**（P2，`frontend/src/composables/useVoice.ts:307`）：语音 WS 重连后 busy 过程状态不清理，丢失 busy:false 会让演播室对词屏永久锁住；回归 `tests/test_studio_route.py`。
@@ -498,7 +499,7 @@
 
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
-| M4-F5-01 | P2 | `frontend/src/lib/studio-performance.ts:296` | execute 抢占上一段序列时不清理语义/行走状态，新走位会被旧语义层压成滑步 | 已修（tests/test_studio_performance.cjs） |
+| M4-F5-01 | P2 | `frontend/src/lib/studio-performance.ts:296` | execute 抢占上一段序列时不清理语义/行走状态，新走位会被旧语义层压成滑步 | 已修（tests/test_studio_performance.cjs + tests/test_studio_route.py） |
 | M4-F5-02 | P3 | `frontend/src/lib/studio-performance.ts:289` | gesture 步骤的 duration 到期后不归位，后续步骤全程保留该手势 | 接受（已知限制） |
 | M4-F5-03 | P3 | `frontend/src/lib/studio-holo-world.ts:924` | invalidate 无 id 时只重建当前 desired 世界，缓存中的其它世界与在途加载不会失效 | 接受（已知限制） |
 | M4-F5-04 | P3 | `frontend/src/lib/studio-holo-world.ts:828` | GLB 的 yaw 绕 holder 原点旋转，偏心模型的 bbox 中心会偏离 fitGlb 算好的目标位置 | 接受（已知限制） |

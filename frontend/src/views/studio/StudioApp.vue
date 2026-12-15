@@ -35,7 +35,7 @@ import { createStudioDirector } from '@/lib/studio-director'
 import { createMotionGate } from '@/lib/studio-motion'
 import AvatarDemoPanel from '@/views/studio/AvatarDemoPanel.vue'
 import { createStudioPerformance, type PerformanceEvent } from '@/lib/studio-performance'
-import { focusApproach } from '@/lib/studio-capabilities'
+import { focusApproach, type PerformanceAction } from '@/lib/studio-capabilities'
 import { AVATAR_MODELS, resolveAvatarModel, type AvatarModel } from '@/lib/avatar-presets'
 import { DRILLS, planRehearsalStart, type Drill, type RehearsalKind } from '@/lib/studio-rehearsal'
 import { createCommandGate, describeReject, type RejectReason } from '@/lib/studio-command'
@@ -138,7 +138,7 @@ if (new URLSearchParams(location.search).has('debug')) {
     return true
   }
   ;(window as unknown as Record<string, unknown>).__cue = (actions: unknown[]) => {
-    performance?.execute(actions as never)
+    startPerformance(actions as PerformanceAction[], null)
     return true
   }
   // 窗口接入的自检：不靠截图判断「按钮亮了但槽位分区没画面」。
@@ -327,6 +327,18 @@ let stopStateSync: (() => void) | null = null
 let stopVoiceSync: (() => void) | null = null
 let performance: ReturnType<typeof createStudioPerformance> | null = null
 let performanceContext: { session_id: string; turn_id: number } | null = null
+function preemptPerformance() {
+  if (performance?.getState().status === 'running') performance.stop()
+}
+
+/** 开新序列前先停旧序列：旧 stopped 必须按旧 context 回执，不能算到新请求头上。 */
+function startPerformance(actions: PerformanceAction[],
+                          context: { session_id: string; turn_id: number } | null) {
+  preemptPerformance()
+  performanceContext = context
+  performance?.execute(actions)
+}
+
 let performanceFrame = 0
 let performanceLast = 0
 let performanceDriving = false
@@ -923,7 +935,7 @@ function applyDrillBody(drill: Drill) {
   if (!scene) return
   if (drill.cue) {
     // 队列本身就是「一次一段」：execute 会顶掉上一段，不会叠着跑。
-    performance?.execute(drill.cue)
+    startPerformance(drill.cue, null)
     return
   }
   const look = drill.look
@@ -2420,16 +2432,20 @@ onMounted(async () => {
             reason: event.reason || 'MCP',
           })
         }
-        // 外部 cue 也发回执：MCP 的 avatar_status 靠它拿终态。
-        performanceContext = {
-          session_id: event.session_id || '',
-          turn_id: event.turn_id || 0,
-        }
         const steps = event.sequence || []
         if (steps.length) {
           // stop 是 cue 的截断标记：后面的步骤后端已丢弃，前面这些照跑。
-          performance?.execute(steps)
+          // 外部 cue 也发回执：MCP 的 avatar_status 靠它拿终态。
+          startPerformance(steps, {
+            session_id: event.session_id || '',
+            turn_id: event.turn_id || 0,
+          })
         } else if (event.stop) {
+          preemptPerformance()
+          performanceContext = {
+            session_id: event.session_id || '',
+            turn_id: event.turn_id || 0,
+          }
           performance?.stop()
         } else {
           performanceContext = null
@@ -2452,8 +2468,10 @@ onMounted(async () => {
         reason: event.reason,
       })
       if (event.sequence?.length) {
-        performanceContext = { session_id: event.session_id, turn_id: event.turn_id }
-        performance?.execute(event.sequence)
+        startPerformance(event.sequence, {
+          session_id: event.session_id,
+          turn_id: event.turn_id,
+        })
       }
     },
   })

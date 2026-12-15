@@ -3,6 +3,7 @@
 > 只定义**代码质量目标与验收口径**，不是功能路线图。
 > 基线：`0.35.0`，commit `ae67aa2`（2026-12-14）。
 > 当前：M0、M1、M2、M3、M4 已收口；版本候选 `0.36.0`（未打 tag）。
+> 状态：M4 审查新发现的 P2 与 7 条历史 P2 已于 2026-12-15 清账；前序章节的“延期”以后续章节为准。
 
 ## 规则
 
@@ -181,7 +182,7 @@ M3 收口回归：隔离副本设置 `XKNOT_SRC=../xknot_tools_api` 后，71 项
 - 回归：`tests/test_flow.py`、`test_text_barge.py`、`test_none_silent.py`、`test_assist_pull.py`、`test_knowledge.py`、`test_research.py`、`test_rtc_api_v6.py`、`test_console.py`、`test_studio_route.py`、`test_studio_semantics.cjs`、`test_studio_performance.cjs`、`test_conversation.py`、`test_director_client.py`、`test_persona_apply.py`、`test_holo_export.py`、`test_cassette.py` 等；工具项采用 in-process 自检/单测证据（未新增 CI 文件）。
 - 状态机：B2-04 用服务端 `turn_id` + 已放弃轮集合过滤旧终态；B2-05 在 `finish_audio` 后进入 `waiting`，none/服务端 listening/空转写/语气词/回声兜底退出；`docs/architecture.md` 已把 `awaiting` 记为第四态。
 - 覆盖记录最终：已修 **74** 条 / 剩余 P2 **0** / P3 164 接受；P0/P1 待处理 0。审查新发现中的 P2 清零。
-- 已知残留：F5-01 已清被抢占序列的语义/走路/手势状态，但被抢占序列的 `stopped` 终态回执需要按序列保存 `performanceContext`，本批未改 MCP 回执归属；B7-06 的 `--new` 同步了 state/记忆/视图/cues，离线入口仍不强制清 RTC context。
+- 已知边界：F5-01 的旧序列 `stopped` 回执已在后续补收（开新序列前先停旧序列，按旧 context 回执，`tests/test_studio_route.py` 加守卫）；B7-06 的 `--new` 同步了 state/记忆/视图/cues，离线入口仍不强制清 RTC context。
 - 验证与基线：隔离全量 `run_baseline.py` **71/71 全部通过**；`lint_gate.py` 0 失败；前端 build / `test:client` 通过。因真实修复增长，冻结基线 `app/turn/assist.py` 462→473、`app/turn/rtc.py` 1462→1522（`rtc_loop` 919→972）已同步上调；其余生产文件持平或下降。
 - 版本仍为 **0.36.0** 候选（未打 tag）。
 
