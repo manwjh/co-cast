@@ -75,6 +75,12 @@ def main():
     for token in ("onLink", "onMicError", "onRole"):
         case("useVoice 接 %s" % token, token in use_voice and token in voice_client)
 
+    link_fn = re.search(r"onLink: \(on\) => \{(.*?)\n    \},", use_voice, re.S)
+    link_body = link_fn.group(1) if link_fn else ""
+    case("语音 WS 断开时清掉残留 busy",
+         "if (!on)" in link_body and "busy.value = false" in link_body
+         and "busyMode.value = ''" in link_body and "busySteps.value = []" in link_body)
+
     # F-045（P1）：准备屏和直播屏共用一块 3D 玻璃。离开直播进入 prep 时，
     # 若直播屏本来没开，closeLiveScreen 不能把 syncPrepScreen 刚打开的玻璃关掉；
     # 直播屏还开着时也要让 prep 屏接管这块玻璃。

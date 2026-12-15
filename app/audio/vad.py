@@ -95,7 +95,7 @@ class EnergyVad(FrameVad):
     Silero（onnxruntime）不可用时的降级方案。判定：
       · 关闭态：帧 RMS 超过噪声底的 ``attack_ratio`` 倍才开；
       · 打开态：要跌破 ``release_ratio`` 倍才关（避免阈值附近逐帧翻转）。
-    噪声底只在**非语音帧**向下跟随，避免长句把自己的音量固化成底噪。
+    噪声底只在**非语音帧**慢速双向跟随；数字静音不训练，并保留可测电平下限。
     已知边界：房间突然变吵时，如果噪声已经被判成语音，底噪不会上抬；
     这时它更适合当兜底，而不是主 VAD。
 
@@ -131,9 +131,9 @@ class EnergyVad(FrameVad):
             th = self._release if self._speech else self._attack
             speech = level > self._floor * th
             self._speech = speech
-            if not speech and level < self._floor:
-                # 只在非语音帧向下跟随；不向上，避免长句把底抬高。
-                self._floor = 0.95 * self._floor + 0.05 * level
+            if not speech and level > self._floor0 * 0.1:
+                # 非语音帧慢速跟随（可升可降）；数字静音不训练，并留底噪下限。
+                self._floor = max(self._floor0 * 0.1, 0.95 * self._floor + 0.05 * level)
             out.append(speech)
         return out
 

@@ -323,6 +323,16 @@ export function useVoice(isControl: boolean): VoiceState {
     },
     onLink: (on) => {
       linkOk.value = on
+      if (!on) {
+        // WS 断线期间不会再收到 busy:false；不清会永久锁住对词屏/开播按钮。
+        busy.value = false
+        busyText.value = ''
+        busyMode.value = ''
+        busySteps.value = []
+        busyStep.value = 0
+        busyNote.value = ''
+        busySince.value = 0
+      }
     },
     onMicError: (message) => {
       micError.value = message

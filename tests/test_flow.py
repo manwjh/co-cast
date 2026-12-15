@@ -421,6 +421,17 @@ def test_echo():
     case("完全重复拦截", A.is_echo("这是替身回答", "这是替身回答") is True)
     case("子串拦截", A.is_echo("替身回答", "这是替身回答，服务端不在线") is True)
     case("父串拦截", A.is_echo("这是替身回答，服务端此刻不在线", "替身回答") is True)
+    import inspect
+    src = inspect.getsource(rtc)
+    start = src.find("elif name == EV_FINISH_TEXT:")
+    end = src.find("elif name == EV_LLM_DELTA:", start)
+    chunk = src[start:end]
+    echo_at = chunk.find("is_echo(said")
+    emit_at = chunk.find("await _emit_asr(emit, said, True")
+    rec_at = chunk.find("_record_said(said, R, _attr)")
+    case("回声判定先于字幕广播与用户发言落记录",
+         0 <= echo_at < emit_at and 0 <= echo_at < rec_at,
+         "echo=%d emit=%d record=%d" % (echo_at, emit_at, rec_at))
 
 
 def test_runtime():
@@ -560,12 +571,106 @@ def test_snapshot_rev():
     case("预设/世界 rev 不掩盖 state 变化", r2 > r1, "%s → %s" % (r1, r2))
 
 
+def test_stage_record():
+    """POST /__state 会原地改同一个 dict，记录基线必须是快照。"""
+    print("stage 状态变更记录")
+    print("-" * 54)
+    from app.http import stage
+
+    class Rec:
+        def __init__(self):
+            self.rows = []
+
+        def emit(self, name, **kw):
+            self.rows.append((name, kw))
+
+    old_rec = stage.REC
+    old_prev = stage.PREV["state"]
+    rec = Rec()
+    stage.REC = rec
+    stage.PREV["state"] = None
+    try:
+        d = {"scene": "intro", "cardIndex": 0,
+             "ai": {"status": "idle", "text": ""}, "media": {}}
+        stage.record(d)
+        d["cardIndex"] = 1
+        d["ai"]["status"] = "thinking"
+        d["ai"]["text"] = "正在看"
+        stage.record(d)
+        names = [r[0] for r in rec.rows]
+        case("同一 dict 原地变更也能落 card/ai 记录",
+             {"card", "ai.status", "ai.text"} <= set(names), str(names))
+    finally:
+        stage.REC = old_rec
+        stage.PREV["state"] = old_prev
+
+
+def test_sky_contract():
+    """/__sky 的 weather 必须用前端 SkyWeather 的字段名。"""
+    print("__sky 字段契约")
+    print("-" * 54)
+    from app.http import sky
+
+    data = sky._build(22.54, 114.06, {
+        "utc_offset_seconds": 28800,
+        "timezone": "Asia/Shanghai",
+        "current": {
+            "time": "2026-12-15T08:00",
+            "weather_code": 2,
+            "cloud_cover": 75,
+            "temperature_2m": 21.5,
+        },
+    })
+    case("weather 使用 cloudCover/tempC",
+         data["weather"].get("cloudCover") == 75.0
+         and data["weather"].get("tempC") == 21.5, str(data["weather"]))
+    fb = sky._fallback(22.54, 114.06, "offline")
+    case("落兜底也使用同一字段",
+         fb["weather"].get("cloudCover") == 0 and fb["weather"].get("tempC") is None,
+         str(fb["weather"]))
+
+
+def test_phase_timeout_guard():
+    """阶段请求超时/异常不能误判成离线并绕过 /__phase 重复跑提炼。"""
+    print("阶段请求离线兜底边界")
+    print("-" * 54)
+    from unittest.mock import patch
+    import live
+
+    calls = []
+    with patch.object(live, "_post", side_effect=TimeoutError("timed out")), \
+            patch.object(live, "_port_open", return_value=True), \
+            patch.object(live._st, "read", return_value={"scene": "dual"}), \
+            patch.object(live._st, "update", side_effect=lambda **kw: calls.append(kw)):
+        try:
+            live.cmd_phase(["pause"])
+            raised = False
+        except SystemExit:
+            raised = True
+    case("服务仍在运行时超时不走离线兜底", raised and not calls)
+
+    calls = []
+    with patch.object(live, "_post", side_effect=ConnectionRefusedError("down")), \
+            patch.object(live, "_port_open", return_value=False), \
+            patch.object(live._st, "read", return_value={"scene": "dual"}), \
+            patch.object(live._st, "update", side_effect=lambda **kw: calls.append(kw)):
+        try:
+            live.cmd_phase(["pause"])
+            raised = False
+        except SystemExit:
+            raised = True
+    case("服务确实离线时仍走离线兜底", not raised and bool(calls))
+
+
 def main():
     test_surface()
     test_schema()
     test_leader_gate()
     test_sse_initial()
     test_snapshot_rev()
+    test_stage_record()
+    test_sky_contract()
+    test_phase_timeout_guard()
     test_runtime()
     test_echo()
     test_triage()

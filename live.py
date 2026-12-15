@@ -692,8 +692,7 @@ def cmd_phase(args):
         if cur in ("live", "pause", "end"):
             die("这一场已经在「%s」，回不到准备阶段。\n"
                 "  要重新准备，就新建一场：python3 live.py start \"标题\"" % cur)
-    # 正常路径：交给 /__phase 统一编排 —— 身份校验、开播提炼、引擎预连、
-    # cues/view 复位、过渡页全在那一条路径里；CLI 只负责传参。
+    # 正常路径：/__phase 统一编排（身份校验、开播提炼、引擎预连、cues/view 复位、过渡页）；CLI 只传参。
     try:
         r = _post("/__phase", {"phase": ph}, timeout=180)
     except urllib.error.HTTPError as e:
@@ -703,6 +702,7 @@ def cmd_phase(args):
             body = {}
         die("切阶段失败：%s" % (body.get("why") or "HTTP %s" % e.code))
     except Exception as e:
+        if _port_open(cfg.stage_port): die("切阶段失败（服务仍在运行，请求异常）：%s" % e)
         print("  ! 服务未就绪（%s），走离线兜底：只写状态，跳过提炼/预连/复位" % e)
     else:
         if not r.get("ok"):

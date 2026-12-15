@@ -907,6 +907,13 @@ async def rtc_loop(ws, sess, emit, R):
                 if not said:
                     await _release_waiting("空转写")
                     continue
+
+                # 回声防御：如果引擎把「她自己上一句回答」当成用户发言发回来，
+                # 就忽略 —— 否则会陷入自问自答，而且会污染字幕/记录/翻图。
+                if is_echo(said, ACT.get("last_ai_said")):
+                    log("忽略回声：%r 是她自己的回答，不是用户说话", said[:20], kind=KIND_HEARD)
+                    continue
+
                 filler = is_filler(said)
                 _attr = _attribution_now()
                 await _emit_asr(emit, said, True, _attr, filler)
@@ -931,13 +938,6 @@ async def rtc_loop(ws, sess, emit, R):
                         pass
                     log("转写：%r（她当时%s说话）", said[:30],
                         "正在" if sess.speaking else "没在", kind=KIND_HEARD)
-
-                # 回声防御：如果引擎把「她自己上一句回答」当成用户发言发回来，
-                # 就忽略 —— 否则会陷入自问自答。真实场景里她说话时麦克风是关的，
-                # 但服务端可能延迟补发 finish_text，绝不能据此再扣一轮。
-                if is_echo(said, ACT.get("last_ai_said")):
-                    log("忽略回声：%r 是她自己的回答，不是用户说话", said[:20], kind=KIND_HEARD)
-                    continue
 
                 # 同一句话被云端延迟重复上报时别再扣 —— 否则她会答两遍。
                 dup = (said and said == ACT.get("last_trigger_text")

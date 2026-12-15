@@ -99,6 +99,16 @@ def main():
     check("回滞内保持语音", v.feed(const(0.02)) == [True], "0.02 > 1.5×0.01")
     check("跌破 release 才关", v.feed(const(0.01)) == [False], "0.01 < 1.5×0.01")
 
+    # 8.1 数字静音（客户端整段全零）不能把底噪训练到 0，否则房间底噪永久判人声
+    z = EnergyVad()
+    for _ in range(600):
+        z.feed(const(0.0))
+    check("数字静音不把底噪训练成 0", z._floor > 0.0001,
+          "floor=%.6f" % z._floor)
+    check("静音后的房间底噪不误开", z.feed(const(0.001)) == [False])
+    check("房间底噪后真人声仍能开", z.feed(const(0.05)) == [True])
+    check("人声后仍能回到静音", z.feed(const(0.001)) == [False])
+
     # 9 32ms hop：状态机必须按 32ms 算，而不是 20ms
     class Fake32:
         hop_ms = 32

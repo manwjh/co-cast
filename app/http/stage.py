@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import hashlib
 import ipaddress
 import json
@@ -81,7 +82,7 @@ PREV = {"state": None}
 def record(state):
     """每次状态变更落一条。只记变化，不记重复 POST。"""
     prev = PREV["state"]
-    PREV["state"] = state
+    PREV["state"] = copy.deepcopy(state)
     if prev is None:
         REC.emit("show.start", scene=state.get("scene"))
         return

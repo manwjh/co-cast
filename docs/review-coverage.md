@@ -1,7 +1,7 @@
 # co-cast · M4 逐行覆盖与审查记录
 
 - 审查日期：2026-12-15
-- 代码基线：`ae67aa2` + 当前未提交工作树（M1–M4 修改；`docs/milestones.md` 为交付台账）
+- 代码基线：`ae67aa2` + M1–M4 审查工作树（后提交为 `c50945d`；M4 后 P2 修复见下）
 - 审查范围：`server.py`、`live.py`、`audit.py`、`voice-client.js`、`app/`、`show/`、`agentic_rtc/`、`mcp/`、`frontend/src/`、`tools/`、`tests/` 中的代码；`docs/`、`prompts/`、配置与 CI 作为接口/行为依据一并检查。
 - 排除范围：`.private/`、`sessions/`、`node_modules/`、`frontend/dist/`、`.vc-test/`、二进制资源、lockfile、生成文件、测试数据/夹具 JSON。
 - 覆盖口径：**298 个代码文件 / 70,748 行**（含 `tools/rocketbox/convert3.html`）；另检查 **40 个说明/配置/CI 文件 / 3,725 行**（D1 还复核了 1 个已列入代码的 HTML 工具）。
@@ -9,8 +9,9 @@
 - 原始证据：工作区 `.m4-review/assignments/*.json` 与 `.m4-review/results/*.json`（含每条发现的 detail/suggestion）；本文件是汇总记录。
 - CI 门禁：本轮 P0/P1 回归均在现有 CI 步骤内；`tests/test_loop_manifest.py` 校验 69 个 `test_*.py`（63 个进 CI、6 个豁免），并新增 console/UI 隔离与 prompt 计数守卫。
 - 审查后变更：F-041–F-046 及测试/文档漂移修复是在逐行审查之后落地的；修改的 diff 已复核并补回归。文件记录为审查时覆盖范围，行号可能随修复略有偏移；最终工作树全量回归结果见 `docs/milestones.md`。
+- M4 后延续修复：收口后继续修了 6 条 P2（B1-01、B2-03、B4-01、B5-02、F6-01、F7-01），逐条处置已在本表中更新；隔离全量回归仍为 71/71。
 - 批次：22 个；文件覆盖 **339/339**；审查新发现 **238** 条（P0 1 / P1 5 / P2 51 / P3 181）。
-- 处置结果：已修 **30** 条；剩余 P2 **44** 条转下一版本；剩余 P3 **164** 条接受为已知限制；P0/P1 待处理 **0** 条。M4 的发布阻断项为 0（逐条见“审查发现”）。
+- 处置结果（截至 M4 后延续修复）：已修 **36** 条；剩余 P2 **38** 条转下一版本；剩余 P3 **164** 条接受为已知限制；P0/P1 待处理 **0** 条。M4 的发布阻断项为 0（逐条见“审查发现”）。
 
 ## 批次总览
 
@@ -48,6 +49,15 @@
 - **M4-F2-01 → F-045**（P1，`frontend/src/views/studio/StudioApp.vue:1354`）：进入准备阶段时 closeLiveScreen 无条件关闭共享玻璃屏，刚打开的对词屏被收起；回归 `tests/test_studio_route.py`。
 - **M4-T2-01 → F-046**（P1，`tests/test_console.py:248`）：控制台自测默认操作真实运行中的服务，并会改写/删除真实场次数据；回归 `tests/test_loop_manifest.py`。
 
+## M4 后延续修复（P2）
+
+- **M4-B1-01**（P2，`live.py:705`）：阶段命令把请求超时/任意异常当成服务未启动，离线兜底会与服务端并发跑提炼并重复写 phase；回归 `tests/test_flow.py`。
+- **M4-B2-03**（P2，`app/turn/rtc.py:938`）：回声判定在发字幕/落记录之后，AI 自己的回声仍被当成用户发言；回归 `tests/test_flow.py`。
+- **M4-B4-01**（P2，`app/http/stage.py:368`）：recorder 状态比较基线被原地修改，POST /__state 的状态变化不会落 stage.jsonl；回归 `tests/test_flow.py`。
+- **M4-B5-02**（P2，`app/audio/vad.py:134`）：EnergyVad 噪声底无下限衰减：长时间数字静音后环境声被永久判为人声；回归 `tests/test_vad.py`。
+- **M4-F6-01**（P2，`frontend/src/lib/studio-sky.ts:184`）：/__sky 下发的云量字段是 cloud_cover，前端按 cloudCover 读取，云量变 NaN、云层永远不渲染；回归 `tests/test_flow.py`。
+- **M4-F7-01**（P2，`frontend/src/composables/useVoice.ts:307`）：语音 WS 重连后 busy 过程状态不清理，丢失 busy:false 会让演播室对词屏永久锁住；回归 `tests/test_studio_route.py`。
+
 ## 逐文件覆盖记录
 
 ### B1 · root + mcp
@@ -65,7 +75,7 @@
 
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
-| M4-B1-01 | P2 | `live.py:705` | 阶段命令把请求超时/任意异常当成服务未启动，离线兜底会与服务端并发跑提炼并重复写 phase | 延期（下一版本） |
+| M4-B1-01 | P2 | `live.py:705` | 阶段命令把请求超时/任意异常当成服务未启动，离线兜底会与服务端并发跑提炼并重复写 phase | 已修（tests/test_flow.py） |
 | M4-B1-02 | P3 | `live.py:689` | prep 阶段的离线兜底实际不可达：get_state 的 die() 抛出 SystemExit，不会被 except Exception 捕获 | 接受（已知限制） |
 | M4-B1-03 | P3 | `audit.py:47` | 审计脚本的文件枚举漏掉 mcp/ 和 tools 子目录，CI 唯一静态检查覆盖不到 MCP 服务 | 接受（已知限制） |
 | M4-B1-04 | P3 | `audit.py:65` | 名字集合不分作用域，且把 Store、属性名和字符串都当引用，未定义名与未用 import 检查会漏报 | 接受（已知限制） |
@@ -89,7 +99,7 @@
 |---|---:|---|---|---|
 | M4-B2-01 | P2 | `app/turn/core.py:663` | _SafeLock 超时后仍进入临界区，TTS 串行化实际失效 | 延期（下一版本） |
 | M4-B2-02 | P3 | `app/turn/core.py:281` | is_muted 的会话 mode 兜底在静音写盘失败时不会生效 | 接受（已知限制） |
-| M4-B2-03 | P2 | `app/turn/rtc.py:938` | 回声判定在发字幕/落记录之后，AI 自己的回声仍被当成用户发言 | 延期（下一版本） |
+| M4-B2-03 | P2 | `app/turn/rtc.py:938` | 回声判定在发字幕/落记录之后，AI 自己的回声仍被当成用户发言 | 已修（tests/test_flow.py） |
 | M4-B2-04 | P2 | `app/turn/rtc.py:1059` | 看门狗/文字超时自行收尾后，旧轮的 response.canceled/done 会改写当前回合 | 延期（下一版本） |
 | M4-B2-05 | P2 | `app/turn/rtc.py:559` | finish_audio 后从不进入 waiting，_release_waiting 永不生效；turn_state 还写入协议外的 awaiting | 延期（下一版本） |
 | M4-B2-06 | P3 | `app/turn/rtc.py:356` | rtc_loop 初始化在 try/finally 之外，异常会遗留 rtc_q 并让 supervisor 误判就绪 | 接受（已知限制） |
@@ -155,7 +165,7 @@
 
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
-| M4-B4-01 | P2 | `app/http/stage.py:368` | recorder 状态比较基线被原地修改，POST /__state 的状态变化不会落 stage.jsonl | 延期（下一版本） |
+| M4-B4-01 | P2 | `app/http/stage.py:368` | recorder 状态比较基线被原地修改，POST /__state 的状态变化不会落 stage.jsonl | 已修（tests/test_flow.py） |
 | M4-B4-02 | P2 | `app/http/stage.py:147` | _watch_loop 每 50ms 全量读取并解析 prep.jsonl | 延期（下一版本） |
 | M4-B4-03 | P2 | `app/http/stage.py:1158` | 上传 xlsx 解析先把整张工作表 materialize 再取前 40 行 | 延期（下一版本） |
 | M4-B4-04 | P2 | `app/http/stage.py:707` | /__restart 失败路径不收 busy 遮罩，且失败前已切走当前场次指针 | 延期（下一版本） |
@@ -204,7 +214,7 @@
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
 | M4-B5-01 | P1 | `app/studio_presets.py:301` | snapshot rev 把两个时间戳 rev 相加，导致 state SSE 变更被 max 掩盖 | 已修（F-044，回归 tests/test_flow.py） |
-| M4-B5-02 | P2 | `app/audio/vad.py:134` | EnergyVad 噪声底无下限衰减：长时间数字静音后环境声被永久判为人声 | 延期（下一版本） |
+| M4-B5-02 | P2 | `app/audio/vad.py:134` | EnergyVad 噪声底无下限衰减：长时间数字静音后环境声被永久判为人声 | 已修（tests/test_vad.py） |
 | M4-B5-03 | P3 | `app/audio/enhance.py:393` | enhance 离线 CLI 的 resample 目标/源采样率传反，非 16k 输入被上采样 | 接受（已知限制） |
 | M4-B5-04 | P3 | `app/holo_worlds.py:499` | holo_worlds 对嵌套 params 非对象未校验，dispatch 抛未知异常变 HTTP 500 | 接受（已知限制） |
 | M4-B5-05 | P3 | `app/holo_export.py:366` | 重导只发增量字段，sidecar 删除的 place/clips/maxHeight/edge 不会从世界记录清掉 | 接受（已知限制） |
@@ -497,7 +507,7 @@
 
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
-| M4-F6-01 | P2 | `frontend/src/lib/studio-sky.ts:184` | /__sky 下发的云量字段是 cloud_cover，前端按 cloudCover 读取，云量变 NaN、云层永远不渲染 | 延期（下一版本） |
+| M4-F6-01 | P2 | `frontend/src/lib/studio-sky.ts:184` | /__sky 下发的云量字段是 cloud_cover，前端按 cloudCover 读取，云量变 NaN、云层永远不渲染 | 已修（tests/test_flow.py） |
 | M4-F6-02 | P2 | `frontend/src/lib/voice-client.ts:387` | 并发开麦时旧 doStart 会停止并清空新采集的 stream，MediaStreamTrack 失去引用后关麦/stop 无法停止麦克风 | 延期（下一版本） |
 | M4-F6-03 | P3 | `frontend/src/lib/studio-presets.ts:178` | 内层世界名字后端允许 40 字，前端清洗按预设的 MAX_NAME=24 截断，长名字在演播室下拉与状态里被截短 | 接受（已知限制） |
 
@@ -520,7 +530,7 @@
 
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
-| M4-F7-01 | P2 | `frontend/src/composables/useVoice.ts:307` | 语音 WS 重连后 busy 过程状态不清理，丢失 busy:false 会让演播室对词屏永久锁住 | 延期（下一版本） |
+| M4-F7-01 | P2 | `frontend/src/composables/useVoice.ts:307` | 语音 WS 重连后 busy 过程状态不清理，丢失 busy:false 会让演播室对词屏永久锁住 | 已修（tests/test_studio_route.py） |
 | M4-F7-02 | P3 | `frontend/src/stores/stage.ts:33` | SSE state 处理无条件覆盖，缺少 rev 比较，旧快照可回退 HTTP 已取得的新状态 | 接受（已知限制） |
 | M4-F7-03 | P3 | `frontend/src/api/http.ts:13` | HTTP 封装丢弃服务端结构化错误 why/fix，只保留状态码 | 接受（已知限制） |
 | M4-F7-04 | P3 | `frontend/src/composables/useVoice.ts:316` | 过程卡 busySince 在每一步进展事件上被重置，不符合『起始时刻』契约 | 接受（已知限制） |

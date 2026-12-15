@@ -122,7 +122,7 @@ def _fallback(lat: float, lon: float, why: str) -> dict:
         "location": {"lat": round(lat, 4), "lon": round(lon, 4),
                      "name": cfg.sky_name, "timezone": "Asia/Shanghai"},
         "time": {**_sun_position(lat, lon, 28800, iso), "iso": iso, "source": "fallback"},
-        "weather": {"code": 0, "label": "晴", "cloud_cover": 0, "temp_c": None},
+        "weather": {"code": 0, "label": "晴", "cloudCover": 0, "tempC": None},
     }
 
 
@@ -146,8 +146,8 @@ def _build(lat: float, lon: float, raw: dict) -> dict:
         "weather": {
             "code": code,
             "label": WMO_LABELS.get(code, "未知"),
-            "cloud_cover": cloud,
-            "temp_c": temp,
+            "cloudCover": cloud,
+            "tempC": temp,
         },
     }
 
