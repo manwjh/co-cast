@@ -9,9 +9,9 @@
 - 原始证据：工作区 `.m4-review/assignments/*.json` 与 `.m4-review/results/*.json`（含每条发现的 detail/suggestion）；本文件是汇总记录。
 - CI 门禁：本轮 P0/P1 回归均在现有 CI 步骤内；`tests/test_loop_manifest.py` 校验 69 个 `test_*.py`（63 个进 CI、6 个豁免），并新增 console/UI 隔离与 prompt 计数守卫。
 - 审查后变更：F-041–F-046 及测试/文档漂移修复是在逐行审查之后落地的；修改的 diff 已复核并补回归。文件记录为审查时覆盖范围，行号可能随修复略有偏移；最终工作树全量回归结果见 `docs/milestones.md`。
-- M4 后延续修复：收口后继续修了 6 条 P2（B1-01、B2-03、B4-01、B5-02、F6-01、F7-01），逐条处置已在本表中更新；隔离全量回归仍为 71/71。
+- M4 后延续修复：收口后继续修了 8 条 P2（B1-01、B2-03、B4-01、B5-02、B6-02、F6-01、F6-02、F7-01），逐条处置已在本表中更新；隔离全量回归仍为 71/71。
 - 批次：22 个；文件覆盖 **339/339**；审查新发现 **238** 条（P0 1 / P1 5 / P2 51 / P3 181）。
-- 处置结果（截至 M4 后延续修复）：已修 **36** 条；剩余 P2 **38** 条转下一版本；剩余 P3 **164** 条接受为已知限制；P0/P1 待处理 **0** 条。M4 的发布阻断项为 0（逐条见“审查发现”）。
+- 处置结果（截至 M4 后延续修复）：已修 **38** 条；剩余 P2 **36** 条转下一版本；剩余 P3 **164** 条接受为已知限制；P0/P1 待处理 **0** 条。M4 的发布阻断项为 0（逐条见“审查发现”）。
 
 ## 批次总览
 
@@ -55,7 +55,9 @@
 - **M4-B2-03**（P2，`app/turn/rtc.py:938`）：回声判定在发字幕/落记录之后，AI 自己的回声仍被当成用户发言；回归 `tests/test_flow.py`。
 - **M4-B4-01**（P2，`app/http/stage.py:368`）：recorder 状态比较基线被原地修改，POST /__state 的状态变化不会落 stage.jsonl；回归 `tests/test_flow.py`。
 - **M4-B5-02**（P2，`app/audio/vad.py:134`）：EnergyVad 噪声底无下限衰减：长时间数字静音后环境声被永久判为人声；回归 `tests/test_vad.py`。
+- **M4-B6-02**（P2，`show/recorder.py:258`）：current_session 遇 side meta 解析失败即整场判空，且 pointer/meta 非原子写；删场保护会被绕过；回归 `tests/test_recorder.py`。
 - **M4-F6-01**（P2，`frontend/src/lib/studio-sky.ts:184`）：/__sky 下发的云量字段是 cloud_cover，前端按 cloudCover 读取，云量变 NaN、云层永远不渲染；回归 `tests/test_flow.py`。
+- **M4-F6-02**（P2，`frontend/src/lib/voice-client.ts:387`）：并发开麦时旧 doStart 会停止并清空新采集的 stream，MediaStreamTrack 失去引用后关麦/stop 无法停止麦克风；回归 `tests/test_client.cjs`。
 - **M4-F7-01**（P2，`frontend/src/composables/useVoice.ts:307`）：语音 WS 重连后 busy 过程状态不清理，丢失 busy:false 会让演播室对词屏永久锁住；回归 `tests/test_studio_route.py`。
 
 ## 逐文件覆盖记录
@@ -255,7 +257,7 @@
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
 | M4-B6-01 | P2 | `show/research.py:38` | 跨场次委托结果只把旧场次写成 sid 字段，却仍写进当前场次目录，结果在两场都查不到 | 延期（下一版本） |
-| M4-B6-02 | P2 | `show/recorder.py:258` | current_session 遇 side meta 解析失败即整场判空，且 pointer/meta 非原子写；删场保护会被绕过 | 延期（下一版本） |
+| M4-B6-02 | P2 | `show/recorder.py:258` | current_session 遇 side meta 解析失败即整场判空，且 pointer/meta 非原子写；删场保护会被绕过 | 已修（tests/test_recorder.py） |
 | M4-B6-03 | P2 | `show/knowledge.py:273` | 知识库兜底先按全类型截前 3 再筛类型，准备/笔记条目可挤掉库里的答案 | 延期（下一版本） |
 | M4-B6-04 | P3 | `show/recorder.py:281` | 写入型 meta 读取只看 pointer，会覆盖只存在于 meta.json 的字段；读改写也无锁 | 接受（已知限制） |
 | M4-B6-05 | P3 | `show/delegation.py:141` | 委托 revision 默认恒为 1；取消后同 id 重试的新结果会被旧 revision 2 压住，sweep 还会按旧行删共享正文 | 接受（已知限制） |
@@ -508,7 +510,7 @@
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
 | M4-F6-01 | P2 | `frontend/src/lib/studio-sky.ts:184` | /__sky 下发的云量字段是 cloud_cover，前端按 cloudCover 读取，云量变 NaN、云层永远不渲染 | 已修（tests/test_flow.py） |
-| M4-F6-02 | P2 | `frontend/src/lib/voice-client.ts:387` | 并发开麦时旧 doStart 会停止并清空新采集的 stream，MediaStreamTrack 失去引用后关麦/stop 无法停止麦克风 | 延期（下一版本） |
+| M4-F6-02 | P2 | `frontend/src/lib/voice-client.ts:387` | 并发开麦时旧 doStart 会停止并清空新采集的 stream，MediaStreamTrack 失去引用后关麦/stop 无法停止麦克风 | 已修（tests/test_client.cjs） |
 | M4-F6-03 | P3 | `frontend/src/lib/studio-presets.ts:178` | 内层世界名字后端允许 40 字，前端清洗按预设的 MAX_NAME=24 截断，长名字在演播室下拉与状态里被截短 | 接受（已知限制） |
 
 批次备注：按当前工作树用 read 逐行读完 F6 清单 29 个文件（实际 wc -l 合计 4386 行；分配清单每项行数比实际多 1，按实际行数记录，覆盖范围均为 1..实际末行）。只读审查：未修改生产/测试/文档，未启动/停止服务，未运行测试或应用，未访问 8765，未读取 .env/.private。先读 docs/milestones.md 并排除 F-001..F-040；F-020 只是笼统记录部分 TS 类型与载荷不一致，本批 studio-sky 项给出了云层渲染实际失效的具体字段路径与后果，是否并入 F-020 由 lead 决定。

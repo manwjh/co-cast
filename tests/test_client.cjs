@@ -36,6 +36,22 @@ const track = {
 }
 const stream = { getAudioTracks: () => [track], getTracks: () => [track] }
 
+function fakeStream(label) {
+  const t = {
+    label,
+    stopped: 0,
+    stop() { this.stopped++ },
+    addEventListener() {},
+    getSettings: () => ({
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: false,
+      sampleRate: 48000,
+    }),
+  }
+  return { track: t, getAudioTracks: () => [t], getTracks: () => [t] }
+}
+
 class FakeWS {
   constructor(url) {
     this.url = url
@@ -251,6 +267,34 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   await c.setMic(true)
   check('重新成为 leader 后可开麦', c.uplink === true)
   check('role:true 通知上层', roles.includes(true), JSON.stringify(roles))
+
+  // 并发开麦且乱序返回：晚到的旧流只能停自己，不能把新流清掉/停掉。
+  await c.setMic(false)
+  const streamA = fakeStream('Built-in Mic A')
+  const streamB = fakeStream('Built-in Mic B')
+  let gumCalls = 0
+  navigator.mediaDevices.getUserMedia = async () => {
+    gumCalls++
+    if (gumCalls === 1) {
+      await sleep(40)
+      return streamA
+    }
+    await sleep(10)
+    return streamB
+  }
+  const qa = c.setMic(true)
+  for (let i = 0; i < 50 && gumCalls < 1; i++) await sleep(1)
+  const qoff = c.setMic(false)
+  const qb = c.setMic(true)
+  await Promise.all([qa, qoff, qb])
+  navigator.mediaDevices.getUserMedia = originalGUM
+  check('乱序开麦时不会被旧流清掉',
+    streamA.track.stopped === 1 && streamB.track.stopped === 0 && c.uplink === true,
+    'A stopped=' + streamA.track.stopped + ', B stopped=' + streamB.track.stopped
+      + ', uplink=' + c.uplink)
+  await c.setMic(false)
+  check('关麦能停掉保留的新流', streamB.track.stopped === 1,
+    'B stopped=' + streamB.track.stopped)
 
   await c.setMic(false)
   navigator.mediaDevices.getUserMedia = async () => {

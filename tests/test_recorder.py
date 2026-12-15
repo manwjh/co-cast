@@ -5,6 +5,7 @@
   python3 tests/test_recorder.py
 """
 
+import json
 import sys
 import tempfile
 import time
@@ -58,6 +59,45 @@ def deletion_checks() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def current_session_checks() -> None:
+    """指针必须比侧 meta 更可靠；写入必须是原子的。"""
+    import shutil
+    from unittest.mock import patch
+    import show.recorder as R
+    tmp = Path(tempfile.mkdtemp(prefix="rec-cur-"))
+    old = (R.SESSIONS, R.POINTER)
+    R.SESSIONS = tmp
+    R.POINTER = tmp / ".current.json"
+    try:
+        d = tmp / "0001"
+        d.mkdir()
+        R.POINTER.write_text(json.dumps({"id": "0001", "title": "当前场"}), "utf-8")
+        (d / "meta.json").write_text("{broken", "utf-8")
+        got = R.current_session()
+        check("侧 meta 坏 JSON 仍按指针保留当前场",
+              got.get("id") == "0001" and got.get("title") == "当前场", str(got))
+        check("坏 meta 下仍不能删当前场",
+              _raises(ValueError, R.delete_session, "0001") and d.is_dir())
+        (d / "meta.json").write_text(
+            json.dumps({"title": "新标题", "subtitle": "x"}), "utf-8")
+        check("侧 meta 正常时覆盖指针字段",
+              R.current_session().get("title") == "新标题")
+
+        target = tmp / "atomic.json"
+        target.write_text('{"v": 1}', "utf-8")
+        with patch.object(R.os, "replace", side_effect=OSError("boom")):
+            try:
+                R._write_json(target, {"v": 2})
+                failed = False
+            except OSError:
+                failed = True
+        check("原子写失败不破坏旧文件",
+              failed and target.read_text("utf-8") == '{"v": 1}')
+    finally:
+        R.SESSIONS, R.POINTER = old
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     tmp = Path(tempfile.mkdtemp(prefix="rec-"))
     r = get("audio", "test")
@@ -83,6 +123,7 @@ def main():
     check("自愈后继续写", (tmp / "audio.jsonl").read_text("utf-8").count("\n") == 2)
     check("status 反映行数", (status().get("audio") or {}).get("rows") == 2)
 
+    current_session_checks()
     deletion_checks()
 
     print("-" * 54)

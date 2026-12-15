@@ -69,10 +69,16 @@ def _write_meta(meta: dict) -> None:
     try:
         d = SESSIONS / meta["id"]
         d.mkdir(parents=True, exist_ok=True)
-        (d / "meta.json").write_text(
-            json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+        _write_json(d / "meta.json", meta)
     except Exception:
         pass
+
+
+def _write_json(path: Path, data: dict) -> None:
+    """读改写要原子：临时文件 + os.replace，读者不会看到半份 JSON。"""
+    tmp = path.with_name("%s.%d.%d.tmp" % (path.name, os.getpid(), threading.get_ident()))
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+    os.replace(tmp, path)
 
 
 def prune_empty(keep: str = "") -> list[str]:
@@ -253,13 +259,16 @@ def current_session() -> dict:
     meta = None
     try:
         meta = json.loads(POINTER.read_text("utf-8"))
-        side = SESSIONS / meta["id"] / "meta.json"
-        if side.exists():
-            meta.update(json.loads(side.read_text("utf-8")))
     except Exception:
         meta = None
     if not meta or not meta.get("id"):
         return dict(NO_SESSION)
+    try:
+        side = SESSIONS / meta["id"] / "meta.json"
+        if side.exists():
+            meta.update(json.loads(side.read_text("utf-8")))
+    except Exception as e:
+        _log("当前场 meta.json 损坏，按指针继续：%s", e, warn=True)
     return meta
 
 
@@ -291,7 +300,7 @@ def set_taxonomy(topics: list[str] | None = None, category: str | None = None) -
         meta["topics"] = list(topics)[:6]
     if category is not None:
         meta["category"] = category
-    POINTER.write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+    _write_json(POINTER, meta)
     _write_meta(meta)
     return meta
 
@@ -306,7 +315,7 @@ def set_identity(title: str | None = None, subtitle: str | None = None,
         meta["subtitle"] = subtitle
     if persona is not None:
         meta["persona"] = (persona or "").strip()
-    POINTER.write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+    _write_json(POINTER, meta)
     _write_meta(meta)
     return meta
 
@@ -330,7 +339,7 @@ def start_session(title: str, persona: str | None = None) -> dict:
         "conversation_id": uuid.uuid4().hex,
     }
     (SESSIONS / meta["id"]).mkdir(exist_ok=True)
-    POINTER.write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+    _write_json(POINTER, meta)
     _write_meta(meta)
     return meta
 
@@ -349,7 +358,7 @@ def ensure_conversation_id(meta: dict | None = None) -> str:
     if m.get("id"):
         try:
             m["conversation_id"] = cid
-            POINTER.write_text(json.dumps(m, ensure_ascii=False, indent=2), "utf-8")
+            _write_json(POINTER, m)
             _write_meta(m)
         except Exception:
             pass

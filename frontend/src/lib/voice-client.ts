@@ -229,7 +229,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   // 人一旦明确选过，就别再替他猜。
   let deviceWant = ''
 
-  async function openMic(base: MediaTrackConstraints): Promise<MediaStream> {
+  async function openMic(base: MediaTrackConstraints): Promise<{ stream: MediaStream; label: string }> {
     let list: MediaDeviceInfo[] = []
     try {
       list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput')
@@ -249,11 +249,11 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     }
     const audio = want ? Object.assign({}, base, { deviceId: { exact: want.deviceId } }) : base
     const st = await navigator.mediaDevices.getUserMedia({ audio })
-    deviceLabel = st.getAudioTracks()[0].label || ''
+    const label = st.getAudioTracks()[0].label || ''
 
     // 自动挑到虚拟声卡才换内置：导演台点过名就是人做的决定，虚拟设备也照开
     // （外部音源/直播机常常就是一条虚拟线），不能再替他换成内置。
-    if (!picked && VIRTUAL_RE.test(deviceLabel)) {
+    if (!picked && VIRTUAL_RE.test(label)) {
       let alt: MediaDeviceInfo[] = []
       try {
         alt = (await navigator.mediaDevices.enumerateDevices()).filter(
@@ -264,7 +264,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       }
       const b = alt.find((d) => BUILTIN_RE.test(d.label)) || alt[0]
       if (b) {
-        log('默认输入是虚拟设备（' + deviceLabel + '），改用 ' + b.label)
+        log('默认输入是虚拟设备（' + label + '），改用 ' + b.label)
         try {
           st.getTracks().forEach((t) => t.stop())
         } catch {
@@ -273,14 +273,11 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         const s2 = await navigator.mediaDevices.getUserMedia({
           audio: Object.assign({}, base, { deviceId: { exact: b.deviceId } }),
         })
-        deviceLabel = s2.getAudioTracks()[0].label || b.label
-        void postDevices()
-        return s2
+        return { stream: s2, label: s2.getAudioTracks()[0].label || b.label }
       }
-      log('警告：只有虚拟输入设备（' + deviceLabel + '），可能整段静音')
+      log('警告：只有虚拟输入设备（' + label + '），可能整段静音')
     }
-    void postDevices()
-    return st
+    return { stream: st, label }
   }
 
   async function postDevices(): Promise<void> {
@@ -369,8 +366,9 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
 
   async function doStart(): Promise<boolean> {
     const gen = ++runGen
+    let mic: { stream: MediaStream; label: string }
     try {
-      stream = await openMic({
+      mic = await openMic({
         echoCancellation: true,
         // 默认开；?ns=0 关掉做 A/B。NS 是浏览器黑盒，归因时必须知道它开没开。
         noiseSuppression: o.noiseSuppression !== false,
@@ -384,13 +382,16 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       return false
     }
 
+    const own = mic.stream
     if (gen !== runGen) {
       // 拉流期间已经 stop()/关麦：把刚拿到的轨道还回去，别把采集又打开。
-      stream.getTracks().forEach((t) => t.stop())
-      stream = null
+      own.getTracks().forEach((t) => t.stop())
       return false
     }
-    const track = stream.getAudioTracks()[0]
+    stream = own
+    deviceLabel = mic.label
+    void postDevices()
+    const track = own.getAudioTracks()[0]
     track.addEventListener?.('ended', () => {
       log('麦克风已断开')
       o.onMicError?.('麦克风已断开')
@@ -424,15 +425,13 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     } catch (e) {
       log('音频上下文起不来：' + (e as Error).message)
       o.onMicError?.((e as Error).message || '音频上下文起不来')
-      if (stream) {
-        stream.getTracks().forEach((t) => t.stop())
-        stream = null
-      }
+      if (stream === own) stream = null
+      own.getTracks().forEach((t) => t.stop())
       return false
     }
     if (gen !== runGen) {
-      stream.getTracks().forEach((t) => t.stop())
-      stream = null
+      if (stream === own) stream = null
+      own.getTracks().forEach((t) => t.stop())
       return false
     }
     node = new AudioWorkletNode(c, 'cap')
