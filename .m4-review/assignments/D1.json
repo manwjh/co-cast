@@ -1,0 +1,171 @@
+{
+  "batch": "D1",
+  "area": "docs + prompts + config/CI",
+  "total_lines": 3855,
+  "files": [
+    {
+      "path": ".github/workflows/ci.yml",
+      "lines": 167
+    },
+    {
+      "path": "docs/animation-architecture.md",
+      "lines": 518
+    },
+    {
+      "path": "docs/architecture.md",
+      "lines": 477
+    },
+    {
+      "path": "docs/audio-e2e.md",
+      "lines": 166
+    },
+    {
+      "path": "docs/audio-pipeline.md",
+      "lines": 145
+    },
+    {
+      "path": "docs/avatar-onboarding.md",
+      "lines": 103
+    },
+    {
+      "path": "docs/prep-pack.md",
+      "lines": 127
+    },
+    {
+      "path": "docs/rtc-protocol.md",
+      "lines": 511
+    },
+    {
+      "path": "frontend/README.md",
+      "lines": 32
+    },
+    {
+      "path": "frontend/package.json",
+      "lines": 28
+    },
+    {
+      "path": "frontend/tsconfig.app.json",
+      "lines": 18
+    },
+    {
+      "path": "frontend/tsconfig.client.json",
+      "lines": 66
+    },
+    {
+      "path": "frontend/tsconfig.json",
+      "lines": 8
+    },
+    {
+      "path": "frontend/tsconfig.node.json",
+      "lines": 24
+    },
+    {
+      "path": "frontend/vite.config.ts",
+      "lines": 50
+    },
+    {
+      "path": "prompts/personas/README.md",
+      "lines": 53
+    },
+    {
+      "path": "prompts/personas/dazui.md",
+      "lines": 75
+    },
+    {
+      "path": "prompts/personas/laogeng.md",
+      "lines": 75
+    },
+    {
+      "path": "prompts/personas/laosuan.md",
+      "lines": 75
+    },
+    {
+      "path": "prompts/personas/wenshu.md",
+      "lines": 75
+    },
+    {
+      "path": "prompts/personas/xiaonao.md",
+      "lines": 75
+    },
+    {
+      "path": "prompts/roles/director.md",
+      "lines": 37
+    },
+    {
+      "path": "prompts/roles/host.md",
+      "lines": 71
+    },
+    {
+      "path": "prompts/roles/persona.md",
+      "lines": 104
+    },
+    {
+      "path": "prompts/skills/listen.md",
+      "lines": 10
+    },
+    {
+      "path": "prompts/skills/muted.md",
+      "lines": 4
+    },
+    {
+      "path": "prompts/skills/translate.md",
+      "lines": 4
+    },
+    {
+      "path": "prompts/skills/watching.md",
+      "lines": 4
+    },
+    {
+      "path": "prompts/tasks/director_answer.md",
+      "lines": 34
+    },
+    {
+      "path": "prompts/tasks/director_describe_image.md",
+      "lines": 5
+    },
+    {
+      "path": "prompts/tasks/director_motion.md",
+      "lines": 52
+    },
+    {
+      "path": "prompts/tasks/director_prep.md",
+      "lines": 44
+    },
+    {
+      "path": "prompts/tasks/distill_brief.md",
+      "lines": 49
+    },
+    {
+      "path": "prompts/tasks/distill_summary.md",
+      "lines": 19
+    },
+    {
+      "path": "prompts/tasks/translate.md",
+      "lines": 6
+    },
+    {
+      "path": "requirements.txt",
+      "lines": 19
+    },
+    {
+      "path": "reset.sh",
+      "lines": 78
+    },
+    {
+      "path": "shared/capabilities.json",
+      "lines": 17
+    },
+    {
+      "path": "tools/lint-baseline.json",
+      "lines": 233
+    },
+    {
+      "path": "tools/rocketbox/README.md",
+      "lines": 67
+    },
+    {
+      "path": "tools/rocketbox/convert3.html",
+      "lines": 130
+    }
+  ]
+}

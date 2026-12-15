@@ -1,0 +1,241 @@
+{
+  "batch": "F6",
+  "files": [
+    {
+      "path": "frontend/src/lib/anim/bridge.ts",
+      "lines": 99,
+      "covered_ranges": [["1", "99"]],
+      "status": "covered",
+      "notes": "three 骨骼与 PoseBuffer 适配：四元数读写、缺骨报告、骨骼下标。"
+    },
+    {
+      "path": "frontend/src/lib/anim/clipcal.ts",
+      "lines": 113,
+      "covered_ranges": [["1", "113"]],
+      "status": "covered",
+      "notes": "片段→站姿标定：平均四元数、右乘修正、批量标定。"
+    },
+    {
+      "path": "frontend/src/lib/anim/footlock.ts",
+      "lines": 179,
+      "covered_ranges": [["1", "179"]],
+      "status": "covered",
+      "notes": "逐脚接触/锁定状态机、趾目标、惯性化释放与作者声明接触。"
+    },
+    {
+      "path": "frontend/src/lib/anim/inertialize.ts",
+      "lines": 123,
+      "covered_ranges": [["1", "123"]],
+      "status": "covered",
+      "notes": "三次惯性化偏移与阻尼，足锁过渡用。"
+    },
+    {
+      "path": "frontend/src/lib/anim/layers.ts",
+      "lines": 232,
+      "covered_ranges": [["1", "232"]],
+      "status": "covered",
+      "notes": "override/offset/additive 层求值、遮罩权重、写入者冲突与权重预算审计。"
+    },
+    {
+      "path": "frontend/src/lib/anim/locomotion.ts",
+      "lines": 54,
+      "covered_ranges": [["1", "54"]],
+      "status": "covered",
+      "notes": "里程驱动步态相位与转身垫步纯计算。"
+    },
+    {
+      "path": "frontend/src/lib/anim/mask.ts",
+      "lines": 67,
+      "covered_ranges": [["1", "67"]],
+      "status": "covered",
+      "notes": "骨骼遮罩构造、分支衰减、合并与查询。"
+    },
+    {
+      "path": "frontend/src/lib/anim/pose.ts",
+      "lines": 287,
+      "covered_ranges": [["1", "287"]],
+      "status": "covered",
+      "notes": "姿态缓冲与四元数代数（slerp/exp/log/乘/夹角）。"
+    },
+    {
+      "path": "frontend/src/lib/anim/state.ts",
+      "lines": 151,
+      "covered_ranges": [["1", "151"]],
+      "status": "covered",
+      "notes": "身体模式状态机（stand/walk/act/dance）与基础片段选择。"
+    },
+    {
+      "path": "frontend/src/lib/anim/tuning.ts",
+      "lines": 141,
+      "covered_ranges": [["1", "141"]],
+      "status": "covered",
+      "notes": "动画常数表（值/单位/来源/标定）与取值工具。"
+    },
+    {
+      "path": "frontend/src/lib/anim/vec.ts",
+      "lines": 17,
+      "covered_ranges": [["1", "17"]],
+      "status": "covered",
+      "notes": "三维向量原语。"
+    },
+    {
+      "path": "frontend/src/lib/avatar-contract.ts",
+      "lines": 64,
+      "covered_ranges": [["1", "64"]],
+      "status": "covered",
+      "notes": "20 骨 + 9 表情接入契约检查与可读描述。"
+    },
+    {
+      "path": "frontend/src/lib/avatar-presets.ts",
+      "lines": 140,
+      "covered_ranges": [["1", "140"]],
+      "status": "covered",
+      "notes": "形象模型清单、分级、能力声明与 id 归一。"
+    },
+    {
+      "path": "frontend/src/lib/media.ts",
+      "lines": 28,
+      "covered_ranges": [["1", "28"]],
+      "status": "covered",
+      "notes": "YouTube/Bilibili 链接转嵌入地址。"
+    },
+    {
+      "path": "frontend/src/lib/presence.ts",
+      "lines": 11,
+      "covered_ranges": [["1", "11"]],
+      "status": "covered",
+      "notes": "PresenceMode 类型定义。"
+    },
+    {
+      "path": "frontend/src/lib/rocketbox-presets.ts",
+      "lines": 120,
+      "covered_ranges": [["1", "120"]],
+      "status": "covered",
+      "notes": "Rocketbox 110 个模型静态清单。"
+    },
+    {
+      "path": "frontend/src/lib/studio-backdrop.ts",
+      "lines": 131,
+      "covered_ranges": [["1", "131"]],
+      "status": "covered",
+      "notes": "墙面氛围预设与全景/贴图 UV 计算。"
+    },
+    {
+      "path": "frontend/src/lib/studio-capabilities.ts",
+      "lines": 148,
+      "covered_ranges": [["1", "148"]],
+      "status": "covered",
+      "notes": "房间/大屏/走道几何与 cue 上限，与后端共享能力对齐。"
+    },
+    {
+      "path": "frontend/src/lib/studio-director.ts",
+      "lines": 39,
+      "covered_ranges": [["1", "39"]],
+      "status": "covered",
+      "notes": "机位导演：手动切换与动作序列持锁。"
+    },
+    {
+      "path": "frontend/src/lib/studio-head.ts",
+      "lines": 53,
+      "covered_ranges": [["1", "53"]],
+      "status": "covered",
+      "notes": "头部三轴一阶跟随。"
+    },
+    {
+      "path": "frontend/src/lib/studio-math.ts",
+      "lines": 10,
+      "covered_ranges": [["1", "10"]],
+      "status": "covered",
+      "notes": "夹取与角度差归一化。"
+    },
+    {
+      "path": "frontend/src/lib/studio-music.ts",
+      "lines": 80,
+      "covered_ranges": [["1", "80"]],
+      "status": "covered",
+      "notes": "BGM 加载/播放与节拍时钟，自动播放失败退回内部时钟。"
+    },
+    {
+      "path": "frontend/src/lib/studio-preset-legacy.ts",
+      "lines": 131,
+      "covered_ranges": [["1", "131"]],
+      "status": "covered",
+      "notes": "旧 localStorage 演播室设置读取、校验归一与一次性迁移标记。"
+    },
+    {
+      "path": "frontend/src/lib/studio-presets.ts",
+      "lines": 241,
+      "covered_ranges": [["1", "241"]],
+      "status": "covered",
+      "notes": "演播室预设类型、快照清洗、直播锁分区、内层世界定义清洗。"
+    },
+    {
+      "path": "frontend/src/lib/studio-semantics.ts",
+      "lines": 336,
+      "covered_ranges": [["1", "336"]],
+      "status": "covered",
+      "notes": "站/走/转身/弯腰/行礼语义表与一次性动作执行器（链式延迟/打断）。"
+    },
+    {
+      "path": "frontend/src/lib/studio-sky.ts",
+      "lines": 225,
+      "covered_ranges": [["1", "225"]],
+      "status": "covered",
+      "notes": "three Sky 天气/太阳映射、云遮罩补丁与天气参数阻尼。"
+    },
+    {
+      "path": "frontend/src/lib/studio-types.ts",
+      "lines": 45,
+      "covered_ranges": [["1", "45"]],
+      "status": "covered",
+      "notes": "3D 演播室共享类型与视线/舞蹈常量。"
+    },
+    {
+      "path": "frontend/src/lib/studio-window-source.ts",
+      "lines": 178,
+      "covered_ranges": [["1", "178"]],
+      "status": "covered",
+      "notes": "应用窗口采集→固定画布、标题归一、轨道与帧循环生命周期。"
+    },
+    {
+      "path": "frontend/src/lib/voice-client.ts",
+      "lines": 943,
+      "covered_ranges": [["1", "943"]],
+      "status": "covered",
+      "notes": "舞台页语音客户端：采集/worklet 下行播放、WS 重连、角色/麦克风/设备状态与电平上报。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P2",
+      "file": "frontend/src/lib/studio-sky.ts",
+      "line": 184,
+      "title": "/__sky 下发的云量字段是 cloud_cover，前端按 cloudCover 读取，云量变 NaN、云层永远不渲染",
+      "detail": "后端 app/http/sky.py:125/149（_fallback 与 _build）下发的是 `weather.cloud_cover` 与 `weather.temp_c`，StudioApp.vue:1817 直接把 `await res.json()` 传给 `setSky`。studio-sky.ts 的 SkyWeather 类型却声明 `cloudCover`/`tempC`，第 184 行读取 `next.weather.cloudCover` 得到 undefined；weatherParams 内 `undefined / 100` 为 NaN，经 clamp 后 `target.cloudCoverage` 仍是 NaN，update 每帧阻尼进 `current.cloudCoverage` 并写入 `u.cloudCoverage.value`。three Sky shader 的云分支条件是 `cloudCoverage > 0.0`，NaN 比较恒为 false，所以只要真实 `/__sky` 回复到达，云层整层消失，与天气码/云量事实不一致；`tempC` 同样永远为空。调试钩子 `window.__setSky` 用的是 camelCase，手工调 UI 会掩盖该问题，现有测试也没有校验后端载荷字段名。",
+      "expected": "前端从真实载荷读到 0..100 的云量并驱动 cloudCoverage（以及 tempC），晴/阴/雨有对应的云量和太阳遮蔽表现。",
+      "actual": "`next.weather.cloudCover` 恒为 undefined → cloudCoverage=NaN → Sky 云分支不执行，云永远不显示；`weather.temp_c` 未被读取。",
+      "suggestion": "在 studio-sky 的数据入口做一次字段归一（cloud_cover→cloudCover、temp_c→tempC），或把后端/类型统一为 camelCase 并同步调用点；补一个用 /__sky 真实 JSON 形状的契约测试（现状 debug 钩子绕过了真实载荷）。"
+    },
+    {
+      "severity": "P2",
+      "file": "frontend/src/lib/voice-client.ts",
+      "line": 387,
+      "title": "并发开麦时旧 doStart 会停止并清空新采集的 stream，MediaStreamTrack 失去引用后关麦/stop 无法停止麦克风",
+      "detail": "doStart 在第 373 行先 `stream = await openMic(...)` 写入共享变量，之后才做 gen 校验；而 setMic(false) 会 `runGen++` 并 `startP = null`，使新的 start() 可以再起一条 doStart。若 A 的开麦尚未返回（getUserMedia 等权限，或 openMic 命中虚拟设备二次枚举/二次 getUserMedia 更慢）时又触发一次开麦（switchInput 的 off/on、/__mic 与 mic_device 广播、role/phase 变化都会触发），A、B 两条 doStart 并发。B 先返回并开始采集后，A 晚到会先把共享 `stream` 覆盖成 A 得到的流，随即因 gen 不匹配执行 387-391 行：停止 A 的流并把共享 `stream` 置 null（433-436 行的过期清理同样操作共享 `stream`）。此时 B 正在用的轨道已失去引用：之后 setMic(false)/stop() 的 `if (stream)` 拿不到它，真实麦克风不会被 stop（系统采集指示保持亮）；若 B 还没走到第 438/491 行，`stream` 已被置空还会导致 `createMediaStreamSource(null)` 抛错。另外 openMic 在 gen 校验前已经改写共享 `deviceLabel`（252/276 行），过期请求晚到会把设备名也写回旧设备，影响 config/onopen 的音源比较。",
+      "expected": "每次 doStart 只提交/清理自己拿到的流和设备名；过期请求不得触碰当前采集的 stream，当前轨道始终可由 setMic(false)/stop() 停止。",
+      "actual": "过期 doStart 直接 stop 并清空共享 `stream`，同时可覆盖 `deviceLabel`；新采集的 MediaStreamTrack 可能变成无引用泄漏。",
+      "suggestion": "让 openMic 返回 `{ stream, label }` 而不写共享状态；doStart 在 gen 校验通过后再一次性赋值 `stream/node/deviceLabel`；过期分支只 stop 自己那份局部流，并且仅在 `stream === own` 时清空；ensureCtx 之后再补一次 gen 校验。给 test_client.cjs 加用例：两次 getUserMedia 乱序 resolve（且返回不同 track 对象），断言后一次采集的 track 仍能在 setMic(false)/stop() 时被 stop。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/lib/studio-presets.ts",
+      "line": 178,
+      "title": "内层世界名字后端允许 40 字，前端清洗按预设的 MAX_NAME=24 截断，长名字在演播室下拉与状态里被截短",
+      "detail": "app/holo_worlds.py 的 MAX_NAME=40（第 33 行、_clean_name 第 80 行），而 studio-presets.ts 只有一个 MAX_NAME=24（第 63 行，本用于预设名/机位名），sanitizeHoloWorld 第 178 行用 `item.name.slice(0, MAX_NAME)` 把世界名截到 24 字。后端创建/返回的合法 25~40 字世界名经过 sanitizeSnapshot 后会变短，且 `setCustomWorlds`/下拉选项直接使用这个净化后的 name，界面展示与磁盘/接口事实不一致；同一个名字在 MCP/HTTP 列表里是完整的，在演播室里被截断，排查时容易对不上。",
+      "expected": "内层世界名字按后端契约保留到 40 字（hint 的 40 字上限已经匹配）。",
+      "actual": "sanitizeHoloWorld 用预设的 MAX_NAME=24 截断世界名，25~40 字的合法名字在演播室中丢失尾部。",
+      "suggestion": "为内层世界单独定义 MAX_HOLO_NAME=40（或直接使用后端常量同步），替换第 178 行的 slice；补一条名字 40 字的世界通过 sanitizeHoloWorld 后长度不变的测试。"
+    }
+  ],
+  "notes": "按当前工作树用 read 逐行读完 F6 清单 29 个文件（实际 wc -l 合计 4386 行；分配清单每项行数比实际多 1，按实际行数记录，覆盖范围均为 1..实际末行）。只读审查：未修改生产/测试/文档，未启动/停止服务，未运行测试或应用，未访问 8765，未读取 .env/.private。先读 docs/milestones.md 并排除 F-001..F-040；F-020 只是笼统记录部分 TS 类型与载荷不一致，本批 studio-sky 项给出了云层渲染实际失效的具体字段路径与后果，是否并入 F-020 由 lead 决定。"
+}

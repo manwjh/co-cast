@@ -1,0 +1,313 @@
+{
+  "batch": "T1",
+  "files": [
+    {
+      "path": "tests/e2e/audio.py",
+      "lines": 146,
+      "covered_ranges": [["1", "146"]],
+      "status": "covered",
+      "notes": "合成语料 speech/silence/noise/filler、16k wav 读写与线性重采样、20ms 帧化（v1 4 字节 / v2 8 字节帧头）与 make_audio；与 app/audio/mic.py 帧头契约一致。"
+    },
+    {
+      "path": "tests/e2e/runner.py",
+      "lines": 180,
+      "covered_ranges": [["1", "180"]],
+      "status": "covered",
+      "notes": "场景加载与 mock/real/cassette tier 选择、沙盒 Services、按 expect 等待事件、_dump_events/取证落盘、断言汇总；取消等待条件见发现。"
+    },
+    {
+      "path": "tests/test_anim_acceptance.py",
+      "lines": 897,
+      "covered_ranges": [["1", "897"]],
+      "status": "covered",
+      "notes": "无头 Chrome CDP 探针：走路姿态与脚滑、阶段体态/手势/语义动作/覆盖层审计、钳制、口型/表情、actionEnd 契约、舞蹈足锁、热换 GLB 内存；仅 3 个阈值读 __avatar.acceptance()，其余多数阈值写死在测试内（文件头声称不写死，docs 说“多数”）。"
+    },
+    {
+      "path": "tests/test_anim_footlock.cjs",
+      "lines": 197,
+      "covered_ranges": [["1", "197"]],
+      "status": "covered",
+      "notes": "足锁纯逻辑：三次惯性化权重、锁住/输入抖动/慢滑仍钉住、跑远/抬脚/高速解锁、解锁连续性、作者声明接触、释放时长自适应与锁定复位 blendTime；直接驱动编译后的 .vc-test 模块。"
+    },
+    {
+      "path": "tests/test_browser_audio.py",
+      "lines": 206,
+      "covered_ranges": [["1", "206"]],
+      "status": "covered",
+      "notes": "Chrome 假麦克风 WAV → 真实舞台页 → 服务端的上行/下行/建流冒烟；端口和临时目录隔离。核心状态判定用 ok() 而不失败（见发现），post 结果未校验。"
+    },
+    {
+      "path": "tests/test_client.cjs",
+      "lines": 276,
+      "covered_ranges": [["1", "276"]],
+      "status": "covered",
+      "notes": "假浏览器 API 跑编译后 voice-client：start/config/WS/设备精确匹配、开关麦复用、播放计数、interrupted 与 turn start 停播、开关麦竞态、role 锁麦与回调、麦失败回调、stop 清理。仅测 WS interrupted，ai_cut/stop_play 与 SSE 路径未覆盖；竞态替身过弱见发现。实际 276 行（清单 255）。"
+    },
+    {
+      "path": "tests/test_clock_protocol.py",
+      "lines": 174,
+      "covered_ranges": [["1", "174"]],
+      "status": "covered",
+      "notes": "对 mock 网关验 clock.hello/ack/ping/pong、VAD audio.meta start/end 与顺序/字段、键盘 finish_text 时钟字段；mock_clock 对随机 session id 排序取最后（单连接下可用）；清理错目录见发现。"
+    },
+    {
+      "path": "tests/test_geometry_contract.py",
+      "lines": 115,
+      "covered_ranges": [["1", "115"]],
+      "status": "covered",
+      "notes": "静态对比 shared/capabilities.json 与前端 studio-capabilities.ts 的 7 个常量、开口角、走道余量与 CUE_LIMITS；正则解析对 TS 格式敏感但当前匹配。"
+    },
+    {
+      "path": "tests/test_jsonl_tail.py",
+      "lines": 54,
+      "covered_ranges": [["1", "54"]],
+      "status": "covered",
+      "notes": "tail_jsonl：尾 N 行、顺序、limit 超限、空/不存在文件、UTF-8 与无末换行、原始 JSON 行保留；用隔离临时目录。未验证“只读尾部、不整读”这一性能契约。"
+    },
+    {
+      "path": "tests/test_knowledge.py",
+      "lines": 161,
+      "covered_ranges": [["1", "161"]],
+      "status": "covered",
+      "notes": "知识库 block/best/size/remember/recent、跨场隔离、brief/prep/notes 来源与可信度、重复与空答案、director.answer 的 prompt 注入；环境变量在 import show 前设置并指向临时目录，monkeypatch brain.ask。"
+    },
+    {
+      "path": "tests/test_loop_manifest.py",
+      "lines": 79,
+      "covered_ranges": [["1", "79"]],
+      "status": "covered",
+      "notes": "opt_loop GATES_FAST/FULL 与 CI/tests 的防漂移：fast⊆full、门禁名唯一、门禁脚本存在且在 CI、未进 CI 的 py 测试必须豁免；只枚举 .py（发现）且不校验 CI 引用的执行方式。"
+    },
+    {
+      "path": "tests/test_nudge_live.py",
+      "lines": 169,
+      "covered_ranges": [["1", "169"]],
+      "status": "covered",
+      "notes": "直播中 /__nudge 走 session.inject：不新增 mock 握手、收到 ai_text/音频、日志确认；起真实 mock 与 server，固定 8858/8859（与 test_conversation 冲突，见发现），未 await 被取消的 drain task。"
+    },
+    {
+      "path": "tests/test_peaks.py",
+      "lines": 105,
+      "covered_ranges": [["1", "105"]],
+      "status": "covered",
+      "notes": "PeakRing 时间戳/峰值/静音点/增量/上限、WaveCursor 首帧/不重复/新点、上行 MicIngest 接线；断流后重新对齐的断言恒真（见发现）。"
+    },
+    {
+      "path": "tests/test_prompts.py",
+      "lines": 241,
+      "covered_ranges": [["1", "241"]],
+      "status": "covered",
+      "notes": "角色/任务模板/占位符/skill 谓词/assemble/task 热更新与 RUN_DSH 才跑的行为探针；case() 失败不写入 BAD，脚本永远 exit 0（见发现）。"
+    },
+    {
+      "path": "tests/test_replaced.py",
+      "lines": 134,
+      "covered_ranges": [["1", "134"]],
+      "status": "covered",
+      "notes": "mock 在 1.5s 发 finish(replaced) 后：只握手 1 次、health.stream 停止、日志“停止自动重连/本页停止重连”、不出现“常开流重连”；起真实子进程，固定 8868/8869，terminate 后未 wait。"
+    },
+    {
+      "path": "tests/test_rtc_config.py",
+      "lines": 99,
+      "covered_ranges": [["1", "99"]],
+      "status": "covered",
+      "notes": "unittest：_validate 规范化/嵌入 token/拒绝 scheme/path/缺 token，_write_env 只改 RTC 三键且 0600，get 响应脱敏（含嵌套 token），post 写 env 并返回 restarting；post 用例未断言重启调度且 loop 留真实 _restart 回调。"
+    },
+    {
+      "path": "tests/test_speech.py",
+      "lines": 83,
+      "covered_ranges": [["1", "83"]],
+      "status": "covered",
+      "notes": "speech.append/rows：写入返回行与字段、ms 计算、VAD 边界、倒序/空值拒绝、短段照记、limit、混入非 speech 行过滤、无场次不写不读；临时 sessions/state。"
+    },
+    {
+      "path": "tests/test_studio_director.cjs",
+      "lines": 43,
+      "covered_ranges": [["1", "43"]],
+      "status": "covered",
+      "notes": "createStudioDirector：初始 wide、manual 立即回调、hold 只记账、release 解锁、之后 manual；声明的“持锁期间 manual 仍可打断”未覆盖（见发现）。"
+    },
+    {
+      "path": "tests/test_studio_focus.cjs",
+      "lines": 122,
+      "covered_ranges": [["1", "122"]],
+      "status": "covered",
+      "notes": "焦点角度分摊/身体上限/单物件覆盖/homeYaw/lookAt 拷贝/连续切换有界；状态机激活、保持、淡出、换目标、点空白、abort、淡出后重选同一物件。若干角度与 gaze 常量硬编码为期望值。"
+    },
+    {
+      "path": "tests/test_studio_holo_glb.cjs",
+      "lines": 217,
+      "covered_ranges": [["1", "217"]],
+      "status": "covered",
+      "notes": "GLB 摆放/缩放/高度与占地约束、factor、退化与 400+200 随机模型、侧边空地取位与镜像、无空地/只堵一侧、底色回落/冷暖、pickGlbClips；演播室留空常量在测试内复制（见发现）。"
+    },
+    {
+      "path": "tests/test_studio_route.py",
+      "lines": 95,
+      "covered_ranges": [["1", "95"]],
+      "status": "covered",
+      "notes": "make_app 路由（/、/studio、/studio/）、studio.html 托管、server 自检/横幅、静态白名单 .glb；F-034 语音状态与回调源码 token 检查；新增 F-045 closeLiveScreen 玻璃回归为字符串/顺序断言（见发现）。审查期间从 83 行增至 95 行，已重读到末尾。"
+    },
+    {
+      "path": "tests/test_turnstate.py",
+      "lines": 58,
+      "covered_ranges": [["1", "58"]],
+      "status": "covered",
+      "notes": "TurnState begin/reset/rearm 不变量：id/seq、answering、t0/first_audio、awaiting、seq 不回退；纯逻辑无外部依赖。"
+    },
+    {
+      "path": "tests/test_ui.py",
+      "lines": 126,
+      "covered_ranges": [["1", "126"]],
+      "status": "covered",
+      "notes": "无头 Chrome 打开运行中的舞台页：CDP 连接、场景 canvas、scene-error、phase、语音 WS、ambientLevels 64 点、uplink、无 original-link；默认端口 8765 且不自起沙盒（见发现），CI 豁免。"
+    },
+    {
+      "path": "tests/test_view.py",
+      "lines": 89,
+      "covered_ranges": [["1", "89"]],
+      "status": "covered",
+      "notes": "SessionView：recent 8 句上限与最新值、切片含图/对白/问题与长度限制、问题去重/解决、换场清空与 sid/slide、reset；空句断言恒真（见发现），临时 sessions。"
+    },
+    {
+      "path": "tests/test_weak_speech.py",
+      "lines": 166,
+      "covered_ranges": [["1", "166"]],
+      "status": "covered",
+      "notes": "合成 -56dBFS“数数”语料按 ws.py 顺序跑 VoiceChain→pre_gate→NoiseGate(-42)→energy VAD：AGC 600ms 起音、pre_gate 过门限、端点 VAD 单段不截断、引擎侧非零帧；旧链路对照只打印不再断言。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P2",
+      "file": "tests/test_prompts.py",
+      "line": 34,
+      "title": "case() 失败的断言不计入 BAD，提示词回归脚本永远以 0 退出",
+      "detail": "case()（34-36 行）无论 cond 真假都只 OK.append(bool(cond))，从不写 BAD；bad()（39-41 行）在全文没有被调用；main() 用 len(BAD) 决定退出码（236-237 行）。因此角色隔离、占位符、skill 谓词、assemble 等任一项变红，CI 里的 python tests/test_prompts.py 仍返回 0；汇总还会把 len(OK)（含失败项）全部报成“通过”。",
+      "expected": "任一 case 为假即计入失败并让脚本非零退出",
+      "actual": "打印 ✗ 但 OK 里存 False、BAD 为空，摘要“N 通过，0 失败”，exit 0",
+      "suggestion": "在 case() 失败时 BAD.append(name)（或 main 用 all(OK) 决定退出码），汇总分别统计成功/失败；不要用 len(OK) 当通过数。"
+    },
+    {
+      "severity": "P2",
+      "file": "tests/test_browser_audio.py",
+      "line": 171,
+      "title": "浏览器音频冒烟的关键断言用 ok() 记录，开麦/上行/下行/建流为假也退出 0",
+      "detail": "ok()（31-34 行）没有条件参数，只往 OK 里追加；171、172、181、183 行分别把“页面已开麦 / 服务端收到上行帧 / 页面收到下行音频 / 服务端已建流”的条件结果作为 detail 传给 ok()，条件为假也只打印一行 ✓。BAD 仅在异常或进程起不来时追加，202 行 return 0 if not BAD else 1 因此几乎恒为 0；142-143 行 /__newshow、/__phase 的返回也未检查。此外 ev() 返回 'EXC ...' 时 bool(dbg) 为真，探针异常会被记成“已开麦”。",
+      "expected": "四个条件任一为假即失败并退出非零；建场/切阶段失败也应失败",
+      "actual": "条件为假仍计入通过，退出 0；只有抛异常才失败",
+      "suggestion": "增加 check(name, cond, detail)，条件不成立时走 bad()；对 post 结果与 ev 的 EXC 字符串显式判失败。"
+    },
+    {
+      "severity": "P2",
+      "file": "tests/test_ui.py",
+      "line": 15,
+      "title": "test_ui 默认直连生产端口 8765，未做沙盒/占用校验，可能接管正在直播的 leader",
+      "detail": "STAGE_PORT 取 LIVE_STAGE_PORT，否则默认 8765（15 行）；Chrome 打开 http://localhost:8765/?debug（79 行）。文件头只写“先启动服务并构建前端”，没有隔离说明。在运行中的服务上打开舞台页会建立 stage WS，若当前无 leader 就会接管（app/turn/ws.py:340-341），并可自动开麦；脚本结束断开时又会清 leader/停常开流（ws.py:717-728），会打断在播场次。tools/manual_gates.sh 用 8786 规避，但测试本身无防护；CDP 端口 9791 也是固定端口。",
+      "expected": "测试自起沙盒服务/临时 state 目录和空闲端口，或拒绝在 8765 上运行",
+      "actual": "默认连 8765 现有服务，无隔离防护，可能抢走 leader 或影响直播",
+      "suggestion": "像 test_browser_audio.py 一样用 free_port + 临时 LIVE_STATE_FILE/LIVE_SESSIONS_DIR 自起服务；至少强制要求显式传入非 8765 的 LIVE_STAGE_PORT。CDP 端口也用 free_port。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_client.cjs",
+      "line": 242,
+      "title": "开关麦竞态回归的替身复用同一 stream 且 track.stop 为空操作，无法发现新 stream 被旧启动停掉",
+      "detail": "F-023 的回归用例（230-242 行）把 getUserMedia 换成 await sleep(40); return stream（232-235 行），两次返回同一个全局 stream（37 行），track.stop 是空函数（29 行），最后只断言 c.uplink === true（242 行）。voice-client.ts 的 doStart 在 gen 过期时会执行 stream.getTracks().forEach(t => t.stop()); stream = null；由于 stream 是模块级变量，旧一次 doStart 拿到的是新一次采集赋的值，会停掉/清空新采集。真实 MediaStream 被 stop 后 uplink 仍可能为 true，而替身里 stop 无副作用，用例照样通过——换麦竞态实际未被验证。",
+      "expected": "竞态后客户端持有并运行的是最新一次采集的 stream，旧启动不得停止它",
+      "actual": "替身共享 stream 且 stop 无效果，断言只看 uplink 布尔，无法观察 track 被停止",
+      "suggestion": "getUserMedia 每次返回独立 stream，track.stop 记录 stopped/ended；断言最终生效的 stream 是最后一次返回的且未被 stop，旧的被 stop。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_peaks.py",
+      "line": 90,
+      "title": "“断流后重新对齐”断言恒真：采样时刻没有可观测点",
+      "detail": "r4 最后一个点在 t0+1.06（84 行），89 行在 t0+4.5 调 take。无论 WaveCursor.take 是否执行 stale 分支（_t = now - 0.2 = t0+4.3），ring.since 都返回空：reset 后窗口 [t0+4.3, t0+4.5] 无点，不清 _t 时 since(t0+1.06) 也无点（最后一个点恰等于 t0+1.06）。90 行 len(stale) <= 1 永远成立，删掉 stale 重置分支测试也不会红。",
+      "expected": "断流后只补最近 0.2s 的新点，能被点数/时间戳区分出来",
+      "actual": "两种实现都返回空列表，断言无区分力",
+      "suggestion": "在 t0+4.4~4.5 先 add_array 放若干新点，再做 stale take 并断言只拿到最近窗口内的点数/时间戳；或直接断言结果的时间戳下界。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_view.py",
+      "line": 52,
+      "title": "“空句不进”断言恒真：recent 已满 8 句，压入空句后长度不变",
+      "detail": "前 10 句 note 后 recent 已被截到 8（47-53 行）；52 行 view.note('王哥','   ') 若不再过滤空串，append 后被 [-RECENT_MAX:] 截回 8，len 仍为 8；(view.note(...) or True) 也不检查返回。因此无法区分“空句被过滤”与“空句入列挤掉最早的「第 1 句」”。",
+      "expected": "空句不写入，recent 内容和顺序保持不变",
+      "actual": "若空句被写入，len 仍为 8，用例通过",
+      "suggestion": "空句后断言 snapshot()['recent'][-1]['text'] == '第 9 句'（或先只记 7 句再验证），必要时检查首项也未变。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_studio_director.cjs",
+      "line": 38,
+      "title": "声明的“持锁期间 manual 仍可打断”没有测试",
+      "detail": "文件头 5-7 行把“持锁期间 manual 仍可打断”列为三条契约之一；实际用例在 hold('orbit')（32 行）之后先 release()（35 行），再 manual('wide')（38 行）。若实现让 manual 在 held 时被拒绝或不解除 held，本用例仍全绿。",
+      "expected": "hold 后不 release 直接 manual，验证 focus 生效、held 被清、回调收到新机位",
+      "actual": "manual 仅在 release 之后调用，持锁打断路径无覆盖",
+      "suggestion": "补一条：hold('orbit') → manual('ai') → 断言 focus==='ai'、held===false、回调收到 'ai'。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_loop_manifest.py",
+      "line": 19,
+      "title": "清单防漂移只枚举 .py 测试，30 个 .cjs/.js 测试不在覆盖内",
+      "detail": "TESTS 来自 glob('test_*.py')（19 行），CI_TESTS 正则也只匹配 tests/test_*.py（20 行）。tests/ 现有 29 个 test_*.cjs 与 test_ambient.js，由 frontend/package.json 的 test:client 和 ci.yml 的 node 步骤执行（test_ambient.js 由独立 node 步骤执行）。新增/漏挂/删除这些 JS 测试时本脚本不会发现，与文件头“CI / opt_loop 裁判 / tests 目录三方对齐”不符。",
+      "expected": "tests 目录全部测试（含 .cjs/.js）都在 CI 有执行入口或有豁免记录",
+      "actual": "只校验 .py，JS 测试可静默漂移出 CI",
+      "suggestion": "同时 glob test_*.cjs/.js，从 package.json 的 test:client 和 ci.yml 的 node 命令提取执行清单（或维护显式清单），缺项即失败。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_nudge_live.py",
+      "line": 20,
+      "title": "固定端口 8858/8859 与 test_conversation.py 重复，不满足隔离端口要求",
+      "detail": "20-21 行写死 MOCK_PORT=8859、SRV_PORT=8858，与 tests/test_conversation.py:33-34 完全相同；test_replaced.py 也写死 8868/8869。固定端口在并行运行、残留进程或本机其它服务占用时，wait_port 可能连到错误进程或启动失败，造成假通过/误报；也不符合 milestone“测试使用隔离端口”的约定。",
+      "expected": "每次运行取空闲端口（tests/e2e/support.free_port 或显式检测占用）",
+      "actual": "硬编码固定端口且与其它用例复用",
+      "suggestion": "改用 free_port() 并把端口传给 mock/server/env；至少让同批用例的端口互不重叠并检测占用。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_clock_protocol.py",
+      "line": 167,
+      "title": "清理了错误的临时目录：Services 内部沙盒从未删除",
+      "detail": "57-58 行把 sandbox 作为 Services 的 outdir 传入，而 Services.__init__ 另建 self.sandbox = tempfile.mkdtemp(prefix='audio-e2e-')（tests/e2e/support.py:48），服务进程实际使用后者。167 行只 rmtree 了 outdir sandbox，svc.sandbox（含 state.json、sessions、agentic-rtc.log）留在 /tmp，每次运行泄漏一个目录。",
+      "expected": "finally 删除服务实际使用的临时沙盒",
+      "actual": "删除的是未被写入的 outdir，服务沙盒残留",
+      "suggestion": "finally 中清理 svc.sandbox（或在 Services.stop 内统一处理），不要只删自己创建的 outdir。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/e2e/runner.py",
+      "line": 100,
+      "title": "取消场景只等 interrupted/ai_done 任一，oracle 却要求带 canceled 的 ai_done，存在竞态",
+      "detail": "当 expect.canceled 或 interrupted 为真时，runner 用 any(e.type in ('interrupted','ai_done')) 作为等待条件（99-102 行），一旦 interrupted 先到就继续；而 oracles.check 对 canceled 额外要求存在 ai_done 且 canceled=True。服务端打断路径先发 interrupted 再发 ai_done（app/turn/rtc.py:1089-1090），二者之间隔广播 await，客户端可能先满足等待条件；若后续 ai_done 尚未被读出就进入断言/关闭，canceled_reply 会偶发失败。",
+      "expected": "expect.canceled 时等到带 canceled=True 的 ai_done；仅要求 interrupted 时才等 interrupted",
+      "actual": "两类期望共用宽松条件，先到 interrupted 即结束等待",
+      "suggestion": "拆分支：canceled 等 type=='ai_done' and e.get('canceled')（必要时同时等 interrupted）；interrupted 保留现条件。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_studio_holo_glb.cjs",
+      "line": 25,
+      "title": "演播室留空几何常量在测试内复制，与 studio-holo-world 没有同步机制",
+      "detail": "23-32 行重新定义了 spec（radius 11.4、home 0.03/-3.33）、HOME_CLEAR=3.0、LANE_CLEAR=2.0、ZONE_FALLOFF=2.2 以及 clearZones 构造；这些值与 frontend/src/lib/studio-holo-world.ts:120-121,646/428-430 各自维护。生产改了留空半径、站位或淡出带而测试未改时，所有断言仍按旧口径通过，无法发现 GLB 实际会压住站位/走廊或被淡出。",
+      "expected": "测试使用生产导出的同一份几何/留空区定义",
+      "actual": "生产常量与测试 fixture 各写一份，靠注释人工同步",
+      "suggestion": "从 studio-holo-world 导出 clearZones/常量并让测试引用（必要时加入 tsconfig.client.json 编译），或加一条读取源码的同步断言。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_studio_route.py",
+      "line": 85,
+      "title": "F-045 回归只按字符串/位置判断，条件极性写反仍会通过",
+      "detail": "81-87 行只要求 closeLiveScreen 函数体包含 if (!liveScreenOn.value) return、包含 prepScreenOn.value，且该 guard 出现在第一个 setGlassScreen(false) 之前。它不检查 setGlassScreen(false) 是否被 !prepScreenOn.value 保护：若写成 if (prepScreenOn.value) scene?.setGlassScreen(false)（极性相反）仍满足全部条件。若函数不再调用 setGlassScreen(false)，body.index(...) 会直接抛 ValueError 变成未捕获异常。",
+      "expected": "回归能判定“准备屏开着时不关共享玻璃”的真实条件/行为",
+      "actual": "仅字符串存在性与先后顺序，无法分辨条件极性；结构变化会以异常而非干净失败结束",
+      "suggestion": "改为断言完整条件（如正则匹配 if (!prepScreenOn.value) scene?.setGlassScreen(false)），或把玻璃关闭决策抽成纯函数做行为单测；缺失时用 case(False) 而不是 .index 抛异常。"
+    }
+  ],
+  "notes": "T1 批次（tests/tools）：按当前工作树用 read 逐行读完清单 25 个文件，合计 4232 行（分配清单记 4209 行：除 test_client.cjs 实际 276 行/清单 255 行、test_studio_route.py 实际 95 行/清单 70 行外，其余均为清单行数-1；test_studio_route.py 在审查期间从 83 行增至 95 行并加入 F-045 回归，已重读至末尾）。严格只读：未修改生产/测试/文档，未启动/停止服务，未运行测试或应用，未访问 8765，未读取 .env/.private。先读 docs/milestones.md 与 docs/architecture.md，F-001..F-043 不重复；不重复其它批次已报的源码缺陷（如 F-045 本身所在 closeLiveScreen 的修复状态以对应批次为准）。补充观察（未单列 finding）：test_rtc_config.py 的 post 用例只校验响应与写盘、未断言 0.6s 重启调度，且事件循环上留有真实 _restart（os.execv）回调；test_anim_acceptance.py 仅 walkSpineLeanDeg/walkSpineRollDeg/supportFootSlidePerSec 读 acceptance()，其余阈值硬编码（文件头称“阈值不写死”，docs 表述为“多数”）；test_client.cjs 只覆盖 WS interrupted 停播，ai_cut/stop_play 与 SSE 停播路径未覆盖；test_clock_protocol.py 的 mock_clock 按随机 session id 排序取最后，只在单连接下成立；test_weak_speech.py 的旧链路对照只打印不断言。"
+}

@@ -6,6 +6,7 @@
   "cassette": "tests/e2e/fixtures/cassette/mock_round.jsonl",
   "cassette_fault": "tests/e2e/fixtures/cassette/replaced.json",
   "audio": { "kind": "silence", "seconds": 0.5 },
+  "env": { "VOICE_CODEC": "pcm", "VOICE_OUTPUT_CODEC": "pcm" },
   "settle_ms": 2500,
   "timeout": 10,
   "expect": {

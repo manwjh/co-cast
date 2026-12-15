@@ -1,0 +1,11 @@
+{
+  "batch": "F1",
+  "area": "frontend",
+  "total_lines": 3755,
+  "files": [
+    {
+      "path": "frontend/src/views/console/ConsoleApp.vue",
+      "lines": 3755
+    }
+  ]
+}

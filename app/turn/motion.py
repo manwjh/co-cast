@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from app.runtime import spawn
+from app.runtime import spawn as _runtime_spawn
 
 import json
 import re
@@ -296,6 +296,6 @@ def spawn(said: str, ai: str, turn_id: int = 0) -> None:
     if turn_id <= 0:
         turn_id = int(time.time() * 1000)
     try:
-        spawn(_emit_motion(said, ai, session_id, turn_id))
+        _runtime_spawn(_emit_motion(said, ai, session_id, turn_id))
     except Exception:
         pass

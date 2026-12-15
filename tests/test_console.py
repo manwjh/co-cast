@@ -9,6 +9,13 @@
   1 页面本身（按钮都在、能加载）
   2 每个按钮 → 端点 → 状态真的变了
   3 拒绝路径（身份不全不许开播、没有直播不能只听不说）
+
+这个测试会新建/删除场次、切阶段，默认拒绝运行；只能在显式隔离的
+服务上跑（见 tools/manual_gates.sh）：
+
+  LIVE_TEST_WRITE=1 LIVE_STAGE=http://127.0.0.1:<port> \
+  LIVE_STAGE_PORT=<port> LIVE_SESSIONS_DIR=/tmp/.../sessions \
+  LIVE_STATE_FILE=/tmp/.../state.json python3 tests/test_console.py
 """
 import json, os, shutil, subprocess, sys, time, urllib.request, urllib.error
 from pathlib import Path
@@ -16,15 +23,50 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app.config import cfg
+from urllib.parse import urlsplit
 
-AUDIO = os.environ.get("LIVE_STAGE", "http://127.0.0.1:%d" % cfg.stage_port)
+AUDIO = os.environ.get("LIVE_STAGE", "")
 STAGE = AUDIO
 OK, BAD = [], []
 
 
 def ok(m, extra=""): OK.append(m); print("  ✓ " + m + (("  " + extra) if extra else ""))
 def bad(m, extra=""): BAD.append(m); print("  ✗ " + m + (("  " + extra) if extra else ""))
+
+
+def isolation_error() -> str:
+    """空串表示显式指向仓库外的临时沙盒；否则返回拒绝原因。"""
+    stage = os.environ.get("LIVE_STAGE", "")
+    sessions = os.environ.get("LIVE_SESSIONS_DIR", "")
+    state_file = os.environ.get("LIVE_STATE_FILE", "")
+    port_text = os.environ.get("LIVE_STAGE_PORT", "")
+    missing = []
+    if os.environ.get("LIVE_TEST_WRITE") != "1":
+        missing.append("LIVE_TEST_WRITE=1")
+    for name, value in (("LIVE_STAGE", stage), ("LIVE_STAGE_PORT", port_text),
+                        ("LIVE_SESSIONS_DIR", sessions), ("LIVE_STATE_FILE", state_file)):
+        if not value:
+            missing.append(name)
+    if missing:
+        return "缺少隔离参数：" + "、".join(missing)
+    if not port_text.isdigit():
+        return "LIVE_STAGE_PORT 必须是端口号"
+    try:
+        port = urlsplit(stage).port
+    except ValueError:
+        port = None
+    if port != int(port_text):
+        return "LIVE_STAGE 的端口必须等于 LIVE_STAGE_PORT"
+    if port == 8765 and os.environ.get("LIVE_TEST_ALLOW_LIVE") != "1":
+        return "默认直播端口 8765 上通常有真实服务；确需带外测试请显式设置 LIVE_TEST_ALLOW_LIVE=1"
+    for name, value in (("LIVE_SESSIONS_DIR", sessions), ("LIVE_STATE_FILE", state_file)):
+        try:
+            inside = Path(value).resolve().is_relative_to(ROOT.resolve())
+        except (OSError, ValueError):
+            inside = False
+        if inside:
+            return "%s 指向仓库目录，必须用临时沙盒" % name
+    return ""
 
 
 def req(url, method="GET", body=None, timeout=25):
@@ -54,6 +96,12 @@ def state():
 
 
 def main():
+    err = isolation_error()
+    if err:
+        print("拒绝运行 test_console（会写入/删除场次并切阶段）：%s" % err)
+        print("请用 tools/manual_gates.sh 的隔离服务，或自行起临时服务后带全上述环境变量。")
+        return 2
+
     print("控制台信号")
     print("-" * 56)
 

@@ -1,0 +1,142 @@
+{
+  "batch": "F4",
+  "files": [
+    {
+      "path": "frontend/src/lib/studio-avatar.ts",
+      "lines": 2693,
+      "covered_ranges": [["1", "2693"]],
+      "status": "covered",
+      "notes": "3D 数字人挂载：GLB/契约校验、身高归一、idle/walk/UAL 片段、姿态层栈、表情、口型、手势、语义动作、舞蹈、足锁/IK、身体状态机、事件与释放。"
+    },
+    {
+      "path": "frontend/src/lib/studio-scene.ts",
+      "lines": 2245,
+      "covered_ranges": [["1", "2245"]],
+      "status": "covered",
+      "notes": "演播室场景装配：房间/大屏/挂画/灯光、相机机位与拖拽、焦点拾取、墙面/媒体/窗口画布、玻璃屏/全息世界转发、形象热换、销毁。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P2",
+      "file": "frontend/src/lib/studio-avatar.ts",
+      "line": 1215,
+      "title": "GLB 加载失败时 loadError 不广播，宿主错误界面不会出现",
+      "detail": "ready 链（1117 起）在 gltfLoader.loadAsync 拒绝时于 catch 写 loadError，但此时 model 仍为 null；update() 在 2255 行 `if (!model) return` 先返回，2323 行的 publishState() 永远不执行。loadError 变化不会 emit modeChange，stateRevision 也不变。宿主 StudioApp 只在 modeChange/actionEnd 或 busy/walking 的 600ms 心跳里调用 publishAvatarState，挂载时的一次调用早于异步失败，因此 avatarLoadError 不会置位，页面静默停在空舞台；/__motion/state 的 loadError 也保持 null。",
+      "expected": "加载失败属于状态变化：应广播 modeChange（ready=false/loadError 非空），宿主据此显示“形象加载失败”并允许重试。",
+      "actual": "只有 avatarState() 快照内部的 loadError 被改写，事件与宿主上报都不发生；只有 model 已赋值后的失败（契约校验/身高归一）才会被发布。",
+      "suggestion": "在 catch 中显式调用 publishState/发射事件（即使 model 为空），或把 publishState 移到 `if (!model) return` 之前；补一条“模型 URL 加载失败 → modeChange + loadError”的浏览器回归。"
+    },
+    {
+      "severity": "P2",
+      "file": "frontend/src/lib/studio-avatar.ts",
+      "line": 1257,
+      "title": "setSemantic(null) 不打断正在播的一次性动作，stop 后仍继续鞠躬/行礼",
+      "detail": "null 分支（1257-1262）只清 semanticEngaged/semanticBase，不通知 SemanticRunner。update 每帧仍调用 semantic.update(delta)（2240），在播一次性动作按原 enter+hold+exit 的剩余时序继续，语义层继续以覆盖权重改写脊柱/手臂姿态。2238 行注释说“交还控制权后只把退出段走完”，但代码没有进入退出段的手段。宿主 performance.stop()/MCP avatar_stop 正是调用 setAvatarSemantic(null)；鞠躬中途 stop，身体最多再被覆盖约 1.75s（加链延迟），期间后续走位/手势会被压在语义覆盖之下。",
+      "expected": "setSemantic(null) 应立即把在播一次性动作切到短退出段（现有 INTERRUPT_EXIT 机制），退出结束后交还身体控制权。",
+      "actual": "active 保持原 t 继续推进，完整走完剩余 enter/hold/exit；只有等它自然结束才会回到 returnTo 语义。",
+      "suggestion": "给 SemanticRunner 增加 release/interrupt（复用 interrupted 分支：pending=returnTo、exit=min(exit, INTERRUPT_EXIT)），setSemantic(null) 时调用；补“stop 后短时间内语义层权重归零、骨骼不再被覆盖”的回归。"
+    },
+    {
+      "severity": "P2",
+      "file": "frontend/src/lib/studio-scene.ts",
+      "line": 2180,
+      "title": "热换形象丢弃当前体态/语义/表情状态，且不广播新实例的 ready=false",
+      "detail": "setAvatarModel 只 clone root 的 position/yaw，随后 mountStudioAvatar 得到全新实例（phase 初始 'listening'、level=0、motion/gesture/dance/semantic 全空），没有回放任何 setter 的最近值，宿主 StudioApp 也只在语音事件里调 setAvatarPhase、只在动作开始时调 setAvatarSemantic/setMotion。直播中换形象是允许的（锁定只放行内层世界与形象）：说话中切换会让 phase 回到 listening、口型立刻停住直到下一次语音事件，正在播的语义动作/手势/DSH motion 也丢失。另外新实例的 lastReady 从 false 起步，首次 update 不会产生 ready=false 的 modeChange，宿主的 commandGate 与后端 AVATAR_STATE.ready 在 1~2s 重载窗口内仍是 true，动作门禁会放行。",
+      "expected": "热换应保留/回放 phase、level、gaze、motion、gesture、dance、semantic；并在旧实例到新实例就绪之间广播 ready=false，宿主与后端能看到加载空窗。",
+      "actual": "只保留位置与朝向，其余视觉状态回默认；ready 由 true 直接保持到新实例加载完成，中间无状态事件。",
+      "suggestion": "scene 记住各 setter 的最近值并在 remount 后回放（或由宿主在换形象时统一重放）；同时让新实例首帧发布快照（含 ready=false），并恢复完成后再发 ready=true。补说话中热换与 loadError 两条回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/lib/studio-avatar.ts",
+      "line": 2655,
+      "title": "dispose 不取消在途 GLB/UAL 加载，加载完成后仍挂回已释放的 root",
+      "detail": "ready 链（1117-1211）在各 await/then 步骤都没有 disposed 检查；dispose() 只置 disposed、清空 mixer/root/model。若在模型加载完成前（或 loadUalClips 期间）卸载页面或热换形象，旧链恢复后仍会执行 root.add(model)、captureBind/buildPoseStack、registerBaseClip、rebindBaseClips，并把 ready resolve 为 true。旧模型的骨骼、动画、材质/贴图此时已没有再次 dispose 的路径，资源常驻；旧实例状态也会变成 ready。",
+      "expected": "dispose 后在途加载应被取消或丢弃，已加载的资源立即 dispose，且不再 resolve ready=true。",
+      "actual": "旧实例在 dispose 之后继续完成初始化并持有模型与动画器资源；dispose 的释放约定被绕过。",
+      "suggestion": "用 disposed 标志/token 在加载链每个 await 后检查并提前释放 gltf 资源；dispose 时递增 token 或 Abort，让回调把已加载的 scene 直接释放。补“加载中 dispose 不再新增资源/不 resolve”的用例。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/lib/studio-avatar.ts",
+      "line": 446,
+      "title": "体态 pose 变化不触发 Avatar 事件，后端 avatar_status 的 pose 长期停在旧值",
+      "detail": "AvatarStateSnapshot 含 pose（idle/listen/think/speak），bodyMachine.setPose 也会改它，但 publishState 只在 ready/loadError/bodyMachine.mode 变化时 emit（430-456），pose 变化不增加 stateRevision 也不发 modeChange。宿主 StudioApp 只在事件或 `busy || walking > 0.02` 的 600ms 心跳时 POST /__motion/state；说话期间 busy=false、walking=0，于是 AVATAR_STATE.pose 停留在进入 speaking 之前的 listen，直到下一次模式变化，/__motion/status 的 avatar 快照与事实不符。",
+      "expected": "pose 变化也属于状态变化，应被发布（事件或 revision），宿主才能同步“现在是什么体态”。",
+      "actual": "只有 mode/ready/loadError 进发布判断；setPhase 造成的 pose 变化对订阅者和后端不可见。",
+      "suggestion": "把 snap.pose 纳入 lastMode/上帧快照比较并同步 emit/递增 stateRevision；或让宿主心跳条件包含 pose 变化。补 MCP avatar_status 在说话中读到 pose=speak 的回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/lib/studio-scene.ts",
+      "line": 1559,
+      "title": "setLight 未校验 mode，未知灯光名会让预设应用抛 TypeError",
+      "detail": "LIGHT_PRESETS[mode] 无判空直接取 .key/.ambient，而服务端 app/studio_presets.py 的 _clean_token 只校验 token 正则、不限定 7 个灯光枚举；前端 sanitizePreset（studio-presets.ts:120-121）同样只做 TOKEN 校验。POST /__studio/preset 写入 light:'foo' 后，SSE 快照进入 StudioApp.applyPresetToScene → scene.setLight('foo') 抛 TypeError，本次预设后续的墙/内层世界/机位/画框不再应用。",
+      "expected": "setLight 对未知值应回退 neutral 或安全 no-op；服务端/前端至少一侧把 light 限定为 LIGHT_PRESETS 枚举。",
+      "actual": "未知字符串使 LIGHT_PRESETS[mode] 为 undefined，访问 preset.key 抛异常，CSS 预设应用中断。",
+      "suggestion": "setLight 开头 `const preset = LIGHT_PRESETS[mode]; if (!preset) return`（或在 StudioApp/sanitize 层把未知值归一为 neutral）；补非法 light 不崩用例。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/lib/studio-scene.ts",
+      "line": 1102,
+      "title": "画框换图没有请求序号，慢返回的旧图/预设重置会被更晚的回调覆盖",
+      "detail": "setWallArtImage（1102-1113）、resetWallArt 的默认图重载（1085-1092）与 createWallArt 的默认图加载都以 img.onload 直接写 entry.material.map，没有 per-entry 请求 token，也不检查 alive/wallDisposed；customized 只在 setWallArtImage 回调里置位。连续两次换图时，先发出的请求可能后完成并覆盖新图；自定义图尚未落地时切预设（resetWallArt 把 customized 置 false 并重载默认图），旧自定义回调随后完成会覆盖默认图且把 customized 重新置 true；场景 destroy 后回调仍可能写已 dispose 的材质。",
+      "expected": "每个画框维护递增请求号，回调时过期（或已销毁）就 dispose 丢弃；最后一次调用必须最终胜出，reset 后不再被旧自定义图覆盖。",
+      "actual": "只有“默认图被 customized 拦截”的单向保护，setWallArtImage 与 reset 之间、两次自定义图之间都可能乱序落地。",
+      "suggestion": "给 WallArtRuntime 加 request 计数，setWallArtImage/resetWallArt/默认加载共享并比对；destroy 置场景级 wallDisposed 并让回调丢弃。补“setWallArtImage 后立即 resetWallArt，最终显示默认图”的回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/lib/studio-scene.ts",
+      "line": 2202,
+      "title": "destroy 漏掉 cancelAiDrag，AI 机位拖拽的 window 指针监听残留",
+      "detail": "destroy()（2202-2242）移除了 canvas 监听并调用 cancelWideDrag()/cancelOrbitDrag()，却漏了 cancelAiDrag()；若销毁时正在 ai 机位拖动，window 上的 pointermove/pointerup/pointercancel 监听不会被移除。后续指针事件仍会走 onAiPointerMove → applyAiLook → controls.setLookAt（controls 已 dispose），并持有旧 scene/avatar/controls；canvas 的 pointerdown 已移除，无法再通过正常拖拽流程取消。",
+      "expected": "destroy 应取消三种拖拽并移除对应的 window 监听（同时清 cameraPinch）。",
+      "actual": "只有 wide/orbit 两种被取消，AI 拖拽监听残留到 window 生命周期结束。",
+      "suggestion": "destroy 增加 cancelAiDrag()，并在三个窗口移动回调开头检查 alive；顺带把 cameraPinch 置空。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/lib/studio-scene.ts",
+      "line": 1695,
+      "title": "setHostVideo 只移除 loadedmetadata，resize 监听在重复接入/销毁后累积",
+      "detail": "1677 行只对旧视频 removeEventListener('loadedmetadata', hostVideoCrop)，但 1694-1695 行同时添加了 loadedmetadata 和 resize 两个监听，任何地方（再次 setHostVideo、setHostVideo(null)、destroy）都没有移除 resize。人物视频反复开关复用的是同一个 <video> 元素，crop 闭包和监听会逐个累积，闭包持有旧 texture/scene，销毁后仍挂在元素上。",
+      "expected": "替换/关闭人物视频及销毁场景时，成对移除 loadedmetadata 与 resize 监听。",
+      "actual": "resize 监听永不清理，长时间/多次接入后监听数随次数增长。",
+      "suggestion": "在 setHostVideo 开头与 destroy/setHostVideo(null) 时同时 removeEventListener('resize', hostVideoCrop)，或改用 ResizeObserver 并在替换时 disconnect。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/lib/studio-scene.ts",
+      "line": 2090,
+      "title": "onAvatarEvent 的订阅表不记录退订，热换形象后已退订回调会被重新挂上",
+      "detail": "onAvatarEvent（2090-2096）把每条订阅 push 到 avatarSubscriptions，但返回的 off 只作用于当前 avatar 实例的 avatar.on，不会删数组条目；setAvatarModel（2189-2191）遍历整个数组给新 avatar 重新 on。调用方退订后，下一次热换形象会让回调复活；反复订阅/退订时数组只增不减，热换会重复挂载无用回调。",
+      "expected": "退订时同步从 avatarSubscriptions 删除；换实例只重挂仍然有效的订阅。",
+      "actual": "数组条目永久保留，退订后的回调在热换后重新生效。",
+      "suggestion": "onAvatarEvent 返回的包装取消函数里先从数组移除再调用实例 off；重新挂载时用保存的 name/cb 重建。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/lib/studio-scene.ts",
+      "line": 2108,
+      "title": "横竖屏切换会丢弃自定义机位，但宿主 UI 仍显示自定义机位",
+      "detail": "resize()（2098-2111）发现 portrait 布尔变化就无条件 setShot(activeShot, false)；setShot 会设 customViewActive=false 并使用内置机位表（1522-1549）。此前通过 applyView 应用的自定义机位在容器跨过 1.08 宽高比阈值（窗口缩放、设备旋转）后被替换成内置机位，而 StudioApp.activeCustomShotId 仍指向自定义机位，界面高亮与实际镜头不一致。",
+      "expected": "orientation 变化时若 customViewActive 应保留自定义机位（只更新 aspect），或显式通知宿主清空自定义机位选择。",
+      "actual": "无条件回到内置 activeShot，自定义视角丢失且无提示。",
+      "suggestion": "resize 中仅在 `!customViewActive` 时 setShot；或缓存最后 applyView 的 ShotView 并在 orientation 变化后重新应用；宿主侧可暴露重置回调。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/lib/studio-scene.ts",
+      "line": 985,
+      "title": "画框图片加载未设 crossOrigin，外部 http(s) 画框会污染 WebGL 纹理",
+      "detail": "loadArtTexture（983-994）用 new Image() 且不设 crossOrigin。服务端 studio_presets._clean_art 明确接受 http(s) 外部 URL，StudioApp 会把预设里的画框 URL 原样传给 setWallArtImage。跨域图无 CORS 头时 img.onload 仍成功，但 WebGL texImage2D 上传会因 tainted image 抛 SecurityError，画框无法显示并在渲染循环里报错；同文件墙面用 THREE.TextureLoader、媒体图片显式 setCrossOrigin，只有画框这条路径漏了。",
+      "expected": "外部画框图应设置 crossOrigin='anonymous' 并在加载/CORS 失败时回退保留旧图或占位并提示。",
+      "actual": "未设 crossOrigin、无 onerror 处理，外部图会得到无法上传的纹理。",
+      "suggestion": "loadArtTexture 设 `img.crossOrigin = 'anonymous'` 并加 onerror 回退；或统一改用 THREE.TextureLoader().setCrossOrigin('anonymous')。"
+    }
+  ],
+  "notes": "按 read 工具逐行读完 F4 分配的两个文件（studio-avatar.ts 1-2693、studio-scene.ts 1-2245），实际合计 4938 行；分配表写的 4940 行是每文件多计一个末尾空行的口径。无 partial、无未覆盖文件。审查为严格只读：未修改生产/测试/文档文件，未启动或停止服务，未运行测试或应用，未访问 8765，未读取 .env/.private。已对照 docs/architecture.md、docs/milestones.md（F-001..F-040 已知项未重复）及前后端契约（studio-presets 的 light 只校验 token、studio-avatar 的 loadError/ready 契约、MCP avatar_stop 走 performance.stop→setAvatarSemantic(null)）。"
+}

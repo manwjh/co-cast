@@ -1,0 +1,337 @@
+{
+  "batch": "T4",
+  "files": [
+    {
+      "path": "tests/e2e/oracles.py",
+      "lines": 99,
+      "covered_ranges": [["1", "99"]],
+      "status": "covered",
+      "notes": "E2E 场景断言：回合/转写/音频/事件/延迟/连接态/日志检查；延迟配对与事件缺失时的检查省略见 findings。"
+    },
+    {
+      "path": "tests/test_anim_golden.py",
+      "lines": 245,
+      "covered_ranges": [["1", "245"]],
+      "status": "covered",
+      "notes": "浏览器 golden 姿态快照：驱动 6 个状态采骨骼四元数均值，逐骨均值/最大阈值；golden 出处与缺骨判定问题见 findings。"
+    },
+    {
+      "path": "tests/test_anim_locomotion.cjs",
+      "lines": 50,
+      "covered_ranges": [["1", "50"]],
+      "status": "covered",
+      "notes": "locomotion 纯计算：相位推进、瞬移守卫、转身垫步恒等式。"
+    },
+    {
+      "path": "tests/test_anim_pose.cjs",
+      "lines": 358,
+      "covered_ranges": [["1", "358"]],
+      "status": "covered",
+      "notes": "姿态缓冲、四元数代数、骨骼遮罩、层求值、单写者/预算、offset 语义、求值顺序与夹角。"
+    },
+    {
+      "path": "tests/test_anim_tuning.cjs",
+      "lines": 86,
+      "covered_ranges": [["1", "86"]],
+      "status": "covered",
+      "notes": "调参表单位/出处/标定与消费方默认值一致性。"
+    },
+    {
+      "path": "tests/test_clock_live_real.py",
+      "lines": 157,
+      "covered_ranges": [["1", "157"]],
+      "status": "covered",
+      "notes": "clock/hold 真网关全链路（opt-in）：源码静态检查 + 沙盒真实 ASR/回答/speech.jsonl；features 参数与清理路径见 findings。"
+    },
+    {
+      "path": "tests/test_cues.py",
+      "lines": 202,
+      "covered_ranges": [["1", "202"]],
+      "status": "covered",
+      "notes": "自动翻图规则（命中/前进/人工接管/手动）与 slides.prepare、Chrome 缺失回归；假渲染器偏离生产命名见 findings。"
+    },
+    {
+      "path": "tests/test_engine.py",
+      "lines": 161,
+      "covered_ranges": [["1", "161"]],
+      "status": "covered",
+      "notes": "引擎协议静态契约、握手超时、握手前 finish 保留 finish_code/retry_after_ms、可选真连一轮。"
+    },
+    {
+      "path": "tests/test_enhance.py",
+      "lines": 170,
+      "covered_ranges": [["1", "170"]],
+      "status": "covered",
+      "notes": "上行前处理：帧长/累计不漂移、逐样本透传、人声保真、门控、AGC、满幅输入。"
+    },
+    {
+      "path": "tests/test_gate.py",
+      "lines": 97,
+      "covered_ranges": [["1", "97"]],
+      "status": "covered",
+      "notes": "NoiseGate 回滞/拖尾/等长/统计。"
+    },
+    {
+      "path": "tests/test_holo_export.py",
+      "lines": 211,
+      "covered_ranges": [["1", "211"]],
+      "status": "covered",
+      "notes": "假 Blender 导出队列：参数安全、状态、清单、失败重试、配置与路径校验；未隔离真实世界库见 findings。"
+    },
+    {
+      "path": "tests/test_holo_worlds.py",
+      "lines": 272,
+      "covered_ranges": [["1", "272"]],
+      "status": "covered",
+      "notes": "世界库校验/CRUD/墓碑/预设回落/HTTP/MCP/快照 rev；真实资产夹具与状态隔离见 findings。"
+    },
+    {
+      "path": "tests/test_identity.py",
+      "lines": 178,
+      "covered_ranges": [["1", "178"]],
+      "status": "covered",
+      "notes": "准备阶段 /__identity 的标题/人设/PATCH/阶段门/日志留痕沙盒服务测试；固定端口归属检查见 findings。"
+    },
+    {
+      "path": "tests/test_idle_turn.py",
+      "lines": 164,
+      "covered_ranges": [["1", "164"]],
+      "status": "covered",
+      "notes": "慢回合期间不得主动续期的 mock 引擎服务测试；日志断言与端口见 findings。"
+    },
+    {
+      "path": "tests/test_jobs.py",
+      "lines": 79,
+      "covered_ranges": [["1", "79"]],
+      "status": "covered",
+      "notes": "任务账本落账/分位/坏行容错；200 字截断断言未见真截断见 findings。"
+    },
+    {
+      "path": "tests/test_mic.py",
+      "lines": 220,
+      "covered_ranges": [["1", "220"]],
+      "status": "covered",
+      "notes": "MicIngest 帧协议/拆帧/丢帧/零率/告警回滞/离线体检。"
+    },
+    {
+      "path": "tests/test_motion.py",
+      "lines": 437,
+      "covered_ranges": [["1", "437"]],
+      "status": "covered",
+      "notes": "动作导演/MCP/HTTP/SSE/wait/pending/spawn 契约回归（含 M4 新加的 F-009/F-018/F-042 回归）。"
+    },
+    {
+      "path": "tests/test_persona_apply.py",
+      "lines": 168,
+      "covered_ranges": [["1", "168"]],
+      "status": "covered",
+      "notes": "人设卡绑定端到端：保存/开播落盘/换默认/拒绝坏值/删除；真实人设目录未隔离见 findings。"
+    },
+    {
+      "path": "tests/test_stage_lane.py",
+      "lines": 56,
+      "covered_ranges": [["1", "56"]],
+      "status": "covered",
+      "notes": "沿墙走道几何与 cue 上限。"
+    },
+    {
+      "path": "tests/test_state_cache.py",
+      "lines": 63,
+      "covered_ranges": [["1", "63"]],
+      "status": "covered",
+      "notes": "state.cached 副本/写后即见/ttl=0/显式失效。"
+    },
+    {
+      "path": "tests/test_studio_backdrop.cjs",
+      "lines": 70,
+      "covered_ranges": [["1", "70"]],
+      "status": "covered",
+      "notes": "墙面氛围贴图 UV 几何与 yaw 归一。"
+    },
+    {
+      "path": "tests/test_studio_performance.cjs",
+      "lines": 114,
+      "covered_ranges": [["1", "114"]],
+      "status": "covered",
+      "notes": "演播室表演执行器：走位/沿墙/焦点/语义动作/失败路径。"
+    },
+    {
+      "path": "tests/test_studio_presets.cjs",
+      "lines": 132,
+      "covered_ranges": [["1", "132"]],
+      "status": "covered",
+      "notes": "客户端预设清洗/校验/快照/取用纯逻辑。"
+    },
+    {
+      "path": "tests/test_studio_presets.py",
+      "lines": 201,
+      "covered_ranges": [["1", "201"]],
+      "status": "covered",
+      "notes": "服务端预设库 CRUD/直播锁/HTTP 形状；缺 LIVE_IN_PROCESS 会外发 /__touch 见 findings。"
+    },
+    {
+      "path": "tests/test_studio_rehearsal.cjs",
+      "lines": 123,
+      "covered_ranges": [["1", "123"]],
+      "status": "covered",
+      "notes": "排练目录/全动作演练可执行性与互斥规划。"
+    },
+    {
+      "path": "tests/test_studio_rig.cjs",
+      "lines": 138,
+      "covered_ranges": [["1", "138"]],
+      "status": "covered",
+      "notes": "骨骼契约：欧拉→四元数、bind 相对、接管、轴向核对、契约表自身。"
+    },
+    {
+      "path": "tests/test_studio_window.cjs",
+      "lines": 40,
+      "covered_ranges": [["1", "40"]],
+      "status": "covered",
+      "notes": "窗口捕获 containRect 与标题归一。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P2",
+      "file": "tests/test_persona_apply.py",
+      "line": 94,
+      "title": "人设探针写进真实仓库 prompts/personas，测试没有隔离生产人设库",
+      "detail": "测试只把 state/sessions 指到临时目录（第 72-79 行），启动的 server 仍使用 show.compose.PERSONAS_DIR=PROMPTS/personas 和 _bindings.json。第 94 行保存 probebinding 卡会真实创建 prompts/personas/probebinding.md 并改写 _bindings.json；第 91 行还会先无条件删除同名的真实卡。测试异常、并行执行或与线上服务同时运行时，探针卡/绑定会残留、被另一个进程删除，或污染正在运行的导演台人设列表。此外 PORT=8899 固定且 wait_port 只检查端口有监听、不确认子进程存活，端口被占用时这些写请求会落到别的服务上。",
+      "expected": "人设卡与绑定写入测试临时目录，测试失败或并行也不改仓库与线上服务数据；端口由测试独占并校验进程归属。",
+      "actual": "真实仓库 prompts/personas 与 _bindings.json 被创建、改写、删除，沙盒只覆盖 state/sessions。",
+      "suggestion": "给 show.compose 的 PERSONAS_DIR/BINDINGS 增加可重定向配置（如 LIVE_PERSONAS_DIR）并在测试环境指向 sandbox；启动后检查 Popen.poll() 与端口归属；补齐 try/finally 清理。"
+    },
+    {
+      "severity": "P2",
+      "file": "tests/test_holo_export.py",
+      "line": 49,
+      "title": "导出测试未隔离 holo_worlds，成功的每次导出都会把世界写进真实 .private/holo-worlds.json",
+      "detail": "setup() 只重定向 holo_export 的 SRC_DIR/OUT_DIR/STATE_DIR，没有设置 LIVE_STATE_FILE。第 103 行 _tick() 在假 Blender 成功后执行 _run_export → _register_world，后者导入 app.holo_worlds；holo_worlds 的 STORE = cfg.state_file.parent/'holo-worlds.json' 默认指向仓库 .private。因此 a/b/c/f 四个导出都会新建/更新真实世界库条目，URL 指向临时 OUT_DIR 里并不存在于前端资产目录的 GLB。测试结束后这些孤悬世界留在真实库，页面和预设可能选中不存在的模型；并行跑测试还会争抢 .private/holo-worlds.json 的锁。",
+      "expected": "导出测试登记的世界与导出产物一样落在临时目录，结束后不改变真实世界库。",
+      "actual": "测试通过 app.holo_worlds 往真实 .private/holo-worlds.json 注册 glb:auto-a/b/c/f。",
+      "suggestion": "在导入 app.holo_worlds/触发 _tick 之前把 LIVE_STATE_FILE 指到临时目录（并清掉临时目录），或给 _register_world 注入可替换的登记函数并断言调用；测试结束时清理生成的世界。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_studio_presets.py",
+      "line": 132,
+      "title": "状态写入未设 LIVE_IN_PROCESS，测试会向真实舞台端口外发 /__touch",
+      "detail": "测试在 import app.state 前只设置了 LIVE_STATE_FILE（第 20-22 行），没有设置 LIVE_IN_PROCESS。app.state._touch() 仅在 LIVE_IN_PROCESS 下跳过，否则每次 update() 都会 POST http://127.0.0.1:<cfg.stage_port>/__touch（默认 8765）。第 132 行 sp.select、第 153 行 st.update 等会多次触发；本机若有直播服务，测试会与它的状态 watch/SSE 广播交互，违反 docstring“不碰正在跑的那一场”的约定。",
+      "expected": "进程内状态测试不发起任何真实 HTTP（LIVE_IN_PROCESS=1 或独立不可达端口）。",
+      "actual": "每次 st.update 都尝试访问默认 8765 的 /__touch。",
+      "suggestion": "与其他内存测试一致，在导入 app.state 前设置 os.environ['LIVE_IN_PROCESS']='1'，必要时显式指定隔离的 LIVE_STAGE_PORT。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_holo_worlds.py",
+      "line": 264,
+      "title": "世界库测试收尾的状态写入未设 LIVE_IN_PROCESS，会 POST 到真实舞台端口",
+      "detail": "测试只设置了 LIVE_STATE_FILE（第 22 行）。第 264 行 st.update(phase='idle') 会走 app.state._touch()，在未设 LIVE_IN_PROCESS 时向 cfg.stage_port（默认 8765）发 /__touch；测试运行时有真实服务就会产生跨服务请求。",
+      "expected": "测试的状态写入完全限于临时文件，不向真实服务发 HTTP。",
+      "actual": "收尾 st.update 会尝试访问默认 8765。",
+      "suggestion": "在导入 app.state 前设置 LIVE_IN_PROCESS=1（与 test_cues/test_jobs/test_state_cache 一致）。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_holo_worlds.py",
+      "line": 64,
+      "title": "模型夹具直接写进 frontend/public/models/holo，且只在正常结束时删除",
+      "detail": "第 64-66 行在仓库前端生产资产目录创建 __fixture__.glb，第 263 行才 unlink，没有 try/finally。测试中途抛异常、被中断或与其他构建/测试并行时，这个文件会残留或被别处读取，污染生产资产树。",
+      "expected": "测试夹具放在临时目录，或至少在 finally 中删除且不影响生产资产目录。",
+      "actual": "每次运行都往 frontend/public/models/holo 写临时 GLB，异常路径会留下文件。",
+      "suggestion": "把模型根目录/存在性校验做成可替换注入（或通过环境变量指到 tmp），至少把 fixture 创建/删除放进 try/finally。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_cues.py",
+      "line": 87,
+      "title": "假渲染器写出的文件名与生产不一致，注册的媒体 URL 实际指向不存在的文件",
+      "detail": "fake_render 写的是 `%s-%02d.png`，而生产 render_slides.render 生成的是 `%s-%02d-<layout>.png`（show/render_slides.py:251），slides.prepare 注册的 URL 也是后者（show/slides.py:102）。prepare 只检查返回文件的数量和大小，因此测试断言 `/media/slides/0004-01-simple.png` 时，该路径在磁盘上并不存在。渲染文件名或 URL 推导发生回归时，这个测试仍会通过。",
+      "expected": "假渲染器按生产命名产出文件，测试至少验证注册 URL 对应的文件真实存在。",
+      "actual": "假渲染器产出 0004-01.png，测试检查的是一个不存在的 /media/slides/0004-01-simple.png。",
+      "suggestion": "让 fake_render 使用生产布局后缀生成文件，或补断言：state 中注册的每个 URL 都映射到已生成文件。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_jobs.py",
+      "line": 60,
+      "title": "“正文只留前 200 字”的断言实际没有覆盖截断",
+      "detail": "测试记录的任务都是短句（如“查一下第 100 条”），第 60 行只检查最后一个任务的 len <= 200，这个条件对任何短文本都成立，删除或放大 TASK_MAX 截断也不会失败。",
+      "expected": "能验证超过 200 字的任务在落账时被截到 200 字（含空白归一）。",
+      "actual": "检查只在短任务上做，属于恒真断言。",
+      "suggestion": "record 一个超过 200 字的任务，断言 rows() 中 task 长度恰为 200、首尾内容正确，并可同时覆盖空白折叠。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_idle_turn.py",
+      "line": 148,
+      "title": "“回合期间没有主动续期”的断言依赖中文日志标记，标记缺失时静默通过",
+      "detail": "第 148-151 行用 txt.find('转写已交服务端') 定位回合开始后区间；如果该日志文案被改，或本次走的是另一条（例如“本轮已扣过扳机”）分支，idx=-1 会让 after 为空字符串，断言总是通过，测试不再守它声称的契约。此外端口 8818/8819 固定，wait_port 只检查有监听不确认子进程，端口占用时可能连到别的服务。",
+      "expected": "日志标记缺失应导致测试失败，或改用结构化事件/时间点定位；测试服务由本测试独占。",
+      "actual": "标记找不到时“没有主动续期”断言恒真；端口与进程归属未校验。",
+      "suggestion": "先断言标记存在（或记录回合开始时间戳/事件），再把续期断言限定在其后的区间；用 free_port 或检查 Popen.poll() 确认端口归属。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_clock_live_real.py",
+      "line": 150,
+      "title": "清理删掉的是测试自建的 outdir，Services 实际使用的 svc.sandbox 一直残留",
+      "detail": "Services.__init__ 会自己 tempfile.mkdtemp(prefix='audio-e2e-') 作为 svc.sandbox，并用它放 state/sessions/agentic-rtc.log；测试里的 sandbox 只是传给 Services 的 outdir。finally 只 rmtree(sandbox)，从不删除 svc.sandbox。每次 RUN_ENGINE 运行都会留下临时状态、日志和 speech.jsonl（可能含真实转写），长期累积。",
+      "expected": "测试结束删除服务实际使用的目录，不残留真实转写与日志。",
+      "actual": "删的是空的 outdir，svc.sandbox 永久残留。",
+      "suggestion": "在 finally 中先 await svc.stop()，再 shutil.rmtree(svc.sandbox, ignore_errors=True)，并删除多余的 sandbox 变量。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_clock_live_real.py",
+      "line": 100,
+      "title": "features 作为第二个参数传给 start_session，实际变成副标题，clock/hold 协商从未被请求",
+      "detail": "Services.start_session(title, subtitle) 只把第二个参数写入场次 subtitle。第 100 行把 'clock/hold' 当第二个参数传进去，所以它只是副标题；测试从未设置 VOICE_FEATURES 去请求 hold，也没有让 features_remove 路径真正运行。健康检查回显的只是默认 features，因此“hold 已移除”的回归即使 features_remove 失效也会通过。",
+      "expected": "测试显式请求 features=clock,hold（或至少包含 hold），并验证网关回显已去掉 hold。",
+      "actual": "features 字符串被写成副标题，协商只依赖默认配置。",
+      "suggestion": "通过 scenario env 设置 VOICE_FEATURES 包含 hold（或扩展 start_session 支持 features），断言请求中含 hold、回显中不含 hold；副标题单独给正常文案。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_anim_golden.py",
+      "line": 8,
+      "title": "注释声称 golden 基准采自重构前 ccf4b4f，与 fixture 和架构文档的实际出处不符",
+      "detail": "文件头第 8-10 行说 tests/fixtures/anim_golden.json 是从提交 ccf4b4f 现场采集；但 fixture 的 captured_from 写的是“当前实现（含 mixer 重建修复）”，并另存 equivalence_vs_ccf4b4f；docs/animation-architecture.md §6.9.6.3 也明确说“基准最终采自修复后的实现”。这误导读者以为该快照能直接证明重构前后等价，且 --write 只改 poses/regenerated_at，会继续保留旧出处。",
+      "expected": "测试说明、fixture 字段和架构文档对 golden 的采集来源与证明范围一致。",
+      "actual": "测试 docstring 声称来自 ccf4b4f，fixture 声称来自修复后的当前实现。",
+      "suggestion": "按 fixture/架构文档改正 docstring；--write 时同步更新 captured_from/equivalence 说明，或确实按声明重新从 ccf4b4f 采集。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_anim_golden.py",
+      "line": 226,
+      "title": "逐骨比对静默跳过当前缺失的骨骼，骨骼被删除或改名仍可能算通过",
+      "detail": "第 224-227 行只对 `bone in current[state]` 的骨骼累计 diffs；缺失骨骼既不报错也不计入集合。只要至少剩一根骨且均值/最大差达标，状态就算通过。因此当前实现漏掉部分骨骼（或骨骼改名导致读不到）时，这个 golden 回归可能仍然变绿。",
+      "expected": "基准里每个状态包含全部 BONES，当前采样缺任何一根骨都应失败。",
+      "actual": "缺失的骨被静默跳过，比较范围缩小。",
+      "suggestion": "在状态循环里先取 missing = set(bones) - set(current[state])，missing 非空直接 case 失败；同时断言基准状态都有完整的骨骼集合。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/e2e/oracles.py",
+      "line": 68,
+      "title": "延迟断言把首个 turn 事件与首个定稿配对，多回合会算错；事件缺失时整条检查被静默省略",
+      "detail": "max_asr_to_turn_ms 用 next(...) 取第一条 final asr，却用 _first(ev,'turn') 取任意状态的第一条 turn。多回合场景中首个 turn 可能早于该定稿，得到负延迟并轻松通过；如果预期有延迟要求但 a/t 取不到，第 69 行直接不追加 case，等于跳过检查。",
+      "expected": "延迟按该定稿之后的第一个 turn 事件计算；要求存在但事件缺失时判失败。",
+      "actual": "配对对象错误，且缺失事件时不产出失败 case。",
+      "suggestion": "先定位目标 final asr，再在其后按时间顺序找第一条 turn（turn state=start），找不到时 case 判 False；如有多条也明确选哪一条。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_identity.py",
+      "line": 79,
+      "title": "固定端口 8898 只探测监听不验证进程归属，端口占用时会操作别的服务",
+      "detail": "wait_port 对任意监听返回 true；端口被占用时 server.py 会在 TCPSite.start 处失败退出，但测试不检查 srv.poll()，继续向该端口的其他服务 POST /__newshow、/__identity、/__phase，可能改动别人沙盒/真实服务的数据；finally 也只会 terminate 自己已经退出的子进程。",
+      "expected": "测试拿到空闲端口并确认监听者是自己启动的服务。",
+      "actual": "固定 8898、无进程归属检查，占用时对着别的服务跑完整套写操作。",
+      "suggestion": "用 free_port 分配端口传 LIVE_STAGE_PORT；wait_port 同时检查 Popen.poll()，启动后通过 /__health 等自证身份。"
+    }
+  ],
+  "notes": "27 个分配文件全部按当前工作树用 read 分段逐行读完（含所有行），实际合计 4291 行；assignments 中的 lines 是旧快照：多数文件比实际多 1，test_cues/test_engine/test_motion 已被 M4 回归补丁加长（实际 202/161/437 行），本结果按实际行号记录。未修改生产/测试/文档，未启动/停止服务，未运行测试或应用，未访问 8765，未读 .env/.private。已避开 F-001..F-044 已有项。无 P0/P1；新发现 14 条（P2×2，P3×12）。"
+}

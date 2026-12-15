@@ -107,6 +107,9 @@ export interface VoiceClientOptions {
   onSubtitle?: (m: SubtitleEvent) => void
   onBusy?: (m: BusyEvent) => void
   onMic?: (on: boolean) => void
+  onLink?: (on: boolean) => void
+  onMicError?: (message: string) => void
+  onRole?: (leader: boolean) => void
 }
 
 export interface VoiceClient {
@@ -120,7 +123,10 @@ export interface VoiceClient {
   setDevice: (label: string) => void
   setRate: (r: number) => void
   start: () => Promise<boolean>
+  retry: () => Promise<boolean>
+  reconnect: () => void
   stop: () => void
+  stopPlayback: () => void
   speak: (text: string) => boolean
   device: () => string
   sayText: (text: string) => boolean
@@ -152,6 +158,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   let stream: MediaStream | null = null
   let ws: WebSocket | null = null
   let running = false
+  let isLeader = true
   let node: AudioWorkletNode | null = null
   let rate = 1
   let nextPlay = 0
@@ -187,6 +194,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   let startP: Promise<boolean> | null = null
   // 启动代次：stop()/关麦会让在途的 doStart() 作废，避免它结束后又把采集打开。
   let runGen = 0
+  let micGen = 0
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   // 浏览器实际授予的音频处理能力。上报给服务端，归因时才能分清
   // 「服务端压掉了」和「浏览器 NS 已经先动过手」。
@@ -352,10 +360,11 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   function start(): Promise<boolean> {
     if (running) return Promise.resolve(true)
     if (startP) return startP
-    startP = doStart().finally(() => {
-      startP = null
+    const tracked = doStart().finally(() => {
+      if (startP === tracked) startP = null
     })
-    return startP
+    startP = tracked
+    return tracked
   }
 
   async function doStart(): Promise<boolean> {
@@ -371,6 +380,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       })
     } catch (e) {
       log('麦克风打不开：' + (e as Error).message)
+      o.onMicError?.((e as Error).message || '麦克风打不开')
       return false
     }
 
@@ -381,6 +391,11 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       return false
     }
     const track = stream.getAudioTracks()[0]
+    track.addEventListener?.('ended', () => {
+      log('麦克风已断开')
+      o.onMicError?.('麦克风已断开')
+      void setMic(false)
+    })
     const st: MediaTrackSettings = (track.getSettings && track.getSettings()) || {}
     const tri = (v: unknown): boolean | null => (typeof v === 'boolean' ? v : null)
     devCaps = {
@@ -408,6 +423,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       c = await ensureCtx()
     } catch (e) {
       log('音频上下文起不来：' + (e as Error).message)
+      o.onMicError?.((e as Error).message || '音频上下文起不来')
       if (stream) {
         stream.getTracks().forEach((t) => t.stop())
         stream = null
@@ -475,6 +491,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
     c.createMediaStreamSource(stream).connect(node).connect(sink).connect(c.destination)
 
     started = true
+    o.onMicError?.('')
     ensureWS()
     running = true
     return true
@@ -500,6 +517,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
 
     sock.onopen = () => {
       log('语音通道已连接')
+      o.onLink?.(true)
       sock.send(
         JSON.stringify({
           type: 'config',
@@ -513,9 +531,15 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       )
       // 连上就把「本机能选哪些麦」报给服务端：导演台的下拉全靠这份名单。
       void postDevices()
+      const want = deviceWant.trim()
+      if (want && deviceLabel && want !== deviceLabel) {
+        log('重连后切换音源 → ' + want)
+        void switchInput(want)
+      }
     }
     sock.onclose = () => {
       if (ws !== sock) return // 旧连接的回调，别去重连新连接
+      o.onLink?.(false)
       log('语音通道断开，2 秒后重连')
       if (!started) return
       if (reconnectTimer) clearTimeout(reconnectTimer)
@@ -539,14 +563,19 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         if (t === 'vad' && o.onVad) o.onVad(m)
         else if (t === 'config_ack') micProbe = !!m.micProbe
         else if (t === 'role') {
-          if (!m.leader && running && micOn) {
+          isLeader = !!m.leader
+          o.onRole?.(isLeader)
+          if (!isLeader && running && micOn) {
             log('这一页只同步画面（另一页在跑），麦克风已关')
             setMic(false)
           }
         } else if (t === 'heard' && o.onHeard) o.onHeard(m)
         else if (t === 'say' && o.onSay) o.onSay(m as { text: string; [k: string]: unknown })
         else if (t === 'ai_text' && o.onAiText) o.onAiText(m as unknown as AiTextEvent)
-        else if (t === 'ai_cut' && o.onAiCut) o.onAiCut(m as unknown as AiCutEvent)
+        else if (t === 'ai_cut') {
+          stopPlayback()
+          o.onAiCut?.(m as unknown as AiCutEvent)
+        }
         else if (t === 'ai_done' && o.onAiDone) o.onAiDone(m as unknown as AiDoneEvent)
         else if (t === 'asr' && o.onAsr) o.onAsr(m as unknown as AsrEvent)
         else if (t === 'translation' && o.onTranslation)
@@ -558,11 +587,16 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         else if (t === 'mic') setMic(!!m.on)
         else if (t === 'mic_device') void switchInput(String(m.label || ''))
         else if (t === 'mic_rescan') void rescanDevices()
-        else if (t === 'turn' && o.onTurn) o.onTurn(m as unknown as TurnEvent)
+        else if (t === 'turn') {
+          if (m.state === 'start') stopPlayback()
+          o.onTurn?.(m as unknown as TurnEvent)
+        }
         else if (t === 'phase' && o.onPhase) o.onPhase(m as unknown as PhaseEvent)
         else if (t === 'decide' && o.onDecide) o.onDecide(m as unknown as DecideEvent)
-        else if (t === 'interrupted' && o.onInterrupted)
-          o.onInterrupted(m as unknown as InterruptedEvent)
+        else if (t === 'interrupted') {
+          stopPlayback()
+          o.onInterrupted?.(m as unknown as InterruptedEvent)
+        }
         else if (t === 'log') log(String(m.msg))
         return
       }
@@ -641,10 +675,16 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   }
 
   async function setMic(on: boolean) {
+    if (on && !isLeader) {
+      log('这一页只同步画面，不能开麦')
+      return
+    }
+    const myGen = ++micGen
     micOn = !!on
     if (o.onMic) o.onMic(micOn)
     if (!micOn) {
       runGen++          // 作废在途的 doStart()
+      startP = null
       upLevels.fill(0)
       ambLevels.fill(0)
       // 关麦后不能再上报上一次的电平：否则观测台会显示「没人说话但一直有声」。
@@ -665,6 +705,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       log('麦克风已关（不采集）')
     } else {
       const ok = await start()
+      if (myGen !== micGen) return   // 更新的开/关麦意图已经接管
       if (!ok) {
         micOn = false
         if (o.onMic) o.onMic(false)
@@ -804,6 +845,31 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
       rate = Math.max(0.75, Math.min(1.4, Number(r) || 1))
     },
     start,
+    retry: () => {
+      if (!started) return start()
+      if (!ws || (ws.readyState !== WebSocket.CONNECTING && ws.readyState !== WebSocket.OPEN)) {
+        connectWS()
+      }
+      return Promise.resolve(true)
+    },
+    reconnect: () => {
+      if (!started) return
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
+      const old = ws
+      ws = null
+      if (old) {
+        try {
+          old.close()
+        } catch {
+          /* ignore */
+        }
+      }
+      connectWS()
+    },
+    stopPlayback,
     stop: () => {
       runGen++          // 作废在途的 doStart()
       started = false

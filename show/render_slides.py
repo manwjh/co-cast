@@ -263,7 +263,7 @@ def render(sid: str, spec: dict, only: int | None = None, html_only: bool = Fals
 
 def _shot(html: Path, png: Path) -> None:
     if not Path(CHROME).exists():
-        raise SystemExit("找不到 Chrome：%s" % CHROME)
+        raise RuntimeError("找不到 Chrome：%s" % CHROME)
     cmd = [
         CHROME, "--headless=new", "--disable-gpu", "--no-sandbox",
         "--hide-scrollbars", "--force-device-scale-factor=1",
@@ -274,6 +274,5 @@ def _shot(html: Path, png: Path) -> None:
     ]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
     if not png.exists():
-        raise SystemExit("截图失败：%s\n%s" % (png, (r.stderr or "")[-800:]))
-
+        raise RuntimeError("截图失败：%s\n%s" % (png, (r.stderr or "")[-800:]))
 

@@ -1,0 +1,216 @@
+{
+  "batch": "B7",
+  "files": [
+    {
+      "path": "show/__init__.py",
+      "lines": 0,
+      "covered_ranges": [],
+      "status": "covered",
+      "notes": "空包初始化文件（0 行），无逻辑。"
+    },
+    {
+      "path": "show/compose.py",
+      "lines": 315,
+      "covered_ranges": [["1", "315"]],
+      "status": "covered",
+      "notes": "提示词拼装与人设绑定：角色/任务模板替换、状态 skill、人设卡绑定读写；核对了占位符顺序与绑定落盘失败路径。"
+    },
+    {
+      "path": "show/cues.py",
+      "lines": 258,
+      "covered_ranges": [["1", "258"]],
+      "status": "covered",
+      "notes": "自动翻图状态机：slides.json mtime 缓存、cue 强/弱匹配、hold/dwell、手动上屏状态同步；检查了锁与换场缓存。"
+    },
+    {
+      "path": "show/director.py",
+      "lines": 99,
+      "covered_ranges": [["1", "99"]],
+      "status": "covered",
+      "notes": "准备/图片/暗线/动作导演 prompt 拼装并调用 app.brain.ask；检查了空内容与占位符替换。"
+    },
+    {
+      "path": "show/distill.py",
+      "lines": 193,
+      "covered_ranges": [["1", "193"]],
+      "status": "covered",
+      "notes": "开播前提炼 brief/cards/slides、发布快照回退、下播总结；检查了截断、失败回退与模板替换顺序。"
+    },
+    {
+      "path": "show/memory.py",
+      "lines": 146,
+      "covered_ranges": [["1", "146"]],
+      "status": "covered",
+      "notes": "上一场记忆规则提炼与 memory.md 落盘；检查了候选场次顺序、空内容不覆盖、写失败路径。"
+    },
+    {
+      "path": "show/prep.py",
+      "lines": 63,
+      "covered_ranges": [["1", "63"]],
+      "status": "covered",
+      "notes": "准备记录 prep.jsonl 追加/读取；检查了无场次处理、字段截断与读路径的目录副作用。"
+    },
+    {
+      "path": "show/publish.py",
+      "lines": 56,
+      "covered_ranges": [["1", "56"]],
+      "status": "covered",
+      "notes": "发布包 9 个文件的快照/回退；检查了回退完整性与失败语义（渲染 PNG 不在快照范围）。"
+    },
+    {
+      "path": "show/render_slides.py",
+      "lines": 279,
+      "covered_ranges": [["1", "279"]],
+      "status": "covered",
+      "notes": "spec→HTML→PNG 渲染；检查了错误类型、旧 PNG、HTML 转义与固定路径配置。"
+    },
+    {
+      "path": "show/slides.py",
+      "lines": 122,
+      "covered_ranges": [["1", "122"]],
+      "status": "covered",
+      "notes": "outline/cards/热词→slides.json 编译、渲染校验、素材带注册；检查了损坏 spec、回退与自动标记。"
+    },
+    {
+      "path": "show/speech.py",
+      "lines": 67,
+      "covered_ranges": [["1", "67"]],
+      "status": "covered",
+      "notes": "语音段 JSONL 写入与尾部读回；检查了 sid 参数、写入目标与脏数据拒绝。"
+    },
+    {
+      "path": "show/topics.py",
+      "lines": 76,
+      "covered_ranges": [["1", "76"]],
+      "status": "covered",
+      "notes": "话题/分类建议（热词优先、记忆摘要兜底）；检查了兜底文本来源与过滤规则。"
+    },
+    {
+      "path": "show/transcript.py",
+      "lines": 166,
+      "covered_ranges": [["1", "166"]],
+      "status": "covered",
+      "notes": "stage/audio 记录合成 transcript.md 与 CLI（含 --new）；检查了新场入口与 show.state 同步。"
+    },
+    {
+      "path": "show/view.py",
+      "lines": 169,
+      "covered_ranges": [["1", "169"]],
+      "status": "covered",
+      "notes": "SessionView 最近对白/当前图/悬空问题摘要与节流落盘；检查了换场清空、长度上限与落盘锁。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P0",
+      "file": "show/render_slides.py",
+      "line": 266,
+      "title": "截图失败抛 SystemExit，绕过所有 except Exception 并可终止服务进程",
+      "detail": "_shot 在 Chrome 不存在（266 行）或截图失败（277 行）时抛 SystemExit（BaseException，不是 Exception）。slides.prepare 第 90 行、distill 第 182 行、/__phase 处理器第 90 行都只捕获 Exception；aiohttp 请求任务里的 SystemExit 会被 asyncio.run 直接从事件循环传播出来，等于 server.py 进程退出；同时 slides.prepare 的回退分支也不会执行，新写的 slides.json 留在盘上。",
+      "expected": "渲染失败抛普通异常（RuntimeError/OSError），由 slides.prepare 回退 slides.json，distill 记 warning 后继续开播（docs/prep-pack.md 明确约定渲染失败只警告、不阻断开播）。",
+      "actual": "Chrome 缺失（包括非 macOS/CI 环境）或截图失败时 SystemExit 穿透 slides.prepare → distill → /__phase，服务进程被终止；Chrome 路径在第 19 行硬编码为 macOS。",
+      "suggestion": "把两处 raise SystemExit 改为 raise RuntimeError/OSError；_shot 检查 r.returncode 并在失败时清理目标文件；必要时在 prepare 边界把 BaseException 转成普通异常。"
+    },
+    {
+      "severity": "P2",
+      "file": "show/distill.py",
+      "line": 138,
+      "title": "下播总结只取对白开头 6000 字，长场次后半段被静默丢弃",
+      "detail": "summarize_show 用 content = \"\\n\".join(said)[:MAX_INPUT]，只保留最早的对白；同一文件的 distill.render（63 行）在超长时保留尾部并标注「（前略）」。这里没有截断标记，提示词仍把内容当成整场对白，模型会把不完整材料总结成整场结论。",
+      "expected": "长场次应保留尾部（或头尾采样）并显式标注截断，使「本场总结」覆盖近期内容。",
+      "actual": "对白总长超过 MAX_INPUT=6000 时，后半段全部丢失且无任何提示。",
+      "suggestion": "改为保留尾部（与 render 一致）或头尾拼接并标注「（前略）」；写入 summary.md 前也保留同样的截断说明。"
+    },
+    {
+      "severity": "P3",
+      "file": "show/render_slides.py",
+      "line": 276,
+      "title": "重渲染失败时旧 PNG 被当作新图成功，部分覆盖无法回滚",
+      "detail": "_shot 调 Chrome 前不删除目标 png，也不检查 r.returncode，只用 png.exists() 判定成功（257-277 行）；同一场重提炼/重渲染时 Chrome 若失败，旧图仍在会被当成新渲染结果。render 直接写最终 PNG，slides.prepare 的 except（90-94 行）只恢复 slides.json，前面已覆盖的 PNG 不会回滚，留下新旧混用的素材带。",
+      "expected": "单张失败应报错且不改变既有画面文件；全部渲染成功后再切换/登记新图。",
+      "actual": "失败可能被旧文件掩盖为成功，或多张渲染中途失败时部分 PNG 已被覆盖而 slides.json 已回退。",
+      "suggestion": "渲染前删除目标或先写临时文件，检查 subprocess returncode；全部成功后再原子替换/登记，失败时恢复旧 PNG 或把 PNG 纳入发布快照。"
+    },
+    {
+      "severity": "P3",
+      "file": "show/topics.py",
+      "line": 53,
+      "title": "准备记录为空时用 memory.digest 的模板句抽话题，产出模板词话题",
+      "detail": "prep 文本为空时回退到 digest(sid)；digest 的内容包含「上一场《…》，大约 N 分钟。王哥说了…」等固定模板句。随后用 [\\u4e00-\\u9fa5]{2,6} 抓词并只过滤 BAD 集合，容易得到「分钟」「王哥说了」「标题」等词；live.py topics 会把它们写入场次 meta.topics 作为分发话题。",
+      "expected": "兜底时也只从真实对白/材料内容抽话题，过滤 digest 的模板句。",
+      "actual": "模板词会被当成话题写入 meta.topics（例如没有 prep 记录、只有对白的场次）。",
+      "suggestion": "兜底改用 audio.jsonl 的 user.said 文本或对 digest 输出剔除模板句；扩充模板词/停用词过滤，无有效内容时返回空列表。"
+    },
+    {
+      "severity": "P3",
+      "file": "show/speech.py",
+      "line": 43,
+      "title": "append 的 sid 参数被忽略，始终写入当前场次且可能假装成功",
+      "detail": "append(..., sid=) 只在第 34 行做存在性判断，实际通过 recorder.get('speech') 的 emit 写当前场次的 speech.jsonl；rows(limit, sid) 却支持按 sid 读。指定非当前场次时行会写错文件；若 sid 非空而当前指针为空/已切场，recorder 可能丢弃或写到旧 session，而 append 仍返回成功行。",
+      "expected": "给定 sid 时写入 SESSIONS/<sid>/speech.jsonl（与 rows 对称），或删除未生效参数并明确只能写当前场。",
+      "actual": "sid 不影响写入目标，返回成功不代表写入请求的场次。",
+      "suggestion": "按 sid 直接拼路径追加 speech.jsonl 并写入相同字段；否则移除 sid 参数，并在调用处明确限制当前场次。"
+    },
+    {
+      "severity": "P2",
+      "file": "show/transcript.py",
+      "line": 148,
+      "title": "show.transcript --new 只建场不重置 show.state/记忆/视图，和开新场主流程不一致",
+      "detail": "help 标注「强制开新一场（直播开始时用）」，但分支只调 start_session（148 行），不像 live.py start / POST /__newshow 那样同步 show.state 的 phase=prep、scene、title/subtitle/live_at，也不归档上一场记忆或 reset view/cues。服务运行时执行会让 .current.json 指向新场而页面仍显示旧标题/旧阶段，recorder 2 秒内切到新场写 JSONL，出现新场未走开播提炼、页面状态错位。",
+      "expected": "开新场统一走 /__newshow 或共享 helper：同步 state、归档上一场记忆、重置视图并广播。",
+      "actual": "仅创建指针和 meta，state/phase/title 保持上一场；属于 F-015 同类问题在另一个入场入口的遗漏。",
+      "suggestion": "改为请求服务端 /__newshow（或复用 live.py start 的同一流程）；若保留离线模式，至少调用同样的 state 重置与记忆归档。"
+    },
+    {
+      "severity": "P3",
+      "file": "show/render_slides.py",
+      "line": 118,
+      "title": "幻灯片模板把 spec 文本直接拼入 HTML，未做转义",
+      "detail": "各 layout（_statement 的 lines/note、_bars、_ratio、_gates、_stack、_three、_simple 以及 _page 的 kicker/show）都用 f-string 把 spec 文本原样插入 HTML。DSH 生成的 brief/outline/cards 或从准备材料复制的文本若含 <、& 或 HTML 标签，会破坏版面，标签还会在无头 Chrome 中被解析/执行。",
+      "expected": "文本节点统一 html.escape（属性同样转义），保证任意文本安全显示。",
+      "actual": "未转义，特殊字符和 HTML 标签被当标记解释。",
+      "suggestion": "在每个 layout 插值前对文本字段应用 html.escape；输出 HTML 后按同样规则处理 html_only 路径。"
+    },
+    {
+      "severity": "P3",
+      "file": "show/slides.py",
+      "line": 75,
+      "title": "slides.json 解析失败会被当成手工 spec 并永久停止自动生成",
+      "detail": "_json(path, {}) 在 JSON 语法错误时返回 {}，随后 automatic = created or spec.get('generated') is True 为 False；slides=[] 直接返回 ok/count=0（79-80 行），不会再从 cards 重建，损坏文件保留，后续 distill 只告警、自动翻图失效。第 82 行 slides.json 还是非原子 write_text，崩溃/断电可能留下半截文件；若文件是合法 JSON 但非对象（如数组），第 75 行 spec.get 会抛 AttributeError 逃出 prepare 的 except 范围。",
+      "expected": "无法解析/结构错误时按自动生成处理（或恢复旧版），并以原子方式写入。",
+      "actual": "损坏后静默返回 0 张并持久停止重建；非对象 JSON 抛出未处理异常。",
+      "suggestion": "区分「不存在/解析失败」与手工 spec：解析失败时视为 automatic 重新生成；校验 spec 为 dict；slides.json 用 tmp+replace 原子写。"
+    },
+    {
+      "severity": "P3",
+      "file": "show/distill.py",
+      "line": 165,
+      "title": "模板先替换 {content} 再替换身份占位符，准备材料里的占位符会被二次替换",
+      "detail": "distill_brief 的 {content} 在第 165 行最先替换，之后 166-169 行才替换 {now}/{title}/{subtitle}/{topics}。因此王哥材料中出现的字面 {title}、{now} 等会被替换成场次字段，污染给导演的 prompt；director.reply 采用 content 最后替换来避免该问题。",
+      "expected": "单遍渲染模板，或先替换身份字段、最后替换用户内容并保证内容不再被替换。",
+      "actual": "材料含 {title}/{now} 等字面量时，prompt 中的材料内容被改写。",
+      "suggestion": "抽一个单遍占位符替换函数（如 string.Template/一次性正则替换）；至少调整为身份字段先替换、content 最后替换。"
+    },
+    {
+      "severity": "P3",
+      "file": "show/render_slides.py",
+      "line": 15,
+      "title": "render_slides 固定仓库路径，忽略 cfg 的 sessions/state 隔离配置",
+      "detail": "模块常量 SESSIONS=ROOT/sessions、OUT_DIR=ROOT/.private/media/slides、PROFILE=ROOT/.private/chrome-slides，而服务端媒体目录是 cfg.state_file.parent/media（app/http/stage.py:51），会话目录是 cfg.sessions_dir。使用 LIVE_SESSIONS_DIR/LIVE_STATE_FILE 的沙盒/测试调用真实 render 时，会读真实 sessions/<sid>/meta.json、写真实 .private，并且生成的 /media/slides/... 在服务端重定向后的 media 目录下 404。",
+      "expected": "使用 cfg.sessions_dir 和 cfg.state_file.parent 派生路径，或接收调用方传入的 sessions/media 目录。",
+      "actual": "忽略环境/配置重定向，读写真实仓库目录。",
+      "suggestion": "改为从 app.config.cfg 派生（与 show/recorder.SESSIONS、stage.MEDIA_DIR 一致），PROFILE 同理归到 state_file.parent 下。"
+    },
+    {
+      "severity": "P3",
+      "file": "show/compose.py",
+      "line": 201,
+      "title": "正文与绑定分两步落盘，绑定写失败会留下半张人设卡",
+      "detail": "save_persona 先 write_text 正文（201 行），再读/改写 _bindings.json（202-209 行）；若绑定文件写或替换失败，异常向上抛（HTTP post_persona 只捕 ValueError，返回 500），正文已变而绑定仍是旧值，正是 post_persona 注释里要避免的「正文存了、音色没存」。",
+      "expected": "正文和绑定要么都生效要么都不变；失败时回滚或准备完成后再统一替换。",
+      "actual": "绑定落盘失败时正文已更新、绑定保持旧值，接口报错但仍留下半张卡。",
+      "suggestion": "先完成绑定数据校验及临时文件写入，再按顺序替换并在失败时恢复旧正文；或把正文与绑定放进同一提交函数并补偿回滚。"
+    }
+  ],
+  "notes": "按 read 工具逐行读完 B7 全部 14 个文件，实际合计 2009 行（分配表 2023 行是每文件多计一个末尾空行的口径；show/__init__.py 为 0 行空文件）；无 partial、无未覆盖文件。检查为严格只读，未修改生产/测试/文档文件、未启动服务、未运行测试或应用、未访问 8765、未读取 .env/.private/真实场次数据。"
+}

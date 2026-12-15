@@ -5,6 +5,7 @@
   "subtitle": "busy 并发拒绝",
   "cassette": "tests/e2e/fixtures/cassette/busy.jsonl",
   "audio": { "kind": "silence", "seconds": 0.5 },
+  "env": { "VOICE_CODEC": "pcm", "VOICE_OUTPUT_CODEC": "pcm" },
   "settle_ms": 2500,
   "expect": {
     "turns": 0,

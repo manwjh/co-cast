@@ -1,0 +1,300 @@
+{
+  "batch": "T2",
+  "files": [
+    {
+      "path": "tests/e2e/support.py",
+      "lines": 215,
+      "covered_ranges": [["1", "215"]],
+      "status": "covered",
+      "notes": "E2E 基础设施：free_port、带进程检查的 wait_port、mock/cassette/真实引擎与 server 启停、沙盒环境组装、HTTP 助手、日志取证与清理。"
+    },
+    {
+      "path": "tests/test_anim_clipcal.cjs",
+      "lines": 115,
+      "covered_ranges": [["1", "115"]],
+      "status": "covered",
+      "notes": "clipcal 纯数学：meanQuat 符号对齐/空轨道、standCorrection 对齐、calibrateTracks 只改四元数轨道、normalize 退化输入；加载 .vc-test 编译产物。"
+    },
+    {
+      "path": "tests/test_anim_state.cjs",
+      "lines": 168,
+      "covered_ranges": [["1", "168"]],
+      "status": "covered",
+      "notes": "骨骼适配器读写往返/缺骨/骨骼数校验，BodyMachine 的 stand/walk/act/dance 独占、恢复、revision/elapsed；fakeBone/fakeRoot 是最小结构假对象。"
+    },
+    {
+      "path": "tests/test_avatar_slot.cjs",
+      "lines": 71,
+      "covered_ranges": [["1", "71"]],
+      "status": "covered",
+      "notes": "AVATAR_MODELS 数据形状、normalizeAvatarLook/resolveAvatarModel、20 骨+9 表情接入契约；纯数据与纯函数，加载 .vc-test。"
+    },
+    {
+      "path": "tests/test_console.py",
+      "lines": 329,
+      "covered_ranges": [["1", "329"]],
+      "status": "covered",
+      "notes": "控制台手测脚本：访问实跑服务的页面与端点、按钮文案、演播室文案、阶段/静音/素材/场次增删与还原；默认连真实服务，非隔离。"
+    },
+    {
+      "path": "tests/test_delegate_detach.py",
+      "lines": 240,
+      "covered_ranges": [["1", "240"]],
+      "status": "covered",
+      "notes": "mock 引擎 + 假 DSH：慢委托照常回传、打断不杀进程、结果落 research.jsonl、补提示、keepalive；固定端口 8838/8839、8848/8849。"
+    },
+    {
+      "path": "tests/test_delegation.py",
+      "lines": 136,
+      "covered_ranges": [["1", "136"]],
+      "status": "covered",
+      "notes": "委托结果库：落库/0600 权限、摘要、按字节切片不切坏多字节、取消删正文、过期清扫、重连补报与 fetched 去重；env 指向临时目录。"
+    },
+    {
+      "path": "tests/test_delta_keepalive.py",
+      "lines": 165,
+      "covered_ranges": [["1", "165"]],
+      "status": "covered",
+      "notes": "MOCK_DELTA_SPREAD_MS 拉长正文增量间隔，验证 llm.delta 续命看门狗、超时收尾字段与日志；固定端口 8938/8939。"
+    },
+    {
+      "path": "tests/test_director_client.py",
+      "lines": 186,
+      "covered_ranges": [["1", "186"]],
+      "status": "covered",
+      "notes": "DSH ask：解析、事件内容、超时、取消、PLAN 兜底、账本、DSH_INSTALL_DIR 层级不足导入不崩；只隔离 state 文件，_cmd 用替身脚本。"
+    },
+    {
+      "path": "tests/test_flow.py",
+      "lines": 593,
+      "covered_ranges": [["1", "593"]],
+      "status": "covered",
+      "notes": "主逻辑门：热词/卡片/准备渲染/门控/版面/阶段/话语权/归属/翻译/记忆/运行时/回声/prompt/leader/SSE/复合 rev、端点连通；当前 593 行（分配表旧值 571），含真实端口 HTTP 自测。"
+    },
+    {
+      "path": "tests/test_multi_client.py",
+      "lines": 122,
+      "covered_ranges": [["1", "122"]],
+      "status": "covered",
+      "notes": "Services mock + 两个 StageClient：role、mic_device 广播/落盘、leader 出声、跟随页文本一致且不播音频、跟随页 user_text 进主会话。"
+    },
+    {
+      "path": "tests/test_none_silent.py",
+      "lines": 161,
+      "covered_ranges": [["1", "161"]],
+      "status": "covered",
+      "notes": "MOCK_NONE：无假回合、无 timeout ai_done、日志走 none 宽限；固定端口 8908/8909。"
+    },
+    {
+      "path": "tests/test_persona_binding.py",
+      "lines": 99,
+      "covered_ranges": [["1", "99"]],
+      "status": "covered",
+      "notes": "人设卡 voice/rate/avatar 绑定读写、默认人设兜底、部分 avatar、旧字段与非法值丢弃、仅改正文保留绑定、删卡；temp 目录替换 compose 路径。"
+    },
+    {
+      "path": "tests/test_played.py",
+      "lines": 62,
+      "covered_ranges": [["1", "62"]],
+      "status": "covered",
+      "notes": "Session 播放时钟：新轮从 0、播放中按真实位置、play_end/end_turn 后 played_or_last 保留最后位置、下一轮归零。"
+    },
+    {
+      "path": "tests/test_prep_delegate.py",
+      "lines": 254,
+      "covered_ranges": [["1", "254"]],
+      "status": "covered",
+      "notes": "准备阶段导演一次委托/brief/提示词、空记录、distill 落盘与渲染失败、连发合并；env 指向 temp，fake brain，mock prepare。"
+    },
+    {
+      "path": "tests/test_pushtap.py",
+      "lines": 45,
+      "covered_ranges": [["1", "45"]],
+      "status": "covered",
+      "notes": "PushTap 帧/来源/字节计数、WAV 头、JSONL、环容量；纯内存。"
+    },
+    {
+      "path": "tests/test_reconnect_watchdog.py",
+      "lines": 138,
+      "covered_ranges": [["1", "138"]],
+      "status": "covered",
+      "notes": "mock 首帧延迟 4s + 1s 建流看门狗：流恢复、至少两次握手、日志有建流超时；固定端口 8848/8849。"
+    },
+    {
+      "path": "tests/test_recorder.py",
+      "lines": 94,
+      "covered_ranges": [["1", "94"]],
+      "status": "covered",
+      "notes": "记录流成功/写失败置 broken/重试自愈/status 行数，delete_session 当前场与路径穿越保护；文件写 temp 但未清理。"
+    },
+    {
+      "path": "tests/test_speech_text.py",
+      "lines": 107,
+      "covered_ranges": [["1", "107"]],
+      "status": "covered",
+      "notes": "speech_text 默认不发送/显式开启、TTS 有音频、逐段 speech.text 记日志且 kind=话；固定端口 8885。"
+    },
+    {
+      "path": "tests/test_studio_dance.cjs",
+      "lines": 129,
+      "covered_ranges": [["1", "129"]],
+      "status": "covered",
+      "notes": "编译后的 studio-dance：编排词汇/时长/中文名/无 camera、动作数学有限与左右对称、拍点边界、播放器事件/结束/stop 不推进。"
+    },
+    {
+      "path": "tests/test_studio_holo_city.cjs",
+      "lines": 70,
+      "covered_ranges": [["1", "70"]],
+      "status": "covered",
+      "notes": "编译后的 cityLayout：确定性、圆内四角、高度/seed、站位与走廊禁建、限高扇形、互不重叠、退化参数；演播室 clear 参数手写。"
+    },
+    {
+      "path": "tests/test_studio_holo_desert.cjs",
+      "lines": 82,
+      "covered_ranges": [["1", "82"]],
+      "status": "covered",
+      "notes": "编译后的 duneSample：确定性、高度范围、圆外为 0、压平区/过渡、限高、平顶山贡献、5cm 连续性。"
+    },
+    {
+      "path": "tests/test_studio_motion.cjs",
+      "lines": 51,
+      "covered_ranges": [["1", "51"]],
+      "status": "covered",
+      "notes": "createMotionGate：会话/回合/重复/跨场/120s 过期/未来时间，以及 MCP external 通道的 source/时间规则；加载 .vc-test。"
+    },
+    {
+      "path": "tests/test_studio_semantics.cjs",
+      "lines": 206,
+      "covered_ranges": [["1", "206"]],
+      "status": "covered",
+      "notes": "编译后的 studio-semantics：语义表合法性、链式延迟表、基础切换、一次性动作包络/权重单调、打断、帧率无关。"
+    },
+    {
+      "path": "tests/test_studio_turn.cjs",
+      "lines": 174,
+      "covered_ranges": [["1", "174"]],
+      "status": "covered",
+      "notes": "编译后的 studio-turn：预备反向蓄力、主转峰速/过冲/终点、角度分档、回正、重定向连续性、跨 ±π、帧率无关、cancel。"
+    },
+    {
+      "path": "tests/test_text_barge.py",
+      "lines": 193,
+      "covered_ranges": [["1", "193"]],
+      "status": "covered",
+      "notes": "Session.cut 新轮恢复、文字输入进主会话、input=both、旧 play start 下语音恢复、文字抢占日志、引擎断开回合归位；固定端口 8796/8797 与 /tmp/text_barge_srv.log。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P1",
+      "file": "tests/test_console.py",
+      "line": 248,
+      "title": "控制台自测默认操作真实运行中的服务，并会改写/删除真实场次数据",
+      "detail": "AUDIO 默认取 cfg.stage_port（本机 .env 的端口/默认 8765），脚本直接对在跑服务 POST /__phase 切 live/pause/end，改 /__stage、/__mute、/__subtitle、/__mic 等；第 248 行调用 live.py start 在本机新建场次（live.py 不走 /__newshow，也不阻止直播中执行，会直接写 show.state 的 title/subtitle/scene 等）。脚本在真实 SESSIONS 下创建并删除 999999，结尾按 before_ids 之外删除所有数字场次目录，并把当前场次 meta.json 的 subtitle 清空后回写（255-262）。还原（308-320）只写 phase/scene/muted/work 和 .current.json，没有还原 title/subtitle/media/studio/translate/floor/translateDir/agc/voice/rate/hold/mic 等，也没有回滚服务端的引擎/view/cues 状态。",
+      "expected": "测试在隔离的临时 state/sessions、临时端口与 mock 引擎下运行，不接触正在运行的服务场次数据。",
+      "actual": "默认直连真实服务；会新建/结束真实场次、删除真实数字场次目录，并持久化测试标题等状态，清理只覆盖一部分字段，直播中运行会把直播切走且留下磁盘状态与当前场次指针不一致。",
+      "suggestion": "改用 tests/e2e/support.py 的 Services（free_port + LIVE_STATE_FILE/LIVE_SESSIONS_DIR 沙盒 + mock）重写，去掉 live.py start 和按目录扫删真实场次的逻辑；若保留手工冒烟，改为显式参数且默认拒绝在 phase=live/pause 时运行，并完整快照/恢复所有写过的状态。"
+    },
+    {
+      "severity": "P2",
+      "file": "tests/test_director_client.py",
+      "line": 21,
+      "title": "只隔离 state，未隔离 sessions：DSH 调用账本会写入真实场次的 jobs.jsonl",
+      "detail": "测试只把 LIVE_STATE_FILE 指到临时目录；app.brain.dsh 每次 ask 结束都会经 show.jobs.record 写一行到 show.recorder.SESSIONS/current_id()/jobs.jsonl。LIVE_SESSIONS_DIR 没有覆盖，所以本机存在当前场次时，test_ok、test_content（两次）、test_timeout、test_cancel 产生的 5 行测试调用会追加到真实场次任务账本，/__jobs 与观测台统计被污染。",
+      "expected": "测试调用产生的日志、状态、任务账本全部落在临时目录，不写真实场次数据。",
+      "actual": "jobs.jsonl 仍按当前真实场次写入；测试自带注释只检查了 .private 日志隔离。",
+      "suggestion": "在导入 app 模块前同时设置 LIVE_SESSIONS_DIR=os.path.join(_TMP, \"sessions\")（与 test_delegation/test_prep_delegate 同做法），并恢复/清理环境变量。"
+    },
+    {
+      "severity": "P2",
+      "file": "tests/test_none_silent.py",
+      "line": 41,
+      "title": "E2E 脚本固定端口且只探测 TCP 可连，端口被占时会连到别的服务",
+      "detail": "这些脚本各自定义 wait_port 并只检查 127.0.0.1:port 能否连上，不校验连到的就是刚启动的子进程：test_none_silent.py 用 8908/8909；test_delta_keepalive.py:29-30 用 8938/8939；test_delegate_detach.py:231-232 用 8838/8839 与 8848/8849；test_reconnect_watchdog.py:25-26 复用 8848/8849；test_speech_text.py:19 用 8885；test_text_barge.py:22 用 8796/8797 且固定写 /tmp/text_barge_srv.log。端口被残留进程、并发测试或其它服务占用时，新启动的 mock/server 绑定失败但仍会被判为就绪，随后 /__phase 与 WS 请求会打到那个无关服务上；test_delegate_detach 与 test_reconnect_watchdog 还复用同一对端口。",
+      "expected": "每个测试用系统分配的空闲端口，等待时确认连接来自自己启动且仍存活的子进程，日志也写隔离临时目录。",
+      "actual": "固定端口 + 仅端口可连即返回 true；失败时可能把测试请求发给别的服务并得到假通过。",
+      "suggestion": "统一改用 tests/e2e/support.py 的 free_port 与 wait_port(port, proc=proc)（当前该 helper 已按 proc.poll 检查），停止时 wait/kill 子进程；test_text_barge 的 srv 日志改到沙盒临时路径。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_console.py",
+      "line": 72,
+      "title": "“每个按钮都接到东西上”的检查只是源文件子串匹配，不能回归按钮接线",
+      "detail": "第 65-79 行对 ConsoleApp.vue/StudioApp.vue 只做 btn in _vue_src 子串匹配；23 个按钮里真正经 HTTP 验证状态的只有 /__stage、/__yield、/__voice/preview、/__media、/__rundown、/__sessions、/__newshow、/__phase、/__mute、/__subtitle、/__hold、/__mic 等少数路径，并没有验证任何 @click/处理函数/端点绑定。删掉或改坏按钮的 handler 而保留文案时测试仍通过，文件头“每个按钮都必须真的接到东西上”的契约不成立；该脚本又不在 CI 里，无法作为闸门。",
+      "expected": "至少验证每个按钮的处理函数与端点/状态变更的真实映射；核心按钮可在隔离服务下用浏览器或组件测试实点。",
+      "actual": "只检查标签字符串存在，无法发现接线回归。",
+      "suggestion": "拆分为隔离的组件/浏览器测试，或在测试脚本里解析模板 @click 与方法名并对照端点清单；把可自动化的部分加入 CI。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_flow.py",
+      "line": 304,
+      "title": "test_memory_paths 恒真且读取真实场次，不能回归记忆写入路径",
+      "detail": "current_session() 在无当前场次时返回空 id，此时 (SESSIONS/sid) 就是 SESSIONS，而 current_session() 自身会 mkdir，所以“本场目录存在”在 CI 无场次时也会通过；另外两条只比较手工拼出的路径的 .name，未调用 memory.write_memory_file，也没有验证归档与全局指针真的落盘。该用例还直接读取/创建真实 sessions 目录，没有使用临时目录。",
+      "expected": "用临时 LIVE_SESSIONS_DIR + 固定场次，真实执行记忆归档并断言 sessions/<id>/memory.md 与全局 memory.md 的内容/存在性。",
+      "actual": "路径名字的重言式断言，空场次也通过，真实 write 路径回归抓不到。",
+      "suggestion": "在 temp 环境创建场次，调用 show.memory.write_memory_file，断言两个文件内容；将测试与真实 sessions/.private 隔离。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_flow.py",
+      "line": 321,
+      "title": "test_http 会附着本机运行中的真实服务；LIVE_TEST_WRITE=1 时写入真实准备记录且不清理",
+      "detail": "test_http 读取 cfg.stage_port（应用会读真实 .env），只要本机有服务监听就越过跳过分支，直接 GET /__state、/__prep、/__summary；设置 LIVE_TEST_WRITE=1 时还会 POST 真实 /__prep 追加一条、/__upload、/__link、/__stage、/__state，写后没有恢复。CI 无服务时只记一条“已跳过”作为成功项，因此这个门禁既不隔离也不能在 CI 验证端点。",
+      "expected": "端点测试使用隔离服务实例与临时数据目录，或在 CI 中显式启动沙盒；不默认探测/写入本机真实服务。",
+      "actual": "自动探测真实端口，写模式污染真实场次准备记录/上传目录/舞台状态。",
+      "suggestion": "移除对运行中服务的隐式探测改为环境变量显式 opt-in 的隔离沙盒，或将该类端点测试迁到独立 sandbox 用例并在写后清理；跳过项不要计为通过。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_flow.py",
+      "line": 523,
+      "title": "leader 门顺序靠源码注释定位，不能证明实际分支顺序",
+      "detail": "test_leader_gate 用 src.find 中文注释标记的位置比较先后（523-526），只说明两段注释的先后；真正决定 become_leader 与“非 leader 丢帧”的 if 分支顺序改了而注释未动时测试仍通过，反之正常重构注释就会失败。role 消息和 /__health 的 conns 也只做字面量存在检查；同类做法还出现在 test_translate_lang（477-486）和 test_sse_initial（536-538）。",
+      "expected": "通过可执行行为或小范围单元测试验证“先接管判断再丢帧”、ASR language 配置和不推进全局游标。",
+      "actual": "源码字符串/注释位置代理，既可能假通过也可能随无害重构假失败。",
+      "suggestion": "把顺序判定抽成可调用的小函数或用 WS 行为用例（先接一个 leader、再连一个新页并发送音频，检查接管与 role）；至少避免依赖中文注释。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_director_client.py",
+      "line": 129,
+      "title": "取消用例只断言 CancelledError，未验证契约里的杀子进程",
+      "detail": "_cancel_case 只在任务出现 CancelledError 时返回 True；即使 dsh.ask 没有 kill 子进程（取消路径早退）测试也通过。test_timeout 也只检查统计数字，不检查操作系统里进程是否退出。所谓“调用方 cancel 会中断并杀进程”没有可观察验证，无法回归取消/异常路径遗留子进程的问题。",
+      "expected": "取消/超时后验证子进程确实已终止（不只是 asyncio 任务被取消）。",
+      "actual": "只验证取消异常传播，子进程是否存活未断言。",
+      "suggestion": "让替身 _cmd 把 PID 写到临时文件，取消/超时后检查该 PID 不存在（os.kill(pid,0) 抛 ESRCH）或 wait 进程退出。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_studio_semantics.cjs",
+      "line": 79,
+      "title": "“播完只在一帧报 done”的断言因循环遇 done 立即 break 而恒真",
+      "detail": "循环在 f.done 为真的那一帧立刻 break，frames 中必然只有一个 done，因此 frames.filter(f=>f.done).length===1 无法发现 done 在后续 update 继续为真或重复触发；第 82 行只是把刚 break 的结果再确认一遍。",
+      "expected": "在收到一次 done 后继续调用 update 若干帧，断言 done=false 且状态保持结束态；或收集完整时间线检查 done 只出现一帧。",
+      "actual": "断言与 break 条件绑定，永远成立。",
+      "suggestion": "去掉 done 即 break 的依赖，单独执行一次 done 后的 update 并断言 !f.done、!f.active。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_avatar_slot.cjs",
+      "line": 30,
+      "title": "形象清单只校验 URL 形状，未校验 GLB 实际存在",
+      "detail": "第 30 行只检查 url 以 / 开头、.glb 结尾；文件头声称“清单里每一项都指向一个真实地址”。新增/改名模型而漏抄 frontend/public 下的 GLB 时测试仍通过，运行时才 404/加载失败；Rocketbox 的 110 个模型尤其容易与清单漂移。",
+      "expected": "清单中每个 url 都能在 frontend/public 下找到对应文件（必要时校验体积/关键骨架文件），不只看形状。",
+      "actual": "只做字符串前缀/后缀检查。",
+      "suggestion": "用 fs.existsSync(path.join(ROOT,'frontend','public',m.url)) 遍历断言；对 ual-clips.bin 等共享资源也可以加存在性检查。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_anim_state.cjs",
+      "line": 67,
+      "title": "缺骨写入检查直接 check(true)，未验证跳过语义",
+      "detail": "先构造只有 Hips 的 partial rig，再 writePose(partial, partialPose)，随后 check('缺骨写入不抛错（跳过该骨）', true) 无条件通过；只保证了没抛异常，缺骨是否真的被跳过、其余骨是否被正确写入都没有断言，属性名与行为可能已经不一致。",
+      "expected": "断言 writePose 后现有骨骼写入值与输入一致、缺失骨骼不产生越界/崩溃，并可用读回验证。",
+      "actual": "断言恒真，只靠调用不抛异常兜底。",
+      "suggestion": "写入一个可区分的旋转到 Hips，readPose/readQuat 读回并断言；同时给 partial pose 中 Spine/Head 位置填入哨兵确认不会被误写。"
+    }
+  ],
+  "notes": "逐行读完全部 26 个分配文件、当前工作树共 4205 行（全部 covered，无 partial/未覆盖）。分配表中的行号与当前文件有少量偏差，test_flow.py 实际 593 行（分配表 571），已按当前全文覆盖；test_delegate_detach.py 等 1 行偏差来自尾行计数口径。重点核对了测试与 docs/architecture.md / docs/milestones.md 的契约、隔离性、真实数据/端口污染、mock/fake 与生产的偏差以及脆弱断言；未重复 F-001..F-044 已知项。最严重的是 test_console.py 的非隔离实服务操作与真实场次数据改写/删除（P1）。"
+}

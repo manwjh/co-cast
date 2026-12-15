@@ -131,7 +131,7 @@ def _snapshot() -> dict:
                   "studioPreset", "media", "rundown", "rundownIndex", "live_at"):
             if k in ss:
                 body[k] = ss[k]
-        rev = max(int(STATE["rev"]), int(ss.get("rev") or 0))
+        rev = int(STATE["rev"]) + int(ss.get("rev") or 0)
     except Exception:
         rev = int(STATE["rev"])
     # 演播室预设（全局库 + 场次选中的那套）跟着 state 事件一起推：两页面同一份，
@@ -140,7 +140,7 @@ def _snapshot() -> dict:
         from app import studio_presets as _sp
         presets = _sp.snapshot()
         body["studioPresets"] = presets
-        rev = max(rev, int(presets.get("rev") or 0))
+        rev += int(presets.get("rev") or 0)
     except Exception:
         pass
     try:
@@ -225,7 +225,7 @@ async def get_state(request):
         pass
     try:
         ss = _st.read()
-        body["rev"] = max(int(body["rev"]), int(ss.get("rev") or 0))
+        body["rev"] = int(body["rev"]) + int(ss.get("rev") or 0)
         if not body.get("ts"):
             body["ts"] = ss.get("ts") or 0.0
         body["state"].update({
@@ -262,7 +262,7 @@ async def get_state(request):
         from app import studio_presets as _sp
         presets = _sp.snapshot()
         body["state"]["studioPresets"] = presets
-        body["rev"] = max(int(body["rev"]), int(presets.get("rev") or 0))
+        body["rev"] = int(body["rev"]) + int(presets.get("rev") or 0)
     except Exception:
         pass
     if body["rev"] <= since:
@@ -674,11 +674,10 @@ async def post_restart(request):
         except Exception as e:
             return web.json_response({"ok": False, "why": "找不到这一场：%s" % e}, status=404)
     else:
-        try:
-            old = current_session()
-        except Exception as e:
-            return web.json_response({"ok": False, "why": "没有当前场次：%s" % e}, status=400)
-        from_sid = old["id"]
+        old = current_session()
+        from_sid = (old.get("id") or "").strip()
+        if not from_sid:
+            return web.json_response({"ok": False, "why": "没有当前场次"}, status=400)
         src = SESSIONS / from_sid
         title, subtitle = old.get("title", ""), old.get("subtitle", "")
         persona = old.get("persona", "")
@@ -1429,9 +1428,9 @@ async def post_motion(request):
     cmd["source"] = "mcp"
     from app.bus import SUBSCRIBERS
     from app.http.avatar_io import AVATAR_STATE, complete_motion
-    if not SUBSCRIBERS or AVATAR_STATE.get("ready") is False:  # 没人接 / 数字人没装好
+    if not SUBSCRIBERS or not ACT.get("clients") or not AVATAR_STATE or AVATAR_STATE.get("ready") is False:
         return web.json_response({"ok": False, "error": "动作指令没有接收方",
-                                  "reason": "no-client" if not SUBSCRIBERS else "not-ready"}, status=503)
+                                  "reason": "no-client" if not SUBSCRIBERS or not ACT.get("clients") else "not-ready"}, status=503)
     await publish("motion", cmd)
     # 收尾（登记 issued / 等拒绝回执 / 可选等终态）在 avatar_io：本文件只许减不许长。
     return await complete_motion(cmd, result)
@@ -1461,7 +1460,7 @@ async def events(request):
         snap = _snapshot()
         await resp.write(("event: state\ndata: %s\n\n"
                           % json.dumps(snap, ensure_ascii=False)).encode())
-        _WATCH["rev"] = snap["rev"]
+        # 每条连接只发自己的首帧，不推进全局 watch 游标。
         while True:
             try:
                 ev, payload = await asyncio.wait_for(q.get(), timeout=15)

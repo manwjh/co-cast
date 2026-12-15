@@ -1,0 +1,15 @@
+{
+  "batch": "F2",
+  "area": "frontend",
+  "total_lines": 3068,
+  "files": [
+    {
+      "path": "frontend/src/views/studio/StudioApp.vue",
+      "lines": 2927
+    },
+    {
+      "path": "frontend/src/views/studio/AvatarDemoPanel.vue",
+      "lines": 141
+    }
+  ]
+}

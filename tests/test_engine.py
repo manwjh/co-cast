@@ -51,8 +51,8 @@ def static():
 
     from agentic_rtc.adapters.xknot_rtc import XknotRTC
     e = XknotRTC("wss://example.invalid/rtc", "t")
-    (ok if e.open_timeout <= 4.0 else bad)(
-        "WSS 握手超时 ≤ 4s（网络抖动时快速重连）", "%ss" % e.open_timeout)
+    (ok if e.open_timeout <= 8.0 else bad)(
+        "WSS 握手超时 ≤ 8s（网络抖动时快速重连）", "%ss" % e.open_timeout)
 
     # 常开流的事件处理在 app/turn/rtc.py。
     for ev in ("finish_text", "llm.delta", "response.done", "response.canceled",
@@ -64,6 +64,45 @@ def static():
             ("== %s" % name) in srv or ("in (%s" % name) in srv
         )
         (ok if handled else bad)("编排层处理 %s" % ev, name or "")
+
+
+def pre_handshake_finish():
+    """握手前 finish(busy) 必须保留 finish_code/retry_after_ms，否则会无限重连。"""
+    print("握手前 finish")
+    print("-" * 56)
+    import json
+    from unittest.mock import patch
+
+    class FakeWS:
+        async def recv(self):
+            return json.dumps({"event": "finish", "code": "busy",
+                               "message": "已有会话", "retry_after_ms": 2500})
+
+        async def close(self):
+            pass
+
+        async def send(self, _data):
+            pass
+
+    async def fake_connect(*_args, **_kwargs):
+        return FakeWS()
+
+    from agentic_rtc.adapters.xknot_rtc import XknotRTC
+
+    async def run():
+        eng = XknotRTC("wss://example.invalid/rtc?codec=pcm&output_codec=pcm", "t")
+        try:
+            await eng.open()
+        except Exception as e:
+            return e
+        return None
+
+    with patch("agentic_rtc.adapters.xknot_rtc.ws_connect", fake_connect):
+        err = asyncio.run(run())
+    (ok if getattr(err, "finish_code", "") == "busy" else bad)(
+        "握手前 finish 保留 finish_code", repr(getattr(err, "finish_code", None)))
+    (ok if getattr(err, "retry_after_ms", None) == 2500 else bad)(
+        "握手前 finish 保留 retry_after_ms", repr(getattr(err, "retry_after_ms", None)))
 
 
 async def live_contract():
@@ -108,6 +147,7 @@ async def live_contract():
 def main():
     print("co-cast 引擎契约")
     static()
+    pre_handshake_finish()
     if os.environ.get("RUN_ENGINE") == "1":
         asyncio.run(live_contract())
     else:

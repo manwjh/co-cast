@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-14T21:11:12",
+ "generated_at": "2026-12-14T23:32:13",
  "files": {
   "server.py": 264,
   "live.py": 1098,
@@ -41,7 +41,7 @@
   "app/turn/capabilities.py": 116,
   "app/turn/core.py": 675,
   "app/turn/engine.py": 84,
-  "app/turn/holo_tools.py": 179,
+  "app/turn/holo_tools.py": 177,
   "app/turn/hub.py": 112,
   "app/turn/motion.py": 302,
   "app/turn/motion_tools.py": 373,
@@ -212,6 +212,9 @@
  },
  "except_pass_total": 159,
  "imports": {
+  "show/director.py": [
+   "show/director.py → app.turn.capabilities（show 不能反向依赖回合层（turn 依赖 show））"
+  ],
   "agentic_rtc/adapters/local_say.py": [
    "agentic_rtc/adapters/local_say.py → app.config（协议层必须零业务依赖）"
   ],

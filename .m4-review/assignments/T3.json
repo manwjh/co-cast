@@ -1,0 +1,119 @@
+{
+  "batch": "T3",
+  "area": "tests/tools",
+  "total_lines": 4206,
+  "files": [
+    {
+      "path": "tests/__init__.py",
+      "lines": 1
+    },
+    {
+      "path": "tests/e2e/__init__.py",
+      "lines": 1
+    },
+    {
+      "path": "tests/e2e/client.py",
+      "lines": 178
+    },
+    {
+      "path": "tests/test_ambient.js",
+      "lines": 170
+    },
+    {
+      "path": "tests/test_assist_pull.py",
+      "lines": 162
+    },
+    {
+      "path": "tests/test_audio_clock.py",
+      "lines": 137
+    },
+    {
+      "path": "tests/test_busy.py",
+      "lines": 51
+    },
+    {
+      "path": "tests/test_cassette.py",
+      "lines": 187
+    },
+    {
+      "path": "tests/test_clock.py",
+      "lines": 109
+    },
+    {
+      "path": "tests/test_conversation.py",
+      "lines": 167
+    },
+    {
+      "path": "tests/test_cross_repo_contract.py",
+      "lines": 248
+    },
+    {
+      "path": "tests/test_hotwords.py",
+      "lines": 201
+    },
+    {
+      "path": "tests/test_lanes.py",
+      "lines": 241
+    },
+    {
+      "path": "tests/test_mode_rtc.py",
+      "lines": 427
+    },
+    {
+      "path": "tests/test_opus_rtc.py",
+      "lines": 354
+    },
+    {
+      "path": "tests/test_research.py",
+      "lines": 69
+    },
+    {
+      "path": "tests/test_reuse_e2e.py",
+      "lines": 71
+    },
+    {
+      "path": "tests/test_rtc_api_v6.py",
+      "lines": 132
+    },
+    {
+      "path": "tests/test_studio_command.cjs",
+      "lines": 81
+    },
+    {
+      "path": "tests/test_studio_geometry_contract.cjs",
+      "lines": 121
+    },
+    {
+      "path": "tests/test_studio_head.cjs",
+      "lines": 101
+    },
+    {
+      "path": "tests/test_studio_ik.cjs",
+      "lines": 99
+    },
+    {
+      "path": "tests/test_studio_preset_legacy.cjs",
+      "lines": 88
+    },
+    {
+      "path": "tests/test_studio_ual.cjs",
+      "lines": 126
+    },
+    {
+      "path": "tests/test_vad.py",
+      "lines": 156
+    },
+    {
+      "path": "tests/test_voice.py",
+      "lines": 260
+    },
+    {
+      "path": "tests/test_voice_e2e.py",
+      "lines": 211
+    },
+    {
+      "path": "tests/test_watchdog.py",
+      "lines": 57
+    }
+  ]
+}

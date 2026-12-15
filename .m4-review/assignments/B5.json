@@ -1,0 +1,107 @@
+{
+  "batch": "B5",
+  "area": "app rest",
+  "total_lines": 4542,
+  "files": [
+    {
+      "path": "app/__init__.py",
+      "lines": 7
+    },
+    {
+      "path": "app/audio/__init__.py",
+      "lines": 3
+    },
+    {
+      "path": "app/audio/dsp.py",
+      "lines": 115
+    },
+    {
+      "path": "app/audio/enhance.py",
+      "lines": 412
+    },
+    {
+      "path": "app/audio/mic.py",
+      "lines": 386
+    },
+    {
+      "path": "app/audio/peaks.py",
+      "lines": 84
+    },
+    {
+      "path": "app/audio/pushtap.py",
+      "lines": 83
+    },
+    {
+      "path": "app/audio/vad.py",
+      "lines": 396
+    },
+    {
+      "path": "app/brain/__init__.py",
+      "lines": 52
+    },
+    {
+      "path": "app/brain/dsh.py",
+      "lines": 254
+    },
+    {
+      "path": "app/brain/local.py",
+      "lines": 95
+    },
+    {
+      "path": "app/brain/rtc_plan.py",
+      "lines": 78
+    },
+    {
+      "path": "app/bus.py",
+      "lines": 39
+    },
+    {
+      "path": "app/config.py",
+      "lines": 411
+    },
+    {
+      "path": "app/director/__init__.py",
+      "lines": 3
+    },
+    {
+      "path": "app/director/orchestrate.py",
+      "lines": 124
+    },
+    {
+      "path": "app/holo_export.py",
+      "lines": 490
+    },
+    {
+      "path": "app/holo_worlds.py",
+      "lines": 524
+    },
+    {
+      "path": "app/runtime.py",
+      "lines": 99
+    },
+    {
+      "path": "app/selfcheck.py",
+      "lines": 56
+    },
+    {
+      "path": "app/singleton.py",
+      "lines": 45
+    },
+    {
+      "path": "app/state.py",
+      "lines": 298
+    },
+    {
+      "path": "app/studio_presets.py",
+      "lines": 363
+    },
+    {
+      "path": "app/vision/__init__.py",
+      "lines": 8
+    },
+    {
+      "path": "app/vision/client.py",
+      "lines": 117
+    }
+  ]
+}

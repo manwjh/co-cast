@@ -1,0 +1,99 @@
+{
+  "batch": "F3",
+  "files": [
+    {
+      "path": "frontend/src/views/observe/ObserveApp.vue",
+      "lines": 1470,
+      "covered_ranges": [["1", "1470"]],
+      "status": "covered",
+      "notes": "观测台：自绘折线/波形图、SSE 事件流、健康与日志轮询、徽章/指标、响应式布局。"
+    },
+    {
+      "path": "frontend/src/styles/studio.css",
+      "lines": 2956,
+      "covered_ranges": [["1", "2956"]],
+      "status": "covered",
+      "notes": "演播室全局样式：顶栏、机位栏、设置面板、玻璃对词/对话屏、动作演练与纯净画面、响应式。"
+    },
+    {
+      "path": "frontend/src/style.css",
+      "lines": 25,
+      "covered_ranges": [["1", "25"]],
+      "status": "covered",
+      "notes": "console/observe 入口共用的重置与暗色基础样式。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P2",
+      "file": "frontend/src/views/observe/ObserveApp.vue",
+      "line": 1158,
+      "title": "DSH 导演卡片出现后网格变成 5 张卡，日志卡片被挤进隐式行只剩标题条",
+      "detail": "main 固定为两列两行（`grid-template-rows: 1fr 1fr`），模板里常驻 4 张卡（数据流、电平、系统事件流、实时日志）。第 964 行的 DSH 卡片是 `v-if=\"dirState\"`，任意一次 director 事件后出现且永不收起，之后日志卡片（第 975 行）成为第 5 个网格项，被自动排到第 3 行的隐式 auto 行。该行按内容高度分配，而日志卡片 `.card .body{flex:1}` 的内容 `.stream` 是绝对定位、不贡献高度，所以这一行只剩 h2 标题的高度，日志正文高度为 0；同时多出的一行会溢出 main。竖屏样式（第 1438 行）也只定义了 4 行，同样失效。观测台在第一次导演活动后就看不到实时日志，刷新前不会恢复。",
+      "expected": "导演卡片加入后 5 张卡仍有稳定的可视布局，日志区域保持可读高度（例如显式 3 行/自动行均分、把 DSH 卡片移到网格外或与日志并排）。",
+      "actual": "第 5 张日志卡片落入隐式 auto 行，卡片正文被压成 0 高，只显示标题条，并溢出 2×2 区域。",
+      "suggestion": "为 DSH 卡片预留布局位置（调整 grid-template-rows / grid-auto-rows，或把 DSH 卡片置于 main 之外/让日志卡跨列并显式给行高）；用一条带 director 事件的页面几何检查（或截图）做回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/observe/ObserveApp.vue",
+      "line": 823,
+      "title": "观测台不处理 ai_cut：被打断后把未播出的生成文本当作回答展示",
+      "detail": "带 truncated_text 的打断中，后端先 emit `ai_cut{text: 已播前缀}`（app/turn/rtc.py:1082-1090）再 emit `ai_done{canceled:true}`；协议 §4.3 要求页面用已播前缀替换“生成了但没播出去”的文本。ObserveApp 只在 aiText 里把全部 delta 累加到 answerBuf，connectSse 的 aiCut 处理器从未接线，aiDone 时把整段生成文本作为“回答”写入事件流（随后才补一条“（被取消）”），liveAnswer 也在 done 前一直显示未播出尾部。观测台显示的“回答”与实际播出内容不一致，事后对照日志会误判实际说了什么。",
+      "expected": "收到 ai_cut 后用 truncated_text 替换 answerBuf/liveAnswer，ai_done 时记录的内容等于实际已播前缀，并标注取消。",
+      "actual": "忽略 ai_cut，用完整生成文本作为回答展示。",
+      "suggestion": "在 connectSse 的 handlers 里接入 aiCut（sse.ts 已支持），令 answerBuf = liveAnswer = e.text；aiDone 在 empty 等分支也显式收尾。可加一条按 ai_text→ai_cut→ai_done 顺序喂 SSE 的回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/observe/ObserveApp.vue",
+      "line": 905,
+      "title": "健康/日志轮询无在途保护，重叠请求会按旧尾部锚点重复追加日志并算错帧率",
+      "detail": "pollHealth 与 pollLogs 通过 setInterval 直接调用异步函数，没有在途判断，也没有超时/取消。观测台可能跨机访问或服务繁忙，请求耗时超过 1s/2s 时下一轮与上一轮并发：pollLogs 在 await 之后才读取 logAnchor（第 757-765 行），先发后到的旧响应按当前锚点找不到就 start=0，把同一段最多 200 行再次 append；pollHealth 的响应交错会用同一份旧基线重复计算 dt 并更新 prevPushed/prevBytes 等（第 664-683 行），帧率点被重复推入且速率失真。",
+      "expected": "同一轮询路径任一时刻只有一个请求在途（或按请求携带游标/时间戳去重），慢响应不会造成日志重复和指标错算。",
+      "actual": "setInterval 允许并发调用，logAnchor 与 prev* 基线在响应返回后才读写，可被后到但更旧的响应污染。",
+      "suggestion": "加 in-flight 标志/串行调度（上一轮完成后再 setTimeout 下一轮），或给 pollLogs 的请求带上一行游标、返回后按内容/时间戳增量合并；pollHealth 的基线按请求发起时快照计算。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/observe/ObserveApp.vue",
+      "line": 516,
+      "title": "导演卡片只有单槽状态/计时器，并发 DSH 调用时先结束的一单会清掉仍在跑那单的计时",
+      "detail": "appendDirector 用一个全局 dirState 和 dirTimer 表示所有 DSH 调用，而事件不带 id（app/brain/dsh.py:183-184 等，只带 purpose/task）。docs/architecture.md §5.5 明确并发委托是常态：两单并发时后到的 start 会重置 dirT0，任意一单的 ok/failed/timeout/cancelled 都会 clearInterval 并把卡片改成该单状态；于是另一单仍在运行时观测台已显示“完成/失败”且不再计时，task/text 也可能被已结束的另一单覆盖。`/__health` 已返回 director.active 的真实计数，前端未使用。",
+      "expected": "并发时卡片应显示仍有调用在进行，计时只在所有在途调用结束后停止，或按 id/列表分别展示。",
+      "actual": "单槽记录最后一个事件，任一终态即停表并覆盖状态，可能与真实在途调用不一致。",
+      "suggestion": "按 start/终态维护 active 计数（终态只在归零时停表），或用 /__health.director.active 校正；如需精确配对，让后端事件补 id 并按 id 管理。补并发事件序列的用例。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/observe/ObserveApp.vue",
+      "line": 1167,
+      "title": "观测台引用了未定义的 CSS 变量 --line-hi，DSH 状态徽章的边框声明整条失效",
+      "detail": "观测台 :root（第 1007-1018 行）只定义了 --line，没有 --line-hi（ConsoleApp 自己定义了该变量）。`.dsh-state { border: 1px solid var(--line-hi) }` 在变量替换后于 computed-value 阶段整条失效，border 各 longhand 回退为初始值（border-style:none），徽章实际没有边框；这与使用 var(--line) 的其他卡片分隔线不一致，而 .dsh-state.start 等只覆盖颜色，预期存在的浅色边框没有出现。",
+      "expected": "使用已定义的变量（如 var(--line)）或补齐 --line-hi 定义，徽章有正常的浅色边框。",
+      "actual": "未定义变量令 border 声明失效，border-style 回退为 none。",
+      "suggestion": "改为 var(--line)（或在该页 :root 增加 --line-hi），必要时统一状态色边框。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/styles/studio.css",
+      "line": 792,
+      "title": "纯净画面（H）只隐藏 .interface-layer，对词屏/对话屏仍显示并可交互",
+      "detail": "`.is-clean .interface-layer` 是纯净画面唯一的隐藏规则；StudioApp 第 2493/2560 行的 `glass-screen prep-screen` 与 `glass-screen live-screen` 都没有 interface-layer（studio.css 第 2062-2079 行独立定义，且 syncGlassDom 每帧写内联 visibility/opacity/pointerEvents）。按 H 后顶栏、机位栏、嵌入内容、设置遮罩都隐藏，但占画面最大、带输入框的对词屏/对话屏继续显示并可输入；准备阶段按 H 也仍被对词屏遮住，与“显示导播界面”的纯净画面语义不一致。",
+      "expected": "纯净画面下玻璃对词/对话屏同样隐藏（或明确将其定义为始终显示，但与当前“隐藏所有界面层”的口径矛盾）。",
+      "actual": "玻璃屏不受 .is-clean 控制，继续显示并接收输入。",
+      "suggestion": "在 syncGlassDom 中结合 cleanMode 把 visibility/opacity/pointerEvents 设为隐藏，或把玻璃屏纳入统一显隐层并在 CSS 用 !important 覆盖内联样式；补一条 H 切换后玻璃屏不可见/不可交互的检查。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/styles/studio.css",
+      "line": 647,
+      "title": "直播锁定的机位编辑按钮没有 disabled 视觉态，悬停仍高亮、光标仍为 pointer",
+      "detail": "StudioApp 在直播/暂停阶段用 `sectionLocked('shots')` 禁用“＋ 保存机位”（第 2698 行）、机位卡片上的改名按钮（第 2724 行）以及 custom-shot-ops 的改名/更新视角/删除按钮（第 2734-2736 行）。studio.css 只有 .settings-panel 内的 disabled 以及 .human-connect/.zone-connect/.quick-phase 等的 disabled 样式；.shot-edit:hover（第 647 行）、.dock-foot .custom-shot-ops button:hover（第 727 行）、.save-view-button:hover（第 1251 行）都没有排除 :disabled，禁用按钮仍保持 accent 色、pointer 光标和 hover 高亮。直播锁定状态下按钮看起来可点，点击却不发生（部分还有 toast，部分是静默 disabled），属于视觉状态与锁定事实不一致。",
+      "expected": "被锁定的按钮有统一的禁用外观（降透明度/not-allowed），hover 不生效，与 .settings-panel button:disabled 口径一致。",
+      "actual": "禁用按钮外观与可用时相同，hover 仍变色，光标仍为 pointer。",
+      "suggestion": "为 .shot-edit、.custom-shot-ops button、.save-view-button 增加 :disabled 规则，并把对应 :hover 改为 :hover:not(:disabled)。"
+    }
+  ],
+  "notes": "按当前工作树逐行读完 3 个文件（wc -l 实际 1470/2956/25 行；F3 清单每项比实际多 1，疑似计数口径差异，这里按实际行数记录）。已对照 docs/architecture.md、docs/rtc-protocol.md、docs/milestones.md 以及 app/turn/rtc.py、app/brain/dsh.py、app/turn/ws.py、app/http/voice.py、frontend/src/api/sse.ts、StudioApp.vue 等前后端契约；已排除 F-001..F-040 既有项。style.css 25 行未发现新缺陷。严格只读：未修改生产/测试/文档，未启动/停止服务，未运行测试或应用，未访问 8765/.env/.private。"
+}

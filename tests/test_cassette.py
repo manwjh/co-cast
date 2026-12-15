@@ -121,7 +121,8 @@ def main():
     lines = cassette.read_text("utf-8").splitlines()
     ok("cassette 已落盘", "%d 行 / %d 字节" % (len(lines), cassette.stat().st_size))
     meta = json.loads(lines[0])
-    ok("cassette 不带 token", str("token" not in json.dumps(meta)))
+    (ok if "token" not in json.dumps(meta) else bad)(
+        "cassette 不带 token", str("token" not in json.dumps(meta)))
 
     rep = subprocess.Popen(
         [sys.executable, "tools/rtc_cassette.py", "replay",
@@ -133,8 +134,10 @@ def main():
             return 1
         ok("replay 代理起来了", ":%d" % rep_port)
         names2 = asyncio.run(one_round("ws://127.0.0.1:%d/v1/tools/rtc" % rep_port))
-        ok("回放收到 response.created", str("response.created" in names2) + " " + ",".join(names2[-5:]))
-        ok("回放收到 response.done", str("response.done" in names2))
+        (ok if "response.created" in names2 else bad)(
+            "回放收到 response.created", ",".join(names2[-5:]))
+        (ok if "response.done" in names2 else bad)(
+            "回放收到 response.done", ",".join(names2[-5:]))
     finally:
         rep.terminate()
         try:
@@ -163,7 +166,7 @@ def main():
                 asyncio.run(one_round("ws://127.0.0.1:%d/v1/tools/rtc" % rep2_port))
             except Exception as e:
                 got = getattr(e, "finish_code", "") or str(e)
-            ok("注入 replaced 后停止", str(got == "replaced") + " " + got)
+            (ok if got == "replaced" else bad)("注入 replaced 后停止", got)
     finally:
         rep2.terminate()
         try:

@@ -1,0 +1,31 @@
+{
+  "batch": "B1",
+  "area": "root + mcp",
+  "total_lines": 2352,
+  "files": [
+    {
+      "path": "audit.py",
+      "lines": 247
+    },
+    {
+      "path": "live.py",
+      "lines": 1098
+    },
+    {
+      "path": "mcp/__init__.py",
+      "lines": 3
+    },
+    {
+      "path": "mcp/motion_server.py",
+      "lines": 196
+    },
+    {
+      "path": "server.py",
+      "lines": 264
+    },
+    {
+      "path": "voice-client.js",
+      "lines": 544
+    }
+  ]
+}

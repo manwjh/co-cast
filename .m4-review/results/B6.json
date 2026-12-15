@@ -1,0 +1,227 @@
+{
+  "batch": "B6",
+  "files": [
+    {
+      "path": "show/attribution.py",
+      "lines": 102,
+      "covered_ranges": [["1", "102"]],
+      "status": "covered",
+      "notes": "归属三态判定与 0.25s 缓存；核对 phase/studio 判定、invalidate 与无状态分支"
+    },
+    {
+      "path": "show/brief.py",
+      "lines": 171,
+      "covered_ranges": [["1", "171"]],
+      "status": "covered",
+      "notes": "开播前素材暂存、卡片生成、consume/discard 与暂存 meta；核对写入时机与丢弃逻辑"
+    },
+    {
+      "path": "show/clock.py",
+      "lines": 154,
+      "covered_ranges": [["1", "154"]],
+      "status": "covered",
+      "notes": "全场时钟锚点、t_ms/live_ms/audio_ms 偏移与格式化；核对换场同步、无场次分支"
+    },
+    {
+      "path": "show/delegation.py",
+      "lines": 323,
+      "covered_ranges": [["1", "323"]],
+      "status": "covered",
+      "notes": "pull 委托正文库、索引、切片、TTL、取消与重连补报；核对 revision、文件名编码、切片边界"
+    },
+    {
+      "path": "show/doctor.py",
+      "lines": 160,
+      "covered_ranges": [["1", "160"]],
+      "status": "covered",
+      "notes": "Python/依赖/端口/引擎/场次/磁盘自检；核对只读约束、失败分支与错误文案"
+    },
+    {
+      "path": "show/hotwords.py",
+      "lines": 34,
+      "covered_ranges": [["1", "34"]],
+      "status": "covered",
+      "notes": "热词兼容门面，转调 pack 并替换 SESSIONS；核对签名透传"
+    },
+    {
+      "path": "show/jobs.py",
+      "lines": 93,
+      "covered_ranges": [["1", "93"]],
+      "status": "covered",
+      "notes": "DSH 任务账本落行、坏行跳过、p50/p95；核对读取上限与统计口径"
+    },
+    {
+      "path": "show/knowledge.py",
+      "lines": 356,
+      "covered_ranges": [["1", "356"]],
+      "status": "covered",
+      "notes": "知识库收料、词法打分、block/best/recent、remember 去重写回；核对 sid 语义与排序截断"
+    },
+    {
+      "path": "show/logging_setup.py",
+      "lines": 101,
+      "covered_ranges": [["1", "101"]],
+      "status": "covered",
+      "notes": "统一日志格式、轮转文件分配、clear 截断；核对句柄与锁"
+    },
+    {
+      "path": "show/logtext.py",
+      "lines": 18,
+      "covered_ranges": [["1", "18"]],
+      "status": "covered",
+      "notes": "日志正文压空白与截断"
+    },
+    {
+      "path": "show/notes.py",
+      "lines": 58,
+      "covered_ranges": [["1", "58"]],
+      "status": "covered",
+      "notes": "聆听笔记追加、尾部读取与旧记录归属兼容"
+    },
+    {
+      "path": "show/pack.py",
+      "lines": 637,
+      "covered_ranges": [["1", "637"]],
+      "status": "covered",
+      "notes": "热词抽取/编辑/归一、brief/claims/prepared/cards 编译与 pack 清单；核对写入错误路径、词边界与过滤"
+    },
+    {
+      "path": "show/prepared.py",
+      "lines": 157,
+      "covered_ranges": [["1", "157"]],
+      "status": "covered",
+      "notes": "预研条目解析、TTL、find/block；核对保存失败返回值与过期判断"
+    },
+    {
+      "path": "show/recorder.py",
+      "lines": 479,
+      "covered_ranges": [["1", "479"]],
+      "status": "covered",
+      "notes": "场次指针/meta、列表与删除、编号分配、JSONL Recorder 与尾部读；核对原子性、换场与锁"
+    },
+    {
+      "path": "show/research.py",
+      "lines": 94,
+      "covered_ranges": [["1", "94"]],
+      "status": "covered",
+      "notes": "研究结果追加、按 sid 读取与提示块；核对跨场次读写目的不一致"
+    },
+    {
+      "path": "show/schema.py",
+      "lines": 43,
+      "covered_ranges": [["1", "43"]],
+      "status": "covered",
+      "notes": "开播身份校验（标题/副标题/话题/开始时间）"
+    },
+    {
+      "path": "show/version.py",
+      "lines": 5,
+      "covered_ranges": [["1", "5"]],
+      "status": "covered",
+      "notes": "版本常量"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P2",
+      "file": "show/research.py",
+      "line": 38,
+      "title": "跨场次委托结果只把旧场次写成 sid 字段，却仍写进当前场次目录，结果在两场都查不到",
+      "detail": "research.append 通过 Recorder.emit 落盘，Recorder 的目标文件在 emit 时由 current_session() 决定；sid 只是 JSON 行里的一个字段。委托在 A 场发起、切到 B 场后才返回时，行写进 sessions/B/research.jsonl 且 sid=A。research.rows(sid=A) 读 A 的文件找不到它，research.rows(sid=B) 又会按 sid 过滤掉，这行以后对两边都不可见；knowledge.remember 正走这条路径。与 docs/architecture.md §1.2「结论按发起委托那一刻的场次落盘（跨场次返回也不串场）」和 research.append 的说明不符。",
+      "expected": "带 sid 时写入 sessions/<sid>/research.jsonl（发起委托那一场），并保留 sid 字段供读取校验。",
+      "actual": "sid 仅作为字段写入，文件仍是当前场次；跨场次结果成为两个场次都读不到的孤儿行。",
+      "suggestion": "在 research.append 里当 sid 非空时直接按 SESSIONS/sid 追加（不存在则建目录，行结构保持 type/wall/src），或让 Recorder.emit 支持显式 session_id 路由。补回归：A 场发起、切到 B 后返回，A 的知识库能读到而 B 不混入。"
+    },
+    {
+      "severity": "P2",
+      "file": "show/recorder.py",
+      "line": 258,
+      "title": "current_session 遇 side meta 解析失败即整场判空，且 pointer/meta 非原子写；删场保护会被绕过",
+      "detail": "current_session 的 try 同时包住 .current.json 和 sessions/<id>/meta.json 的读取，任一异常（并发写时的半个 JSON、损坏的 meta.json）都会令 meta=None 并返回 NO_SESSION，尽管 pointer 仍有效。所有 pointer/meta 写入（_write_meta 63-75、set_taxonomy 294、set_identity 309、start_session 333、ensure_conversation_id 352）都用 write_text 截断后写；CLI live.py title/topics/retitle 与服务器并发时，读者可能读到空文件或半份 JSON。后果：Recorder._resolve 清空 session_id 并在下个 2s 周期前丢记录、clock.t_ms() 变 0、HTTP 报无场次；delete_session 的当前场保护 `sid == current_id()` 在 current_id() 读到空时会失效，可能删掉正在使用的场次目录。",
+      "expected": "状态文件原子替换；side meta 解析失败时回退到 pointer 元数据（至少保留 id）；当前场保护不依赖可能失败的 meta 解析。",
+      "actual": "meta.json 读取失败直接当无场次；pointer/meta 用非原子写；删除保护用 current_id()。",
+      "suggestion": "pointer 与 meta.json 改为写临时文件后 os.replace；current_session 把 pointer 与 side 的读取分开，side 失败时用 pointer 并留告警；delete_session 先比对 peek_current()['id']，或把读取失败当成不可删。"
+    },
+    {
+      "severity": "P2",
+      "file": "show/knowledge.py",
+      "line": 273,
+      "title": "知识库兜底先按全类型截前 3 再筛类型，准备/笔记条目可挤掉库里的答案",
+      "detail": "lookup(query, k=3) 走 _pick，_pick 先把所有来源（查/简报/准备/笔记）按得分排好再截断；best() 随后才丢弃 kind 不属于 查/简报 的条目。若三条更强的 准备/笔记 条目排在前三（例如王哥曾原样打出这个问题），分数更低的 查/简报 答案不会被检查到，本地兜底会回「没有拿到实时信息」而库里其实有可引用结论，违背 best() 的用途。",
+      "expected": "先按可引用来源（查/简报）过滤，再按相关度取前 N 条。",
+      "actual": "先全类型截前 3 再筛类型，答案可能被排除。",
+      "suggestion": "让 lookup/_pick 支持 kind 过滤后再截断，或 best() 取足够多候选并在过滤后判断；补混合来源排序回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "show/recorder.py",
+      "line": 281,
+      "title": "写入型 meta 读取只看 pointer，会覆盖只存在于 meta.json 的字段；读改写也无锁",
+      "detail": "_current_for_write 用 peek_current() 而非 current_session()，而 current_session 会把 side meta 合并进来。live.py retitle 只调用 _write_meta 写 meta.json（pointer 不更新），之后任意 set_identity/set_taxonomy 从旧 pointer 起改，再把 _write_meta 写回，刚才的标题就被回退。set_identity/set_taxonomy/ensure_conversation_id 的 pointer 读改写也没有跨进程锁（app/state.py 对 state.json 用了 flock），CLI 与服务器并发会丢字段。",
+      "expected": "起改时使用合并后的当前场次元数据（或保留 side 字段），并对 pointer 读改写加锁。",
+      "actual": "从 pointer 起改并整体写回，可能回退/丢失 side meta 字段。",
+      "suggestion": "把 _current_for_write 改为 current_session()（或先合并 side 再改），并沿用 app/state.py 状态文件的加锁+原子写方式。"
+    },
+    {
+      "severity": "P3",
+      "file": "show/delegation.py",
+      "line": 141,
+      "title": "委托 revision 默认恒为 1；取消后同 id 重试的新结果会被旧 revision 2 压住，sweep 还会按旧行删共享正文",
+      "detail": "AssistManager.store_result 从未传 revision，put 永远写 revision=1；cancel 则写入 revision+1=2 且 path 为空。同一 id 在取消后再次被请求时（rtc.py 因 delegation.get 对 canceled 返回 None 会重新执行），新 put 行 revision 仍为 1，_latest 按最大 revision 取值，永远选到取消行，新正文不可读；而发出去的 done revision=1 也低于 /rtc 已见过的 2，会被 id+revision 去重丢掉。另外 sweep 遍历所有行而不按 id 取最新 revision，旧 revision 过期时会 unlink 与新版共用的正文文件。",
+      "expected": "同一 id 的 revision 单调递增；终态 id 重放不重新执行；sweep 只处理每个 id 的最新行。",
+      "actual": "默认 revision 恒为 1；多 revision 行会互压；sweep 按任意旧行删除正文。",
+      "suggestion": "put 未显式给 revision 时取该 id 最新 revision+1（或由调用方传）；对取消/终态 id 重放只重发终态；sweep 先按 id 收敛 latest 再判断过期。"
+    },
+    {
+      "severity": "P3",
+      "file": "show/jobs.py",
+      "line": 80,
+      "title": "jobs.stats 只统计末尾 500 条，total 与 p50/p95 静默截断",
+      "detail": "rows() 默认 limit=500，stats() 直接调用 rows(sid) 并把 len(rs) 当 total。jobs.jsonl 超过 500 行后，返回的 total 会偏小，p50/p95/max 也只覆盖最后 500 条，且响应里没有任何截断标志；模块说明却把这份账本当作分布统计来源（“这个月委托的 p95”）。",
+      "expected": "分布统计基于完整账本，或显式返回截断状态/真实总数。",
+      "actual": "静默丢弃 500 行之前的记录，total 与分位数都不完整。",
+      "suggestion": "stats 使用不限量或单独的读取路径（或流式聚合）计算总数和分位数；若保留上限，返回 truncated/total_rows 并在文档写清口径。"
+    },
+    {
+      "severity": "P3",
+      "file": "show/pack.py",
+      "line": 344,
+      "title": "ASCII 专名归一的词边界断言对 C++ 等以非单词字符结尾的词完全不生效",
+      "detail": "_ascii_fix 用 \\b 包住 canonical 做正则匹配，_EN 抽取和近词扫描（347 行）同样用 \\b。_ASCII 允许 canonical 含 + / 等字符，例如显式热词 C++（长度 3 且能通过 _add）：正则 \\bC\\+\\+\\b 在 C++ 后接空格时匹配失败（+ 非单词字符与空格之间没有单词边界），大小写归一和差一字母纠正都不会发生。",
+      "expected": "对 _ASCII 允许的完整词形做与字符类一致的边界判断。",
+      "actual": "以 + / 等非单词字符结尾的 canonical 无法匹配、无法归一。",
+      "suggestion": "把 \\b 改为字母数字边界断言（前后用 (?<![A-Za-z0-9]) / (?![A-Za-z0-9])），并在 _EN 抽取处保持一致；补 C++ 归一用例。"
+    },
+    {
+      "severity": "P3",
+      "file": "show/delegation.py",
+      "line": 57,
+      "title": "委托 id 落盘名把冒号等映射为下划线，不同 id 会共用同一正文文件",
+      "detail": "_ID_RE 允许 id 含 : 与 _，_fname 用 _SAFE 把 : 替换成 _，于是 'conv:a' 与 'conv_a' 得到同一个 delegations/conv_a.txt。后写的一方替换前者的正文，两条索引行都指向该文件；取消其中一个还会删掉另一个正在使用的正文，fetch 会拿到另一条委托的内容。",
+      "expected": "id 到文件名的映射是一一对应（可逆编码/哈希），不会碰撞。",
+      "actual": "单位替换导致不同 id 共享正文文件。",
+      "suggestion": "用无碰撞编码（如对 id 做 url-safe base64/hash 后缀，或只允许更窄字符集并拒绝 :），并补碰撞用例。"
+    },
+    {
+      "severity": "P3",
+      "file": "show/delegation.py",
+      "line": 235,
+      "title": "fetch 的 offset 落在多字节字符中间时不前进，next_offset 可等于 offset 形成取数死循环",
+      "detail": "read() 用 chunk.decode('utf-8', errors='ignore') 丢掉不完整的首字节，再用重新编码后的长度 used 计算 end = off + used。若 offset 落在 UTF-8 字符中间或内容含坏字节，used 可能为 0，end == off，返回 truncated=true、next_offset=off；按 next_offset 继续取的客户端会永远拿到同一段空内容。",
+      "expected": "保证有剩余内容时 next_offset 严格前进并落在字符边界，或对非边界 offset 明确报错。",
+      "actual": "非边界 offset 下 next_offset 可等于 offset，返回空切片并标记未取完。",
+      "suggestion": "先向前推进到合法字符边界再切片，按实际消费的字节数计算 end，并保证 end > off 或返回 reason；补多字节边界用例。"
+    },
+    {
+      "severity": "P3",
+      "file": "show/prepared.py",
+      "line": 70,
+      "title": "prepared.save 写失败仍返回成功条目，compile_brief 的校验会被旧 prepared.jsonl 骗过",
+      "detail": "save() 捕获 OSError 后直接 return out，与成功返回值相同；pack.compile_brief 在其后只用 `if pre and not prepared.load(...)` 校验。重提炼时若磁盘失败但目录里还留着上一次的 prepared.jsonl，load() 会返回旧的非空条目，校验通过，新预研条目被静默丢弃且无警告。",
+      "expected": "写失败可被调用方识别（抛异常或返回明确失败），re-distill 不应沿用旧条目当成功。",
+      "actual": "save 吞掉写错误并按成功返回；校验可能读到旧文件通过。",
+      "suggestion": "save 失败时抛 OSError 或返回 None，compile_brief 据此失败/回退；或校验写入内容与本次 pre 一致。"
+    }
+  ],
+  "notes": "按 B6.json 分配的 17 个文件逐一从头读到尾，全部 covered；行数/覆盖范围沿用分配清单行数口径（含文件末尾换行计数，清单总行 2985，文件实际行 2968）。只读审查，未修改代码、未运行测试/服务、未访问 8765 或 .env/.private。对照了 docs/milestones.md（F-001..F-040）、docs/architecture.md（§1.2/§1.4/§5）、docs/rtc-protocol.md（§5/§5.1/§9）与 docs/prep-pack.md。"
+}

@@ -1,0 +1,202 @@
+{
+  "batch": "B8",
+  "files": [
+    {
+      "path": "agentic_rtc/__init__.py",
+      "lines": 15,
+      "covered_ranges": [["1", "15"]],
+      "status": "covered",
+      "notes": "包说明：ports/protocol 为纯接口，registry 为装配点；无运行逻辑。"
+    },
+    {
+      "path": "agentic_rtc/adapters/__init__.py",
+      "lines": 1,
+      "covered_ranges": [["1", "1"]],
+      "status": "covered",
+      "notes": "空包初始化文件（0 行文本）。"
+    },
+    {
+      "path": "agentic_rtc/adapters/local_say.py",
+      "lines": 73,
+      "covered_ranges": [["1", "73"]],
+      "status": "covered",
+      "notes": "本地 say/ffmpeg TTS 兜底：能力声明、turn 事件流转、_render 子进程；未发现独立新缺陷。"
+    },
+    {
+      "path": "agentic_rtc/adapters/xknot_rtc.py",
+      "lines": 1134,
+      "covered_ranges": [["1", "1134"]],
+      "status": "covered",
+      "notes": "协议适配器主实现：连接/握手/编解码协商/配置/常开流/一次性回合/时钟/pull 委托；重点核对错误路径与重连状态，发现见 B8-1/2/3/11。"
+    },
+    {
+      "path": "agentic_rtc/downlink.py",
+      "lines": 143,
+      "covered_ranges": [["1", "143"]],
+      "status": "covered",
+      "notes": "下行 Opus/PCM 协商与逐帧解码、单包容错计数；未发现新缺陷。"
+    },
+    {
+      "path": "agentic_rtc/mock_server.py",
+      "lines": 755,
+      "covered_ranges": [["1", "755"]],
+      "status": "covered",
+      "notes": "协议替身网关（测试/联调）：握手、模式、时钟、assist pull、取消与场景开关；测试保真问题见 B8-6/7/8。"
+    },
+    {
+      "path": "agentic_rtc/opus.py",
+      "lines": 227,
+      "covered_ranges": [["1", "227"]],
+      "status": "covered",
+      "notes": "ctypes libopus 懒加载与编解码：帧长校验、缓冲、资源销毁；未发现新缺陷。"
+    },
+    {
+      "path": "agentic_rtc/ports.py",
+      "lines": 205,
+      "covered_ranges": [["1", "205"]],
+      "status": "covered",
+      "notes": "VoiceEngine 端口、Capabilities、TurnRequest 与事件 dataclass；未发现新缺陷。"
+    },
+    {
+      "path": "agentic_rtc/protocol.py",
+      "lines": 138,
+      "covered_ranges": [["1", "138"]],
+      "status": "covered",
+      "notes": "wire 事件/finish/features/mode/phase 常量与 KNOWN_EVENTS；pull 上行事件不在 KNOWN_EVENTS（仅下行，符合用途）。"
+    },
+    {
+      "path": "agentic_rtc/registry.py",
+      "lines": 83,
+      "covered_ranges": [["1", "83"]],
+      "status": "covered",
+      "notes": "引擎装配：环境变量与 xknot:// URL spec 解析；发现 query 丢失与畸形 spec 崩溃，见 B8-9/10。"
+    },
+    {
+      "path": "agentic_rtc/uplink.py",
+      "lines": 129,
+      "covered_ranges": [["1", "129"]],
+      "status": "covered",
+      "notes": "上行 PCM/Opus 协商、编码器生命周期、一次性 PCM 重连；未发现新缺陷。"
+    },
+    {
+      "path": "agentic_rtc/v6.py",
+      "lines": 172,
+      "covered_ranges": [["1", "172"]],
+      "status": "covered",
+      "notes": "v6 握手解析、连接状态、能力构造、命令 ID 关联/卡带回放重绑；发现见 B8-4/5。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P1",
+      "file": "agentic_rtc/adapters/xknot_rtc.py",
+      "line": 303,
+      "title": "握手前 finish 被当成普通首帧，丢失 busy/rate_limited 等终止语义",
+      "detail": "_connect_once 收到首帧后只判断是否 session.created，否则仅 note_reject（只为 opus 降级）然后抛通用 EngineError(\"期望 session.created，收到 finish\")。服务端在 session.created 之前会因并发/限流/缺 libopus 发 finish（rpc router 的 limiter.raise_if_busy、opus 探测路径），该 finish 里的 code/retry_after_ms 被丢掉。上层 rtc_loop/ws supervisor 依赖 EngineError.finish_code==\"busy\"/\"replaced\" 停止自动重连，依赖 retry_after_ms 退避；现在会退化成 0.6s 起的无限重连，rate_limited 的 600ms 退避提示也丢失。替身网关又恰好没有 busy/rate_limited 的握手前 finish 场景（只有 REJECT_OPUS），所以现有测试覆盖不到。",
+      "expected": "首帧若为 EV_FINISH，应按与 _on_finish 相同路径解析，设置 finish_code/retry_after_ms/正常/错误分类，关闭连接后抛出带这些属性的 EngineError；opus 拒绝仍需保留 note_reject 以便只降级重连一次。",
+      "actual": "只抛无 finish_code/retry_after_ms 的泛化 EngineError；busy 不会停止重连，rate_limited 退避丢失。",
+      "suggestion": "在 event == EV_FINISH 时先 self.uplink/downlink.note_reject(m)，再 await self._on_finish(m)（或构造等价字段的 EngineError 并关闭 ws）；补一个握手前 finish{code:\"busy\"} 的回归测试。"
+    },
+    {
+      "severity": "P2",
+      "file": "agentic_rtc/adapters/xknot_rtc.py",
+      "line": 769,
+      "title": "open_stream 配置阶段被取消或失败后不关闭半握手连接，重试复用会重复 configure 卡死",
+      "detail": "open_stream 在 open() 成功后直接 await self._configure(...)，没有 try/finally；_configure 在 while loop.time()<end 里每轮 asyncio.wait_for(self._ws.recv(), self.timeout=20s)。触发点：prewarm_show_stream 用 asyncio.wait_for(...,8s) 包住 open_stream，8s 超时会取消正在等 session.ready 的 _configure；换 leader/换阶段时 supervisor 会 cancel rtc_loop（正在建流时同理）。取消或超时后 _ws 仍是 OPEN、_streamed/_configured 为 False，下一次 open_stream 的 open() 看到 _ws_open 为真直接复用，向已配置会话重发 session.configure；服务端按上游 rtc.md 回 input.ignored{reason:\"already_configured\"}，而 _configure 不识别它，或者读到第一次 configure 的 session.ready（其 client_event_id 已被第二次 configure 覆盖，触发“不匹配”），随后每 20s 重复，talk lane 长时间无声。另外 wait_for 超时抛的是 asyncio.TimeoutError 而不是末尾那句 EngineError(\"等待 session.ready 超时\")，且每收到一个无关事件都会获得新的完整 20s，总 deadline 实际不生效。",
+      "expected": "配置阶段任何异常/取消都应关闭这条半握手连接（_drop_ws），把超时和收包异常归一成 EngineError，并为整个 session.ready 等待使用剩余 deadline；对 already_configured 有明确处理。",
+      "actual": "连接保留在 OPEN 状态，重试复用并重复 configure；原始 TimeoutError 泄漏，总超时失效。",
+      "suggestion": "在 open_stream 里用 try/except BaseException 包住 _configure，失败或 CancelledError 时 await self._drop_ws() 后重抛；_configure 改为按截止时间计算 wait_for 剩余时间并统一转 EngineError；识别 input.ignored 的 already_configured（关闭重连或明确报错）。"
+    },
+    {
+      "severity": "P3",
+      "file": "agentic_rtc/adapters/xknot_rtc.py",
+      "line": 903,
+      "title": "recv_event 遇到兼容收尾 done 不清 audio_active，迟到音频仍会被投递",
+      "detail": "协议常量 EV_DONE 是兼容收尾帧（protocol.py 注释“某些路径补发 done 而非 response.done”）。_drain 在 EV_DONE 分支会 self.audio_active=False（约 1086-1091 行），但常开流用的 recv_event 只在 EV_RESPONSE_CREATED/EV_RESPONSE_DONE/EV_RESPONSE_CANCELED 时清音频门，漏了 EV_DONE。服务端走兼容 done 收尾后 audio_active 仍为 True，此后到达的旧轮/迟到二进制帧不会被 _audio_gate_required 丢弃，会继续生成 AudioChunk 返回编排层播放，和“终止后丢弃迟到音频”的约束不一致。",
+      "expected": "recv_event 与 _drain 对收尾事件使用同一组：EV_DONE 也要把 audio_active 置 False。",
+      "actual": "EV_DONE 只被原样返回，音频门保持开启。",
+      "suggestion": "把 EV_DONE 加入 903 行的清音频门元组，并补一条 done 后迟到二进制帧被丢弃的回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "agentic_rtc/v6.py",
+      "line": 147,
+      "title": "命令 ID 映射按事件名覆盖，且把所有 response.canceled 都回填成 cancel 回执",
+      "detail": "note_command_id 每个 event 只保存最新一个 client_event_id（line 147），rebind_command_id 又按 payload 事件名把所有回执强制改写为 command_ids[source]（line 166-170）。同一连接里连续发送两次 cancel（或两次 patch/inject）时，前一条命令的迟到回执会被改写成后一条的 ID；更关键的是 response.canceled 也被映射到 EV_CANCEL，服务端语义 barge-in 主动下发的 response.canceled（无客户端 cancel 命令）只要此前发过 cancel，就会被打上旧 cancel 的 client_event_id。卡带回放用它重绑，关联测试因此可能误判或掩盖不匹配。",
+      "expected": "按命令 ID 一一关联（保留多个在途 ID），只给确实由客户端命令触发的回执回填 ID，服务端主动事件保持无 client_event_id；已带正确 ID 的回执不应被覆盖。",
+      "actual": "以事件类型为键覆盖保存；response.canceled 无条件当 cancel 回执改写。",
+      "suggestion": "命令映射改为按 (event, id) 或在回执时按内容匹配；response.canceled 仅在它确实响应某条 cancel 命令时回填（或只保留录制回执里已有的 ID），并补并发 cancel 用例。"
+    },
+    {
+      "severity": "P3",
+      "file": "agentic_rtc/v6.py",
+      "line": 38,
+      "title": "v6 解析/重绑硬编码 event 与 feature 名称，违背 protocol.py 单一真源约束",
+      "detail": "parse_created 的 feature 名全部是字面量（\"assist\"/\"assist.pull\"/\"clock\"/\"hold\"/\"barge.always\"，line 38-44），rebind_command_id 的事件映射也直接写字面量（\"session.ready\"/\"session.config.patched\"/\"cancel.ack\"/\"response.canceled\"/\"session.injected\"，line 157-162）。protocol.py 顶部明确要求“任何拿事件名/状态名/features/code 做判断的代码，只允许从那里引用，不得硬编码字符串”；其中 barge.always 还没有对应 FEATURE_* 常量。protocol 常量改名/新增能力时 v6 不会同步，而 tests/test_engine.py 的静态检查只扫适配器，发现不了。",
+      "expected": "从 protocol.py 导入 EV_*/FEATURE_* 常量（必要时补 FEATURE_BARGE_ALWAYS 等）并全部引用常量。",
+      "actual": "v6.py 多处硬编码 wire 字符串，与 protocol.py 可能静默漂移。",
+      "suggestion": "把第 38-44 行与 157-162 行改为 FEATURE_ASSIST/FEATURE_ASSIST_PULL/FEATURE_CLOCK/FEATURE_HOLD 和 EV_SESSION_READY/EV_SESSION_CONFIG_PATCHED/EV_CANCEL_ACK/EV_RESPONSE_CANCELED/EV_SESSION_INJECTED，并在静态检查里加入 v6.py。"
+    },
+    {
+      "severity": "P3",
+      "file": "agentic_rtc/mock_server.py",
+      "line": 312,
+      "title": "替身网关无视 ?features= 协商，capabilities/rejected_features 永远是固定值",
+      "detail": "session.created 的 capabilities 固定用 _FEATURES（always 含 assist/clock/hold 等），rejected_features 永远为 {}，没有读取 request.query['features']。真实网关按请求的 features 协商，未请求/缺依赖的能力不会出现在 capabilities，拒绝原因写 rejected_features（docs/rtc-protocol.md §4.3/上游 rtc.md §9.6）。Live 当前默认 VOICE_FEATURES_REMOVE=hold，真实服务端不会回 hold；替身仍回 hold 及 clock 等。因此像 test_clock_protocol 这样只验“端侧有发 clock.hello”的测试，即使在 cfg 里把 clock 从请求中删掉也会通过（mock 照样声明 capabilities.clock.enabled=true），能力协商回归测不出来。",
+      "expected": "mock 从 query 的 features 推导 capabilities（含 hold/clock 依赖），未请求的能力不出现在 capabilities，拒绝项写入 rejected_features。",
+      "actual": "capabilities 固定、rejected_features 固定为空，与请求无关。",
+      "suggestion": "在 rtc() 解析 request.query['features']，按与真实网关相同的规则生成 capabilities/rejected_features（例如 hold 需 clock、pull 需 assist），并加一个“未请求 clock 时 mock 不回 clock”的自检。"
+    },
+    {
+      "severity": "P3",
+      "file": "agentic_rtc/mock_server.py",
+      "line": 636,
+      "title": "替身网关在 input=audio 时静默丢弃 text/finish_text，而不是回 input.rejected",
+      "detail": "协议（docs/rtc-protocol.md §4.2、上游 rtc.md）规定 input=audio 时收到 text 帧应回 input.rejected{code:\"text_input_disabled\"}；这里 636-637 行直接 continue，644-645 行对 finish_text 也直接 continue，注释还写成“按协议静默忽略”。这样适配器如果在音频 lane 误发键盘 text/finish_text，替身测试不会失败，真实网关会产生 input.rejected，且端侧可能把拒绝当错误/触发不同分支。",
+      "expected": "input 模式不允许键盘输入时，对 text/finish_text 回 input.rejected{code:\"text_input_disabled\"}（或至少 finish_text 的对应 code），并保持连接。",
+      "actual": "无响应、静默丢弃，测试无法发现输入模式越界。",
+      "suggestion": "在 636/644 行改为发送 EV_INPUT_REJECTED（code=text_input_disabled、event_name=对应事件），并补 mock 协议用例。"
+    },
+    {
+      "severity": "P3",
+      "file": "agentic_rtc/mock_server.py",
+      "line": 638,
+      "title": "替身网关的键盘提交缓冲 text_in 从不按轮清空，repeat/translate 会带入上一轮文本",
+      "detail": "text_in 在连接级创建（line 281），EV_TEXT 只 append（638），finish_text/finish_audio 触发 reply 后从未清空；_reply_plan 对 repeat/translate 直接用 ''.join(text_in)（约 104-107 行）。真实网关是一次提交语义、提交后清空缓冲。同一连接多轮 TTS/repeat/translate（或探针连续 turn）时，后续轮的照读/译文会把前面所有提交文本拼进来，测试与联调结果会偏离真实网关。",
+      "expected": "一次 finish_text 提交后清空待提交文本缓冲；reply 使用提交时刻的快照。",
+      "actual": "文本缓冲跨轮累积，后续轮带入旧文本。",
+      "suggestion": "在 finish_text 分支生成 turn 前把 text_in 快照传给 reply 并随后清空（异常路径也清空），或按轮维护独立 buffer。"
+    },
+    {
+      "severity": "P3",
+      "file": "agentic_rtc/registry.py",
+      "line": 51,
+      "title": "_from_url 丢弃 URL spec 中除 token 外的全部 query，features/codec/output_codec 被静默忽略",
+      "detail": "_from_url 只从 query 取 token，然后 uri = body.split(\"?\",1)[0]，把 features/codec/output_codec/conversation_id 等全部 query 丢掉。契约 docs/rtc-protocol.md §10 写明“URL 里显式写的 codec=/output_codec= 优先于环境变量”，_with_features 的注释也依赖 rtc.json base 里可能带的 features。通过 VOICE_ENGINE=\"xknot://wss://host/v1/tools/rtc?codec=pcm&features=...&token=...\" 配置时这些显式项全部失效（cfg.engine 从 rtc.json base 拼出的 spec 若带 query 还会形成 ?features=...?token=...，同样被截掉）。VOICE_URI 路径没有此问题，两条配置路径行为不一致。",
+      "expected": "解析 query 时只移除 token，保留其余参数并重建成最终 WS URL（或至少保留 features/codec/output_codec/conversation_id）。",
+      "actual": "除 token 外所有 query 被剥离；URL 级 codec/features 不能生效。",
+      "suggestion": "用 parse_qsl 取出 token 后 del token，再用 urlencode 重建 query；若 base 已有 query，生成 spec 时用 & 连接并同步修 _rtc_file 路径的 ?token= 拼接。"
+    },
+    {
+      "severity": "P3",
+      "file": "agentic_rtc/registry.py",
+      "line": 49,
+      "title": "畸形 xknot:// spec 触发 IndexError 而非 EngineError，可在 import 期崩服务",
+      "detail": "build() 只要 spec 含 '://' 且 name=xknot 就把原 spec 交给 _from_url；_from_url 假设字符串里有第二段 '://'（body.split(\"://\",1)[1]），VOICE_ENGINE='xknot://' 或 'xknot://foo' 会抛 IndexError。app/turn/core.py 在模块导入时执行 ENGINE = registry.build()，因此这种配置会让服务启动阶段以 IndexError 崩掉，而不是一条可读的配置错误 EngineError。",
+      "expected": "对 spec 结构做校验，畸形时抛 EngineError（说明期望 xknot://ws(s)://... 格式）或退回明确的配置错误。",
+      "actual": "IndexError 逃逸，启动失败信息与配置无关。",
+      "suggestion": "在 _from_url 入口用 urlsplit/split 校验嵌套 scheme，缺少时 raise EngineError(\"VOICE_ENGINE 格式应为 xknot://wss://...\")，并加畸形 spec 单测。"
+    },
+    {
+      "severity": "P3",
+      "file": "agentic_rtc/adapters/xknot_rtc.py",
+      "line": 1071,
+      "title": "一次性 ASR 模式扫尾吞掉 finish 异常，replaced/service_error 被当成正常结束",
+      "detail": "_drain 在 Mode.ASR 收到 finish_text 后进入内部扫尾循环消费剩余帧；若扫到 EV_FINISH，会调用 _on_finish(m)，其设置的 finish_code 并抛出的 EngineError（如 replaced/busy/service_error）会被外层 `except Exception: pass` 吞掉，随即 return，调用方看不到终止原因。扫尾里 ws.recv 的连接错误也同样被吞。Mode.ASR 目前主要用于探针工具，但适配器端口契约要求把服务端终止原因显式交给上层。",
+      "expected": "扫尾只处理预期的等待超时；EV_FINISH/连接错误应让 _on_finish 的 EngineError 传播（并关闭连接）。",
+      "actual": "所有异常被 pass 吞掉，turn() 正常结束。",
+      "suggestion": "把 except Exception 收窄为 asyncio.TimeoutError（或单独捕获 JSON 解码），让 _on_finish 的 EngineError 向上传播，并顺便在超时路径按需 drop ws。"
+    }
+  ],
+  "notes": "只读审查完成，未修改任何源码/测试/文档，未运行测试或服务，未访问真实端口/场次数据。按 B8.json 口径覆盖 12 个文件、3075 行（文件实际 splitlines 合计 3063 行，差异为末尾空行计数）。另观察到不在本批文件内的契约不一致：docs/rtc-protocol.md §9.2/architecture.md §1.7 仍写 Live 默认请求 features=clock,hold，而 app/config.py 默认 VOICE_FEATURES=assist,assist.pull,clock 且 VOICE_FEATURES_REMOVE=hold，建议文档批次核对。"
+}

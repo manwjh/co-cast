@@ -1,0 +1,39 @@
+{
+  "batch": "F7",
+  "area": "frontend",
+  "total_lines": 890,
+  "files": [
+    {
+      "path": "frontend/src/api/http.ts",
+      "lines": 61
+    },
+    {
+      "path": "frontend/src/api/sse.ts",
+      "lines": 97
+    },
+    {
+      "path": "frontend/src/api/types.ts",
+      "lines": 280
+    },
+    {
+      "path": "frontend/src/composables/useVoice.ts",
+      "lines": 389
+    },
+    {
+      "path": "frontend/src/main.console.ts",
+      "lines": 6
+    },
+    {
+      "path": "frontend/src/main.observe.ts",
+      "lines": 6
+    },
+    {
+      "path": "frontend/src/main.studio.ts",
+      "lines": 7
+    },
+    {
+      "path": "frontend/src/stores/stage.ts",
+      "lines": 44
+    }
+  ]
+}

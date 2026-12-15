@@ -1,0 +1,15 @@
+{
+  "batch": "F4",
+  "area": "frontend",
+  "total_lines": 4940,
+  "files": [
+    {
+      "path": "frontend/src/lib/studio-avatar.ts",
+      "lines": 2694
+    },
+    {
+      "path": "frontend/src/lib/studio-scene.ts",
+      "lines": 2246
+    }
+  ]
+}

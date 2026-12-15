@@ -320,6 +320,7 @@ let hostStream: MediaStream | null = null
 const windowCaptures: Partial<Record<WindowSlot, WindowCaptureHandle>> = {}
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let skyTimer: ReturnType<typeof setInterval> | null = null
+let leaderPoll: ReturnType<typeof setInterval> | null = null
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 let avatarTimer: ReturnType<typeof setTimeout> | null = null
 let stopStateSync: (() => void) | null = null
@@ -391,6 +392,38 @@ const readout = computed(() => {
   return { ...currentShot.value, total: shots.length }
 })
 const phase = computed(() => signalConnected.value ? store.state?.phase || 'prep' : 'demo')
+const voiceUi = computed<{ label: string; kind: 'ok' | 'warn' | 'follower'; title: string }>(() => {
+  if (voice.leader.value === false) {
+    return { label: '只同步画面', kind: 'follower', title: '另一页正在直播，本页麦克风已关' }
+  }
+  const err = voice.micError.value.trim()
+  if (err) return { label: '麦克风未开', kind: 'warn', title: '麦克风不可用：' + err }
+  if (!voice.linkOk.value) {
+    return { label: '语音连接中', kind: 'warn', title: '语音通道未连接，正在自动重连' }
+  }
+  if (signalConnected.value && phase.value === 'live' && !voice.micOn.value) {
+    return { label: '麦克风已关', kind: 'warn', title: '本页麦克风已关闭' }
+  }
+  return { label: '语音就绪', kind: 'ok', title: '语音通道已连接' }
+})
+
+async function retryVoice() {
+  if (voice.leader.value === false) return
+  const ok = await voice.client.retry()
+  if (!ok) return
+  await voice.client.setMic(phase.value === 'live')
+}
+
+async function checkLeaderLoss() {
+  if (voice.leader.value !== false) return
+  try {
+    const r = await fetch('/__health', { cache: 'no-store' })
+    const d = await r.json()
+    if (r.ok && d && d.leader === false) voice.client.reconnect()
+  } catch {
+    /* 健康检查失败：下一拍再试 */
+  }
+}
 
 // ---------------------------------------------------------------- 演播室预设（L1 真源在服务端）
 // 灯光 / 墙面氛围 / 内层世界 / 机位表 / 画框都不再存在浏览器里：真源是全局预设库，
@@ -1318,14 +1351,14 @@ function openLiveScreen() {
 }
 
 function closeLiveScreen() {
-  scene?.setGlassScreen(false)
   if (!liveScreenOn.value) return
+  if (!prepScreenOn.value) scene?.setGlassScreen(false)
   if (liveCloseTimer) clearTimeout(liveCloseTimer)
   liveCloseTimer = setTimeout(() => {
     liveScreenOn.value = false
     liveCloseTimer = null
     // 动画可能因为切后台停在半路：到点强制落到最终态，别留一块残影。
-    scene?.setGlassScreen(false, true)
+    if (!prepScreenOn.value) scene?.setGlassScreen(false, true)
   }, 900)
 }
 
@@ -2059,6 +2092,8 @@ function blockPageZoom(event: WheelEvent) {
 watch(() => [store.state?.title, store.state?.subtitle], syncProgram)
 watch(() => store.state?.rate, (rate) => voice.client.setRate(Number(rate) || 1), { immediate: true })
 watch(() => store.state?.title, () => void refreshSessionMeta())
+// /__restart 直播中换场且标题不变时，title 不会触发；live_at 由服务端重置。
+watch(() => store.state?.live_at, () => void refreshSessionMeta())
 watch(activeShot, () => {
   // 表演进行中视线由 face / gaze 动作决定、指针聚焦期间由焦点接管；机位切换不能盖掉它们。
   if (!performanceDriving && !focusOwned) scene?.setAvatarGaze('camera')
@@ -2131,7 +2166,7 @@ watch(() => store.state?.avatar, (a) => {
 watch(phase, (next, previous) => {
   settleShot(next, previous)
   if (next === 'live') {
-    void voice.client.setMic(true)
+    if (voice.leader.value !== false) void voice.client.setMic(true)
   } else if (next === 'prep' || next === 'end') {
     void voice.client.setMic(false)
   }
@@ -2161,6 +2196,21 @@ watch(phase, (next, previous) => {
   activeMotion.value = null
   motionGate.reset()
   void refreshSessionMeta()
+})
+watch(() => voice.leader.value, (leader, previous) => {
+  if (leader === false) {
+    void voice.client.setMic(false)
+    if (!leaderPoll) leaderPoll = setInterval(() => { void checkLeaderLoss() }, 1200)
+  } else {
+    if (leaderPoll) {
+      clearInterval(leaderPoll)
+      leaderPoll = null
+    }
+    if (leader === true && phase.value === 'live') {
+      void voice.client.setMic(true)
+      if (previous === false) notify('已接手直播的语音通道')
+    }
+  }
 })
 watch(signalConnected, () => {
   if (!signalConnected.value) {
@@ -2268,6 +2318,7 @@ onMounted(async () => {
       syncAll()
     },
     onerror: () => { signalConnected.value = false },
+    stopPlay: () => voice.client.stopPlayback(),
     prep: () => { if (phase.value === 'prep') void loadPrep() },
     asr: (event) => {
       if (rehearsalActive.value) return
@@ -2297,6 +2348,7 @@ onMounted(async () => {
     decide: () => { if (!rehearsalActive.value) avatarPhase('listening') },
     interrupted: () => {
       if (rehearsalActive.value) return
+      voice.client.stopPlayback()
       avatarPhase('interrupted')
       if (avatarTimer) clearTimeout(avatarTimer)
       avatarTimer = setTimeout(() => avatarPhase('listening'), 700)
@@ -2318,6 +2370,9 @@ onMounted(async () => {
     },
     levels: (event) => {
       if (!rehearsalActive.value) scene?.setAvatarLevel(outputGain(event.spk))
+    },
+    micDevice: (event) => {
+      if (event.label) voice.client.setDevice(String(event.label))
     },
     motion: (event) => {
       const source = event.source === 'mcp' ? 'mcp' : 'sse'
@@ -2416,7 +2471,7 @@ onUnmounted(() => {
   voice.client.stop()
   cancelAnimationFrame(performanceFrame)
   scene?.destroy()
-  for (const timer of [clockTimer, skyTimer]) {
+  for (const timer of [clockTimer, skyTimer, leaderPoll]) {
     if (timer) clearInterval(timer)
   }
   for (const timer of [toastTimer, avatarTimer, prepCloseTimer, liveCloseTimer, deleteArmTimer, endArmTimer, wallYawTimer]) {
@@ -2513,7 +2568,7 @@ onUnmounted(() => {
           <b>{{ programTitle }}</b>
         </div>
         <div class="live-screen-actions">
-          <span class="live-signal"><i></i>LINKED</span>
+          <span class="live-signal" :class="{ warn: voiceUi.kind === 'warn' }" :title="voiceUi.title"><i></i>{{ voiceUi.kind === 'ok' ? 'LINKED' : voiceUi.label }}</span>
           <button class="screen-close" type="button" title="关闭对话屏" aria-label="关闭对话屏" @click="closeLiveScreen">×</button>
         </div>
       </header>
@@ -2571,6 +2626,16 @@ onUnmounted(() => {
       </div>
       <div class="broadcast-name"><span>{{ programTitle }}</span><em>{{ signalConnected ? (phase === 'prep' ? 'PREP SIGNAL' : 'LIVE SIGNAL') : 'STUDIO 02' }}</em></div>
       <div class="top-actions">
+        <button
+          class="human-connect voice-connect"
+          :class="{ active: voiceUi.kind === 'ok', warn: voiceUi.kind === 'warn' }"
+          type="button"
+          :title="voiceUi.title"
+          :aria-label="'语音状态：' + voiceUi.label"
+          @click="retryVoice"
+        >
+          <i></i>{{ voiceUi.label }}
+        </button>
         <button class="human-connect" :class="{ active: hostVideoOn }" type="button" :disabled="hostVideoBusy" @click="toggleHostVideo">
           <i></i>{{ hostVideoBusy ? '接入中' : hostVideoOn ? '人物已接入' : '人物接入' }}
         </button>

@@ -1,0 +1,71 @@
+{
+  "batch": "U1",
+  "area": "tools",
+  "total_lines": 2832,
+  "files": [
+    {
+      "path": "tools/rocketbox/rebake_bind.py",
+      "lines": 618
+    },
+    {
+      "path": "tools/rtc_cassette.py",
+      "lines": 319
+    },
+    {
+      "path": "tools/opt_loop.py",
+      "lines": 284
+    },
+    {
+      "path": "tools/rtc_probe.py",
+      "lines": 224
+    },
+    {
+      "path": "tools/lint_gate.py",
+      "lines": 180
+    },
+    {
+      "path": "tools/probe_enhance.py",
+      "lines": 170
+    },
+    {
+      "path": "tools/soak.py",
+      "lines": 164
+    },
+    {
+      "path": "tools/measure_latency.py",
+      "lines": 145
+    },
+    {
+      "path": "tools/bench_hotpath.py",
+      "lines": 135
+    },
+    {
+      "path": "tools/vision_worker.py",
+      "lines": 133
+    },
+    {
+      "path": "tools/rocketbox/run.py",
+      "lines": 92
+    },
+    {
+      "path": "tools/cue_replay.py",
+      "lines": 91
+    },
+    {
+      "path": "tools/probe_asr_lang.py",
+      "lines": 87
+    },
+    {
+      "path": "tools/manual_gates.sh",
+      "lines": 67
+    },
+    {
+      "path": "tools/audio_e2e.py",
+      "lines": 63
+    },
+    {
+      "path": "tools/rocketbox/prep.py",
+      "lines": 60
+    }
+  ]
+}

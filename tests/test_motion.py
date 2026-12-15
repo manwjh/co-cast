@@ -333,6 +333,37 @@ class MotionContractTest(unittest.TestCase):
         self.assertIn("排练中", body["error"])
 
 
+class MotionReceiverTest(unittest.TestCase):
+    def test_avatar_state_keeps_load_error(self):
+        from app.http import avatar_io
+
+        class Req:
+            async def json(self):
+                return {"ready": False, "loadError": "bad-model"}
+
+        with patch("app.http.avatar_io.AVATAR_STATE", {}):
+            resp = asyncio.run(avatar_io.post_avatar_state(Req()))
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(avatar_io.AVATAR_STATE.get("loadError"), "bad-model")
+
+    def test_motion_without_stage_is_rejected(self):
+        import json
+        from app.http import stage
+        from app.turn.core import ACT
+
+        class Req:
+            async def json(self):
+                return {"tool": "avatar_cue",
+                        "arguments": {"cue": [{"wait": {"seconds": 0.2}}]}}
+
+        with patch.dict(ACT, {"clients": {}}), \
+                patch("app.bus.SUBSCRIBERS", [object()]), \
+                patch("app.http.avatar_io.AVATAR_STATE", {"ready": True, "ts": 0}):
+            resp = asyncio.run(stage.post_motion(Req()))
+        self.assertEqual(resp.status, 503)
+        self.assertEqual(json.loads(resp.body.decode()).get("reason"), "no-client")
+
+
 class MotionServerTest(unittest.TestCase):
     """stdio 服务的读超时要和"连不上"分开报：前者指令可能已经下发。"""
 
@@ -356,6 +387,28 @@ class MotionServerTest(unittest.TestCase):
 
 
 class MotionEmitTest(unittest.TestCase):
+    def test_spawn_schedules_emotion_emit(self):
+        called = []
+
+        async def fake_emit(said, ai, _session_id, turn_id):
+            called.append((said, ai, turn_id))
+
+        async def run():
+            motion.spawn("问题", "回答", 123)
+            await asyncio.sleep(0)
+
+        old_interval = motion._MIN_INTERVAL
+        motion._MIN_INTERVAL = 0.0
+        motion._LAST_SPAWN = 0.0
+        try:
+            with patch("show.recorder.current_session", lambda: {"id": "0001"}), \
+                    patch.object(motion, "_emit_motion", fake_emit):
+                asyncio.run(run())
+        finally:
+            motion._MIN_INTERVAL = old_interval
+            motion._LAST_SPAWN = 0.0
+        self.assertEqual(called, [("问题", "回答", 123)])
+
     def test_emit_carries_session_turn_and_issue_time(self):
         async def fake_motion(_said, _ai, _feedback=None):
             return '{"emotion":{"mood":"curious","head":"tilt","arms":0.4,"smile":0.2,"brows":0.7},"cue":[]}'

@@ -5,6 +5,7 @@
   "subtitle": "录制回放，不连云端",
   "cassette": "tests/e2e/fixtures/cassette/mock_round.jsonl",
   "audio": { "kind": "silence", "seconds": 0.5 },
+  "env": { "VOICE_CODEC": "pcm", "VOICE_OUTPUT_CODEC": "pcm" },
   "timeout": 20,
   "expect": {
     "turns": 1,

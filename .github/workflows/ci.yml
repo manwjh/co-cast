@@ -114,7 +114,7 @@ jobs:
           python tests/test_opus_rtc.py
           python tests/test_mode_rtc.py
 
-      - name: 音频 E2E（mock，9 场景）
+      - name: 音频 E2E（mock，10 场景）
         run: python tools/audio_e2e.py --engine mock
 
       - name: RTC cassette（record / replay / fault）

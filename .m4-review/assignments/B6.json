@@ -1,0 +1,75 @@
+{
+  "batch": "B6",
+  "area": "show A",
+  "total_lines": 2985,
+  "files": [
+    {
+      "path": "show/attribution.py",
+      "lines": 102
+    },
+    {
+      "path": "show/brief.py",
+      "lines": 171
+    },
+    {
+      "path": "show/clock.py",
+      "lines": 154
+    },
+    {
+      "path": "show/delegation.py",
+      "lines": 323
+    },
+    {
+      "path": "show/doctor.py",
+      "lines": 160
+    },
+    {
+      "path": "show/hotwords.py",
+      "lines": 34
+    },
+    {
+      "path": "show/jobs.py",
+      "lines": 93
+    },
+    {
+      "path": "show/knowledge.py",
+      "lines": 356
+    },
+    {
+      "path": "show/logging_setup.py",
+      "lines": 101
+    },
+    {
+      "path": "show/logtext.py",
+      "lines": 18
+    },
+    {
+      "path": "show/notes.py",
+      "lines": 58
+    },
+    {
+      "path": "show/pack.py",
+      "lines": 637
+    },
+    {
+      "path": "show/prepared.py",
+      "lines": 157
+    },
+    {
+      "path": "show/recorder.py",
+      "lines": 479
+    },
+    {
+      "path": "show/research.py",
+      "lines": 94
+    },
+    {
+      "path": "show/schema.py",
+      "lines": 43
+    },
+    {
+      "path": "show/version.py",
+      "lines": 5
+    }
+  ]
+}

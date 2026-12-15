@@ -262,10 +262,10 @@ class AssistManager:
         log("委托 done · %s · %s · %d 字%s", call_id[:8] or "-", status,
             len(summary or ""), "" if ok else "（回传失败）", kind=KIND_TOOL)
 
-    async def send_done_rec(self, call_id: str, rec: dict | None) -> None:
+    async def send_done_rec(self, call_id: str, rec: dict | None, reset_turn: bool = True) -> None:
         if rec is None:
             await self.send_done(call_id, status="error", summary="结果落库失败",
-                                 has_content=False)
+                                 has_content=False, reset_turn=reset_turn)
             return
         await self.send_done(call_id, status=rec.get("status") or "ok",
                              summary=rec.get("summary") or "",
@@ -273,7 +273,7 @@ class AssistManager:
                              content_type=rec.get("content_type") or "text/plain",
                              size_bytes=int(rec.get("size_bytes") or 0),
                              expires_at=float(rec.get("expires_at") or 0),
-                             revision=int(rec.get("revision") or 1))
+                             revision=int(rec.get("revision") or 1), reset_turn=reset_turn)
 
     async def serve_fetch(self, ev: dict) -> None:
         """assist.fetch 快路径：查表 + 切片 + 回包，3 秒内必回（契约 §4.2）。"""
@@ -399,7 +399,9 @@ class AssistManager:
         except Exception as e:
             log("委托处理失败：%s", e, kind=KIND_TOOL, warn=True)
             content, source = "", ""
-
+        if pull:
+            AssistManager._tasks.pop(call_id, None)
+            AssistManager._active = max(0, AssistManager._active - 1)
         elapsed = time.monotonic() - t0
         content = (content or "").strip()
         from show import knowledge as _kb
@@ -422,24 +424,22 @@ class AssistManager:
                 log("本轮知识库已有这条，不重复存 · %.1fs", elapsed, kind=KIND_TOOL)
 
         cur = self._assist.pop(call_id, None)
-
+        turn_live = bool(cur and cur.get("turn") == self.turn.id and self.turn.answering)
         if pull:
-            AssistManager._tasks.pop(call_id, None)
-            AssistManager._active = max(0, AssistManager._active - 1)
             if not content:
                 log("委托无结果（%.1fs）→ done(error)", elapsed,
                     kind=KIND_TOOL, warn=True)
                 await self.send_done(call_id, status="error",
-                                     summary="没查到可核实的资料", has_content=False)
+                                     summary="没查到可核实的资料", has_content=False, reset_turn=turn_live)
                 return
             rec = self.store_result(call_id, task_text, content, sid0)
             if rec is None:
                 await self.send_done(call_id, status="error",
-                                     summary="结果落库失败", has_content=False)
+                                     summary="结果落库失败", has_content=False, reset_turn=turn_live)
                 return
             log("委托已落库 · %s · %d 字节 · %.1fs", call_id[:8],
                 int(rec.get("size_bytes") or 0), elapsed, kind=KIND_TOOL)
-            await self.send_done_rec(call_id, rec)
+            await self.send_done_rec(call_id, rec, reset_turn=turn_live)
             return
 
         if not content:

@@ -1,0 +1,104 @@
+{
+  "batch": "F7",
+  "files": [
+    {
+      "path": "frontend/src/api/http.ts",
+      "lines": 60,
+      "covered_ranges": [["1", "60"]],
+      "status": "covered",
+      "notes": "统一 fetch 封装（no-store、204 归 null）与后端端点表；页面侧主要未被使用"
+    },
+    {
+      "path": "frontend/src/api/sse.ts",
+      "lines": 96,
+      "covered_ranges": [["1", "96"]],
+      "status": "covered",
+      "notes": "EventSource 订阅 /__events，按事件名分发到各 handler 并 JSON 解析"
+    },
+    {
+      "path": "frontend/src/api/types.ts",
+      "lines": 279,
+      "covered_ranges": [["1", "279"]],
+      "status": "covered",
+      "notes": "与后端 /__state、/__events、WS、/__prep 载荷对齐的 TS 类型定义"
+    },
+    {
+      "path": "frontend/src/composables/useVoice.ts",
+      "lines": 388,
+      "covered_ranges": [["1", "388"]],
+      "status": "covered",
+      "notes": "voice-client 回调转响应式状态（转录/字幕/遮罩/过程卡/语音链接状态）"
+    },
+    {
+      "path": "frontend/src/main.console.ts",
+      "lines": 5,
+      "covered_ranges": [["1", "5"]],
+      "status": "covered",
+      "notes": "控制台页 Vue 挂载入口"
+    },
+    {
+      "path": "frontend/src/main.observe.ts",
+      "lines": 5,
+      "covered_ranges": [["1", "5"]],
+      "status": "covered",
+      "notes": "观测台页 Vue 挂载入口"
+    },
+    {
+      "path": "frontend/src/main.studio.ts",
+      "lines": 6,
+      "covered_ranges": [["1", "6"]],
+      "status": "covered",
+      "notes": "演播室页 Vue + Pinia 挂载入口"
+    },
+    {
+      "path": "frontend/src/stores/stage.ts",
+      "lines": 43,
+      "covered_ranges": [["1", "43"]],
+      "status": "covered",
+      "notes": "Pinia 场次态：HTTP 兜底刷新（rev 防回退）与 SSE state/director 订阅"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P2",
+      "file": "frontend/src/composables/useVoice.ts",
+      "line": 307,
+      "title": "语音 WS 重连后 busy 过程状态不清理，丢失 busy:false 会让演播室对词屏永久锁住",
+      "detail": "onBusy（307-320）只在收到 WS busy 事件时写 busy/busyMode/busySteps；onLink（324-326）只更新 linkOk，阶段 watch（106-120）也不清 busy。服务端 /__phase 的 busy on/off 通过 _broadcast 走 WS+SSE，但 WS 重连时不会补发当前 busy 状态。若开播/收播过程（busy on 到 busy off 之间）发生 WS 断线且重连晚于 busy off：useVoice.busy 永远保持 true、busyMode 保持 'open'。StudioApp 的 prepBusy 计算为 goBusy || (voice.busy && busyMode==='open')（StudioApp.vue:268），会持续禁用对词输入、发送和「开始直播」按钮（2540/2547/2552），直到刷新或控制台再次触发一轮完整 busy 事件。SSE 重连不会帮助恢复，因为 busy 没有接 SSE 或 /__health 的当前态。",
+      "expected": "瞬态过程卡状态在语音通道重连（或阶段切换）后清除或从服务端当前态重同步，不把旧 busy 锁存在界面。",
+      "actual": "busy/busyMode/busySteps 只由 WS 增量事件维护，重连/阶段切换不清理；丢失截止事件后状态永久残留。",
+      "suggestion": "在 onLink 从 false→true 的重连、以及 onRole/phase 变化时清空 busy、busyMode、busySteps、busyStep、busyNote（或在 onLink 后拉一次 /__phase 状态/复用 SSE busy），最小心智是让 busy 只表示本连接上收到的活跃过程。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/stores/stage.ts",
+      "line": 33,
+      "title": "SSE state 处理无条件覆盖，缺少 rev 比较，旧快照可回退 HTTP 已取得的新状态",
+      "detail": "refresh() 第 20 行用 env.rev < state.value.rev 防止旧 HTTP 快照覆盖更新过的 SSE 快照，但 startSync 的 state 回调（33 行）直接 state.value = s，没有任何 rev 判断。页面加载时 store.startSync() 先开 SSE、随后 refresh() 再取 HTTP；若某次状态变更使 HTTP 拿到 rev N+1，而之前已入队/延迟的 SSE state 快照 rev N 随后到达，store 会被回退到 N。若此后没有新的状态变更，标题/阶段/muted/scene 会一直停在旧值（server 只在 rev 变化时推送）直到下一次变化。",
+      "expected": "状态只前进：SSE 与 HTTP 两条来源都按 rev 单调应用，旧事件不得覆盖新快照。",
+      "actual": "只有 HTTP 侧做了 rev 防回退，SSE 侧无条件整对象替换。",
+      "suggestion": "抽一个 applyState(s, rev) 或在 SSE state 回调里同样比较：若 state.value 已存在且 s.rev < state.value.rev 则忽略，否则替换（rev 相等时替换无妨）。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/api/http.ts",
+      "line": 13,
+      "title": "HTTP 封装丢弃服务端结构化错误 why/fix，只保留状态码",
+      "detail": "服务端多数写入口在 4xx/409 返回 {ok:false, why, fix}（例如 /__state 带 phase 时 409『阶段切换请用 POST /__phase』、/__stage 未知版面 400、/__upload 失败 400/413），但 jsonFetch 第 12-15 行在 !res.ok 时直接抛 `path → HTTP status`，不读取响应体。所有用 api 封装的地方（当前是 stores/stage.ts refresh 的 lastError）都拿不到可操作的原因，页面只能显示『HTTP 409』。",
+      "expected": "非 2xx 时优先解析 JSON 错误体，把 why/fix 带进 Error（没有则退回状态码），保持和其它客户端（ConsoleApp 直接 fetch 后读 d.why）一致的错误反馈。",
+      "actual": "错误体被丢弃，Error 文本只有路径和 HTTP 状态码。",
+      "suggestion": "在抛出前 try 读取 res.json()，取 body.why/body.fix 拼入 Error.message，解析失败再回退到 `HTTP ${res.status}`。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/composables/useVoice.ts",
+      "line": 316,
+      "title": "过程卡 busySince 在每一步进展事件上被重置，不符合『起始时刻』契约",
+      "detail": "onBusy 每次收到 on=true 的事件都重算 busySince = busySteps.length ? Date.now() : 0（316 行）。服务端开播/收播过程卡会对同一次 busy 序列多次广播（每一步一次，见 app/http/voice.py 的 _say_open/_say），所以 busySince 记录的是最近一步的开始时间而不是整个过程开始时间；busy off 时也不归零。VoiceState 注释明确它是『起始时刻（做计时用）』。当前 StudioApp 暂未消费 busySince（控制台自己另起计时器，并在 busySteps 已有计时器时不再重置），属接口契约层的潜在错误。",
+      "expected": "同一次 busy 序列内 busySince 固定为首次进入 busy 的时间，busy off 后清零。",
+      "actual": "每个 step 更新都把 busySince 重置为当前时刻，off 时保留旧值。",
+      "suggestion": "只在 !busy.value 或 busySince===0 进入新一轮 busy 时设置 busySince，后续同序列更新保留原值；busy off 时置 0。"
+    }
+  ],
+  "notes": "F7 全量覆盖 8 个文件、882 行（read 工具内容行数；分配清单的 890 为带末尾空行的计数口径，与此前 B1 结果一致采用 wc/read 口径）。已先读 docs/milestones.md 的全部已知发现并排除 F-001..F-043（含 F-020 的未使用接口/类型漂移、F-019 的 live.py 错误 why 丢失、F-022 的 mic 关闭意图不锁存等）。逐行只读，未改任何代码/文档，未启停服务，未运行测试或应用，未访问 8765。"
+}

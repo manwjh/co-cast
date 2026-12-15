@@ -529,10 +529,43 @@ def test_leader_gate():
     case("健康接口按连接列出", "\"conns\":" in health)
 
 
+def test_sse_initial():
+    print("SSE 首帧")
+    print("-" * 54)
+    import inspect
+    from app.http import stage
+    src = inspect.getsource(stage.events)
+    case("SSE 首帧不推进全局游标", "_WATCH" not in src)
+
+
+def test_snapshot_rev():
+    """预设/世界 rev 很大时，仅 state 变化也必须改变 state 事件的复合 rev。"""
+    print("state 复合 rev")
+    print("-" * 54)
+    from unittest.mock import patch
+    from app.http import stage
+
+    state_rev = [100]
+
+    def fake_read():
+        return {"rev": state_rev[0], "phase": "prep"}
+
+    with patch.dict(stage.STATE, {"rev": 1, "state": {}}, clear=True), \
+            patch("app.state.read", fake_read), \
+            patch("app.studio_presets.snapshot",
+                  lambda: {"rev": 1_000_000, "presets": []}):
+        r1 = stage._snapshot()["rev"]
+        state_rev[0] = 101
+        r2 = stage._snapshot()["rev"]
+    case("预设/世界 rev 不掩盖 state 变化", r2 > r1, "%s → %s" % (r1, r2))
+
+
 def main():
     test_surface()
     test_schema()
     test_leader_gate()
+    test_sse_initial()
+    test_snapshot_rev()
     test_runtime()
     test_echo()
     test_triage()

@@ -33,7 +33,7 @@
 
 ## 音色 / 形象绑定（`_bindings.json`）
 
-一张人设卡 = 正文（`.md`）+ 机器字段（音色 / 语速 / 体型 / 肤色 / 服装）。
+一张人设卡 = 正文（`.md`）+ 机器字段（音色 / 语速 / 形象模型）。
 后者存在 `prompts/personas/_bindings.json`，按人设 id 索引，例如：
 
 ```json
@@ -41,7 +41,7 @@
   "laogeng": {
     "voice": "onyx",
     "rate": 1.0,
-    "avatar": { "body": "tall", "skin": "tan", "outfit": "formal" }
+    "avatar": { "model": "mpfb" }
   }
 }
 ```
@@ -49,4 +49,5 @@
 - 这个文件是**本机配置**（`.gitignore` 已忽略），新建的人设/调过的音色不随仓库走。
 - 换场、换人设、重开时整张卡覆盖：没有绑定就回到服务默认，不会把上一个主播的声音带过去。
 - 正文里的「建议 voice_id」只作为提示（`voice_hint`），不会自动套用 —— 老预设那行有「中低慢」「shimmer 或 nova」这种自然语言，当 id 用会把引擎带坏。导演台会给出「套用」按钮。
+- 形象只认 `avatar.model`；旧字段 `body` / `skin` / `outfit` 会静默忽略（以 `show/compose.py::clean_binding` 为准）。
 - 「半拍」的绑定也存这里，键是 `banpai`（对应 `roles/persona.md`）。

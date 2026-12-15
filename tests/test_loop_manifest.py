@@ -10,8 +10,11 @@ CI 和文档都从它对；这个测试负责在有人加测试/改门禁时当�
 from __future__ import annotations
 
 import importlib.util
+import inspect
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,6 +50,90 @@ def load_gates() -> tuple[dict, dict]:
     return mod.GATES_FAST, mod.GATES_FULL
 
 
+def check_console_guard() -> None:
+    """test_console 会写真实场次；默认不显式隔离时必须拒绝运行。"""
+    spec = importlib.util.spec_from_file_location(
+        "m4_test_console", ROOT / "tests" / "test_console.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    old = os.environ.copy()
+    keys = ("LIVE_TEST_WRITE", "LIVE_STAGE", "LIVE_STAGE_PORT",
+            "LIVE_SESSIONS_DIR", "LIVE_STATE_FILE", "LIVE_TEST_ALLOW_LIVE")
+    try:
+        for key in keys:
+            os.environ.pop(key, None)
+        check(bool(mod.isolation_error()), "test_console 默认拒绝打真实服务")
+        with tempfile.TemporaryDirectory(prefix="console-guard-") as tmp:
+            os.environ.update({
+                "LIVE_TEST_WRITE": "1",
+                "LIVE_STAGE": "http://127.0.0.1:8786",
+                "LIVE_STAGE_PORT": "8786",
+                "LIVE_SESSIONS_DIR": str(Path(tmp) / "sessions"),
+                "LIVE_STATE_FILE": str(Path(tmp) / "state.json"),
+            })
+            check(mod.isolation_error() == "", "test_console 显式隔离参数通过")
+            os.environ.update({
+                "LIVE_STAGE": "http://127.0.0.1:8765",
+                "LIVE_STAGE_PORT": "8765",
+            })
+            check(bool(mod.isolation_error()), "test_console 拒绝默认直播端口 8765")
+            os.environ.update({
+                "LIVE_STAGE": "http://127.0.0.1:8786",
+                "LIVE_STAGE_PORT": "8786",
+                "LIVE_STATE_FILE": str(ROOT / "state.json"),
+            })
+            check(bool(mod.isolation_error()), "test_console 拒绝仓库内真实状态文件")
+        check("isolation_error()" in inspect.getsource(mod.main),
+              "test_console 主流程调用隔离守卫")
+    finally:
+        os.environ.clear()
+        os.environ.update(old)
+
+
+def check_ui_guard() -> None:
+    """test_ui 会连舞台页的语音 WS，默认不能指向直播端口 8765。"""
+    spec = importlib.util.spec_from_file_location(
+        "m4_test_ui", ROOT / "tests" / "test_ui.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    old = os.environ.copy()
+    try:
+        for key in ("LIVE_STAGE_PORT", "LIVE_UI_CDP_PORT", "LIVE_TEST_ALLOW_LIVE"):
+            os.environ.pop(key, None)
+        check(bool(mod.isolation_error()), "test_ui 默认拒绝指向真实服务")
+        os.environ.update({"LIVE_STAGE_PORT": "8786", "LIVE_UI_CDP_PORT": "9793"})
+        check(mod.isolation_error() == "", "test_ui 显式隔离端口通过")
+        os.environ["LIVE_STAGE_PORT"] = "8765"
+        check(bool(mod.isolation_error()), "test_ui 拒绝默认直播端口 8765")
+    finally:
+        os.environ.clear()
+        os.environ.update(old)
+    check("isolation_error()" in inspect.getsource(mod.main),
+          "test_ui 主流程调用隔离守卫")
+
+
+def check_prompt_case_accounting() -> None:
+    """test_prompts 的 case 失败必须进 BAD，否则 CI 门永远绿。"""
+    import contextlib
+    import io
+
+    spec = importlib.util.spec_from_file_location(
+        "m4_test_prompts", ROOT / "tests" / "test_prompts.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    old_ok, old_bad = list(mod.OK), list(mod.BAD)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            mod.case("probe-failure", False)
+        check(mod.BAD == old_bad + ["probe-failure"], "test_prompts 失败会计入 BAD")
+    finally:
+        mod.OK[:] = old_ok
+        mod.BAD[:] = old_bad
+
+
 def main() -> int:
     fast, full = load_gates()
     print("门禁清单：fast=%d full=%d" % (len(fast), len(full)))
@@ -68,6 +155,10 @@ def main() -> int:
 
     for t, why in EXEMPT.items():
         check(t in TESTS, "豁免 %s 仍存在（%s）" % (t, why))
+
+    check_console_guard()
+    check_ui_guard()
+    check_prompt_case_accounting()
 
     print("\n%s（CI 覆盖 %d / 测试 %d，豁免 %d）" % (
         "通过" if not fails else "失败 %d 项" % len(fails),

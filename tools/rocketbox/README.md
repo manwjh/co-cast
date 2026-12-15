@@ -1,8 +1,8 @@
 # Rocketbox → 舞台可用 GLB
 
 把 [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox)（MIT，115 个人物）
-的 FBX 转成本项目能直接挂的 GLB。产物不入库（一个人 5–9 MB，全库 1.1 GB），
-需要时本机重跑一遍即可。
+的 FBX 转成本项目能直接挂的 GLB。产物已一次性入库（当前 110 个，儿童已移除；
+一个人 5–9 MB，全库约 1.1 GB），不要重跑把新版本塞进仓库。
 
 > 规范见 [`docs/avatar-onboarding.md`](../../docs/avatar-onboarding.md)。这份 README 只说
 > 「这个流水线做了什么、还差什么」。
@@ -10,7 +10,7 @@
 ## 为什么需要转
 
 Rocketbox 是 3ds Max 导出的：骨架叫 `Bip01 Pelvis` / `Bip01 L_UpperArm`（Biped 命名），
-    10|表情是 `AK_01…AK_52` + `AA_VI_*` 口型通道，贴图是 TGA。项目认的是 ReadyPlayerMe 那 20 根骨
+表情是 `AK_01…AK_52` + `AA_VI_*` 口型通道，贴图是 TGA。项目认的是 ReadyPlayerMe 那 20 根骨
 （`Hips` / `LeftArm` / …）和 `viseme_aa` / `eyeBlinkLeft` 这套名字，所以要做四件事：
 
 1. 骨名映射成 RPM 那 20 根（`convert3.html` 里的 `BONES` 表）
@@ -20,7 +20,9 @@ Rocketbox 是 3ds Max 导出的：骨架叫 `Bip01 Pelvis` / `Bip01 L_UpperArm`�
 
 ## 怎么跑
 
-    20|需要 `/Applications/Google Chrome.app`、`assimp` 之外的纯 Python 依赖（Pillow）。
+以下只用于本地重烘 / 核对；重跑产物不要再提交到仓库。
+
+需要 `/Applications/Google Chrome.app`、`assimp` 之外的纯 Python 依赖（Pillow）。
 不需要 Blender。
 
 ```sh
@@ -30,7 +32,7 @@ python3 tools/rocketbox/serve.py 8900 &
 # 2. 批量转（默认从 ~/Downloads/Microsoft-Rocketbox-master.zip 读，可改 ROCKETBOX_ZIP）
 python3 tools/rocketbox/batch.py
 
-    30|# 3. 产物在 tools/rocketbox/_out/，拷进前端资源目录
+# 3. 产物在 tools/rocketbox/_out/，拷进前端资源目录
 cp tools/rocketbox/_out/*.glb frontend/public/avatars/rocketbox/
 ```
 

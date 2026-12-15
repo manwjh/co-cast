@@ -11,14 +11,25 @@ import subprocess
 import tempfile
 
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-PORT = int(os.environ.get("LIVE_UI_CDP_PORT", "9791"))
-STAGE_PORT = int(os.environ.get("LIVE_STAGE_PORT", "8765"))
+PORT = int(os.environ.get("LIVE_UI_CDP_PORT") or 0)
+STAGE_PORT = int(os.environ.get("LIVE_STAGE_PORT") or 0)
 OK = []
 
 
 def case(name, cond, extra=""):
     OK.append(bool(cond))
     print(("  ✓ " if cond else "  ✗ ") + name + (("  " + extra) if extra else ""))
+
+
+def isolation_error() -> str:
+    """这个测试会打开舞台页并连语音 WS；默认不指向真实直播端口。"""
+    stage = os.environ.get("LIVE_STAGE_PORT", "")
+    cdp = os.environ.get("LIVE_UI_CDP_PORT", "")
+    if not stage.isdigit() or not cdp.isdigit():
+        return "需要显式设置 LIVE_STAGE_PORT 和 LIVE_UI_CDP_PORT 指向隔离服务/浏览器"
+    if int(stage) == 8765 and os.environ.get("LIVE_TEST_ALLOW_LIVE") != "1":
+        return "默认直播端口 8765 上通常有真实服务；确需带外测试请显式设置 LIVE_TEST_ALLOW_LIVE=1"
+    return ""
 
 
 _SESS = None
@@ -66,6 +77,12 @@ async def cdp():
 
 
 async def main():
+    err = isolation_error()
+    if err:
+        print("拒绝运行 test_ui：%s" % err)
+        print("请用 tools/manual_gates.sh 的隔离服务，或显式提供隔离端口。")
+        return 2
+
     tmp = tempfile.mkdtemp()
     proc = subprocess.Popen(
         # 演播室要真 WebGL：无头 Chrome 默认禁用 GPU，必须显式走 SwiftShader

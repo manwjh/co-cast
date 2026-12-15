@@ -1,0 +1,122 @@
+{
+  "batch": "F2",
+  "files": [
+    {
+      "path": "frontend/src/views/studio/StudioApp.vue",
+      "lines": 2926,
+      "covered_ranges": [
+        [
+          "1",
+          "2926"
+        ]
+      ],
+      "status": "covered",
+      "notes": "演播室主页面：预设/内层世界、自定义机位、排练与舞蹈、焦点走位、准备对词屏、直播对话屏、语音/摄像头/窗口接入、SSE 动作与生命周期；发现见下。清单记 2927 行、文件实际 2926 行。"
+    },
+    {
+      "path": "frontend/src/views/studio/AvatarDemoPanel.vue",
+      "lines": 140,
+      "covered_ranges": [
+        [
+          "1",
+          "140"
+        ]
+      ],
+      "status": "covered",
+      "notes": "全动作演练面板：分组切换、参数展示、自动计时/逐项应用；唯一调用方传常量 DRILLS，未发现可触达的新缺陷（空列表会除零/渲染异常，但当前不可达）。清单记 141 行、文件实际 140 行。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P1",
+      "file": "frontend/src/views/studio/StudioApp.vue",
+      "line": 1354,
+      "title": "进入准备阶段时 closeLiveScreen 无条件关闭共享玻璃屏，刚打开的对词屏被收起",
+      "detail": "对词屏和直播对话屏现在共用同一块 3D 玻璃（setGlassScreen）。phase 变化到 prep 时，watch([phase, signalConnected])（2222 行）先执行 syncPrepScreen()，对词屏调 setGlassScreen(true)（1194 行）；同一轮 flush 里后面的 watch(phase)（2223-2226 行）对任何 next !== 'live' 都调用 closeLiveScreen()，而 closeLiveScreen 在检查 liveScreenOn 之前就先执行 scene?.setGlassScreen(false)（1354 行）。因此从 live/end/pause 切回 prep 时玻璃先开后关，动画归零后 getQuad() 返回 null，prepScreenEl 被 syncGlassDom 置为 visibility:hidden，准备阶段的对词屏/开始直播按钮整块消失。初始加载时只有 /__state 刷新先于 SSE onopen 的时序下，onMounted 末尾那次 syncPrepScreen(true) 才会在 watch 之后把玻璃重新打开；SSE 先开则同样被关，表现为加载时序竞态。另外如果切 prep 时直播对话屏仍开着，liveCloseTimer 到点还会强制执行 setGlassScreen(false, true)，再次把 prep 玻璃关掉。已知 F-025 之外的准备屏状态问题，本条不涉及拖放监听。",
+      "expected": "只有直播对话屏确实打开时才关闭共享玻璃；切到准备阶段时对词屏应保持展开（准备屏是否显示应由 prepScreenOn/prepDismissed 决定），直播对话屏的 900ms 收尾定时器不得覆盖后来打开的对词屏。",
+      "actual": "从 live/end/pause 进入 prep（以及初始加载的常见时序）后，共享玻璃被 closeLiveScreen 立即目标置 0，对词屏 DOM 在动画结束后 visibility:hidden，无法在演播室页面输入准备内容或点击开始直播；刷新或切换阶段前一直不可用。",
+      "suggestion": "把 liveScreenOn 判断提到 closeLiveScreen 最前面：`if (!liveScreenOn.value) return` 之前不要调用 setGlassScreen(false)；liveCloseTimer 回调在落 final 前也要判断当前是否有 prepScreenOn/liveScreenOn，必要时只清 liveScreenOn 不动共享玻璃。同步修正 watch(phase) 的收尾顺序，并为 phase prep 进入/初始加载补一个 UI 回归（可在 debug 下断言 getGlassScreenQuad 非空或 prepScreenEl 可见）。"
+    },
+    {
+      "severity": "P2",
+      "file": "frontend/src/views/studio/StudioApp.vue",
+      "line": 2924,
+      "title": "形象加载失败的全屏错误遮罩挡住设置/重试入口，页面内无法热换模型恢复",
+      "detail": "avatarLoadError 的注释和实现都停在「持久显示，直到热换成功才清空」（245 行、967-974 行），热换入口是设置面板的「形象模型」下拉。但模板把 avatarLoadError 渲染成全屏 .scene-error。frontend/src/styles/studio.css:840-849 给 .scene-loading/.scene-error 设了 position:absolute; inset:0; z-index:20，高于顶栏/设置面板（.interface-layer z-index:5，.settings-veil z-index:18），且没有按钮或 pointer-events:none。模型 404/契约校验失败后整页被遮住，设置面板点不到，页面内唯一恢复路径被自己挡住，只能刷新或去控制台改 state 后再等回声。",
+      "expected": "加载失败要有可见反馈，同时保留恢复操作（打开设置换模型、重试或热换），不阻断页面其余控件。",
+      "actual": ".scene-error 覆盖整个 .studio-shell 且优先级最高，用户无法点击设置/顶栏，热换模型的恢复路径在演播室页不可用。",
+      "suggestion": "让错误提示变成非模态：遮罩层 pointer-events:none，错误框本身或内嵌「打开设置/重试」按钮可点击；或把 avatarLoadError 做成顶部/场景内横幅并允许 settingsOpen。保留模型 URL 与契约错误文本，增加失败后可操作的浏览器回归。"
+    },
+    {
+      "severity": "P2",
+      "file": "frontend/src/views/studio/StudioApp.vue",
+      "line": 521,
+      "title": "预设保存失败后页面保留乐观修改，刷新回来的服务端快照又被 appliedPresetKey 判为未变化而不回滚",
+      "detail": "selectLight/selectWall/selectHoloWorld/commitShots/画框拖放都先改本地响应式状态和 scene，再异步 savePresetPatch。savePresetPatch 的非 2xx/ok:false 分支只 notify + void refreshPresets()（519-522 行），网络 catch 分支只 notify（526-528 行）；但 adoptSnapshot 比较的是整份 preset 的 JSON 与 appliedPresetKey（489-492 行），本地改完后 appliedPresetKey 仍是上一次成功应用的旧 key，所以 refreshPresets 拉回旧快照时 key === appliedPresetKey，直接 return true，applyPresetToScene 不会执行。此后 SSE 的 studioPresets 快照只要 preset 内容不变也不会重置；灯光/墙面/机位/内层世界的下拉和场景都停在服务端拒绝的未保存值上。典型触发：直播锁定边界上的竞态 409、预设被别处删除/改选、服务短暂不可达。",
+      "expected": "保存被拒或网络失败时，页面回到服务端已确认的预设（或显式标出未保存并可重试），refreshPresets 必须能把本地乐观状态回滚；UI 不能继续展示未落盘配置。",
+      "actual": "失败后本地场景/控件保留未保存值，refreshPresets 因 key 相等跳过 applyPresetToScene；需要等到下一次真正的内容变化或整页刷新才恢复，期间视觉状态与服务端真源不一致。",
+      "suggestion": "savePresetPatch 失败路径先 appliedPresetKey = ''（或直接按 activePreset 重新 applyPresetToScene）再 refreshPresets，catch 分支也做同样回滚；更简单的是在响应成功前不做本地场景/控件的最终写入，或保存失败时把 activePreset 重新应用到 scene。补一条「服务端 409/断网后灯光与预设快照一致」的回归。"
+    },
+    {
+      "severity": "P2",
+      "file": "frontend/src/views/studio/StudioApp.vue",
+      "line": 2404,
+      "title": "motion 的 stop 分支丢弃同一 cue 中 stop 之前的 sequence，且 DSH 路径的 stop 绕过回合闸门",
+      "detail": "后端 normalize_cue（app/turn/motion.py:120-153）按约定把 cue 在 stop 处截断并返回 steps-before-stop + stop=True；MCP schema 与 docs/architecture.md:183 也明确「stop：它之前的步骤照跑，之后的步骤丢弃」。前端两个分支都在看到 event.stop 时直接 performance?.stop() 并 return，完全不读 event.sequence（MCP: 2404-2407，DSH SSE: 2416-2419），例如 cue [{go:center},{stop}] 中 go center 的走位/转向被跳过。另一个同分支问题：DSH 路径的 `if (event.stop)` 位于 motionGate.accept(event)（2420 行）之前，motionGate 的 session/turn 校验（防 DSH 旧回合动作迟到）对 stop 失效，上一回合迟到的 stop 能停掉当前回合的表演；MCP 路径虽然先 acceptExternal，但同样在 stop 时丢弃 sequence。",
+      "expected": "按协议语义，先通过回合/来源闸门，再执行 event.sequence 中 stop 之前的步骤；只有 sequence 为空且 stop 才直接急停（或明确把 stop 当作截断标记而非吞掉序列）。旧回合迟到的 stop 不应越过 motionGate 生效。",
+      "actual": "带 sequence 的 stop cue 中所有位于 stop 之前的动作都不执行，直接进入停止并回执终态；DSH 路径的 stop 还不要求 session/turn 匹配，迟到 stop 可打断新回合。",
+      "suggestion": "两个分支统一成：先过 motionGate.accept / acceptExternal，然后若 event.sequence?.length 先 performance?.execute(event.sequence) 并按需要记录 stop，只有空序列且 stop 才 performance?.stop()；若 stop 语义需要截断当前队列，请与后端/normalize_cue 及 docs 统一后实现。补 DSH 迟到 stop 与带前置步骤 stop 的用例（既有 tests/test_motion.py 或 test_studio_* 可挂）。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/studio/StudioApp.vue",
+      "line": 1221,
+      "title": "reopenPrepScreen 未清理 prepCloseTimer，对词屏收起后 900ms 内点「对词」会被挂起的定时器再次关掉",
+      "detail": "dismissPrepScreen -> syncPrepScreen() 在 1204-1211 行设置 prepCloseTimer（900ms 后 prepScreenOn=false 并 setGlassScreen(false, true)）。dock 的「对词」按钮在 prepDismissed 置位后立即出现；用户在 900ms 内点 reopenPrepScreen（1220-1227）时，它把 prepDismissed 设回 false、prepScreenOn=true、setGlassScreen(true) 并启动轮询，但没有 clearTimeout(prepCloseTimer)。到点后挂起定时器把 prepScreenOn 置 false、强制落玻璃为关；此时 prepDismissed 已是 false，dock 的重新展开按钮也消失，准备阶段再也打不开对词屏，只能刷新或触发阶段变化。",
+      "expected": "重新展开对词屏时作废之前排定的收起定时器，屏幕应保持打开，dock 不应出现「无屏也无对词按钮」的状态。",
+      "actual": "快速重新展开后约 900ms 被自动关闭，且无可见入口恢复。",
+      "suggestion": "reopenPrepScreen（以及 syncPrepScreen 的打开分支已经做的）在开启时 clearTimeout(prepCloseTimer) 并置 null；关闭分支同理确保只有当前关闭意图能落状态。可加计时器竞态用例。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/studio/StudioApp.vue",
+      "line": 2042,
+      "title": "新场次重置 prepDismissed 后不重新同步预备屏，手动收起过一次后新场次对词屏不再出现",
+      "detail": "prepDismissed 只在 dismissPrepScreen 中置 true，在 refreshSessionMeta 发现 /__meta 的 id 变化时置回 false（2040-2043 行）。但屏幕显隐只由 watch([phase, signalConnected]) 触发 syncPrepScreen；refreshSessionMeta 是异步 fetch，在进入新场 prep 的那轮 watch 里 syncPrepScreen 已先按旧的 prepDismissed=true 跳过打开，随后 fetch 返回把 prepDismissed 改成 false 却没有再调 syncPrepScreen。于是 prepScreenOn 仍为 false，而 dock 的「对词」按钮条件是 phase==='prep' && prepDismissed，此时也为 false，页面既无对词屏也无重开按钮。初始加载/重连等时序下若 /__meta 先返回则可能不出现，属于时序竞态。",
+      "expected": "新场次的 prepDismissed 重置后应按新状态同步对词屏（进入新场准备时应默认重新展开），或按钮条件不依赖这个异步翻转。",
+      "actual": "复用同一个演播室页并新开一场后，曾经手动收起过的对词屏保持关闭且没有恢复入口，只能刷新。",
+      "suggestion": "在 refreshSessionMeta 重置 prepDismissed 后，若当前 phase 为 prep 就调用 syncPrepScreen()（或 watch(prepDismissed) 统一驱动 syncPrepScreen），并让新场 meta 的刷新发生在 prep 同步之前或能再次触发同步。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/studio/StudioApp.vue",
+      "line": 626,
+      "title": "旧 localStorage 迁移在保存失败时仍清除旧键并标记完成，用户旧设置永久丢失",
+      "detail": "migrateLegacyOnce 先逐张上传画框 DataURL，再 `if (Object.keys(patch).length) await savePresetPatch(patch)`，无论 savePresetPatch 返回 true/false（它内部 catch 网络错误并返回 false），也无论 art 中是否有上传失败的条目，都继续 markLegacyDone(storage)，删掉 shots/wall/holo/art 四个旧键并写入 studio.presetsMigrated=1。服务暂时不可达/返回 409 时，这些旧设置已经无法再从 localStorage 恢复，也没有重试。",
+      "expected": "只有保存成功（且至少把成功上传的画框纳入 patch）后才清除旧键和标记完成；失败时保留旧键以便下次重试，至少保留上传失败而未写入的条目。",
+      "actual": "迁移保存失败或部分画框上传失败仍会删除旧键并置完成标记，旧配置无备份地丢失。",
+      "suggestion": "检查 savePresetPatch 的返回值，失败就直接 return（不 markLegacyDone）；画框上传失败时考虑保留未成功项或在下次重试时补齐，避免只标记整体完成。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/studio/StudioApp.vue",
+      "line": 1328,
+      "title": "重拉 /__transcript 时按 speaker+text 的 Set 去重会把尚未落盘的重复发言一并过滤掉",
+      "detail": "syncLiveHistory 用 remoteKeys = new Set(remote.map(speaker+text)) 标记服务端历史，再把 liveLog 中不在该集合里的行作为 pending 补回（1326-1332 行）。注释目标是「把内存里还没落盘的新句补回，避免竞态丢句」，但按内容集合无法区分「同内容的旧句」与「同内容的新句」：如果之前已落盘过一条「王哥/好的」，随后又说了一次「好的」且尚未落盘，打开/刷新对话屏时这条新句会因 key 命中旧句而被过滤掉，直到刷新页面或再次触发同步。插入的其他行（如半拍回复）会让这次重复发言不再被 pushLiveLine 的连续去重挡住，所以可达。",
+      "expected": "补回内存里尚未落盘的新句时应按出现次数/时间对齐，不能因为内容与历史某句相同就丢弃新句。",
+      "actual": "同内容的未落盘新行在同步时丢失，对话屏显示的发言比实际少。",
+      "suggestion": "用多重集（key -> 已匹配次数）而不是 Set 做抵消，或按行序号/尾部匹配来剥离已落盘部分，再把剩余的 pending 追加；补一个「历史有同句、内存有新增同句」的同步用例。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/studio/StudioApp.vue",
+      "line": 1806,
+      "title": "拖放画框换图在图片解码/压缩抛错时静默吞掉，用户没有任何失败提示",
+      "detail": "onWallArtDrop 的 catch 是空块并注释「图片读取失败静默忽略」（1806-1808 行）。同页的 onWallUpload 对同样基于 compressImage 的失败会 notify('图片读取失败')，而拖放路径在文件损坏、解码失败或 compressImage 内 canvas 异常时无 toast、无状态变化；另外 compressImage 的 onload 回调内若 drawImage/toDataURL 抛错，Promise 既不 resolve 也不 reject，await 永远挂起，同样没有反馈。这与 M3「无静默失败」的验收口径不一致。",
+      "expected": "无论是上传按钮还是拖放，图片读取/压缩失败都应有可见反馈并结束处理（Promise reject），不留下无提示的静默失败。",
+      "actual": "拖放图片失败无任何提示；部分压缩异常还会让异步流程悬挂。",
+      "suggestion": "onWallArtDrop 的 catch 里 notify('图片读取失败')；compressImage 确保 onload/onerror 内异常转 reject（try/catch 包住 onload 处理），两端共用一致的错误提示。"
+    }
+  ],
+  "notes": "只读逐行审查，未修改生产/测试/文档，未运行测试或应用，未访问 8765，未读 .env/.private。覆盖清单 2 个文件全部行（实际 3066 行，清单 3068 行为每文件多算 1 行）。已知 F-001..F-040 不重复登记；其中 F-025（onMounted 在 2267-2269 加的 dragover/dragleave/drop 监听未在 onUnmounted 移除）在本文件仍存在，按要求未列为新发现。本批文件没有前端行为级自动化测试，现有 test_console.py 只做源码字符串断言，以上准备屏/错误恢复类问题现无回归覆盖。"
+}

@@ -629,13 +629,13 @@ async def ws_handler(request):
                         # 直播阶段文字输入 = 主会话的一种输入形式：
                         # 空闲直接进；回答/ASR 中由 rtc_loop 先 cancel 再切
                         # input=text，走文本轮，结束后切回 audio。
-                        q = getattr(sess, "text_q", None)
-                        # 引擎已配置、但常开流还在握手/重连时也要排队，
-                        # 不能因为 rtc_q 还没建好就把字丢给导演。
+                        target = ACT.get("sess") or sess
+                        q = getattr(target, "text_q", None)
+                        # 引擎已配置、但常开流还在握手/重连时也要排队，不能丢给导演。
                         if q is not None and ENGINE is not None \
                                 and ENGINE.caps.supports("full"):
                             q.put_nowait(text)
-                            ready = getattr(sess, "rtc_q", None) is not None
+                            ready = getattr(target, "rtc_q", None) is not None
                             await emit({"type": "directive", "name": "note",
                                         "state": "on",
                                         "label": "已发给半拍" if ready

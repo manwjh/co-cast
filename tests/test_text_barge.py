@@ -142,6 +142,9 @@ async def main():
 
                 # 文字轮结束后必须切回 audio，语音还能正常进主会话。
                 await asyncio.sleep(0.3)
+                # 模拟上一轮还在播放尾音时用户开口：新轮不能被本地播放态挡掉。
+                await ws.send_str(json.dumps({
+                    "type": "play", "state": "start", "ms": 3000}))
                 hot = (np.sin(np.arange(640) * 0.35) * 12000).astype(np.int16).tobytes()
                 quiet = bytes(1280)
                 for _ in range(35):

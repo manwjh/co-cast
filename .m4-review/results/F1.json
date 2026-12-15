@@ -1,0 +1,135 @@
+{
+  "batch": "F1",
+  "files": [
+    {
+      "path": "frontend/src/views/console/ConsoleApp.vue",
+      "lines": 3754,
+      "covered_ranges": [["1", "3754"]],
+      "status": "covered",
+      "notes": "导演台（/console MPA 页面）：阶段/工作/音频采集与识别/演播室预设与素材/准备/场次历史/人设/RTC 设置。逐行读完 1–3754 行；清单记 3755 行，实际 wc/EOF 为 3754（多 1 行口径差异）。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P2",
+      "file": "frontend/src/views/console/ConsoleApp.vue",
+      "line": 519,
+      "title": "新开一场成功后不重置场次级界面态，旧场的准备记录与识别结果会留在新场",
+      "detail": "`newShow` 成功后只关闭弹层并触发 `loadStage/loadHist/loadPersonas`（519–524），没有重置 `prepLines`、`prepLast`、`prepPending`、`prepCnt` 与 `lastAsr`。`loadPrep` 永远按 `since=prepLast` 增量追加（284–293），SSE 的 `prep` 事件只调用 `loadPrep()`（1665），不消费服务端明确发布的 count=0 重置信号（`app/http/stage.py:561` 在 `/__newshow` 成功后 publish `prep {count:0}`）。结果是上一场的准备对话继续显示在新场的「准备·导演」里，同时 `prepCnt` 更新为新场的 0、列表却不为空；若上一场留下了未答复的导演请求，`prepPending` 的「正在看…」也会永久卡在新场；`lastAsr` 同样会把上一场最后一句识别标成新场的「最近识别」。另一条重开路径 `restartSession` 靠 `location.reload()` 规避了这个问题，只有 `newShow` 会暴露。",
+      "expected": "新场次开始时清空准备行、准备游标、挂起态、计数和最近识别态；收到服务端 prep count=0（或计数回退）时重置本地准备面板。",
+      "actual": "只更新标题/副标题并重新拉状态，旧场准备/识别数据被保留并继续渲染。",
+      "suggestion": "在 `newShow` 成功分支重置 `prepLines=[]`、`prepLast=0`、`prepPending=false`、`prepCnt='0'`、`lastAsr`；SSE `prep` 回调接收 count，在 count===0 或 count<prepLines 长度时清空；用 `/__prep` 返回的 `sid` 或 `/__meta` 的 id 检测场次切换。"
+    },
+    {
+      "severity": "P2",
+      "file": "frontend/src/views/console/ConsoleApp.vue",
+      "line": 638,
+      "title": "保存人设期间继续编辑，保存返回后会被无条件回灌的已落盘版本覆盖",
+      "detail": "`savePersona` 捕获 `body` 后依次 await `/__personas`、`/__stage`、`loadPersonas()`，最后第 638 行无条件 `syncPersonaDraft(id)`。`loadPersonas` 内部本来会用 `personaDirty` 保护未保存编辑（570），但这次显式 sync 不检查 dirty：用户在保存请求进行中继续修改正文/音色/语速，等请求返回后输入被已保存的旧版本直接覆盖，且没有提示。另 `savePersona` 没有 in-flight 锁，连点还会叠加两次保存请求。",
+      "expected": "保存完成后只在编辑器内容仍等于本次提交内容时用落盘版回灌；用户已继续编辑时保留其新输入。",
+      "actual": "任何保存成功都会把编辑器重置为本次落盘版本。",
+      "suggestion": "在发请求前记录提交快照（或设置 saving 标志并在期间禁用保存），返回后仅当 `personaEditText`/`personaDraft` 仍等于该快照且无新改动时调用 `syncPersonaDraft`；用 busy 标志串行化保存。"
+    },
+    {
+      "severity": "P2",
+      "file": "frontend/src/views/console/ConsoleApp.vue",
+      "line": 585,
+      "title": "新建人设不校验 id 重复，保存会静默覆盖已有卡（含默认 banpai）",
+      "detail": "`newPersona` 只检查 id 非空（585–588），既不查 `personaById(id)`，也不阻止使用内置默认 id `banpai`；随后点保存时 `savePersona` 直接把 `/__personas` 发给后端，后端 `show.compose.save_persona` 按 id 写文件（`show/compose.py:189-201`，其中 `_persona_path` 在第 50–57 行把 `banpai` 映射到 `prompts/roles/persona.md`）。因此把「新建」的 id 填成任意已有 id 都会无提示替换那张卡的内容与绑定，甚至改写默认人设。`duplicatePersona`（648–658）反而专门生成了唯一 id，说明这里应做同样约束。",
+      "expected": "新建时若 id 已存在，拒绝并提示或要求显式覆盖确认；内置 id 不可被新模板覆盖。",
+      "actual": "无重复检查，保存后端 upsert 直接覆盖文件。",
+      "suggestion": "`newPersona` 增加 `if (personaById(id)) { toast(...); return }`（或在保存时检测并二次确认），并对 `banpai` 做单独保护。"
+    },
+    {
+      "severity": "P2",
+      "file": "frontend/src/views/console/ConsoleApp.vue",
+      "line": 676,
+      "title": "删除人设既不二次确认也不阻止删除当前场正在用的卡，场次元数据会指向已不存在的人设",
+      "detail": "`removePersona` 只挡住内置 `builtin` 卡（671–675），没有 `isCurrentPersona(id)` 检查，也没有本页其他破坏性操作（场次重开/删除、演播室预设删除）使用的二次确认；点击删除即 POST `/__personas/delete`，后端只拒绝默认 `banpai`（`show/compose.py:213-231`），文件直接 unlink 不可恢复。当前场 `meta.persona` 仍指向被删 id，而 `load_roles` 读不到文件时不会报错，会静默丢失人设 prompt 并把名字退回「半拍」（`show/compose.py:74-92`）；UI 页头 `personaCurLabel` 也会退回「默认」。",
+      "expected": "当前场正在用的人设应禁止删除或要求先换人设/二次确认；至少所有删除都应像同页场次一样二次确认。",
+      "actual": "当前场人设可直接一键删除，删除后场次仍引用失效 id。",
+      "suggestion": "按钮对 `isCurrentPersona(personaEditId)` 禁用并提示；删除操作加与场次/预设一致的二次确认（arm）；服务端也可增加当前场校验并给出明确 why。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/console/ConsoleApp.vue",
+      "line": 1198,
+      "title": "时钟只在 SSE/健康响应到达时推进；两路都断开后过期电平不会失效、采样态和识别龄永久冻结",
+      "detail": "`clockAt` 只在 `/__health` 成功（1045）、SSE `levels`（1676）和 SSE `asr`（1700）时赋值，没有任何独立计时器。`micDb` 依赖 `clockAt - micLevel.at < 3000` 来丢弃过期的 SSE 电平（1198），`micSampling` 依赖 `clockAt < micWaitUntil`（1195），`asrAge` 也依赖 `clockAt`。当 SSE 断开且 `/__health` 轮询也失败时（`loadRtcCfg` catch 1047–1057 不更新 clockAt），这些表达式的时间差永远不增长：旧电平一直显示为「有信号/正常」，刚换设备时「采样中…」永久卡住，识别龄冻结。此期间页面仍会展示如实体感。",
+      "expected": "数据新鲜度判断应基于独立推进的墙钟；输入源断开时明确显示已过期/未知，而不是继续显示旧读数。",
+      "actual": "依赖网络回调推进的时钟在无回调时停止，过期数据一直被视为有效。",
+      "suggestion": "加一个 1s 的 `setInterval` 只更新 `clockAt`（onUnmounted 清除），或让相关 computed 依赖该 tick；SSE onerror/健康失败时同时把 `micLevel`、`audioHealth` 置为过期并在 UI 标明。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/console/ConsoleApp.vue",
+      "line": 1160,
+      "title": "直播已播时长不会随时间自增：nowStrip 读取 Date.now 但不是响应式依赖",
+      "detail": "`nowStrip` computed 内用 `Date.now()/1000 - S.live_at` 计算「已播 mm:ss」（1160–1161），但它只读取 `S.phase/S.live_at/S.studio/S.muted/S.rundown/S.rundownIndex/S.ai` 等响应式字段，没有读取 `clockAt` 或任何按秒更新的 ref；`Date.now()` 本身不会触发重算。SSE `levels` 每 100ms 更新的是 `clockAt`（1675–1676），`nowStrip` 并未依赖它。因此空闲直播时（无状态事件/AI 文本变化）已播计时停在初次计算值，直到别的字段变化才跳一下。",
+      "expected": "「已播」每秒刷新。",
+      "actual": "只在其他响应式依赖发生变化时刷新，会停在旧值。",
+      "suggestion": "在 computed 中读取 `clockAt.value`（或增加一个每秒更新的 `nowTick` ref）作为依赖，再基于它计算秒数。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/console/ConsoleApp.vue",
+      "line": 1466,
+      "title": "演播室元素里的内层世界按 GLB 导出任务 id 取名，永远匹配不到 world:* 预设，只显示原始 id",
+      "detail": "`preset.holo` 由 `studio-presets.ts` 的 `HOLO` 正则限制为 `world:<slug>`（69–73 行），世界名称来自快照的 `holoWorlds`（`StudioPresetSnapshot.holoWorlds`）；而 `holoJobs` 来自 `GET /__holo/glb`，其 id 是 `glb:auto-<stem>`（`app/holo_export.py:243`）。第 1466 行用 `holoJobs.find(job => job.id === preset.holo)` 查名字，两个命名空间不可能相等，所以配置了内层世界时这里始终回退显示 `preset.holo` 原始字符串（如 `world:city-1`），而不是用户给世界起的名字。",
+      "expected": "「内层世界」显示当前世界库里的 name。",
+      "actual": "显示原始 `world:*` id；即使世界库有名字也取不到。",
+      "suggestion": "从 `studioSnap.value.holoWorlds` 中按 `id === preset.holo` 取 `name`，查不到再回退 id；`holoJobs` 只用于下方的导出任务列表。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/console/ConsoleApp.vue",
+      "line": 1571,
+      "title": "素材上传前端硬限 60MB 但提示与后端上限都是 80MB，60–80MB 文件被误拒",
+      "detail": "`studioOnUpload` 在 `file.size > 60 * 1024 * 1024` 时拒绝并提示「文件太大（上限 80MB）」（1571–1573）；后端 `MEDIA_MAX = 80 * 1024 * 1024`（`app/http/stage.py:52`）并在 `post_media_file` 用同一个 80MB 上限（1261–1262）。合法的 60–80MB 图片/视频会在前端被挡住，且提示的 80MB 与实际判断的 60MB 自相矛盾。",
+      "expected": "前端阈值与后端一致（80MB），提示与阈值一致。",
+      "actual": "阈值 60MB、提示 80MB、后端 80MB。",
+      "suggestion": "把前端阈值改为 80MB（或用服务端 `/__health`/常量同步），保留与后端一致的提示文案。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/console/ConsoleApp.vue",
+      "line": 1784,
+      "title": "新开一场请求进行中仍可关闭弹层，失败错误只写入已关闭的弹层，用户看不到建场失败",
+      "detail": "`newShow` 在 await `/__newshow` 期间只禁用提交按钮（1807），弹层遮罩的 `@click.self=\"newOpen = false\"`（1780）和 ✕ 按钮（1784）仍可关闭弹层。若请求随后失败，515–517 只写 `newErr`；弹层已关闭错误不可见，且下次 `openNew()` 会先 `newErr=''`（498），错误被永久丢弃；场次没有创建，用户只看到弹层消失。对比 `restartSession` 在弹层关闭时走 `toast(msg)`（415–417），这里缺少同样兜底。",
+      "expected": "请求进行中禁止关闭，或失败时在弹层已关闭的情况下用 toast/常驻提示告知失败原因。",
+      "actual": "可中途关闭弹层，失败被静默吞掉。",
+      "suggestion": "`newBusy` 时禁用 ✕/遮罩关闭/ESC，或失败分支若 `!newOpen` 则 `toast(...)` 并保留错误；成功后照常关闭。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/console/ConsoleApp.vue",
+      "line": 1522,
+      "title": "演播室预设新建/改名在请求前清空输入，失败即丢名字；改名确认还会在 studioBusy 时被静默丢弃",
+      "detail": "`studioCreate` 在 POST 前就执行 `studioNewName.value = ''`（1522），`studioRename` 在 POST 前就清 `studioRenameId`（1535）；`studioPost` 失败只 toast 不恢复输入（1496–1501），用户输入的预设名/改名内容随错误丢失，和已修的 F-038（准备输入失败保留文本）是同类但不同位置的错误路径。另外改名确认按钮（2016）未绑 `studioBusy` 禁用，而 `studioPost` 在 busy 时直接 `return`（1493），点击确认会关闭改名编辑器且无任何提示。",
+      "expected": "POST 成功后再清输入；失败保留输入并显示原因；busy 时禁用操作按钮。",
+      "actual": "请求前清空/关闭编辑态，失败或被 busy 丢弃时输入不可恢复。",
+      "suggestion": "把清空移到 `r.ok` 之后（或让 studioPost 返回结果，失败恢复 name/id/编辑态）；给改名确认按钮加 `:disabled=\"studioBusy\"`。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/console/ConsoleApp.vue",
+      "line": 1616,
+      "title": "内层世界导出状态轮询遇到一次失败就永久停止，新出现的工程也永远不会被发现",
+      "detail": "`loadHoloJobs` 只在挂载时和重导后调用；处于 pending/running 时用 `setTimeout` 自续轮询（1619–1621），但遇到 HTTP 非 2xx 直接 `return`（1616），catch 只忽略（1622–1624），两者都不重新排定时器。一次瞬时失败（例如服务重启/Blender 导出期间短暂 5xx）后，界面会永久停在「排队 / 导出中」；此外初始 `holoJobs` 为空时不会再轮询，挂载后向 `holo-src/` 新放的 .blend 自动导出完成后，这个面板也不会出现它，除非刷新或点重导。",
+      "expected": "轮询失败后继续重试；有非终态任务或定期检查时持续刷新直到稳定。",
+      "actual": "一次失败即停，且只在挂载/重导时发现新任务。",
+      "suggestion": "失败/catch 时在仍有 pending/running 任务时重排 `holoTimer`（带退避）；面板存活期间增加低频轮询或监听服务端事件以发现新工程。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/views/console/ConsoleApp.vue",
+      "line": 1135,
+      "title": "刷新输入设备忽略服务端 heard:false，没有舞台页接收时仍提示「设备列表已刷新」",
+      "detail": "`POST /__mic_refresh` 只是向 WS 客户端广播 `mic_rescan`，返回 `{ok:true, heard:bool}`（`app/http/voice.py:550-560`）；没有舞台页在跑时 heard=false，实际不会重扫任何设备。前端 `onRefreshMic` 只判断 `r.ok && d.ok`（1135），随后固定等 600ms、调 `loadRtcCfg()` 并 toast「设备列表已刷新」（1138–1140），设备列表其实没变。",
+      "expected": "heard=false 时明确告知「当前没有舞台页，未重扫」，不把未执行操作报成成功。",
+      "actual": "只读 ok，toast 无条件报成功。",
+      "suggestion": "在 `d.ok` 分支读取 `d.heard`，false 时 toast「没有舞台页在跑，未刷新设备」；同样检查 `onPickMic` 的 `d.heard`（当前 1110 行），说明变更是否已即时生效还是下次开麦生效。"
+    }
+  ],
+  "notes": "按当前工作树逐行分段读完 ConsoleApp.vue 1–3754 行（分配清单记 3755 行，实际 wc/read 为 3754，差 1 行为清单口径差异）。已对照 docs/architecture.md、docs/rtc-protocol.md、docs/milestones.md 及 server.py/app/http 路由、show.compose/prep 等后端实现核对 /__* 响应与字段；已避开 F-001..F-040 重复项。严格只读：未修改生产/测试/文档，未启动或停止服务，未运行测试/应用，未访问 8765，未读取 .env/.private；仅写本结果文件。"
+}

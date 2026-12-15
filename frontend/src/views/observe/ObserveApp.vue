@@ -39,6 +39,17 @@ function badge(id: string, key: string, val: string, cls: string) {
 
 // ---------------------------------------------------------------- 时钟
 const clock = ref('')
+const sseOk = ref(true)
+const healthOk = ref(true)
+const logsOk = ref(true)
+const liveOk = computed(() => sseOk.value && healthOk.value && logsOk.value)
+const liveNote = computed(() => {
+  if (!sseOk.value && !healthOk.value) return '离线 · 数据已过期'
+  if (!sseOk.value) return '事件流断开 · 重连中'
+  if (!healthOk.value) return '健康轮询失败 · 数据可能过期'
+  if (!logsOk.value) return '日志轮询失败 · 日志可能过期'
+  return '实时'
+})
 function tickClock() {
   const d = new Date()
   const p = (n: number) => String(n).padStart(2, '0')
@@ -636,6 +647,7 @@ async function pollHealth() {
   try {
     const r = await fetch('/__health', { cache: 'no-store' })
     const h = await r.json()
+    healthOk.value = true
     const ph = h.phase || '?'
     badge('phase', 'phase', ph, ph === 'live' ? 'live' : ph === 'end' ? 'err' : 'on')
     badge('stream', 'stream', h.stream ? 'on' : 'OFF', h.stream ? 'on' : 'err')
@@ -731,7 +743,7 @@ async function pollHealth() {
     const dbuf = (player.got || 0) - (player.played || 0)
     metric('dbuf', '下行缓冲', dbuf > 0 ? (dbuf / 1024).toFixed(0) + 'KB' : '—', dbuf > 48000 ? 'drop' : '')
   } catch {
-    /* 服务重启瞬间会失败，忽略，下一轮重试 */
+    healthOk.value = false
   }
 }
 
@@ -740,6 +752,7 @@ async function pollLogs() {
   try {
     const r = await fetch('/__tail?n=200', { cache: 'no-store' })
     const d = await r.json()
+    logsOk.value = true
     const lines: string[] = d.lines || []
     if (!lines.length) return
     let start = 0
@@ -751,7 +764,7 @@ async function pollLogs() {
     for (let k = start; k < lines.length; k++) appendLog(lines[k])
     logAnchor = lines[lines.length - 1]
   } catch {
-    /* ignore */
+    logsOk.value = false
   }
 }
 
@@ -874,7 +887,15 @@ onMounted(() => {
       ])
     },
     stopPlay: () => appendSignal('stop', '停止播放', 'sig'),
-    onopen: () => appendSignal('SSE', '事件流已连接', 'sig'),
+    onopen: () => {
+      if (!sseOk.value) appendSignal('SSE', '事件流已重新连接', 'sig')
+      else appendSignal('SSE', '事件流已连接', 'sig')
+      sseOk.value = true
+    },
+    onerror: () => {
+      if (sseOk.value) appendSignal('SSE', '事件流断开，重连中', 'warn')
+      sseOk.value = false
+    },
   })
 
   pollHealth()
@@ -902,7 +923,10 @@ onUnmounted(() => {
       <span v-for="b in badges" :key="b.id" class="badge" :class="b.cls"><span class="k">{{ b.key }}</span> {{ b.val }}</span>
     </div>
     <label class="autoscroll"><input type="checkbox" v-model="autoScroll" /> 自动滚动</label>
-    <div class="hint"><span class="hint-txt">只读 · 不碰主系统</span> <span id="clock">{{ clock }}</span></div>
+    <div class="hint">
+      <span class="conn-live" :class="{ bad: !liveOk }" role="status">{{ liveNote }}</span>
+      <span class="hint-txt">只读 · 不碰主系统</span> <span id="clock">{{ clock }}</span>
+    </div>
   </header>
 
   <main>
@@ -1089,6 +1113,19 @@ header .hint {
   color: var(--dim);
   flex: 0 0 auto;
   white-space: nowrap;
+}
+header .hint .conn-live {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--dim);
+}
+header .hint .conn-live.bad {
+  color: #fff;
+  border-color: var(--live);
+  background: rgba(255, 77, 61, 0.2);
 }
 .autoscroll {
   display: flex;

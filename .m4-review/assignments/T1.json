@@ -1,0 +1,107 @@
+{
+  "batch": "T1",
+  "area": "tests/tools",
+  "total_lines": 4209,
+  "files": [
+    {
+      "path": "tests/e2e/audio.py",
+      "lines": 147
+    },
+    {
+      "path": "tests/e2e/runner.py",
+      "lines": 181
+    },
+    {
+      "path": "tests/test_anim_acceptance.py",
+      "lines": 898
+    },
+    {
+      "path": "tests/test_anim_footlock.cjs",
+      "lines": 198
+    },
+    {
+      "path": "tests/test_browser_audio.py",
+      "lines": 207
+    },
+    {
+      "path": "tests/test_client.cjs",
+      "lines": 255
+    },
+    {
+      "path": "tests/test_clock_protocol.py",
+      "lines": 175
+    },
+    {
+      "path": "tests/test_geometry_contract.py",
+      "lines": 116
+    },
+    {
+      "path": "tests/test_jsonl_tail.py",
+      "lines": 55
+    },
+    {
+      "path": "tests/test_knowledge.py",
+      "lines": 162
+    },
+    {
+      "path": "tests/test_loop_manifest.py",
+      "lines": 80
+    },
+    {
+      "path": "tests/test_nudge_live.py",
+      "lines": 170
+    },
+    {
+      "path": "tests/test_peaks.py",
+      "lines": 106
+    },
+    {
+      "path": "tests/test_prompts.py",
+      "lines": 242
+    },
+    {
+      "path": "tests/test_replaced.py",
+      "lines": 135
+    },
+    {
+      "path": "tests/test_rtc_config.py",
+      "lines": 100
+    },
+    {
+      "path": "tests/test_speech.py",
+      "lines": 84
+    },
+    {
+      "path": "tests/test_studio_director.cjs",
+      "lines": 44
+    },
+    {
+      "path": "tests/test_studio_focus.cjs",
+      "lines": 123
+    },
+    {
+      "path": "tests/test_studio_holo_glb.cjs",
+      "lines": 218
+    },
+    {
+      "path": "tests/test_studio_route.py",
+      "lines": 70
+    },
+    {
+      "path": "tests/test_turnstate.py",
+      "lines": 59
+    },
+    {
+      "path": "tests/test_ui.py",
+      "lines": 127
+    },
+    {
+      "path": "tests/test_view.py",
+      "lines": 90
+    },
+    {
+      "path": "tests/test_weak_speech.py",
+      "lines": 167
+    }
+  ]
+}

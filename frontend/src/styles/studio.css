@@ -1192,6 +1192,16 @@ a:focus-visible {
   box-shadow: 0 0 7px rgba(10, 132, 255, 0.5);
 }
 
+.human-connect.warn {
+  border-color: rgba(255, 59, 48, 0.32);
+  color: var(--studio-live);
+}
+
+.human-connect.warn i {
+  background: var(--studio-live);
+  box-shadow: 0 0 7px rgba(255, 59, 48, 0.45);
+}
+
 .human-connect:disabled {
   cursor: wait;
   opacity: 0.55;
@@ -2567,6 +2577,15 @@ a:focus-visible {
   border-radius: 50%;
   background: #12b886;
   box-shadow: 0 0 8px rgba(18, 184, 134, 0.7);
+}
+
+.live-signal.warn {
+  color: #b3261e;
+}
+
+.live-signal.warn i {
+  background: var(--studio-live);
+  box-shadow: 0 0 8px rgba(255, 59, 48, 0.55);
 }
 
 /* 历史区外层：自己占满剩余高度，实时字幕absolute盖在底部，不参与排版。 */

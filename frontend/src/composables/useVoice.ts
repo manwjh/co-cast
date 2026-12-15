@@ -37,6 +37,9 @@ export interface VoiceState {
   busySince: Ref<number>
   subtitle: Ref<string>
   micOn: Ref<boolean>
+  linkOk: Ref<boolean>
+  micError: Ref<string>
+  leader: Ref<boolean | null>
   muted: Ref<boolean>
   sysChip: Ref<{ label: string; state: string; transient?: boolean } | null>
   /** 拾音电平过低（服务端判定）：只驱动名签旁那颗点的颜色，不生成文案。 */
@@ -72,6 +75,9 @@ export function useVoice(isControl: boolean): VoiceState {
   const busySince = ref(0)
   const subtitle = ref('')
   const micOn = ref(true)
+  const linkOk = ref(false)
+  const micError = ref('')
+  const leader = ref<boolean | null>(null)
   const muted = ref(false)
   const sysChip = ref<{ label: string; state: string; transient?: boolean } | null>(null)
   // 拾音电平过低：只用来给王哥名签旁那颗点换颜色，不生成任何文案。
@@ -315,8 +321,18 @@ export function useVoice(isControl: boolean): VoiceState {
     onSubtitle: (m) => {
       subtitle.value = m.text || ''
     },
+    onLink: (on) => {
+      linkOk.value = on
+    },
+    onMicError: (message) => {
+      micError.value = message
+    },
+    onRole: (isLeader) => {
+      leader.value = isLeader
+    },
     onMic: (on) => {
       micOn.value = on
+      if (on) micError.value = ''
       // 麦关着就没有「电平低」这回事，别让点停在琥珀色上。
       if (!on) micLow.value = false
     },
@@ -354,6 +370,9 @@ export function useVoice(isControl: boolean): VoiceState {
     busySince,
     subtitle,
     micOn,
+    linkOk,
+    micError,
+    leader,
     muted,
     sysChip,
     micLow,

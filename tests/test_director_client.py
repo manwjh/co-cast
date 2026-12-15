@@ -7,6 +7,7 @@
 
 import asyncio
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -158,6 +159,16 @@ def test_stats():
     case("记了最近耗时", s["last_ms"] > 0)
 
 
+def test_install_path():
+    print("安装路径校验")
+    print("-" * 54)
+    env = dict(os.environ, DSH_INSTALL_DIR="/x")
+    p = subprocess.run(
+        [sys.executable, "-c", "from app.brain import dsh"],
+        cwd=str(ROOT), env=env, text=True, capture_output=True)
+    case("层级不足的安装路径不崩", p.returncode == 0, (p.stderr or "")[-80:])
+
+
 def main():
     test_ok()
     test_content()
@@ -165,6 +176,7 @@ def main():
     test_cancel()
     test_fallback()
     test_stats()
+    test_install_path()
     print("-" * 54)
     print(f"{sum(OK)}/{len(OK)} 通过")
     return 0 if all(OK) else 1

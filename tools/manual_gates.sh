@@ -59,7 +59,7 @@ run() {
 }
 
 run "UI 渲染（舞台页）" env LIVE_UI_CDP_PORT="$CDP" LIVE_STAGE_PORT="$PORT" python3 tests/test_ui.py
-run "控制台按钮" env LIVE_STAGE="http://127.0.0.1:$PORT" python3 tests/test_console.py
+run "控制台按钮" env LIVE_TEST_WRITE=1 LIVE_STAGE="http://127.0.0.1:$PORT" python3 tests/test_console.py
 run "浏览器上行（假麦克风）" python3 tests/test_browser_audio.py
 
 [ "$FAIL" -eq 0 ] && echo "手动门禁全过" || echo "手动门禁有失败"

@@ -95,6 +95,12 @@ async def main():
                    for e in b.events) else bad)("跟随页收到阶段提示")
         (ok if a.text() == b.text() else bad)("两页文本完全一致",
                                              "%r vs %r" % (a.text()[:20], b.text()[:20]))
+        done_before = a.count("ai_done")
+        await b._send_text({"type": "user_text", "text": "跟随页打字也进主会话。"})
+        got_a = await a.wait_for(lambda ev: a.count("ai_done") > done_before, 12)
+        (ok if got_a else bad)("跟随页文字进入主会话")
+        got_b = await b.wait_for(lambda ev: b.count("ai_done") > done_before, 3)
+        (ok if got_b else bad)("跟随页收到文字轮结果")
     except Exception as e:
         bad("多页同步", "%s: %s" % (type(e).__name__, e))
     finally:

@@ -1,0 +1,182 @@
+{
+  "batch": "B3",
+  "files": [
+    {
+      "path": "app/turn/__init__.py",
+      "lines": 2,
+      "covered_ranges": [["1", "2"]],
+      "status": "covered",
+      "notes": "轮次编排包说明，无逻辑；实际 2 行。"
+    },
+    {
+      "path": "app/turn/assist.py",
+      "lines": 461,
+      "covered_ranges": [["1", "461"]],
+      "status": "covered",
+      "notes": "委托生命周期：知识库/预研/同问缓存→导演或本地兜底；pull 落库、done/fetch/cancel/replay。检查容量槽位、异常清理、重复 id、取消与迟到的回合归属。"
+    },
+    {
+      "path": "app/turn/capabilities.py",
+      "lines": 115,
+      "covered_ranges": [["1", "115"]],
+      "status": "covered",
+      "notes": "数字人身体/场景可执行契约与几何；核对 shared/capabilities.json、前端常量、走道弧长/上限与 CAPABILITIES 字段。"
+    },
+    {
+      "path": "app/turn/engine.py",
+      "lines": 83,
+      "covered_ranges": [["1", "83"]],
+      "status": "covered",
+      "notes": "按场次常驻的 talk 引擎获取与开播预连；检查换场释放、预连失败与异常路径。"
+    },
+    {
+      "path": "app/turn/holo_tools.py",
+      "lines": 176,
+      "covered_ranges": [["1", "176"]],
+      "status": "covered",
+      "notes": "holo_world MCP 工具定义与调用校验，转 POST /__holo/world；核对 schema 描述与 call_tool/server 语义。"
+    },
+    {
+      "path": "app/turn/hub.py",
+      "lines": 111,
+      "covered_ranges": [["1", "111"]],
+      "status": "covered",
+      "notes": "lane 身份/登记/关闭唯一出口与 /__health 快照；检查覆盖、重复 spawn 与释放语义。"
+    },
+    {
+      "path": "app/turn/motion.py",
+      "lines": 301,
+      "covered_ranges": [["1", "301"]],
+      "status": "covered",
+      "notes": "动作导演 cue 归一化、DSH 输出解析、feedback/pending 状态、SSE 下发与防重入；检查后台调度是否真的发生、跨连接状态。"
+    },
+    {
+      "path": "app/turn/motion_tools.py",
+      "lines": 372,
+      "covered_ranges": [["1", "372"]],
+      "status": "covered",
+      "notes": "avatar_cue/status/stop 的 MCP schema 与参数校验、notes/wait；核对与 normalize_cue、前端执行器、capabilities 的契约一致。"
+    },
+    {
+      "path": "app/turn/pump.py",
+      "lines": 251,
+      "covered_ranges": [["1", "251"]],
+      "status": "covered",
+      "notes": "AudioPump/ListenPump：PCM→VAD 段→audio.meta/finish_audio，预卷、段号与退出清理；检查异常路径与重复 trigger 防护。"
+    },
+    {
+      "path": "app/turn/session.py",
+      "lines": 212,
+      "covered_ranges": [["1", "212"]],
+      "status": "covered",
+      "notes": "连接级回合状态、播放时钟、门控与惰性 asyncio 原语；检查状态机转换与时钟边界。"
+    },
+    {
+      "path": "app/turn/turnstate.py",
+      "lines": 54,
+      "covered_ranges": [["1", "54"]],
+      "status": "covered",
+      "notes": "回合号/时钟/awaiting 纯状态；检查 begin/reset/rearm 不变量。"
+    },
+    {
+      "path": "app/turn/watchdog.py",
+      "lines": 37,
+      "covered_ranges": [["1", "37"]],
+      "status": "covered",
+      "notes": "回合卡死判定纯函数；检查三条规则的顺序、时间来源与阈值比较。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P1",
+      "file": "app/turn/motion.py",
+      "line": 299,
+      "title": "动作导演的 spawn 被同名函数遮蔽，DSH 动作永远不会下发",
+      "detail": "第 12 行 `from app.runtime import spawn` 在模块内被第 280 行的 `def spawn(...)` 覆盖；第 299 行在 spawn 函数内调用 `spawn(_emit_motion(...))` 会解析到该函数自身，因缺少 `ai` 参数立即抛 TypeError，并被第 300-301 行 `except Exception: pass` 静默吞掉。每个 response.done 里 rtc._spawn_motion 都会走到这里，因此 DSH 生成的情绪/动作从不发布到 SSE motion，且没有任何日志；同时 `_emit_motion` 协程从未被 await。现有 tests/test_motion.py 只直接调用 `_emit_motion`，未覆盖 `spawn`。",
+      "expected": "回合结束后后台调度一次 `_emit_motion`，把 DSH 的动作/情绪通过 SSE `motion` 下发给前端。",
+      "actual": "调用解析到自身并抛 TypeError，被静默吞掉，没有任何 motion 事件，也没有错误日志。",
+      "suggestion": "把 runtime 的导入起别名（如 `from app.runtime import spawn as schedule`）并在第 299 行调用别名，或改走 `_CTX` 上的同级 spawn；补一条 `motion.spawn(...)` 后（stub director.motion）断言发布 `motion` 事件的回归测试。"
+    },
+    {
+      "severity": "P2",
+      "file": "app/turn/assist.py",
+      "line": 256,
+      "title": "send_done/send_assist 在 await 发送后无条件改写 turn 计时，回合归属校验仍可被跨轮竞态击穿",
+      "detail": "run() 在调用前算出 `turn_live` 传给 `reset_turn`，但 send_done 在第 248-252 行 await `assist_done` 后，于第 256-261 行直接覆盖 `turn.t0/first_audio/awaiting`。在 await 期间 recv 循环可能结束旧回合、开启新回合（或被取消），导致旧委托重置新回合的 watchdog 起点、把新回合已经产生的 first_audio 清 0，或在已结束回合残留 awaiting=True（watchdog 规则 1 会持续跳过判卡）。send_assist（第 218-226 行）是同一模式，且连调用前的归属判断都没有。",
+      "expected": "只有结果发送完成时当前仍是发起该委托的那个 answering 回合，才重新计时/置 awaiting。",
+      "actual": "回合归属只在 await 前判断一次；await 期间回合结束或更换后仍会写入 turn 状态。",
+      "suggestion": "把期望的 turn.id（最好带 session/epoch）传入 send_done/send_assist，await 返回后再校验 `self.turn.answering and self.turn.id == expected_id` 才写 t0/first_audio/awaiting；补一条在发送 await 期间结束旧回合并开启新回合的回归用例。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/engine.py",
+      "line": 61,
+      "title": "current_session 读取失败被当成换场次，会关掉正在直播的 talk 引擎",
+      "detail": "show.recorder.current_session() 会吞掉所有读取/解析异常，并在指针缺失或损坏时返回 NO_SESSION（id=\"\"），因此第 58-60 行的 sid 多为空串而不是抛异常。第 61 行把空串与 SHOW[\"sid\"] 比较：一旦 .current.json 或本场 meta.json 正处于外部进程（如 live.py title）的非原子 write_text 窗口或磁盘抖动，重连/预连时 get_show_engine() 会执行第 62-69 行，release 并关闭当前活引擎，随后用没有 conversation_id 的会话重建，丢掉续接历史；日志还会误报“换场次”。",
+      "expected": "空/未知 sid 视为读取失败而不是场次切换，保留现有引擎与 sid，等可读后再判断。",
+      "actual": "空 sid 与旧 sid 不等即关闭直播引擎并清空 SHOW[\"eng\"]。",
+      "suggestion": "区分“读取失败/无场次”与“确认切换到另一个 sid”：仅在 sid 非空且与当前 sid 不同时才 release；或让 current_session 对读失败抛可识别异常，由 engine 层捕获后保持现状。补一个 current_session 返回 NO_SESSION 时不清引擎的回归测试。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/motion.py",
+      "line": 70,
+      "title": "pending.settled 只按 turn_id 匹配，重连后回合号重置会被旧终态误判为已结算",
+      "detail": "`_LAST_FEEDBACK` 是进程级且记录 session_id，而 TurnState.seq 是每条 rtc_loop 连接内从 0 开始的自增；刷新/重连后新的 turn_id 会重走 1,2,3…。`_issue_snapshot()` 第 70-71 行只比较 turn_id 和 terminal 状态，既不检查 session_id，也不要求 feedback 产生于本次 issue 之后。旧连接同号回合的终态会让新连接刚登记的下发立刻显示 settled=true；跨场次同样如此。",
+      "expected": "只有同一会话、并且产生于本次下发之后的终态，才算 settled。",
+      "actual": "只按数字 turn_id 判定，旧连接/旧场次的 feedback 可被当成当前指令的终态。",
+      "suggestion": "record_issue 记录 session_id 与 turn_id，`_issue_snapshot` 同时校验 feedback 的 session_id 匹配且 feedback.ts >= issue.ts；补一条旧 feedback turn_id=3、新会话 issue turn_id=3 应 settled=false 的回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/assist.py",
+      "line": 306,
+      "title": "assist.fetch 回包发送失败仍标记 fetched，导致结果不再重连补报",
+      "detail": "eng.assist_content 内部捕获发送异常并返回 bool（失败返回 False），但第 298-304 行的返回值被丢弃，第 305-308 行无论成败都 `delegation.touch_fetched(did)`，把 fetched_at 落进索引。replay_done() 调用的 delegation.recent() 会跳过已 fetched 的行，所以这次 fetch 的正文若因 WS 抖动/关闭没有发出，重连后也不会再补报 done，引擎可能永远拿不到正文。",
+      "expected": "只有 assist.content 成功发送后才标记 fetched。",
+      "actual": "assist_content 返回 False 仍写 fetched_at，重连补报被抑制。",
+      "suggestion": "接收返回值 `ok = await self.eng.assist_content(...)`，仅 ok 为真时 touch_fetched；失败报 warn（必要时回 assist.fetch.failed internal）并保留重报可能；补 engine.assist_content 返回 False 的回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/assist.py",
+      "line": 285,
+      "title": "早到 fetch 用 _tasks 判断 not_ready 存在注册到 run 启动之间的窗口，会误回 not_found",
+      "detail": "rtc 在 assist.request 里先 `_am.register(call_id, pull)`（写入 `_assist`）再 `_am.spawn(...)`，而 `AssistManager._tasks[call_id]` 要等 run() 协程第一次执行才写入（第 384-388 行）。第 285 行只查 `_tasks`；若 assist.fetch 在 spawn 之后、run 尚未运行前到达（同连接连发或事件循环调度），这里得到 None，落到 delegation.read() 返回 not_found，而契约 §5.1 与“早到 fetch”测试要求 done 之前的 fetch 回 not_ready。job 已完成但 run 尚未把结果写入索引的窗口同样会误回 not_found。",
+      "expected": "已登记、尚未给出 done 的委托，fetch 一律回 not_ready。",
+      "actual": "_tasks 尚无条目或任务刚 done 时会返回 not_found。",
+      "suggestion": "用 `self.has(did)`（_assist 注册表）判断该 id 仍在途并回 not_ready；或把 `_tasks[call_id]` 的设置提前到 spawn/register 的同步路径。补一个在 run 启动前注入 fetch 的确定性单测。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/motion_tools.py",
+      "line": 151,
+      "title": "speed 描述默认 1.0，实际不传时按 1.25 m/s 执行",
+      "detail": "normalize_cue 对未填 speed 不写该字段，前端 startWalk 用 PERFORMANCE_LIMITS.walkSpeed=1.25；app/turn/capabilities.py 的 `walk_speed_mps` 也是 1.25。schema 里写“默认 1.0”与实际执行和能力契约不一致，AI 据此估算走位耗时会偏差。",
+      "expected": "默认 1.25 m/s，与 app/turn/capabilities.py 和 frontend/src/lib/studio-capabilities.ts 一致。",
+      "actual": "工具 schema 描述“默认 1.0”。",
+      "suggestion": "把描述改成 1.25，或从 shared/capabilities.json 统一生成默认值，避免多处手写。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/motion_tools.py",
+      "line": 84,
+      "title": "cue 步骤 schema 不约束 go/act/wait/stop 互斥，多键步骤会被静默丢掉一部分",
+      "detail": "第 83-198 行的 cue item 只有 `type: object` + properties，没有 oneOf/minProperties/required；schema 合法的 `{}` 会被 normalize_cue 直接跳过，`{\"go\":...,\"act\":...}` 会按 stop→wait→go→act 的固定优先级只执行其中一个（第 141-212 行），另一个键静默丢失且 notes 不提示。这与“按顺序执行的步骤”和 call_tool 校验一次调用的承诺不一致。",
+      "expected": "每个步骤恰好且只能是 go/act/wait/stop 之一；或显式报错/在 notes 说明丢弃了哪些键。",
+      "actual": "多键或空步骤能通过 schema 与 call_tool，执行时静默只取优先级最高的分支。",
+      "suggestion": "在 schema 用 oneOf 四分支（各分支 required + additionalProperties:false），或在 call_tool 检测多键/空项并拒绝或写入 notes；给空 item 报错。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/holo_tools.py",
+      "line": 60,
+      "title": "apply 文档允许 id=null 关闭世界，但 inputSchema 的 id 只允许 string",
+      "detail": "第 170-176 行代码把缺省或 null 的 id 当作关闭内层世界（wid=None），第 56 行描述也写“传 null 或省略 = 关掉内层世界”；但第 59-62 行 schema 的 id 是 `{type: string, pattern:...}`，不接受 null。严格校验 schema 的 MCP 客户端会拒绝 `{\"action\":\"apply\",\"id\":null}`，调用方只能省略字段；选择 null 时会得到参数校验失败。",
+      "expected": "schema 允许 id 为 world id 字符串或 null。",
+      "actual": "schema 只接受 string。",
+      "suggestion": "改为 `{\"oneOf\":[{\"type\":\"string\",\"pattern\":...},{\"type\":\"null\"}]}` 或 `type: [\"string\",\"null\"]`（保留 pattern），与 call_tool/server 语义对齐。"
+    }
+  ],
+  "notes": "严格只读完成：未修改任何生产/测试/文档文件，未运行测试或应用，未访问端口 8765，未读取 .env/.private 或场次数据。12 个分配文件全部用 read 逐行读完并覆盖到实际末行；实际合计 2175 行（分配单每个文件行数均比工作区当前文件多 1，疑为旧快照，本结果按实际文件行号记录）。跨文件观察（不计入本批 findings，属 B2/文档范围）：rtc_loop 会写 Session.turn_state='awaiting'，但 session.py 注释与 docs/architecture.md §5.2 又写只有 listening/waiting/responding 三态；rtc.py 中关于 begin_turn 不复位 cut 的注释也与 session.begin_turn 实际会复位 cut 不符。"
+}

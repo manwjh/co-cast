@@ -35,7 +35,7 @@ INSTALL = os.environ.get("DSH_INSTALL_DIR") or \
     "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh"
 # bin.js 在 app.asar 归档**内部**：Electron 运行时可透明读，Python stat 探不到。
 # 安装检测只能看归档文件本身在不在，别 stat 归档里的路径（否则永远判 False）。
-ASAR = Path(INSTALL).parents[3]   # …/Resources/app.asar
+ASAR = Path(INSTALL).parents[3] if len(Path(INSTALL).parents) > 3 else Path(INSTALL)  # 层级不足时退回自身
 PROFILE = os.environ.get("DSH_DIRECTOR_PROFILE") or "headless"
 
 # 一次调用的账本。/__health 和观测台直接读它，别再靠 stdout 猜。

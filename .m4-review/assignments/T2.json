@@ -1,0 +1,111 @@
+{
+  "batch": "T2",
+  "area": "tests/tools",
+  "total_lines": 4208,
+  "files": [
+    {
+      "path": "tests/e2e/support.py",
+      "lines": 216
+    },
+    {
+      "path": "tests/test_anim_clipcal.cjs",
+      "lines": 116
+    },
+    {
+      "path": "tests/test_anim_state.cjs",
+      "lines": 169
+    },
+    {
+      "path": "tests/test_avatar_slot.cjs",
+      "lines": 72
+    },
+    {
+      "path": "tests/test_console.py",
+      "lines": 330
+    },
+    {
+      "path": "tests/test_delegate_detach.py",
+      "lines": 241
+    },
+    {
+      "path": "tests/test_delegation.py",
+      "lines": 137
+    },
+    {
+      "path": "tests/test_delta_keepalive.py",
+      "lines": 166
+    },
+    {
+      "path": "tests/test_director_client.py",
+      "lines": 187
+    },
+    {
+      "path": "tests/test_flow.py",
+      "lines": 571
+    },
+    {
+      "path": "tests/test_multi_client.py",
+      "lines": 123
+    },
+    {
+      "path": "tests/test_none_silent.py",
+      "lines": 162
+    },
+    {
+      "path": "tests/test_persona_binding.py",
+      "lines": 100
+    },
+    {
+      "path": "tests/test_played.py",
+      "lines": 63
+    },
+    {
+      "path": "tests/test_prep_delegate.py",
+      "lines": 255
+    },
+    {
+      "path": "tests/test_pushtap.py",
+      "lines": 46
+    },
+    {
+      "path": "tests/test_reconnect_watchdog.py",
+      "lines": 139
+    },
+    {
+      "path": "tests/test_recorder.py",
+      "lines": 95
+    },
+    {
+      "path": "tests/test_speech_text.py",
+      "lines": 108
+    },
+    {
+      "path": "tests/test_studio_dance.cjs",
+      "lines": 130
+    },
+    {
+      "path": "tests/test_studio_holo_city.cjs",
+      "lines": 71
+    },
+    {
+      "path": "tests/test_studio_holo_desert.cjs",
+      "lines": 83
+    },
+    {
+      "path": "tests/test_studio_motion.cjs",
+      "lines": 52
+    },
+    {
+      "path": "tests/test_studio_semantics.cjs",
+      "lines": 207
+    },
+    {
+      "path": "tests/test_studio_turn.cjs",
+      "lines": 175
+    },
+    {
+      "path": "tests/test_text_barge.py",
+      "lines": 194
+    }
+  ]
+}

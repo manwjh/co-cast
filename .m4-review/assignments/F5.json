@@ -1,0 +1,71 @@
+{
+  "batch": "F5",
+  "area": "frontend",
+  "total_lines": 3787,
+  "files": [
+    {
+      "path": "frontend/src/lib/studio-holo-world.ts",
+      "lines": 1011
+    },
+    {
+      "path": "frontend/src/lib/studio-performance.ts",
+      "lines": 382
+    },
+    {
+      "path": "frontend/src/lib/studio-dance.ts",
+      "lines": 375
+    },
+    {
+      "path": "frontend/src/lib/studio-rig.ts",
+      "lines": 238
+    },
+    {
+      "path": "frontend/src/lib/studio-holo-glb.ts",
+      "lines": 223
+    },
+    {
+      "path": "frontend/src/lib/studio-holo-desert.ts",
+      "lines": 119
+    },
+    {
+      "path": "frontend/src/lib/studio-holo-city.ts",
+      "lines": 103
+    },
+    {
+      "path": "frontend/src/lib/studio-holo-layout.ts",
+      "lines": 69
+    },
+    {
+      "path": "frontend/src/lib/studio-glass-screen.ts",
+      "lines": 251
+    },
+    {
+      "path": "frontend/src/lib/studio-focus.ts",
+      "lines": 173
+    },
+    {
+      "path": "frontend/src/lib/studio-turn.ts",
+      "lines": 305
+    },
+    {
+      "path": "frontend/src/lib/studio-rehearsal.ts",
+      "lines": 150
+    },
+    {
+      "path": "frontend/src/lib/studio-ik.ts",
+      "lines": 103
+    },
+    {
+      "path": "frontend/src/lib/studio-ual.ts",
+      "lines": 144
+    },
+    {
+      "path": "frontend/src/lib/studio-command.ts",
+      "lines": 92
+    },
+    {
+      "path": "frontend/src/lib/studio-motion.ts",
+      "lines": 49
+    }
+  ]
+}

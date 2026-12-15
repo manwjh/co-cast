@@ -1,0 +1,180 @@
+{
+  "batch": "F5",
+  "files": [
+    {
+      "path": "frontend/src/lib/studio-holo-world.ts",
+      "lines": 1010,
+      "covered_ranges": [["1", "1010"]],
+      "status": "covered",
+      "notes": "内层全息世界：城市/沙漠/GLB 材质与着色器、清空区、世界切换淡入淡出、缓存与资源释放。"
+    },
+    {
+      "path": "frontend/src/lib/studio-performance.ts",
+      "lines": 381,
+      "covered_ranges": [["1", "381"]],
+      "status": "covered",
+      "notes": "动作序列校验与执行器：走位/弧线/焦点步、语义/手势/表情/机位/等待的时长与场景状态写入。"
+    },
+    {
+      "path": "frontend/src/lib/studio-dance.ts",
+      "lines": 374,
+      "covered_ranges": [["1", "374"]],
+      "status": "covered",
+      "notes": "暖场舞蹈：节拍姿态计算、编排步骤查找、播放器事件。"
+    },
+    {
+      "path": "frontend/src/lib/studio-rig.ts",
+      "lines": 237,
+      "covered_ranges": [["1", "237"]],
+      "status": "covered",
+      "notes": "骨骼契约：四元数工具、bind×delta 合成、站姿偏移、轴向实测校验。"
+    },
+    {
+      "path": "frontend/src/lib/studio-holo-glb.ts",
+      "lines": 222,
+      "covered_ranges": [["1", "222"]],
+      "status": "covered",
+      "notes": "GLB 世界放置/贴合/缩放、取色与动画片段选择。"
+    },
+    {
+      "path": "frontend/src/lib/studio-holo-desert.ts",
+      "lines": 118,
+      "covered_ranges": [["1", "118"]],
+      "status": "covered",
+      "notes": "沙漠高度场：沙丘/平顶山/大屏限高/压平区采样。"
+    },
+    {
+      "path": "frontend/src/lib/studio-holo-city.ts",
+      "lines": 102,
+      "covered_ranges": [["1", "102"]],
+      "status": "covered",
+      "notes": "城市布局：街区随机切分、禁建区、限高扇形、确定性随机。"
+    },
+    {
+      "path": "frontend/src/lib/studio-holo-layout.ts",
+      "lines": 68,
+      "covered_ranges": [["1", "68"]],
+      "status": "covered",
+      "notes": "共用几何工具：胶囊距离、平滑阶跃、mulberry32、值噪声。"
+    },
+    {
+      "path": "frontend/src/lib/studio-glass-screen.ts",
+      "lines": 250,
+      "covered_ranges": [["1", "250"]],
+      "status": "covered",
+      "notes": "悬浮玻璃屏：玻璃/扫描线/地光/灯光资源、跟随数字人、四角投影、显隐动画与释放。"
+    },
+    {
+      "path": "frontend/src/lib/studio-focus.ts",
+      "lines": 172,
+      "covered_ranges": [["1", "172"]],
+      "status": "covered",
+      "notes": "焦点朝向分摊与点击保持/淡出状态机（纯逻辑，无 three）。"
+    },
+    {
+      "path": "frontend/src/lib/studio-turn.ts",
+      "lines": 304,
+      "covered_ranges": [["1", "304"]],
+      "status": "covered",
+      "notes": "转身曲线控制器：预备/主转/收势/重定向/回正与速率输出。"
+    },
+    {
+      "path": "frontend/src/lib/studio-rehearsal.ts",
+      "lines": 149,
+      "covered_ranges": [["1", "149"]],
+      "status": "covered",
+      "notes": "排练目录与互斥规则：节目、步态、全动作 drill 清单与停留时长。"
+    },
+    {
+      "path": "frontend/src/lib/studio-ik.ts",
+      "lines": 102,
+      "covered_ranges": [["1", "102"]],
+      "status": "covered",
+      "notes": "腿部两骨 IK：可达范围、余弦定理解角度、向量旋转。"
+    },
+    {
+      "path": "frontend/src/lib/studio-ual.ts",
+      "lines": 143,
+      "covered_ranges": [["1", "143"]],
+      "status": "covered",
+      "notes": "UAL 片段二进制解析、时间轴、骨骼轨道提取。"
+    },
+    {
+      "path": "frontend/src/lib/studio-command.ts",
+      "lines": 91,
+      "covered_ranges": [["1", "91"]],
+      "status": "covered",
+      "notes": "动作命令门禁策略与拒绝原因文案。"
+    },
+    {
+      "path": "frontend/src/lib/studio-motion.ts",
+      "lines": 48,
+      "covered_ranges": [["1", "48"]],
+      "status": "covered",
+      "notes": "动作回执闸门：场次/回合/时间戳校验与外部 MCP 通道。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P2",
+      "file": "frontend/src/lib/studio-performance.ts",
+      "line": 296,
+      "title": "execute 抢占上一段序列时不清理语义/行走状态，新走位会被旧语义层压成滑步",
+      "detail": "execute() 校验后直接覆盖 queue/index/current 并从 begin() 开始，没有执行与 stop() 对等的场景清理。若上一段当前是 semantic（bow/salute），它不会再走到 next()，studio-performance.ts:291 的 setAvatarSemantic(null) 永不执行；studio-avatar 在 semanticEngaged 期间每帧用 semanticFrame.walk 覆盖 walkAmount，新序列 walk_* 调用的 setAvatarWalk(1) 也被压成 0，直到新序列结束、begin() 遇到空队列才清掉。若上一段是 walk 而被 face/camera/gesture/emotion/wait 开头的新序列抢占，旧 walk 的 setAvatarWalk(1) 同样保留到新序列结束，人物原地迈腿。可达路径：排练面板手动切换 drill（applyDrill 不经过 beginRehearsal/stop）、MCP avatar_cue 在另一段正在执行时到达；同时被覆盖的那一段不会收到 stopped 终态，正在 wait 的 MCP 调用只能等超时。",
+      "expected": "新序列开始前先归还上一段写在场景上的瞬时状态（走位量归零、手势回 neutral、语义层交还），旧动作不得继续影响新序列；被覆盖序列应有终态回报。",
+      "actual": "只替换 queue/index/current，旧语义接管、走路量、手势残留到新序列结束或显式 stop 才清。",
+      "suggestion": "在 execute() 开头做与 stop() 相同的场景清理（可抽成 resetSceneState），再 begin()；若被覆盖的序列需要终态，先 emit stopped 再 emit started。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/lib/studio-performance.ts",
+      "line": 289,
+      "title": "gesture 步骤的 duration 到期后不归位，后续步骤全程保留该手势",
+      "detail": "begin() 对 gesture 调 scene.setAvatarGesture(name) 并把 actionDuration 设为 duration（251-255）；update 到期后走 next()，而 next() 只交还 semantic，不把手势设回 neutral。手势状态只在 stop()、序列结束的 begin() 空队列或下一个 gesture 时改变，所以 SHOW_REHEARSAL 里 2.4s 的 wave 会一直保留到后续 emotion/wait/walk_focus/camera/face 等步骤（例如走到 screen.left 的约 5.9s 期间仍在挥手）；服务端 cue 中 act gesture 后接 go 也会让手势贯穿后续走位。",
+      "expected": "gesture 是带 duration 的瞬时动作，到时（或进入下一动作前）应回到 neutral，除非下一步显式设置新手势。",
+      "actual": "手势保持到整段结束、stop 或下一次 gesture。",
+      "suggestion": "next() 中当前 action 为 gesture 时调用 scene.setAvatarGesture('neutral')，或在 begin() 开始非 gesture 动作前统一清掉手势。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/lib/studio-holo-world.ts",
+      "line": 924,
+      "title": "invalidate 无 id 时只重建当前 desired 世界，缓存中的其它世界与在途加载不会失效",
+      "detail": "接口注释要求“世界改了参数：丢掉缓存、按新定义重建（正在展示的那个立刻重建）”，StudioApp.adoptSnapshot 在 holoWorlds 变化时调用 scene.refreshHoloWorld()（即 invalidate()，无 id）。实现把 target 设为 desired，只删除这一个 layers 条目；其余已缓存世界（之前选过又切走的）继续保持旧几何/材质，且 invalidate 对 loading 中的 world 直接 return，旧参数的 GLB 加载完成后仍会写回 layers。之后切回被改过的世界时，setWorld/ensureLayer 因 layers.has(id) 命中缓存而不会按新定义重建；世界被删除后以同 id 重建也同样被旧缓存挡住。",
+      "expected": "无 id 时应丢弃全部世界缓存并按最新定义重建；有 id 时也应处理该 id 的在途加载并按代次丢弃旧结果。",
+      "actual": "只失效 desired 且只处理已建成的层，其它缓存和在途加载继续沿用旧定义。",
+      "suggestion": "给每个 world id 维护定义指纹/代次；invalidate() 无 id 时清空 layers（含正在展示层的淡出处理）并给 loading 标记失效，或按指纹逐个比对；加载完成时校验代次后再生效。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/lib/studio-holo-world.ts",
+      "line": 828,
+      "title": "GLB 的 yaw 绕 holder 原点旋转，偏心模型的 bbox 中心会偏离 fitGlb 算好的目标位置",
+      "detail": "fitGlb 按“缩放后平移、bbox 中心落在 target”算 offset（offset=target-scale*center）。buildGlbLayer 把该 offset 设成 holder.position，再对同一个 holder 设 rotation.y=yaw，Object3D 组合为 T·R·S，于是 bbox 中心世界坐标变为 target+scale*(R-I)*center。对 x/z 向 bbox 中心不在模型原点的模型（fitGlb 明确支持任意偏移，测试也覆盖偏心模型），yaw 会把模型整体水平挪走：可能离开 spot/x/z 目标、压到站位/镜头走廊清空区或越过圆圈；没有 yaw 时结果正确。",
+      "expected": "yaw 应绕模型 bbox 中心的竖轴旋转，旋转前后中心与底面保持 fitGlb 给定的位置（与 fitGlb 的“偏在哪都不影响结果”一致）。",
+      "actual": "旋转绕本地原点进行，偏心模型的中心被 (R-I)·center·scale 平移，yaw 后摆放位置/占地约束失效。",
+      "suggestion": "把 yaw 放到内层枢轴组并先平移到 bbox 中心，或旋转后重算 offset（水平分量 target-R·S·center，y 保持贴地），并补一个偏心模型 + yaw 的测试。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/lib/studio-glass-screen.ts",
+      "line": 155,
+      "title": "玻璃屏用默认 XYZ 欧拉序设置 (pitch, yaw, 0)，pitch 实际绕世界 X 轴而非本地 X，转身后变成屏内滚转",
+      "detail": "GlassScreenSpec.follow.pitch 的契约是“俯仰（绕本地 X）”，但 group.rotation 默认 XYZ（R=Rx·Ry），rotation.set(pitch, yaw, 0) 等价于先 yaw 再绕世界 X 转 pitch。yaw≠0 时，屏幕法线不再向下俯，而是屏面绕自身法线滚转约 pitch；例如 yaw=90° 时法线保持水平，只有屏面在画面内倾斜。屏跟随数字人 yaw 变化，DOM 内容按 getQuad 的矩阵投影也会跟着歪。",
+      "expected": "先按 yaw 转向，再绕屏幕本地 X 轴 pitch（R=Ry·Rx，即 YXZ 顺序）。",
+      "actual": "默认 XYZ 顺序，pitch 在世界坐标系生效，yaw 后俯仰效果丢失/变成滚转。",
+      "suggestion": "group.rotation.order = 'YXZ' 后再 set(pitch, yaw, 0)，或直接用四元数组合 Ry·Rx；这样 pitch=-0.05 才会在所有 yaw 下保持轻微下俯。"
+    },
+    {
+      "severity": "P3",
+      "file": "frontend/src/lib/studio-rehearsal.ts",
+      "line": 141,
+      "title": "全动作演练的 seconds 短于 cue 实际执行时长，自动切换会在走位中截断（walk.arc.right / walk.show）",
+      "detail": "AvatarDemoPanel 用 Drill.seconds 作为自动下一项的计时（每 0.1s 累加，到点 next()），而 Drill 注释要求走位类给足时间。DRILLS 中 walk.arc.right（141）的 cue 是从走道 s=0 走 17.6m 再 face，17.6/1.25≈14.1s+0.7s≈14.8s，但 seconds=10；自动播放的前一项正是 walk.arc.zero（把人留在 s=0），所以每次都会被截断在走位途中，face 也执行不到。walk.show（142）的 SHOW_REHEARSAL 即便从 CENTER 原地起步也至少约 25.1s（walk_center 0.35 + camera 0.7 + face 0.7 + gesture 2.4 + emotion 0.35 + wait 1.2 + walk_focus 5.87 + camera 0.7 + face 0.7 + gesture 2.2 + walk_center 5.87 + camera 0.7 + face 0.7 + gesture 2.2 + wait 0.5），seconds=24，必然在末尾几步前被切走。test_studio_rehearsal.cjs 用 800×0.05=40s 跑完，不校验 seconds，所以没拦住。",
+      "expected": "演练的停留时长应覆盖该 cue 的最长执行时间（或等 performance done 再自动下一项），保证“完整节目”能整段看到。",
+      "actual": "固定秒数不足，自动播放会在走位/收尾完成前切到下一条。",
+      "suggestion": "按 cue 用同一执行器/路径长度算最坏时长并调大（walk.arc.right ≥15s、walk.show ≥32s），或让面板订阅 performance 的 done 事件后再自动前进。"
+    }
+  ],
+  "notes": "按当前工作树用 read 逐行读完 16 个文件到 EOF（wc -l 实际合计 3771 行；F5 清单每项行数比实际多 1，疑为计数口径差异，这里按实际行数记录）。只读审查，未修改源码/测试/文档，未启动服务/应用、未运行测试、未访问 8765、未读 .env/.private。已对照 docs/milestones.md 避免重复 F-001..F-040。studio-dance / studio-rig / studio-holo-glb / studio-holo-desert / studio-holo-city / studio-holo-layout / studio-focus / studio-turn / studio-ik / studio-ual / studio-command / studio-motion 逐行核对后未发现达到报告门槛的新缺陷。观察（非正式发现，供 M4 口径判断）：studio-focus.ts 的 createStudioFocus/focusPoseFor 状态机在 StudioApp 中从未被 focus() 驱动（真实点击走 startFocusWalk + focusWalkTarget 的另一套计时），StudioApp:1562 的 focus.update 永不进入 active/releasing，?debug 的 __focus 会恒报 idle；若该状态机测试被视为生产行为的回归保护，需要另立条目（与 F-020 的“已漂移接口面”相关）。跨文件候选（应转 StudioApp 批次）：StudioApp.vue:2404/2416 遇到 event.stop 直接 performance.stop() 并 return，丢弃 normalize_cue 返回的 stop 之前步骤，和 docs/architecture.md:183 “stop（前面的步骤照跑，之后的丢弃）”的 cue 语义不一致（后端 app/turn/motion.py:141-142 会保留前面的 sequence 并置 stop）。"
+}

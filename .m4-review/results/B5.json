@@ -1,0 +1,153 @@
+{
+  "batch": "B5",
+  "files": [
+    {"path": "app/__init__.py", "lines": 7, "covered_ranges": [["1", "7"]], "status": "covered", "notes": "包说明；无逻辑。"},
+    {"path": "app/audio/__init__.py", "lines": 3, "covered_ranges": [["1", "3"]], "status": "covered", "notes": "包说明。"},
+    {"path": "app/audio/dsp.py", "lines": 115, "covered_ranges": [["1", "115"]], "status": "covered", "notes": "resample（目标/源采样率语义）、frame_dbfs、NoiseGate 回滞/拖尾状态机已逐行核对。"},
+    {"path": "app/audio/enhance.py", "lines": 412, "covered_ranges": [["1", "412"]], "status": "covered", "notes": "AGC/谱减/门控/VoiceChain 帧对齐与噪声底；离线 CLI resample 参数顺序有问题。"},
+    {"path": "app/audio/mic.py", "lines": 386, "covered_ranges": [["1", "386"]], "status": "covered", "notes": "v1/v2 帧头拆解、seq/零帧/电平体检、诊断环；核对坏帧原样透传与窗口告警。"},
+    {"path": "app/audio/peaks.py", "lines": 84, "covered_ranges": [["1", "84"]], "status": "covered", "notes": "PeakRing 时间分桶、since 增量比较与 WaveCursor 游标复用。"},
+    {"path": "app/audio/pushtap.py", "lines": 83, "covered_ranges": [["1", "83"]], "status": "covered", "notes": "推送 PCM/帧元数据环与 wav/jsonl 导出。"},
+    {"path": "app/audio/vad.py", "lines": 396, "covered_ranges": [["1", "396"]], "status": "covered", "notes": "silero/energy 帧判定、TurnDetector 状态机、模型下载与后端缓存；energy 噪声底衰减有问题。"},
+    {"path": "app/brain/__init__.py", "lines": 52, "covered_ranges": [["1", "52"]], "status": "covered", "notes": "ask 的 DSH→PLAN 兜底链与账本入口。"},
+    {"path": "app/brain/dsh.py", "lines": 254, "covered_ranges": [["1", "254"]], "status": "covered", "notes": "DSH headless 调用、超时/取消、JSON 解析、STATS 与事件发布；清理路径不完整。"},
+    {"path": "app/brain/local.py", "lines": 95, "covered_ranges": [["1", "95"]], "status": "covered", "notes": "本地兜底分支顺序与数据源匹配；材料分支过滤条件与现有写入方不一致。"},
+    {"path": "app/brain/rtc_plan.py", "lines": 78, "covered_ranges": [["1", "78"]], "status": "covered", "notes": "PLAN lane 串行锁、常开流冲突检查、引擎装配与释放。"},
+    {"path": "app/bus.py", "lines": 39, "covered_ranges": [["1", "39"]], "status": "covered", "notes": "SSE 发布、满队列丢最旧与死订阅清理。"},
+    {"path": "app/config.py", "lines": 411, "covered_ranges": [["1", "411"]], "status": "covered", "notes": "env/.env 读取与引擎/凭据/行为开关派生；rtc.json scheme 往返不一致。"},
+    {"path": "app/director/__init__.py", "lines": 3, "covered_ranges": [["1", "3"]], "status": "covered", "notes": "包说明。"},
+    {"path": "app/director/orchestrate.py", "lines": 124, "covered_ranges": [["1", "124"]], "status": "covered", "notes": "准备阶段导演串行合并、并发 pending 与重启续跑；续跑判定只看末行 who。"},
+    {"path": "app/holo_export.py", "lines": 490, "covered_ranges": [["1", "490"]], "status": "covered", "notes": "holo-src 扫描、Blender 子进程、印记/锁与自动登记；取消清理与重导字段同步有问题。"},
+    {"path": "app/holo_worlds.py", "lines": 524, "covered_ranges": [["1", "524"]], "status": "covered", "notes": "世界库校验/CRUD/墓碑/apply/dispatch；嵌套类型校验与增量 update 语义有问题。"},
+    {"path": "app/runtime.py", "lines": 99, "covered_ranges": [["1", "99"]], "status": "covered", "notes": "CTX 单会话不变量、引擎关闭与后台任务强引用。"},
+    {"path": "app/selfcheck.py", "lines": 56, "covered_ranges": [["1", "56"]], "status": "covered", "notes": "关键入口清单与惰性 import 检查。"},
+    {"path": "app/singleton.py", "lines": 45, "covered_ranges": [["1", "45"]], "status": "covered", "notes": "按 state 目录 fcntl 单例锁与降级路径。"},
+    {"path": "app/state.py", "lines": 298, "covered_ranges": [["1", "298"]], "status": "covered", "notes": "状态落盘/跨进程锁/时间戳 rev/缓存/媒体与形象校验；浅拷贝 DEFAULT 有副作用。"},
+    {"path": "app/studio_presets.py", "lines": 363, "covered_ranges": [["1", "363"]], "status": "covered", "notes": "预设校验/CRUD/快照/直播限制（HTTP 强制）；快照 rev 相加会掩盖 state 更新。"},
+    {"path": "app/vision/__init__.py", "lines": 8, "covered_ranges": [["1", "8"]], "status": "covered", "notes": "包说明。"},
+    {"path": "app/vision/client.py", "lines": 117, "covered_ranges": [["1", "117"]], "status": "covered", "notes": "视觉 worker HTTP 客户端、置信度过滤与观察文本拼接。"}
+  ],
+  "findings": [
+    {
+      "severity": "P1",
+      "file": "app/studio_presets.py",
+      "line": 301,
+      "title": "snapshot rev 把两个时间戳 rev 相加，导致 state SSE 变更被 max 掩盖",
+      "detail": "snapshot() 返回 rev = 预设库 rev + 世界库 rev；两个分量都由 max(prev+1, int(time.time()*1000) % 10**9) 生成（studio_presets.py:219、holo_worlds.py:265），量级约为当前毫秒模 1e9。app/http/stage.py:143 又用 rev = max(state.rev, presets.rev) 作为 SSE state 事件的 rev。只要预设库和世界库都写过（两者 rev 非 0），两者之和通常约为 2×当前模值，长期大于 state.rev（约当前模值）；此后仅 state 变化（phase/work/media/自动翻图等不显式 publish 的路径）时 _snapshot().rev 不变，stage.py:_watch_loop 认为文件没变而不再推送 state，直到模回绕或两库再写。",
+      "expected": "任一 state 变化都必须改变推送 rev；组合 rev 应单调且不能被其他库的绝对时间戳长期压住。",
+      "actual": "两库非空后，仅改 state 的变更（阶段、工作条、自动翻图等依赖 watcher 的更新）可能长期不推 SSE；studio 的 phase/mic 等状态来自该事件。",
+      "suggestion": "不要把两个时间戳型 rev 相加：让各库暴露独立分量，由 stage 用元组/哈希/进程内单调计数比较，或把预设库/世界库 rev 改为小整数计数；补回归：同一临时目录写 state+预设+世界后只改 state，断言 _snapshot().rev 改变并会触发 watcher。"
+    },
+    {
+      "severity": "P2",
+      "file": "app/audio/vad.py",
+      "line": 134,
+      "title": "EnergyVad 噪声底无下限衰减：长时间数字静音后环境声被永久判为人声",
+      "detail": "self._floor 只在 not speech 且 level < _floor 时按 0.95 向下衰减，没有下限。前端会发送整帧数字静音（voice-client 的 MIC_FLAG_ZERO；mic.py 也统计 client_zero 并支持连续 10s 全零告警）。约 10 秒静音后 floor≈0；此后任一非零帧都满足 level > floor*attack/release 被判 speech，而 speech=True 时 floor 不再更新，release 阈值仍然≈0。只要没有新的整段数字静音，就再也不会产生 speech_stopped。",
+      "expected": "长时间静音之后，正常底噪与说话仍应有正常的端点判定循环：能进入也能退出 speech，speech_stopped 正常发出。",
+      "actual": "energy 后端（onnxruntime/silero 不可用时的默认降级）可能永久卡在说话态：pump 不再 finish_audio；VoiceChain 的门控与 AGC 也按人声处理环境噪声。",
+      "suggestion": "给 floor 设置与最小可测电平匹配的下限，并允许在持续非语音/低电平段缓慢上抬；补回归：先喂 600 帧全零再喂房间底噪，断言 speech_started/speech_stopped 都能产生。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/audio/enhance.py",
+      "line": 393,
+      "title": "enhance 离线 CLI 的 resample 目标/源采样率传反，非 16k 输入被上采样",
+      "detail": "resample(x, num, den) 的输出长度是 len(x)*num/den；ws.py/rtc.py 所有调用都按 (目标采样率, 源采样率) 传参，但 enhance.main 调用 resample(pcm, sr, SR)。24k→16k 会得到 1.5 倍长的 16k PCM（时长、音高都错），而 CLI 声明输入可为任意采样率。",
+      "expected": "调用 resample(pcm, SR, sr)，输出为 16k 且样本数=输入样本数*16000/sr。",
+      "actual": "非 16k 输入被反向重采样（24k 变成 3:2 上采样），离线 A/B 结论失真。",
+      "suggestion": "交换参数；补 24k/48k wav 的 CLI 回归，校验输出时长与采样率。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/holo_worlds.py",
+      "line": 499,
+      "title": "holo_worlds 对嵌套 params 非对象未校验，dispatch 抛未知异常变 HTTP 500",
+      "detail": "create 的 glb 前置检查（499 行）直接对 (spec.get('params') or {}) 调用 .get；update 的 glb 检查（509-510 行）同理；update 的 params 合并（421 行）对字符串等非 mapping 展开会抛 TypeError。app/http/holo.py 只捕获 KeyError/ValueError，其余异常直接变 500。此问题不同于 F-011 的 body 非对象/坏 JSON：这是对象体内的 params 类型错误。",
+      "expected": "结构错误走 ValueError 并返回 400 + ok:false/why。",
+      "actual": "例如 world={kind:'glb',params:'x'} 触发 AttributeError，update patch={params:'x'} 触发 AttributeError 或 TypeError，HTTP 返回 500。",
+      "suggestion": "在 dispatch/update 入口先校验 params 为 dict（或把 glb 存在性检查移到 clean_world 之后）；补 HTTP 400 回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/holo_export.py",
+      "line": 366,
+      "title": "重导只发增量字段，sidecar 删除的 place/clips/maxHeight/edge 不会从世界记录清掉",
+      "detail": "_register_world 只把 entry 中存在的 place/maxHeight/clips 放进 params，edge 仅存在时放进 palette，然后调用 holo_worlds.update；update 在 421-425 行按 key 合并 params/palette，没有删除/整体覆盖语义。",
+      "expected": "重导成功后世界记录应与当前 sidecar 一致，删除的字段不再生效。",
+      "actual": "从 sidecar 删掉 place、clips、maxHeight 或 edge 后再导出，库里旧值继续保留并影响渲染。",
+      "suggestion": "为 update 增加整体覆盖或显式 null 删除语义，_register_world 以完整规格写入；补删除 sidecar 字段后重导的回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/holo_export.py",
+      "line": 401,
+      "title": "导出任务取消时未终止 Blender 子进程与临时 GLB",
+      "detail": "_run_export 只处理 asyncio.TimeoutError 与 Exception；等待 proc.communicate() 期间任务被取消会抛 CancelledError（BaseException），绕过 _kill、tmp.unlink 与 write_stamp，finally 只 pop _JOBS。子进程以 start_new_session=True 启动（399 行），服务退出/Ctrl-C/取消 watcher 时不会随父进程收到信号。",
+      "expected": "取消/关闭时用 killpg 结束 Blender，并删除 .<stem>.<pid>.glb 临时文件。",
+      "actual": "Blender 继续运行占用 CPU 并留下隐藏临时 GLB；下次启动会再导一份，stamp 也不记录失败。",
+      "suggestion": "捕获 asyncio.CancelledError 后执行与超时相同的 kill+清理再抛出；在 server 生命周期为 watcher 注册取消/关闭清理；补取消回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/config.py",
+      "line": 89,
+      "title": "rtc.json 的 ws:// 引擎回读成 http://，cfg.engine 生成非法 WebSocket URL",
+      "detail": "server.py:213 写 rtc.json 时把 ENGINE.uri 的 ws:// 换成 http://、wss:// 换成 https://；config._rtc_file 只做了 https://→wss://，漏了 http://→ws://。",
+      "expected": "ws 引擎的 base 读回为 ws://（与 wss 一样可被 cfg.engine/registry/XknotRTC 直接使用）。",
+      "actual": "没有 VOICE_ENGINE、依赖 rtc.json 的独立进程会得到 xknot://http://...，registry._from_url 后的 uri 仍是 http://，websockets 连接以非法 WebSocket scheme 失败；e2e/工具使用 cfg._rtc_file 同样拿到错误的 base。",
+      "suggestion": "用 urlsplit/urlunsplit 映射 scheme（http→ws、https→wss），或补上 http://→ws:// 替换；补 rtc.json 的 ws/wss 两例测试。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/director/orchestrate.py",
+      "line": 69,
+      "title": "重启续跑只看最后一行 who，末尾有后台进度行时漏掉未回复的王哥交办",
+      "detail": "live.py cmd_progress 会把 who='后台'、kind='work' 的行写入 prep.jsonl（live.py:611）。resume_pending 当前仅在 rows[-1].who == '王哥' 时才 dispatch；王哥交办后若又记了一条后台进度且没有导演回复，最后一行不是王哥，重启后不再续跑。",
+      "expected": "跳过进度/系统行，若最后一条对话行是王哥且之后没有导演回复则自动续跑。",
+      "actual": "重启后准备页停在“导演正在看”，那条请求不会再得到回复。",
+      "suggestion": "反向找最后一条非后台行判断，或检查最后一条王哥之后是否已有导演行/导演占位行；补末尾夹后台行的回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/brain/dsh.py",
+      "line": 222,
+      "title": "DSH 调用的通用异常/启动期取消路径不清理子进程和 active 计数",
+      "detail": "超时与 CancelledError 分支都会 _kill(proc) 并递减 STATS['active']；但 proc.communicate() 抛其他 Exception 时 222-223 行只递减计数后 re-raise，子进程未杀。另 create_subprocess_exec 在 187 行处于 except Exception 的 try 中，被取消时 CancelledError 不进入任何清理分支，168 行加上的 active 永不复位（last_state 停在 running）。",
+      "expected": "所有失败/取消路径都结束子进程并把 active 恢复到 0。",
+      "actual": "罕见管道异常或启动瞬间取消会留下继续消耗 token 的 DSH 进程，或让 STATS['active'] 永久大于 0。",
+      "suggestion": "通用 except 也 await _kill(proc)；把创建/通信/取消收进同一资源清理路径（try/finally 保证 active--，创建成功则杀进程）；补启动阶段取消的注入测试。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/brain/local.py",
+      "line": 41,
+      "title": "本地兜底的“本场材料”过滤匹配不到当前上传材料行",
+      "detail": "该分支要求 prep 行 kind=='work' 且文本含“【资料”或“收盘”。仓库内上传材料写的是 kind='file'（stage.py:1216）/kind='link'（stage.py:1381）；唯一写 kind='work' 的是 live.py progress（who='后台'），内容是任意进度文本，并不带这两个标记。",
+      "expected": "DSH/PLAN 都失败时，问本场上传材料应能返回对应材料或摘要。",
+      "actual": "材料分支几乎不可达，回退继续落到“查不了”，违反模块“先翻本场材料（有就直说）”的职责说明。",
+      "suggestion": "改为查本场 prep 的 file/link 行（或最新相关文本），保留旧 work 约定做兼容；补“上传文件后 DSH 失败、问材料能拿到”的回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/state.py",
+      "line": 177,
+      "title": "read() 浅拷贝 DEFAULT：无状态文件时 set_work 会改写模块级默认对象",
+      "detail": "out = dict(DEFAULT) 只复制顶层，work/media/avatar 等嵌套对象与 DEFAULT 共享。state.json 不存在或损坏时，set_work(label='', step=...) 会在 296 行直接对 w=read()['work'] 的 steps 赋值，从而永久改动 DEFAULT；之后任何回退默认的读取都会带出这条残留。",
+      "expected": "每次默认读取得到独立对象，模块常量不被调用方修改。",
+      "actual": "DEFAULT['work']['steps'] 被污染，状态文件丢失/损坏后页面会看到旧步骤（media/avatar 等嵌套字段同理会受影响）。",
+      "suggestion": "用工厂函数或 copy.deepcopy(DEFAULT) 返回默认值，或在 set_work 内先深拷贝 work；补“文件不存在时写 step 后 DEFAULT 不变”的回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/holo_worlds.py",
+      "line": 131,
+      "title": "downtown/mesas 数组中的非对象行被静默丢弃，clips 元素被强转",
+      "detail": "_clean_city/_clean_desert 对 downtown/mesas 用 if isinstance(row, dict) 过滤，非 dict 行直接消失而不是报错（例如 downtown:[1] 被存成 []）；_clean_glb 的 clips 用 str(c)[:64] 接受数字/对象。模块声明“多余字段直接拒收（防笔误）”，但这些坏值会被部分接受。",
+      "expected": "数组元素类型不合法时返回 ValueError（HTTP 400），不静默改义。",
+      "actual": "部分坏 world 规格被接受，参数被悄悄截成空列表或字符串；AI 调用方看不到原因。",
+      "suggestion": "对数组元素显式校验类型并报错，不要过滤；补非法元素回归。"
+    }
+  ],
+  "notes": "按分配清单逐行用 read 读完 25 个文件到 EOF（未运行测试/应用/服务，未访问 8765，未读 .env/.private）。分配行数比实际 wc -l 多 1/文件（末尾换行计一行的口径），covered_ranges 按分配数字区间记录，实际内容已读至 EOF。新发现 12 条（P1×1、P2×1、P3×10），未重复 F-001..F-040；其中 rev 相加问题的组合点 app/http/stage.py:143 在另一文件，但根因与修复落点在 studio_presets.py:301。"
+}

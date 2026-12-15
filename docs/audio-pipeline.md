@@ -137,7 +137,7 @@ python3 -m app.audio.mic --in .private/last-mic.wav
 # 谱减效果（离线）
 python3 -m app.audio.enhance --in .private/last-mic.wav --out /tmp/clean.wav
 # VAD 时序
-python3 tools/probe_vad_timing.py
+python3 tools/probe_vad_timing.py --wav .private/last-mic.wav
 ```
 
 回归：`tests/test_mic.py`（帧协议/体检）、`tests/test_enhance.py`（AGC/谱减/静音门）、

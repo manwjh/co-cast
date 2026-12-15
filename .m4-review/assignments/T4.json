@@ -1,0 +1,115 @@
+{
+  "batch": "T4",
+  "area": "tests/tools",
+  "total_lines": 4241,
+  "files": [
+    {
+      "path": "tests/e2e/oracles.py",
+      "lines": 100
+    },
+    {
+      "path": "tests/test_anim_golden.py",
+      "lines": 246
+    },
+    {
+      "path": "tests/test_anim_locomotion.cjs",
+      "lines": 51
+    },
+    {
+      "path": "tests/test_anim_pose.cjs",
+      "lines": 359
+    },
+    {
+      "path": "tests/test_anim_tuning.cjs",
+      "lines": 87
+    },
+    {
+      "path": "tests/test_clock_live_real.py",
+      "lines": 158
+    },
+    {
+      "path": "tests/test_cues.py",
+      "lines": 189
+    },
+    {
+      "path": "tests/test_engine.py",
+      "lines": 122
+    },
+    {
+      "path": "tests/test_enhance.py",
+      "lines": 171
+    },
+    {
+      "path": "tests/test_gate.py",
+      "lines": 98
+    },
+    {
+      "path": "tests/test_holo_export.py",
+      "lines": 212
+    },
+    {
+      "path": "tests/test_holo_worlds.py",
+      "lines": 273
+    },
+    {
+      "path": "tests/test_identity.py",
+      "lines": 179
+    },
+    {
+      "path": "tests/test_idle_turn.py",
+      "lines": 165
+    },
+    {
+      "path": "tests/test_jobs.py",
+      "lines": 80
+    },
+    {
+      "path": "tests/test_mic.py",
+      "lines": 221
+    },
+    {
+      "path": "tests/test_motion.py",
+      "lines": 416
+    },
+    {
+      "path": "tests/test_persona_apply.py",
+      "lines": 169
+    },
+    {
+      "path": "tests/test_stage_lane.py",
+      "lines": 57
+    },
+    {
+      "path": "tests/test_state_cache.py",
+      "lines": 64
+    },
+    {
+      "path": "tests/test_studio_backdrop.cjs",
+      "lines": 71
+    },
+    {
+      "path": "tests/test_studio_performance.cjs",
+      "lines": 115
+    },
+    {
+      "path": "tests/test_studio_presets.cjs",
+      "lines": 133
+    },
+    {
+      "path": "tests/test_studio_presets.py",
+      "lines": 202
+    },
+    {
+      "path": "tests/test_studio_rehearsal.cjs",
+      "lines": 124
+    },
+    {
+      "path": "tests/test_studio_rig.cjs",
+      "lines": 138
+    },
+    {
+      "path": "tests/test_studio_window.cjs",
+      "lines": 41
+    }
+  ]
+}

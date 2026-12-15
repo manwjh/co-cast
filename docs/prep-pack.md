@@ -21,10 +21,12 @@
 | `sessions/<id>/meta.json` | `live.py start/title/topics` | 舞台、`/__meta`、分发 |
 | `sessions/<id>/prep.jsonl` | 准备页 / `live.py reply` | 导演、`distill`、热词抽取 |
 | `sessions/<id>/brief.md` | `distill` → `compile_brief` 补身份行 | `build_prompt` 的 `【本场简报】` |
-| `sessions/<id>/hotwords.json` | `pack.save_entries`（自动抽取 + 手动合并） | ASR 归一、`【本场专名】`、`topics.suggest`、准备页热词条 |
+| `sessions/<id>/hotwords.json` | `pack.save_entries`（自动抽取 + 手动合并） | ASR 归一、`【本场专名】`、`topics.suggest` |
 | `sessions/<id>/hotwords.edits.json` | `/__hotwords` 手动增删 | `save_entries` 合并（added 优先，removed 是墓碑） |
 | `sessions/<id>/outline.json` | `compile_brief` | 舞台分段 / 卡片 |
 | `sessions/<id>/claims.jsonl` | `compile_brief` | `knowledge.block`（assist 先查） |
+| `sessions/<id>/prepared.jsonl` | `pack.compile_brief` | `/rtc` prompt 的预研块、assist 预研命中 |
+| `sessions/<id>/tradeoffs.json` | `pack.compile_brief` | `compile_pack`（进入 `pack.json` manifest） |
 | `sessions/<id>/cards.json` | `compile_brief`（优先从 outline） | 舞台 |
 | `sessions/<id>/slides.json` | `show/slides.py`（outline + 热词生成 cues） | 自动翻图、手动翻图 |
 | `sessions/<id>/pack.json` | `compile_pack` | 观测台 / 排障 |
@@ -35,9 +37,13 @@
 ```json
 {"version": 1, "compiled_at": "...", "brief_chars": 812,
  "cards": 4, "slides": 4, "slides_registered": 4,
- "hotwords": 12, "outline": 4, "claims": 18,
+ "hotwords": 12, "outline": 4, "claims": 18, "prepared": 3,
+ "tradeoffs": ["先查本场资料，再决定要不要联网"],
  "warnings": ["话题为空（平台分发没抓手）"]}
 ```
+
+`slides` / `slides_registered` 仅在传入渲染结果时出现；`slides_error` 仅在渲染失败时出现。
+`prepared` 是预研条数，`tradeoffs` 是取舍数组。
 
 ## 开播初始化实际顺序
 
@@ -67,7 +73,7 @@
 | 角色隔离 | `compose.current_roles` | 半拍 + 王哥档案 | 常驻 | 不刷 |
 | 本场语义 | `distill` → brief | `【本场简报】` | ≤1.5k 字 | phase live / patch |
 | 专名 | `pack` / `hotwords` | `【本场专名】` | ≤40 条 | 30s 缓存 |
-| 实时事实 | `knowledge` / `research` | `【本轮资料】` | ≤1.8k 字 | 每轮 / 委托后 |
+| 本场资料 | `research` | `【本场查到的资料（可以当作事实引用，不必再查一遍）】` | ≤1200 字 | 委托后下一轮 patch |
 | 状态行为 | `compose.skills_for` | 听 / 译 / 看 / 静音 | 小 | state 变 |
 | 上下文 | `_recent_block` / `notes` | 最近对白 / 笔记 | 小 | 续接 / 聆听 |
 | 跨场记忆 | `show/memory.py` | 不进 prompt，delegate 召回 | — | 按需 |
@@ -75,6 +81,9 @@
 
 **明确不给 `/rtc` 的**：原始 prep、`meta`、20 条 claims、outline、cards。
 claims 走 `claims.jsonl`（`knowledge.block` 按相关度取），outline 走舞台，cards 走画面。
+
+`show/knowledge.py` 的 `【本轮知识库 · 先查这里，再决定要不要联网】` 只用于导演
+assist prompt（每次委托预算 ≤1800 字），不进 `/rtc` prompt。
 
 ## 热词格式
 
@@ -101,13 +110,10 @@ XKnot｜xknot, X-not｜产品｜4
 - `topics.suggest`：按权重取前 3 个干净词。
 - 内容侧：claims / 卡片 / 检索统一用 canonical。
 
-准备页（`/`）的热词条每 1.5s 拉一次 `GET /__hotwords?refresh=1`；点 × 删除，
-输入框回车添加（`POST /__hotwords {action:"add"|"remove", canonical}`）。
-手动增删落在 `hotwords.edits.json`：added 优先，removed 是墓碑，
-自动抽取和开播编译都不会把手动结果冲掉。
-
-> 现状：准备阶段的对词入口已经搬到演播室的悬浮准备屏；热词条、改标题 / 人设的
-> 页面入口暂未跟着搬过去，`/__hotwords` 与 `/__identity` 接口仍在。
+当前前端没有热词管理 UI（也没有 `/__hotwords` / `__identity` 调用）；`/` 已由舞台页
+接管，准备阶段的对词入口在演播室的悬浮准备屏。手动增删仍可通过服务端 API
+（`POST /__hotwords {action:"add"|"remove", canonical}`）；`hotwords.edits.json`
+里 added 优先、removed 是墓碑，自动抽取和开播编译都不会把手动结果冲掉。
 
 服务端目前没有热词配置接口（`session.config` 里塞 hotwords 会被忽略），
 所以 v1 是“事后纠错 + prompt 理解”；有了接口，同一份 `hotwords.json` 直接喂。

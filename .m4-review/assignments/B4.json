@@ -1,0 +1,47 @@
+{
+  "batch": "B4",
+  "area": "app.http",
+  "total_lines": 2893,
+  "files": [
+    {
+      "path": "app/http/__init__.py",
+      "lines": 3
+    },
+    {
+      "path": "app/http/avatar_io.py",
+      "lines": 107
+    },
+    {
+      "path": "app/http/holo.py",
+      "lines": 75
+    },
+    {
+      "path": "app/http/hotwords.py",
+      "lines": 52
+    },
+    {
+      "path": "app/http/rtc_config.py",
+      "lines": 137
+    },
+    {
+      "path": "app/http/sky.py",
+      "lines": 173
+    },
+    {
+      "path": "app/http/stage.py",
+      "lines": 1517
+    },
+    {
+      "path": "app/http/studio.py",
+      "lines": 82
+    },
+    {
+      "path": "app/http/vision.py",
+      "lines": 89
+    },
+    {
+      "path": "app/http/voice.py",
+      "lines": 658
+    }
+  ]
+}

@@ -1,0 +1,63 @@
+{
+  "batch": "B7",
+  "area": "show B",
+  "total_lines": 2023,
+  "files": [
+    {
+      "path": "show/__init__.py",
+      "lines": 1
+    },
+    {
+      "path": "show/compose.py",
+      "lines": 316
+    },
+    {
+      "path": "show/cues.py",
+      "lines": 259
+    },
+    {
+      "path": "show/director.py",
+      "lines": 100
+    },
+    {
+      "path": "show/distill.py",
+      "lines": 194
+    },
+    {
+      "path": "show/memory.py",
+      "lines": 147
+    },
+    {
+      "path": "show/prep.py",
+      "lines": 64
+    },
+    {
+      "path": "show/publish.py",
+      "lines": 57
+    },
+    {
+      "path": "show/render_slides.py",
+      "lines": 280
+    },
+    {
+      "path": "show/slides.py",
+      "lines": 123
+    },
+    {
+      "path": "show/speech.py",
+      "lines": 68
+    },
+    {
+      "path": "show/topics.py",
+      "lines": 77
+    },
+    {
+      "path": "show/transcript.py",
+      "lines": 167
+    },
+    {
+      "path": "show/view.py",
+      "lines": 170
+    }
+  ]
+}

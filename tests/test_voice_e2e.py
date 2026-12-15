@@ -11,6 +11,7 @@
 用模拟引擎而不是云端：要可重复、不花钱、不占那唯一的会话。
 """
 import asyncio, json, os, shutil, socket, subprocess, sys, tempfile, time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -86,8 +87,17 @@ async def main():
         try:
             with urllib.request.urlopen(r, timeout=20) as resp:
                 return resp.status, json.loads(resp.read().decode() or "{}")
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read().decode() or "{}")
+            except Exception:
+                return e.code, {}
         except Exception as e:
             return 0, {"why": str(e)[:50]}
+
+    st, d = post("/__restart", {})
+    (ok if st == 400 and not d.get("ok") else bad)(
+        "没有当前场次时 /__restart 拒绝", "%s %s" % (st, str(d)[:60]))
 
     subprocess.run([sys.executable, "live.py", "start", "端到端自测", "验证语音链路"],
                    env=env, capture_output=True, cwd=str(ROOT))

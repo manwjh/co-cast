@@ -37,7 +37,7 @@
 | | 王哥的委托（准备） | 半拍的委托（直播） |
 | --- | --- | --- |
 | 产物 | 四节展开建议，写回 `prep.jsonl` 给人看 | 一段客观事实。旧契约回传 `assist.result`；pull 契约（`features=assist.pull`）正文存 `delegations/`、只回 `assist.done` 摘要，按 `assist.fetch` 取正文。两种都落 `research.jsonl`（本轮知识库） |
-| 收口 | 不杀在跑的；连发的多条并成一次，跑完再带最新快照补一次 | 不杀进程，转后台查完为止（§4 硬约束 3） |
+| 收口 | 不杀在跑的；连发的多条并成一次，跑完再带最新快照补一次 | 不杀进程，转后台查完为止（显式 `assist.canceled` 才会取消；§4 硬约束 3） |
 | 入口 | 打字 / 上传 / 链接 → `app/director/orchestrate.dispatch()` | `assist.request` → `app/turn/assist.py::AssistManager.run` |
 
 共同约定：**一次委托 = 一次 DSH**。别再为某一边拆成多次调用——分节调用是
@@ -81,7 +81,7 @@ PLAN 时代（单次 ~300 字上限）的遗留，DSH 主路径没有这个限�
 - **先落库再 done**：索引写成功才算「可取」；
 - **显式 canceled 才是终态**：停任务 + 删正文 + 回 `done(canceled, revision+1)`；
   turn 结束/打断/超时照旧不杀任务；
-- **重连补报**：最近 10 分钟未过期的 done 重发，/rtc 按 id+revision 去重；
+- **重连补报**：最近 10 分钟未过期、且尚未被 fetch 取回的 ok done 重发（同一 conversation_id），/rtc 按 id+revision 去重；
 - **正文不进日志**：只打 id/status/字数/字节数。
 
 详见 [`rtc-protocol.md` §5.1](rtc-protocol.md)。
@@ -144,7 +144,7 @@ prompt 带过去（`view.slice_for()`，≤600 字，追加在准备记录之后
   服务端首帧对齐到全场时钟，之后按帧长换算。VAD 收口时 `show/speech.py` 把这段
   写进 `sessions/<id>/speech.jsonl`，`user.said` 行带同一区间——「这句话对应哪段
   音频」可以直接反查。
-- **随包给 /rtc**：`features=clock,hold` 协商成功后，端侧把同一把尺子交给网关
+- **随包给 /rtc**：`features=clock` 协商成功后（`hold` 可选；Live 默认用 `VOICE_FEATURES_REMOVE=hold` 移除），端侧把同一把尺子交给网关
   ——`clock.hello`（`origin_epoch_ms` + `client_mono_ms`）、15s `clock.ping`、
   每段 VAD 的 `audio.meta start/end`。服务端据此做打断切点（`played_ms`）和
   开口即停声（`hold`）。`capabilities.clock.enabled=false` 时一个时间帧都不发。
@@ -191,7 +191,7 @@ prompt 带过去（`view.slice_for()`，≤600 字，追加在准备记录之后
 SSE `motion`）、MCP `mcp/motion_server.py` 的四个工具：`avatar_cue`（受理即返回；可选 `wait` 等到
 终态，默认 20 s、上限 30 s）、`avatar_status`、`avatar_stop`、`holo_world`（走 `/__holo`，见 §1.8）。
 `GET /__motion/status` → `{running, feedback(最近终态), pending(turn_id/steps/source/age_s/settled), avatar}`；
-执行进度看 `pending.settled`。动作不按阶段门控，只有排练中 / 数字人未就绪会拒绝（返回 `reason`）。
+执行进度看 `pending.settled`。动作不按阶段门控；排练中 / 数字人未就绪（`not-ready`），或没有舞台/控制台接收方（`no-client`）时会拒绝，`POST /__motion` 返回 503。
 
 ---
 
@@ -256,18 +256,20 @@ Live/
 
 主线：`http → turn → (audio, agentic_rtc, brain) → show/prompts`，不允许反向。
 
-已知例外（都是有意为之，改动时要一并想清楚）：
+已知例外与冻结项（改动时要一并想清楚）：
 
-- `agentic_rtc/registry.py`、`adapters/xknot_rtc.py` 读 `app.config`：它们是装配点，
-  纯接口仍只放在 `ports.py` / `protocol.py`。
+- `agentic_rtc/` 的 `registry.py`、`adapters/xknot_rtc.py`、`adapters/local_say.py`、
+  `mock_server.py` 读 `app.config`，`adapters/xknot_rtc.py` 另用 `show.logging_setup`；
+  这些跨层引用已在 `lint_gate` 基线冻结，纯接口仍只放在 `ports.py` / `protocol.py`。
 - `app/brain/rtc_plan.py` 引用 `app.turn.hub`：PLAN 也需要 lane 身份，并要检查
   「直播常开流在跑」。
-- `show/director.py` 调用 `app.brain.ask`：它是「导演 prompt + brain 调用」的适配层，
-  不是纯数据模块。
-- `show/attribution.py` 在 `current()` 里惰性读 `app.state`；`app.state.update()`
-  反向调 `attribution.invalidate()`。两侧都是惰性 import，没有导入期循环。
-- `show/recorder.py`、`logging_setup.py`、`brief.py`、`memory.py`、`doctor.py` 读
-  `app.config`：config 是共享叶子，不参与编排。
+- `show/director.py` 调用 `app.brain.ask`、`app.turn.capabilities`，`show/distill.py`
+  调用 `app.brain.ask`：它们是「导演 prompt / 慢活 + 上层调用」的适配层，不是纯数据模块。
+- `show/attribution.py`、`show/clock.py`、`show/slides.py` 在函数内惰性读 `app.state`；
+  `show/cues.py` 直接读写 `app.state`（自动翻图与上屏入口共用它），并读 `app.config`。
+  `app.state.update()` 反向调 `attribution.invalidate()`，没有导入期循环。
+- `show/recorder.py`、`logging_setup.py`、`brief.py`、`memory.py`、`doctor.py`、
+  `cues.py` 读 `app.config`：config 是共享叶子，不参与编排。
 
 除以上例外，`show/` 不 import `app` 编排层 / `agentic_rtc` / `server` / `live`。
 
@@ -295,10 +297,10 @@ Live/
 一轮对话的端到端链路（详见 [`audio-pipeline.md`](audio-pipeline.md)）：
 
 ```
-麦克风 48k → AEC/NS → 降采样 16k → WS 帧(640B) → 拆帧/体检
+麦克风 48k → AEC/NS → 降采样 16k → WS 帧(648B，含 8B v2 帧头) → 拆帧/体检
   → VAD + AGC + 谱减 + 静音门(-42dBFS) → 端点 VAD 判「说完」→ rtc_q
   → /rtc：ASR 转写 → finish_text → LLM 决策(none/inline/stream)
-  → llm.delta/音频(24k) → 舞台页播放队列(48k) → 扬声器
+  → llm.delta/音频(48k，默认 Opus；PCM 回滚 24k) → 舞台页播放队列(48k) → 扬声器
 ```
 
 ---
@@ -310,7 +312,7 @@ Live/
 2. **本地 VAD 判「说完」，云端 LLM 判「答不答」**：`finish_text` 只交转写，轮次由服务端
    `session.state responding` / `response.created` 开启（`none` 决策静默，不造假回合）。
 3. **assist 委托不堵主链**：`assist.request` 交后台任务，等待期由 `deadline_ms`/`LIVE_KEEPALIVE`
-   顶住，超时/打断不杀进程（结果写 `research.jsonl` 下轮回注）。
+   顶住，超时/打断不杀进程（显式取消除外；结果写 `research.jsonl` 下轮回注）。
 4. **录音 / 状态写盘失败不影响直播**：写失败降级不抛。
 5. **多标签只允许一个 leader 跑引擎/开麦/出声**；所有舞台页都通过同一份广播
    接收文本、阶段与回合状态，但音频二进制只发给 leader（否则两个窗口会双声）。
@@ -434,7 +436,7 @@ Live/
 - **导演侧不建统一队列 / 预取 / 悬空主动提示**（原 `director-plan.md` 的 P1/P2，
   2026-12-07 评估后搁置）。注意：**并发委托是真实预期**，不是低频——等待期不
   `await`，用户继续追问会打断并开新 turn 再发 `assist.request`，多个 DSH 子进程
-  同时跑，所以有 `_PULL_MAX=8` + busy 拒绝 + 同 id 幂等（协议 §5.1 §6）。不做的
+  同时跑，所以有并发上限 8（`AssistManager._max`）+ busy 拒绝 + 同 id 幂等（协议 §5.1 §6）。不做的
   理由是：① 并发准入已被 8 槽 busy 拒绝处理，而「排队」在直播里只会更晚（原
   plan §5.2 自己也写 delegate 回 busy 不排队）；② 统一队列要合并的 prefetch /
   review 根本不存在，compile（准备编译）发生在开播前、与直播 delegate 时间不

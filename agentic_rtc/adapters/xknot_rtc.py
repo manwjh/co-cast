@@ -301,9 +301,9 @@ class XknotRTC(VoiceEngine):
                 raise EngineError("session.created 不是 JSON，服务端协议可能变了")
             m = json.loads(raw)
             if m.get("event") != EV_SESSION_CREATED:
-                # 服务端装不上 libopus 时，这里分不清是哪个方向被拒：两边一起记。
                 self.uplink.note_reject(m)
                 self.downlink.note_reject(m)
+                if m.get("event") == EV_FINISH: await self._on_finish(m)
                 raise EngineError(f"期望 {EV_SESSION_CREATED}，收到 {m.get('event')}")
         except asyncio.TimeoutError as e:
             await self._drop_ws()

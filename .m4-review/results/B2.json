@@ -1,0 +1,159 @@
+{
+  "batch": "B2",
+  "files": [
+    {
+      "path": "app/turn/core.py",
+      "lines": 674,
+      "covered_ranges": [["1", "350"], ["351", "674"]],
+      "status": "covered",
+      "notes": "共享运行时/常量/缓存、prompt 拼装、语气词与归属判定、广播、上行体检、TTS 串行锁。逐行核对了锁超时语义、跨场缓存重置、门控回退与错误路径。"
+    },
+    {
+      "path": "app/turn/rtc.py",
+      "lines": 1461,
+      "covered_ranges": [["1", "500"], ["501", "1000"], ["1001", "1461"]],
+      "status": "covered",
+      "notes": "常开流 rtc_loop 的回合状态机/委托/时钟/看门狗、聆听翻译 lane、阶段切换、nudge/reset_context。逐行核对了无事件路径、异常清理、turn_state 契约、终态事件与文字抢占。"
+    },
+    {
+      "path": "app/turn/ws.py",
+      "lines": 731,
+      "covered_ranges": [["1", "400"], ["401", "731"]],
+      "status": "covered",
+      "notes": "语音 WS 接入、leader 选举与重连 supervisor、上行音频前处理/门控/缓冲、手动 TTS 与文本指令。逐行核对了多连接状态、输入校验、异常路径与缓冲区处理。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P2",
+      "file": "app/turn/core.py",
+      "line": 663,
+      "title": "_SafeLock 超时后仍进入临界区，TTS 串行化实际失效",
+      "detail": "__aenter__ 在 8 秒内拿不到锁时只记录「跳过本次占用」并返回 held=False 的上下文，调用方（ws.py:696 的 speak、app/http/voice.py:633 的 nudge）未检查 held，照常执行 ENGINE 的 turn()/stream_engine_tts。一个长 TTS/临时会话持锁超过 8 秒时，第二个请求会与它并发使用同一个 ENGINE 连接（同一 ws 与会话状态），两轮事件互相消费/打断，恰好是这把锁要防的场景。",
+      "expected": "拿不到锁时跳过本次受保护操作（抛超时或返回失败），绝不并发进入引擎临界区。",
+      "actual": "超时后仍执行受保护代码，只是 __aexit__ 不释放（本来也没拿到），仅多一条 warning。",
+      "suggestion": "让 __aenter__ 超时后抛异常或暴露 held 供调用方中止（跳过本次发声/自述），不要在未持锁时继续；补并发 nudge/speak 的回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/core.py",
+      "line": 281,
+      "title": "is_muted 的会话 mode 兜底在静音写盘失败时不会生效",
+      "detail": "静音入口 app/http/voice.py:609-613 先 state.set_muted(on)（失败只记 warn），再把 sess.mode 设为 silent；is_muted（270-281）只在读取 state 抛异常时才落到 getattr(sess, mode) == silent 的兜底。写盘失败时 state 仍可读且保留 muted=false，is_muted 直接返回 False，session 级 silent 被忽略，静音实际失效且没有违反可见状态。",
+      "expected": "state 写盘失败时会话已标记的 silent 应能兜底生效；兜底语义与注释一致。",
+      "actual": "只要 state 读取成功就永远不看 sess.mode，兜底在它要覆盖的失败模式下不可达。",
+      "suggestion": "读取 state 成功后也合并 getattr(sess, mode, talk) == silent，或写盘失败时记录内存静音标志并优先判定；补写盘失败的静音回归。"
+    },
+    {
+      "severity": "P2",
+      "file": "app/turn/rtc.py",
+      "line": 938,
+      "title": "回声判定在发字幕/落记录之后，AI 自己的回声仍被当成用户发言",
+      "detail": "EV_FINISH_TEXT 流程先在 912 行广播 ASR 字幕、926 行写 user.said、929 行落 last-mic，938 行才做 is_echo 判断并 continue。引擎把 AI 上一句回答当用户 ASR 回传时，虽然不会触发新一轮，但该回声已经作为「王哥」的字幕发到页面、写进 audio.jsonl、进入 _emit_asr 的 view.note / cues.feed（who=王哥 且 live 时可自动翻图），之后 _recent_block 还会把回声当用户说过的话补回 prompt。",
+      "expected": "命中回声时整条转录不进入页面、记录、视图和自动翻图，最多保留一条日志。",
+      "actual": "只跳过扣扳机，字幕、记录、视图与端侧感知副作用都已发生。",
+      "suggestion": "把 is_echo 判定前移到 _emit_asr/_record_said 之前（或在判定通过后再广播/记录），并补回声路径不产生 user.said/view/cue 副作用的回归。"
+    },
+    {
+      "severity": "P2",
+      "file": "app/turn/rtc.py",
+      "line": 1059,
+      "title": "看门狗/文字超时自行收尾后，旧轮的 response.canceled/done 会改写当前回合",
+      "detail": "watchdog 在 487-520 行本地 reset turn、emit ai_done(timeout) 并调用 eng.cancel；_abort_turn_for_text（551-555）和 668-672 的 1.5 秒超时路径也直接本地归零。之后服务端对旧轮补发的 response.canceled（1047-1092）与 response.done（1093-1133）没有按 turn_id 或已废弃回合过滤，会再次无条件 turn.answering=False、sess.end_turn()、_am.drop，并再 emit 一次 ai_done/interrupted（甚至 ai_cut）。若此时新轮已经开始，新轮的 answering/busy 会被清掉。mock 网关对 cancel 会回 response.canceled，路径可复现。",
+      "expected": "本地已强制结束的回合，其迟到终态事件只记日志/不改变当前回合，也不会重复发终态事件。",
+      "actual": "旧轮终态事件无条件重置当前状态并重复发 ai_done/interrupted。",
+      "suggestion": "记录被强杀/放弃的 turn id（服务端终态事件带 turn_id），处理 response.canceled/done 时先比对当前 turn.id，旧轮只记录；补「看门狗超时后新轮开始、旧 canceled 迟到」回归。"
+    },
+    {
+      "severity": "P2",
+      "file": "app/turn/rtc.py",
+      "line": 559,
+      "title": "finish_audio 后从不进入 waiting，_release_waiting 永不生效；turn_state 还写入协议外的 awaiting",
+      "detail": "docs/architecture.md §5.2 定义 Session.turn_state 只有 listening/waiting/responding，waiting=已发 finish_audio、等服务端开轮，busy() 在等待/回答期间为真。实际只有 rtc_loop.begin_turn 在 541 行调用 sess.begin_turn()（置 waiting），随后 828/848 行立刻 mark_responding（中间只有 emit 的让出）；本地 VAD/文字提交发送 finish_audio 后没有任何地方置 waiting。因此 waiting 不可观察，_release_waiting 559 行的 `sess.turn_state == waiting` 永远不成立（且还要求 turn.answering，此时必为 False），判定宽限窗内 sess.busy() 为 False，_barge_text/nudge 会把 2.5 秒决策窗当空闲：用户此时打字会直接发 text+finish_text 而不先 cancel，可能与上一句语音的决策并发。另外 832 行把 turn_state 写成 awaiting，不在文档声明的三个值内，health 会暴露该非法值。",
+      "expected": "发出 finish_audio 即进入 waiting，由服务端 responding/response.created 或 none 收尾退出，busy() 覆盖整个决策宽限窗；turn_state 取值与文档一致。",
+      "actual": "waiting 永不设置、_release_waiting 为死代码、宽限窗被当作空闲，且出现第 4 个取值 awaiting。",
+      "suggestion": "在槽位提交（pump 触发/文字提交）后显式进入 waiting，none/listening 兜底退出；修正 _release_waiting 的 turn.answering 前提；awaiting 要么登记进契约文档与 health，要么归到 responding+独立字段。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/rtc.py",
+      "line": 356,
+      "title": "rtc_loop 初始化在 try/finally 之外，异常会遗留 rtc_q 并让 supervisor 误判就绪",
+      "detail": "带 finally 的 try 从 658 行才开始（finally 1191-1209 才清 rtc_q、取消 pump/clock/看门狗）。但 356 行已设置 sess.rtc_q=q、383 行设置 sess.engine=eng、432 行已创建 _clock_task；其中 431 行 await eng.clock_ping(...)（以及 _bind_clock 内 _clock.available()）不在 try 内，发送失败等情况会直接抛出。异常后 rtc_loop 退出却遗留 rtc_q 非 None、无 pump/收流；supervisor 下一轮在 ws.py:202 用 `ready_once = sess.rtc_q is not None` 会立刻判为已就绪，从而跳过 rtc_setup_deadline 建流看门狗，WS 上行也会继续灌进废弃队列。",
+      "expected": "任何失败路径都经过统一 finally 清理 rtc_q/已建任务；supervisor 的就绪判定只认本轮 rtc_loop 写入的队列。",
+      "actual": "初始化段异常绕过 finally，遗留 rtc_q/engine 状态并误导 supervisor 的就绪与超时判定。",
+      "suggestion": "把 try/finally 前移到创建 rtc_q 之前，或单独保护 clock_ping/clock 初始化；ready_once 改由本轮 task 的显式信号置位，不要读上一轮可能遗留的 rtc_q。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/rtc.py",
+      "line": 1372,
+      "title": "reset_context 不清 _HOT，上一场热词缓存跨场残留最多 30 秒",
+      "detail": "换场/重开调用 reset_context（1370-1392）清 _SHOW、_MEM 及若干 ACT 键，但 core.py:144-158 的 _HOT 热词 30 秒缓存没有清。build_prompt 每次都拼 _hotwords_block()，因此新一场开播后最多 30 秒内 prompt 与 session.config.patch 仍带上一场的专名表，直到缓存过期。",
+      "expected": "换场清空全部场次级缓存，与 _SHOW/_MEM 一致。",
+      "actual": "旧场热词块残留到新场 prompt。",
+      "suggestion": "在 reset_context 中把 _HOT 一并无效化（或增加 core.reset_caches() 统一清空并测试）。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/rtc.py",
+      "line": 1446,
+      "title": "非直播期 nudge 绕过静音/观看门控",
+      "detail": "直播分支在 1426 行检查 is_muted(sess) or is_watching() or hold_once；但 rtc_q 为 None 时走 1437-1446 的临时会话 _pump 路径，完全不检查 mute/watching（也不检查 phase）。准备阶段用户点了静音后执行 /__nudge（live.py nudge 可用），仍会开临时 CHAT 会话合成并播放音频，违背「准备期间让台上闭嘴」。",
+      "expected": "临时自述路径与直播路径使用同一组静音/观看/hold 门控。",
+      "actual": "静音状态下 nudge 仍会出声。",
+      "suggestion": "在临时会话分支前复用 1426 行的门控判断并返回 False，补 nudge+mute 回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/rtc.py",
+      "line": 1449,
+      "title": "nudge 空回答时重复发送 ai_done",
+      "detail": "_pump 正常收到 ResponseDone 时无论 answer 是否为空都在 155 行 emit 一次 ai_done；nudge 在 1447-1450 行判断内容不足 2 字后又 emit 一次 ai_done empty。提示词明确要求模型没有话说时只回一个「无」字，所以这是常规路径而非异常分支，页面会收到同一轮两个终态事件。",
+      "expected": "一轮自述只发一个 ai_done（空回答至多带 empty 标记一次）。",
+      "actual": "空/短回答收到两个 ai_done。",
+      "suggestion": "由一处统一发终态：_pump 对空回答不发 ai_done，或 nudge 判断为空时不再补发。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/rtc.py",
+      "line": 298,
+      "title": "引擎不支持 full 时 rtc_loop 静默返回，supervisor 无限重试并累积重连数",
+      "detail": "rtc_loop 开头对 ENGINE is None 或 caps 不支持 full 直接 return（298-299），没有日志，也没有像 replaced/busy 那样设置 sess.rtc_stop。_rtc_supervisor 只看到任务快速结束，按瞬时断线处理：每次 log「建流：第 N 次尝试」（ws.py:198）、退避 0.6→10 秒无限重试并累加 ACT[rtc_reconnects]。引擎能力是启动期固定的，永远不可能成功；页面只能看到不断增长的重连数与 stream=false，没有根因。",
+      "expected": "能力不支持属于永久配置错误，应停止自动重连并给一次可见原因。",
+      "actual": "无限重试、周期日志噪音、健康指标被污染且缺少原因提示。",
+      "suggestion": "设置 sess.rtc_stop 并 emit 一条明确的 log；或让 supervisor 识别该退出原因后停止重试。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/ws.py",
+      "line": 462,
+      "title": "关闭静音门后 last_voice 永不刷新，主动续期把有人声当安静",
+      "detail": "sess.last_voice 的唯一写入点（462）位于 if sess.noise_gate is not None 分支的 else 里。NOISE_GATE_DB<=-120 时 sess.noise_gate=None（152 行），整个分支不执行，last_voice 只在 rtc_loop 启动时赋值（rtc.py:360）。rtc_loop 用 quiet_since = max(sess.last_voice, ...)（736-739）判断「真正安静」并以此决定主动续期，因此关闭静音门时即便 VAD 持续判到人声，安静判定也不再反映说话，长段语音期间可能触发 IDLE_REFRESH 关闭并重连当前会话。",
+      "expected": "「最后一次检测到有效人声」的刷新与静音门开关无关（应在门控前依据 pre_gate/VAD 更新）。",
+      "actual": "关闭静音门时 last_voice 不更新，quiet_since 计算失真。",
+      "suggestion": "把 last_voice 的更新移到 noise_gate 之外（用 pre_gate 电平或 VAD in_speech），补 NOISE_GATE_DB=-120 的续期回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/ws.py",
+      "line": 515,
+      "title": "WS 文本帧未校验对象/字段类型，坏帧会断开整条语音连接",
+      "detail": "510-515 行只对 json.loads 包了 try，随后 cmd.get(type) 在 cmd 为 list/string/number/null 时抛 AttributeError；user_text（612）与 speak（679）又直接对 cmd.get(text) 做 .strip()，数字/对象文本同样抛错；这些异常传到 712 行的外层 except 后，714-731 的 finally 结束 ws_handler，直播中的语音通道被断开而不是忽略坏帧。mic_devices 等字段也有相同未校验路径。",
+      "expected": "非对象 JSON 或字段类型错误应记录 warning 并忽略该帧，保持连接。",
+      "actual": "单条畸形 JSON 帧直接终止当前 WS 会话。",
+      "suggestion": "json.loads 后校验 isinstance(cmd, dict)，文本/列表字段先做类型检查或归一，放进内层 try 并 continue；补 WS 坏帧回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "app/turn/ws.py",
+      "line": 668,
+      "title": "任意连接上报的 player 状态覆盖全局 ACT[player]，多标签互相覆盖",
+      "detail": "player 消息不做 leader 判断就写全局 ACT[player]（668-676），而每个舞台页每 3 秒上报一次（frontend/src/lib/voice-client.ts:799-810）。多标签时 follower 的上报会覆盖 leader 的真实播放状态；/__health 的 player 字段以及 675-676 行的 suspended 告警可能被本来不收音频的 follower 的 context 状态误导。",
+      "expected": "全局播放诊断只采用 leader 连接的上报，或按连接分存并在 health 中标明 leader。",
+      "actual": "后上报的连接覆盖前一个，非 leader 也能改写诊断状态与告警。",
+      "suggestion": "仅当 ACT.get(leader) is ws 时更新 ACT[player] 并打告警，或在 Session 上分存、health 只读 leader 的 player。"
+    }
+  ],
+  "notes": "B2 覆盖 app/turn/core.py、app/turn/rtc.py、app/turn/ws.py 共 2866 行，均分段逐行 read 完毕并通过 tests/契约文档交叉核对。已先读 docs/milestones.md（F-001..F-040），未重复已有项；同时对照 docs/architecture.md、docs/rtc-protocol.md 检查状态机、错误路径、清理与多连接语义。分配清单行数 675/1462/732 与实际文件 674/1461/731 差 1 行，以实际文件为准。严格只读，未修改任何生产/测试/文档文件，未启动或停止服务，未运行测试，未访问 8765 端口，未读取 .env/.private 或真实场次数据。"
+}

@@ -15,7 +15,7 @@ from aiohttp import web
 # 前端在模式变化时推上来：数字人现在在干什么。
 AVATAR_STATE: dict = {}
 
-_STATE_KEYS = ("ready", "mode", "pose", "action", "walking", "busy", "revision")
+_STATE_KEYS = ("ready", "loadError", "mode", "pose", "action", "walking", "busy", "revision")
 
 
 async def post_avatar_state(request):
@@ -104,4 +104,3 @@ async def complete_motion(cmd: dict, result: dict):
             payload["reason"] = "timeout"
             payload["waited_s"] = round(float(seconds), 1)
     return web.json_response(payload)
-

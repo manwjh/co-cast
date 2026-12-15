@@ -526,7 +526,7 @@ async def rtc_loop(ws, sess, emit, R):
         状态机保证只有第一条能扣扳机，后到的看到 turn.answering/busy() 就返回
         False。这样不存在第二条 trigger。
         """
-        if turn.answering or sess.busy() or sess.gated():
+        if turn.answering or sess.busy() or current_phase() != "live":
             return False
         if is_muted(sess) or is_watching():
             return False
@@ -579,7 +579,7 @@ async def rtc_loop(ws, sess, emit, R):
         nonlocal _text_pending
         _text_pending = None
         sess.cut = False
-        if is_muted(sess) or is_watching() or _floor() == "human" or _hold():
+        if is_muted(sess) or is_watching() or _floor() == "human" or _hold() or current_phase() != "live":
             log("文字输入未进主会话（当前阶段/策略不可打断）", kind=KIND_STREAM, warn=True)
             await emit({"type": "directive", "name": "note",
                         "state": "off", "label": "文字未送达"})
@@ -608,7 +608,7 @@ async def rtc_loop(ws, sess, emit, R):
             # 已经有一次文字在等取消：新的覆盖旧的，只保留最后一次输入。
             _text_pending = text
             return
-        if not (turn.answering or sess.busy() or sess.gated()):
+        if not (turn.answering or sess.busy()):
             await _start_text(text)
             return
         _text_pending = text
@@ -966,7 +966,7 @@ async def rtc_loop(ws, sess, emit, R):
                     _pending_decision = time.monotonic()
                     log("转写已交服务端，等应答（none 则静默）", kind=KIND_STREAM)
             elif name == EV_LLM_DELTA:
-                if is_muted(sess):
+                if is_muted(sess) or current_phase() != "live":
                     continue
                 turn.awaiting = False
                 turn.last_delta = time.monotonic()
@@ -1419,7 +1419,7 @@ async def nudge(ws, sess, emit):
         eng = getattr(sess, "engine", None)
         if eng is None:
             return False
-        if sess.busy() or sess.gated() or sess.session_phase not in ("", PHASE_LISTENING):
+        if sess.busy() or sess.session_phase not in ("", PHASE_LISTENING):
             log("常开流非空闲（phase=%s busy=%s），跳过主动发言",
                 sess.session_phase, sess.busy(), kind=KIND_CUE)
             return False

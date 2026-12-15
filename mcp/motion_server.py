@@ -160,6 +160,20 @@ def handle(message: dict) -> dict | None:
 
 
 def main() -> int:
+    import threading
+
+    out_lock = threading.Lock()
+
+    def send(response: dict) -> None:
+        with out_lock:
+            sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+
+    def answer(message: dict) -> None:
+        response = handle(message)
+        if response is not None:
+            send(response)
+
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -167,16 +181,13 @@ def main() -> int:
         try:
             message = json.loads(line)
         except Exception:
-            sys.stdout.write(json.dumps(_error(None, -32700, "不是 JSON")) + "\n")
-            sys.stdout.flush()
+            send(_error(None, -32700, "不是 JSON"))
             continue
         if not isinstance(message, dict):
             continue
-        response = handle(message)
-        if response is None:
+        if message.get("id") is None:
             continue
-        sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
-        sys.stdout.flush()
+        threading.Thread(target=answer, args=(message,), daemon=True).start()
     return 0
 
 

@@ -93,6 +93,9 @@ python3 tools/rtc_cassette.py replay --listen-port 8890 \
 
 把 Live 的 `VOICE_URI` 指到代理即可（`VOICE_ENGINE=xknot`）。支持
 `drop` / `close` / `finish` 三种故障；自测见 `tests/test_cassette.py`。
+仓库夹具按 PCM 录制，对应场景显式设 `VOICE_CODEC=pcm` / `VOICE_OUTPUT_CODEC=pcm`，
+结果不依赖本机或 CI 是否装有 libopus。夹具在 `session.created` 与 `session.ready`
+之间留有真实握手延迟，回放不会抢在客户端 `session.configure` 之前。
 
 ---
 
@@ -125,15 +128,17 @@ python3 tools/rtc_cassette.py replay --listen-port 8890 \
 | `filler_only` | 语气词不开回合 |
 | `silence` | 静音不触发端点 |
 | `none_decision` | 有转写、无应答，不造假回合 |
+| `engine_stall` | 引擎卡住后看门狗收尾、重开 |
 | `canceled_reply` | `response.canceled` / interrupted |
 | `muted` | 只听不说，不出音频 |
 | `real_*` | 真实 ASR/LLM/TTS、真实延迟 |
 | `cassette_clean` | 录制回放走真实协议 |
+| `cassette_busy` | busy 拒绝后不自动重连 |
 | `cassette_replaced` | 被接管后不重连、不开回合 |
 | browser | 浏览器采集/播放全链路 |
 
-缺口（仍靠现有单测/专项脚本）：`busy`/`rate_limited`、丢帧/重帧、磁盘只读、
-长场次 JSONL 增长。新增场景优先补这些边界，而不是堆正常问答。
+缺口（仍靠现有单测/专项脚本）：`rate_limited`、磁盘只读、长场次 JSONL 增长。
+新增场景优先补这些边界，而不是堆正常问答。
 
 ---
 
@@ -155,7 +160,7 @@ python3 tools/make_audio_fixtures.py
 mock 会把 `LIVE_DECISION_GRACE` 压到 1s 加速；real 层强制用生产默认 2.5s，
 否则慢决策会被误判成 `none`（测试床里踩过一次）。
 
-CI 只跑 L1（9 条）+ cassette（3 条）；real / browser 放本地或夜间。
+CI 只跑 L1（10 条）+ cassette（3 条）；real / browser 放本地或夜间。
 
 > 警告：real 场景与正在直播的服务共用同一个 token。直播中不要跑
 > `--engine real` / `--preflight`，否则会触发 `busy` 或互相抢会话。

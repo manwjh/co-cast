@@ -114,6 +114,20 @@ def test_prepare():
          (_st.read().get("media") or {}).get("url") ==
          "/media/slides/0004-01-simple.png")
 
+    from show import render_slides
+    old_chrome = render_slides.CHROME
+    try:
+        render_slides.CHROME = "/definitely/missing/chrome"
+        try:
+            render_slides._shot(Path(SANDBOX) / "x.html", Path(SANDBOX) / "x.png")
+            caught = None
+        except BaseException as e:
+            caught = e
+        case("Chrome 缺失抛普通异常而不是退出进程",
+             isinstance(caught, Exception) and not isinstance(caught, SystemExit))
+    finally:
+        render_slides.CHROME = old_chrome
+
 
 def main():
     sid = _setup()

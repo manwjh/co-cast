@@ -1,0 +1,120 @@
+{
+  "batch": "B1",
+  "files": [
+    {
+      "path": "audit.py",
+      "lines": 246,
+      "covered_ranges": [["1", "246"]],
+      "status": "covered",
+      "notes": "静态自检：语法、未定义名、死函数/未用 import、关键入口、重复分支、端点、日志。核对文件枚举范围、名字分析口径与检查项可靠性。"
+    },
+    {
+      "path": "live.py",
+      "lines": 1097,
+      "covered_ranges": [["1", "1097"]],
+      "status": "covered",
+      "notes": "CLI：HTTP 控制、阶段切换与离线兜底、开播自检、记录/凭据读取。重点核对错误路径、回退语义与参数校验。"
+    },
+    {
+      "path": "mcp/__init__.py",
+      "lines": 2,
+      "covered_ranges": [["1", "2"]],
+      "status": "covered",
+      "notes": "MCP 包说明，仅文档字符串。"
+    },
+    {
+      "path": "mcp/motion_server.py",
+      "lines": 195,
+      "covered_ranges": [["1", "195"]],
+      "status": "covered",
+      "notes": "MCP stdio JSON-RPC：initialize/tools/list/tools/call/ping，线程化响应。核对超时、错误信封、参数校验与协议处理。"
+    },
+    {
+      "path": "server.py",
+      "lines": 263,
+      "covered_ranges": [["1", "263"]],
+      "status": "covered",
+      "notes": "aiohttp 路由组装、启动自检、生命周期与带外凭据落盘。核对路由注册、启动顺序和凭据文件权限。"
+    },
+    {
+      "path": "voice-client.js",
+      "lines": 543,
+      "covered_ranges": [["1", "543"]],
+      "status": "covered",
+      "notes": "探针版语音客户端（tools/probe_mic.py 专用）：采集/播放/电平上报。核对与生产 TS 的语义一致性、生命周期与测试覆盖。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P2",
+      "file": "live.py",
+      "line": 705,
+      "title": "阶段命令把请求超时/任意异常当成服务未启动，离线兜底会与服务端并发跑提炼并重复写 phase",
+      "detail": "`/__phase` 的 live/end 会跑 DSH 提炼/总结；`show.distill` 经 `app.brain.ask` 默认不设 deadline（app/brain/dsh.py:153 deadline=None），服务端处理可能超过 CLI 的 180s 超时。`_post` 的超时/读错误落入 `except Exception` 后，CLI 会执行离线兜底：本地再跑一次 distill/summarize，并直接 `_st.update` 写 phase。此时服务端进程仍活着（aiohttp 默认不因客户端断开自动取消 handler），之后还会再写一次状态；即使服务端被取消，也可能已经启动了 DSH。结果可能是重复 DSH 调用、重复总结/记忆，以及绕过 /__phase 的身份校验、引擎预连、cues/view 复位和过渡广播。`app/http/stage.py:287` 的注释已说明阶段只能走 /__phase。",
+      "expected": "只有确认服务未运行（连接被拒绝）时才走离线兜底；超时/连接中断应报告结果不确定，不得本地写 phase 或再跑一次提炼/总结。",
+      "actual": "`except Exception` 捕获超时、连接重置、响应解析失败等全部情况，打印“服务未就绪”并直接执行 offline fallback。",
+      "suggestion": "把回退条件收窄到连接拒绝（例如检查 `URLError.reason` 是否为 ConnectionRefusedError，或先 `_port_open` 判断）；其他异常报错退出。离线路径不要重复 distill/summarize；可考虑给 /__phase 传服务端 deadline 以避免无限等待。"
+    },
+    {
+      "severity": "P3",
+      "file": "live.py",
+      "line": 689,
+      "title": "prep 阶段的离线兜底实际不可达：get_state 的 die() 抛出 SystemExit，不会被 except Exception 捕获",
+      "detail": "`get_state()` 连不上服务时调用 `die()` → `sys.exit()` 抛 SystemExit（BaseException），第 690 行的 `except Exception` 接不住，命令直接以“连不上 …”退出。其他阶段在服务未启动时可以走第 713 行起的离线状态兜底，唯独 `phase prep` 不能，尽管这里写并试图容忍读状态失败。",
+      "expected": "服务未运行时 `phase prep` 与其他阶段一样可走离线兜底（或与其它阶段一致地明确报错）。",
+      "actual": "在 pre-check 里被 `get_state` 的 `die()` 中止，离线兜底不执行。",
+      "suggestion": "让 get_state 抛普通异常或返回 None，或此处捕获 `SystemExit`（`except (Exception, SystemExit)`）后再判定；也可以先用 `_port_open` 决定是否读取状态。"
+    },
+    {
+      "severity": "P3",
+      "file": "audit.py",
+      "line": 47,
+      "title": "审计脚本的文件枚举漏掉 mcp/ 和 tools 子目录，CI 唯一静态检查覆盖不到 MCP 服务",
+      "detail": "`pyfiles()` 只收根目录、app、show、agentic_rtc、tests 和 tools 顶层，不包含 `mcp/`，也不包含 `tools/blender`、`tools/rocketbox` 等子目录。CI 的静态审计只有 `python audit.py`（.github/workflows/ci.yml），因此 `mcp/motion_server.py` 从不经过语法、未定义名、死函数、未用 import 检查；M4 范围明确包含 mcp/。",
+      "expected": "审计覆盖仓库内所有 Python 源码，至少包含 mcp/。",
+      "actual": "mcp 目录完全不在 pyfiles()；tools 只扫描顶层 `.py`。",
+      "suggestion": "在 pyfiles() 中加入 `list((ROOT / \"mcp\").rglob(\"*.py\"))`，并把 tools 改为 rglob（或维护一个明确的源码目录清单）。"
+    },
+    {
+      "severity": "P3",
+      "file": "audit.py",
+      "line": 65,
+      "title": "名字集合不分作用域，且把 Store、属性名和字符串都当引用，未定义名与未用 import 检查会漏报",
+      "detail": "`defined_names()` 把整个文件任意作用域里的 Store 名（包括函数局部变量、参数、except 变量）都当作全文件已定义；`referenced_names()` 把任意 `ast.Name`（含 Store 上下文）、属性名和字符串常量都当作使用，且未用 import 检查以整棵树的该集合为 own。于是：函数 B 使用一个只在函数 A 里赋值的名字不会被报未定义；未用 import 只要同文件存在同名局部变量/属性/字符串也会通过；死函数只要名字出现在任何字符串常量（包括 docstring）里就会被判为已用。检查项注释里要抓的“Name 读取拼写错误”在大型文件中很容易被这些同名标识符遮蔽。",
+      "expected": "未定义名、未用 import、死函数检查按模块/类/函数作用域判断；动态引用（getattr 字符串）与普通名字使用分开处理。",
+      "actual": "全文件扁平名字集合，Store、属性名、字符串一律视为使用，产生漏报。",
+      "suggestion": "为每个作用域建立局部名集合（或引入 pyflakes 类现有分析）；used 只收 Load 的 Name/属性访问，getattr 等动态入口用显式清单。"
+    },
+    {
+      "severity": "P3",
+      "file": "mcp/motion_server.py",
+      "line": 128,
+      "title": "params/arguments 非对象或处理抛异常时请求无响应，客户端会一直等到自己超时",
+      "detail": "`handle()` 假定 `params` 是 dict，`tools/call` 又假定 `arguments` 是 dict；若客户端传入列表/字符串，`params.get` 抛 AttributeError。`main()` 把 `handle` 放进守护线程 `answer` 执行且没有 try/except，线程只会把 traceback 打到 stderr，stdout 不会有任何 JSON-RPC 响应，调用方会一直等到自身超时。类似地，tools/list 的 app 模块导入失败或任何未预见异常也会让带 id 的请求永远没有响应，而不是返回 -32603。",
+      "expected": "非法 params/arguments 返回 -32602；内部异常返回 -32603 并记 stderr，任何带 id 的请求都应得到响应。",
+      "actual": "无类型校验，线程内无异常处理，异常时无响应。",
+      "suggestion": "在 handle 入口校验 params、arguments 为 dict；在 `answer` 内 try/except 捕获异常并 `send(_error(request_id, -32603, ...))`。"
+    },
+    {
+      "severity": "P3",
+      "file": "server.py",
+      "line": 218,
+      "title": "带外凭据 rtc.json 先按默认权限写入再做 chmod，且覆盖不是原子的",
+      "detail": "`f.write_text(...)` 以进程 umask 创建/截断文件（通常是 0644），随后才 `os.chmod(f, 0o600)`。若首次创建且目录可被其他用户遍历，token 存在一段可被本机其他用户读取的窗口；同目录的 `app/http/rtc_config.py` 已采用临时文件 → chmod 0600 → os.replace 的安全写法。此外写入期间 live.py `_creds()` 可能读到半截 JSON。",
+      "expected": "凭据文件从创建起就是 0600，且替换是原子的。",
+      "actual": "默认权限创建后 chmod，非原子覆盖。",
+      "suggestion": "仿照 rtc_config：用 tempfile.mkstemp(dir=priv) 写完后 os.chmod(tmp, 0o600)，再 os.replace(tmp, f)。"
+    },
+    {
+      "severity": "P3",
+      "file": "voice-client.js",
+      "line": 381,
+      "title": "探针版关麦只清数组电平，不清标量 micRms/micPreRms，ambient/micRms 访问器保留旧值",
+      "detail": "`setMic(false)` 把 upLevels/ambLevels 清零并断开采集，但 micRms、micRawRms、micUpRms、micPreRms 没有复位；`get ambient()` 和 `get micRms()` 仍返回关麦前的值。生产端 `frontend/src/lib/voice-client.ts` 的关麦分支已明确把这些标量清零，探针副本未同步；`tests/test_ambient.js` 第 4 项只验证了 ambientLevels() 数组，没有覆盖标量访问器，所以测试仍通过。",
+      "expected": "关麦后环境声/上行标量电平归零，与数组及生产端一致。",
+      "actual": "标量电平保留最后一帧值。",
+      "suggestion": "在 `if (!micOn)` 分支补 `micRms = micRawRms = micUpRms = micPreRms = 0`，并在 test_ambient.js 加 `vc.ambient === 0` 断言。"
+    }
+  ],
+  "notes": "按当前工作树逐行读完 6 个文件（wc -l 实际合计 2346 行；B1 清单每项行数比实际多 1，疑似计数口径差异，这里按实际行数记录）。只读审查，未修改任何源码/测试/文档，未启动服务或运行测试。已按 docs/milestones.md 排除 F-001..F-040 已有项；F-019（CLI 丢失服务端 why）与 F-012（/__phase 重复 live）未重复报告，本批涉及的是超时误判回退和不影响这些修正的独立路径。"
+}

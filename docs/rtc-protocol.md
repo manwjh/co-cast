@@ -234,8 +234,9 @@ AWAITING   → RESPONDING            （求助返回）
 > `agentic_rtc/adapters/xknot_rtc.py::_note_turn`，回归见 `tests/test_mode_rtc.py`。
 
 > `server_version` 只用于排查，不参与能力协商；wire 协议号是 **6**。
-> Live 请求 `assist,assist.pull,clock,hold`，实际能力只认 `capabilities`；非法依赖或未知
-> feature 看 `rejected_features`。`clock.enabled=false` 时一个时间帧都不发。
+> Live 默认请求 `assist,assist.pull,clock`（`VOICE_FEATURES_REMOVE` 默认再移除
+> `hold`），实际能力只认 `capabilities`；非法依赖或未知 feature 看
+> `rejected_features`。`clock.enabled=false` 时一个时间帧都不发。
 > v6 不提供旧握手字段和旧错误语义适配。
 
 ### 4.4 finish code
@@ -264,9 +265,10 @@ AWAITING   → RESPONDING            （求助返回）
   在超时/打断/断线时下发，调用方停止该 `id` 的后台任务；**pull 只停止等待**
   （任务继续、晚到的 `done` 仍进账本），只有用户明确取消才发 `canceled`——
   Live 协商了 pull，所以走后者（见 §5.1）。
-- **Live 侧当前策略：委托不设 deadline**。`deadline_ms` 只作参考，DSH 查到为止；
-  引擎等满 120s 会发 `assist.canceled`，之后 DSH 继续跑，结果写 `research.jsonl`
-  并在下一轮 `session.config.patch` 回注。用户打断/引擎取消都**不杀进程**。
+- **Live 侧当前策略：委托不设 deadline**。`deadline_ms` 只作参考，DSH 查到为止。
+  已协商 `assist.pull` 时，turn 结束/打断/超时都只停止等待，不杀任务，晚到的 `done`
+  仍进账本；只有显式 `assist.canceled` 才是终态：`cancel_pull` 取消任务、删正文并回
+  `done(canceled)`，结果不会再写入 `research.jsonl`。
 - **先查本轮知识库，再联网**：每次 `assist.request` 先由 `show/knowledge.py` 把本场
   已有材料按这一问排好，拼进导演 prompt（见 `docs/architecture.md` §1.2）；导演只在
   库里没有、或实时数据过时时才搜索，结论再落回 `research.jsonl`，下一问先命中。
@@ -361,7 +363,7 @@ python3 tools/rtc_clock_probe.py --wav /tmp/clock-probe.wav
 # 直播页在跑但网关允许并发会话时，用独立 conversation 探：
 python3 tools/rtc_clock_probe.py --allow-live
 
-# 在正在跑的舞台上验「开口 hold → 停声 → 打断/恢复」
+# 在正在跑的舞台上验「开口 hold → 停声 → 打断/恢复」（需先显式启用 hold）
 python3 tools/live_hold_check.py
 ```
 
@@ -374,9 +376,9 @@ python3 tools/live_hold_check.py
 
 ---
 
-## 9. 全局时间（`features=clock,hold`）
+## 9. 全局时间（`features=clock`；`hold` 可选）
 
-音频、转写、日志要对同一根时间轴；`clock`/`hold` 是 v6 的协商结果，下面是从端侧视角的实现细节。协议语义以网关的 `rtc-time-model.md` 为准。
+音频、转写、日志要对同一根时间轴；`clock` 是 v6 的协商结果，`hold` 是额外的可选能力（Live 默认通过 `VOICE_FEATURES_REMOVE=hold` 移除）。下面是从端侧视角的实现细节。协议语义以网关的 `rtc-time-model.md` 为准。
 
 ### 9.1. 为什么需要
 
@@ -395,14 +397,17 @@ Live 本地已经有一把**全场时钟**（[`show/clock.py`](../show/clock.py)
 ### 9.2. 协商
 
 ```text
-wss://…/v1/tools/rtc?features=assist,assist.pull,clock,hold
+wss://…/v1/tools/rtc?features=assist,assist.pull,clock
 ```
 
 - `clock`：`clock.hello` / `clock.ping` / `audio.meta`；
-- `hold`：用户开口时服务端先暂停下行音频（依赖 `clock`）；
+- `hold`（可选）：用户开口时服务端先暂停下行音频（依赖 `clock`）；Live 默认不请求，
+  需要显式放开 `VOICE_FEATURES_REMOVE` 并确认网关支持；
 - Live 默认值见 `app/config.py::features`，可用 `VOICE_FEATURES` 覆盖；
 - 服务端在 `session.created.capabilities.clock` 回显；`enabled=false` 时一个时间帧都不发。
   缺依赖的请求会出现在 `rejected_features`，不能当作已启用。
+
+> 下文的 `hold` 相关行为仅在显式启用 `hold` 时生效；Live 默认配置不请求它。
 
 ### 9.3. 端侧发出的帧
 

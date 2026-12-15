@@ -414,7 +414,7 @@ idle/listening/thinking/speaking/interrupted → idle/listen/think/speak/listen
 `tests/fixtures/anim_golden.json` 保存 6 个状态（stand / listen / think / bow / salute / point）
 逐骨四元数的均值，`tests/test_anim_golden.py` 用同一套驱动重采并比对，判据分两层：
 
-- 逐骨均值 ≤ 1.0°（实测 0.12–0.51°）；
+- 逐骨均值 ≤ 1.0°（实测 0.04–0.33°）；
 - 逐骨最大 ≤ 5.0°（等于同构建两次运行的噪声底 4.87°，超过就不是噪声）。
 
 与重构前实现（ccf4b4f）的对照测量也记在 fixture 里：6 个状态的最大差 2.84°，
@@ -478,9 +478,10 @@ idle/listening/thinking/speaking/interrupted → idle/listen/think/speak/listen
 | `ual:Walk_Formal_Loop` | +14.2° | +14.1° | +3.8° | +5.4 / +9.3° |
 
 不是"选哪段片段"的问题：换片段只是把误差从"头后仰"换成"上身前倾"。
-缺的是一层**「片段姿态 → 本项目站姿」的标定**（UE 的 Retarget Pose 概念）：
+当时缺的是一层**「片段姿态 → 本项目站姿」的标定**（UE 的 Retarget Pose 概念）：
 为每段基础片段算一个固定的每骨修正量，把片段的参考姿态对齐到 `RIG_STAND_POSE`。
-这是下一步 S5 要补的，验收里已按"不劣于基线"卡住，修好后收紧到目标值。
+该标定已在 2026-12 落地（`anim/clipcal.ts` 已接入片段加载，见本节上方修复结论），
+验收仍按"不劣于基线"卡住，后续继续收紧到目标值。
 
 顺带修掉一个真 bug：静态文件白名单漏了 `.bin`，导致 **86 段 UAL 片段在真实服务里一直 404**，
 前端只在 console 报警。补上之后才可能做上面这组 A/B。

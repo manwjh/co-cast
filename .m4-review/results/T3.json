@@ -1,0 +1,324 @@
+{
+  "batch": "T3",
+  "files": [
+    {
+      "path": "tests/__init__.py",
+      "lines": 0,
+      "covered_ranges": [],
+      "status": "covered",
+      "notes": "空包标记文件，0 行。"
+    },
+    {
+      "path": "tests/e2e/__init__.py",
+      "lines": 0,
+      "covered_ranges": [],
+      "status": "covered",
+      "notes": "空包标记文件，0 行。"
+    },
+    {
+      "path": "tests/e2e/client.py",
+      "lines": 177,
+      "covered_ranges": [["1", "177"]],
+      "status": "covered",
+      "notes": "虚拟舞台客户端：WS 连接与 config 握手、20ms 上行帧（v1/v2 帧头）、丢帧/重帧、play start/end 回执、事件与下行 PCM 收集，供 e2e 场景使用。"
+    },
+    {
+      "path": "tests/test_ambient.js",
+      "lines": 169,
+      "covered_ranges": [["1", "169"]],
+      "status": "covered",
+      "notes": "node 沙箱运行 voice-client.js，断言环境声在安静/大声/断线/关麦下的行为，以及环境声与 upLevels 同口径、访问器/快照长度。"
+    },
+    {
+      "path": "tests/test_assist_pull.py",
+      "lines": 161,
+      "covered_ranges": [["1", "161"]],
+      "status": "covered",
+      "notes": "assist.pull 端到端四种 mock 场景（摘要、fetch、早到 fetch、显式取消），检查协商特性、mock 输出、delegations.jsonl 索引与回答文本。"
+    },
+    {
+      "path": "tests/test_audio_clock.py",
+      "lines": 136,
+      "covered_ranges": [["1", "136"]],
+      "status": "covered",
+      "notes": "全场时钟 E2E：v2 帧头采集时刻、/__health 上行的 mic_hdr/mic_cap_ms、/__state.clock、speech.jsonl 段落与 audio.jsonl user.said 对轴。"
+    },
+    {
+      "path": "tests/test_busy.py",
+      "lines": 50,
+      "covered_ranges": [["1", "50"]],
+      "status": "covered",
+      "notes": "用 cassette_busy 场景跑 run_case，断言 busy finish 后常开流未建立、日志包含 busy 与“本页停止自动重连”、无 ERROR。"
+    },
+    {
+      "path": "tests/test_cassette.py",
+      "lines": 186,
+      "covered_ranges": [["1", "186"]],
+      "status": "covered",
+      "notes": "RTC cassette 自测：mock 起服务、record 代理录制一轮、cassette 落盘与 meta 去 token、replay 收到 response.created/done、fault 注入 finish(replaced)。"
+    },
+    {
+      "path": "tests/test_clock.py",
+      "lines": 108,
+      "covered_ranges": [["1", "108"]],
+      "status": "covered",
+      "notes": "show/clock 纯逻辑：原点/单调/时间戳换算、rel/stamp 格式、帧采集时刻首帧对齐与偏移、换场重置、无场次与 live_ms。"
+    },
+    {
+      "path": "tests/test_conversation.py",
+      "lines": 166,
+      "covered_ranges": [["1", "166"]],
+      "status": "covered",
+      "notes": "mock 在 configure 后断链，验证重连使用同一 conversation_id、第一次非 resumed/第二次 resumed、meta 存档 id、日志“会话续接”与不再补 prompt。"
+    },
+    {
+      "path": "tests/test_cross_repo_contract.py",
+      "lines": 247,
+      "covered_ranges": [["1", "247"]],
+      "status": "covered",
+      "notes": "静态比对云端 xknot_tools_api 的 /rtc 事件常量、finish code、MODES/TRANSLATE_STYLES、握手 schema 必填字段、mock 网关配置字段与 Live protocol。"
+    },
+    {
+      "path": "tests/test_hotwords.py",
+      "lines": 200,
+      "covered_ranges": [["1", "200"]],
+      "status": "covered",
+      "notes": "show/pack 热词抽取 schema/variants/权重/排序、落盘读回、归一、旧格式兼容、简报编译/预研/发布回退、手动增删墓碑与开播冻结清单。"
+    },
+    {
+      "path": "tests/test_lanes.py",
+      "lines": 240,
+      "covered_ranges": [["1", "240"]],
+      "status": "covered",
+      "notes": "listen lane 身份与刷新续接（-listen 后缀、resumed、/__health.lanes）、mode=transcribe/translate 的 configure 字段、切换翻译重启聆听会话与日志。"
+    },
+    {
+      "path": "tests/test_mode_rtc.py",
+      "lines": 426,
+      "covered_ranges": [["1", "426"]],
+      "status": "covered",
+      "notes": "_plan_mode 纯函数；mock 网关 E2E 验证 transcribe/translate/conversation/repeat、老网关降级 bypass_llm、服务端默认 bypass_llm、逐句翻译不丢译文。"
+    },
+    {
+      "path": "tests/test_opus_rtc.py",
+      "lines": 353,
+      "covered_ranges": [["1", "353"]],
+      "status": "covered",
+      "notes": "Opus 编解码/半帧/非法帧长/协商回显与不一致拒绝/服务端拒绝后退 PCM；mock 网关 E2E 验证包数、时长、带宽、下行采样率与静音检测。"
+    },
+    {
+      "path": "tests/test_research.py",
+      "lines": 68,
+      "covered_ranges": [["1", "68"]],
+      "status": "covered",
+      "notes": "show/research：空库不拼块、写入/空结果丢弃、旧到新顺序、耗时落盘、block 新资料在前与可引用文案、独立文件路径。"
+    },
+    {
+      "path": "tests/test_reuse_e2e.py",
+      "lines": 70,
+      "covered_ranges": [["1", "70"]],
+      "status": "covered",
+      "notes": "mock 引擎每轮发同一 assist 委托；两轮都等 ai_done，并断言日志有首轮“导演查得/DSH[delegate]”与第二轮“同问复用”。"
+    },
+    {
+      "path": "tests/test_rtc_api_v6.py",
+      "lines": 131,
+      "covered_ranges": [["1", "131"]],
+      "status": "covered",
+      "notes": "FakeWS 上验证 v6 handshake 能力/limits、configure/inject/cancel 自动生成并保留 client_event_id、session.ready 回执关联与不匹配报错、非 v6 拒绝。"
+    },
+    {
+      "path": "tests/test_studio_command.cjs",
+      "lines": 80,
+      "covered_ranges": [["1", "80"]],
+      "status": "covered",
+      "notes": "studio-command 策略：各来源放行/拒绝、排练与 ready 原因、阶段不参与判定、command gate 执行与上下文更新、拒绝文案。"
+    },
+    {
+      "path": "tests/test_studio_geometry_contract.cjs",
+      "lines": 120,
+      "covered_ranges": [["1", "120"]],
+      "status": "covered",
+      "notes": "编译后的 studio-capabilities.js 与 Python capabilities 导出逐字段比对：房间/屏幕标量、targets、走道中心和若干弧长点。"
+    },
+    {
+      "path": "tests/test_studio_head.cjs",
+      "lines": 100,
+      "covered_ranges": [["1", "100"]],
+      "status": "covered",
+      "notes": "studio-head 一阶跟随：阶跃单帧限幅/不过冲/到位、帧率无关、0.7Hz 点头增益、卡帧与非法 lambda、reset、默认 lambda。"
+    },
+    {
+      "path": "tests/test_studio_ik.cjs",
+      "lines": 98,
+      "covered_ranges": [["1", "98"]],
+      "status": "covered",
+      "notes": "两骨 IK 纯逻辑：可达范围、余弦定理解角度与夹取、摆腿后脚踝落点误差、膝盖朝前、向量叉乘/旋转/归一化/摆动。"
+    },
+    {
+      "path": "tests/test_studio_preset_legacy.cjs",
+      "lines": 87,
+      "covered_ranges": [["1", "87"]],
+      "status": "covered",
+      "notes": "legacy localStorage 迁移：有效/坏机位、墙面 yaw 归一、world 前缀、画框 DataURL/站内地址、坏 JSON、截断/上限、完成标记与 storage 抛错。"
+    },
+    {
+      "path": "tests/test_studio_ual.cjs",
+      "lines": 125,
+      "covered_ranges": [["1", "125"]],
+      "status": "covered",
+      "notes": "解析 frontend/public/avatars/ual-clips.bin 与 ual2-clips.bin：clip 数/骨骼/帧率/来源、四元数单位长度、髋骨有限值、时间轴、循环标记、前缀与坏输入抛错。"
+    },
+    {
+      "path": "tests/test_vad.py",
+      "lines": 155,
+      "covered_ranges": [["1", "155"]],
+      "status": "covered",
+      "notes": "VAD：energy 后端静音/触发/呼吸/端点、rms、build_detector 降级、resolve_backend、回滞阈值、32ms hop 帧数换算与事件、已有 onnxruntime 时 Silero cadence。"
+    },
+    {
+      "path": "tests/test_voice.py",
+      "lines": 259,
+      "covered_ranges": [["1", "259"]],
+      "status": "covered",
+      "notes": "外部 /rtc 网关一致性：healthz、v6 握手、FULL/ASR/TTS/cancel（带与不带 played_ms）、会话复用与断线重拨、错误令牌、local TTS/ASR 降级。"
+    },
+    {
+      "path": "tests/test_voice_e2e.py",
+      "lines": 210,
+      "covered_ranges": [["1", "210"]],
+      "status": "covered",
+      "notes": "独立起 mock+server：F-007 /__restart 拒绝无场次；语音→文字/音频/委托结果、/__health 导演账本；刷新复用引擎会话；直播中重开换场、流重建与日志清空。"
+    },
+    {
+      "path": "tests/test_watchdog.py",
+      "lines": 56,
+      "covered_ranges": [["1", "56"]],
+      "status": "covered",
+      "notes": "stall_reason 纯函数：正常/音频停/用户插话/等委托或等引擎/未出声与 delta 计时/阈值边界/ last_audio 回退 first_audio。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P2",
+      "file": "tests/test_cassette.py",
+      "line": 136,
+      "title": "回放/fault/token 检查把布尔结果放进 detail，ok() 恒记通过",
+      "detail": "ok(m, e) 只把 e 当展示文本并恒把 m 记入 OK。第124行“cassette 不带 token”把 str(\"token\" not in json.dumps(meta)) 当 e；第136/137行把 str(\"response.created\" in names2)、str(\"response.done\" in names2) 当 e；第166行把 str(got == \"replaced\") 当 e。条件为 False 时也只打印 ✓、BAD 不增长，脚本仍返回 0。另第124行只检查 cassette 首行 meta，不检查整份文件是否落 token；第166行若 one_round 不抛异常、got 为空，同样不会失败。",
+      "expected": "这些检查应是断言：response.created/response.done 必须出现、token 不得落盘、replaced 故障必须得到 finish_code=='replaced'，不满足就计入 BAD 并非 0 退出。",
+      "actual": "四处条件都被转成字符串作为 detail 传入 ok()，检查恒通过；CI 的“RTC cassette（record / replay / fault）”门禁无法拦住回放事件缺失、token 落盘或故障注入失效。",
+      "suggestion": "改成 (ok if cond else bad)(...) 或统一 check(name, cond, detail)；token 检查读取整个 cassette 文件；第166行直接断言 got == 'replaced'。"
+    },
+    {
+      "severity": "P2",
+      "file": "tests/test_conversation.py",
+      "line": 152,
+      "title": "负向断言检查源码中已不存在的日志，“续接后不再补 prompt”未被验证",
+      "detail": "第152-153行断言“重连补上刚才的对话”不在 agentic-rtc.log；除本测试外全仓无此字符串。当前实现真正补 prompt 的分支日志是 app/turn/rtc.py:356“服务端没有可续历史，补最近几轮（%d 字）”，prompt 文本带“【本场对话 · 最近几轮（重连补回）】”。第150行正向检查的“会话续接”也可能来自适配器日志 xknot_rtc.py:330（resumed=true 即打印，不要求 history_turns>0）；测试既未断言 history_turns==2，也未检查 mock 是否收到补对话的 session.config.patch。",
+      "expected": "resumed=true 且 history_turns>0 时不应再发送补对话的 session.config.patch，并能由测试证明。",
+      "actual": "负向断言恒真，正向字符串也不能证明没有补 prompt；若实现回归为 resumed=true 仍补最近几轮，本测试仍会通过。",
+      "suggestion": "改为断言日志不含“补最近几轮”（或核对 mock 的 configs/patches 中没有带最近几轮的 patch），并断言 history_turns==2 以及首次/再次握手 resumed 状态。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_voice_e2e.py",
+      "line": 20,
+      "title": "测试写死端口并写到固定 /tmp 日志，未按隔离规则运行",
+      "detail": "test_voice_e2e.py:20-21 用 MOCK_PORT=8799、SRV_PORT=8798；test_conversation.py:33-34 用 8859/8858；test_lanes.py:32-33 用 8879/8878。这些 wait_port 只检查端口可连接，不确认监听者是本次启动的子进程；server 若因端口占用 bind 失败会被掩盖，测试会继续向别的实例发 /__phase、/__stage、/__restart。test_voice_e2e.py:72 还把 server 输出固定写 /tmp/e2e_srv.log，句柄不关闭、文件不删除，并行运行会互相覆盖。",
+      "expected": "每个测试使用运行时分配的可用端口和沙盒内日志，启动后确认子进程仍存活。",
+      "actual": "固定端口 + 固定 /tmp 路径；本地残留进程或并行执行会串扰，可能改到别的场次并留下全局日志文件。",
+      "suggestion": "复用 tests/e2e/support.free_port() 分配端口并写入 env；wait_port 增加 proc.poll() 判活；日志改到 sandbox 并关闭/删除。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_assist_pull.py",
+      "line": 85,
+      "title": "清理的是未使用的 outdir，Services 真实沙盒留在 /tmp",
+      "detail": "第40行把 tempfile.mkdtemp('pull-') 作为 Services 的第二个参数 outdir 传入；Services.__init__ 另建 self.sandbox='audio-e2e-*'，state、sessions、agentic-rtc.log、假 DSH 都在里面（tests/e2e/support.py:48,120-127）。第85行 rmtree 删的是没有写入的 pull-* 目录，svc.sandbox 每跑一次遗留一个。test_reuse_e2e.py:33/58（reuse-e2e-*）与 test_audio_clock.py:57/129（audio-clock-*）同型：删的是自建 outdir，不是 svc.sandbox。",
+      "expected": "测试结束删除服务实际使用的 sandbox，或由 Services.stop 统一清理。",
+      "actual": "每次成功运行遗留 /tmp/audio-e2e-* 沙盒（含 state.json、sessions/、日志与假 DSH），长期运行会积累。",
+      "suggestion": "在这三个测试里清理 svc.sandbox（或在 Services.stop 中清理 self.sandbox）；tests/e2e/support.py 属其他批次，需一起改。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_hotwords.py",
+      "line": 40,
+      "title": "pack-* 临时目录创建后从未删除",
+      "detail": "第40行 tempfile.mkdtemp(prefix='pack-') 之后，test_hotwords.py 全程没有 shutil.rmtree 或 try/finally；测试正常结束也会遗留整个 s1/s2/s3/s4/s5 夹具目录。",
+      "expected": "测试结束清理临时目录，异常路径也清理。",
+      "actual": "每次运行遗留 /tmp/pack-*。",
+      "suggestion": "用 try/finally 包住 main 主体，finally 中 shutil.rmtree(tmp, ignore_errors=True)。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_busy.py",
+      "line": 38,
+      "title": "keep=True 让 Services 沙盒永久保留，同时产物目录被删除",
+      "detail": "第38行调用 run_case(..., keep=True, out_root=out)；tests/e2e/runner.py:139-140 仅在 not keep 时 rmtree(svc.sandbox)。第41行又用 shutil.rmtree(out) 删掉了 out_root，留下的 /tmp/audio-e2e-* 沙盒既不被使用也不被清理，且包含 state/sessions/logs。",
+      "expected": "不保留沙盒，或把需要保留的产物复制到明确目录后再删除源沙盒。",
+      "actual": "每次运行遗留 /tmp/audio-e2e-*，而 out 已被删除、无法用于排查。",
+      "suggestion": "去掉 keep=True（本测试随后就删除 outdir，保留无意义）；如需保留，把 svc.sandbox 复制到 out 再删源目录。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_cassette.py",
+      "line": 104,
+      "title": "record/replay 启动失败或中途异常时 mock 子进程与临时目录泄漏",
+      "detail": "第102-104行（record 代理未起）和第131-133行（replay 代理未起）直接 return 1；rec/rep 会被各自 finally 停掉，但第86行启动的 mock 只在第173-178行的 rep2 finally 才 terminate，tmp 的 rmtree 也只在那一段。mid-flow 若第135行 asyncio.run(one_round(...)) 或第123行 json.loads 抛异常，同样会跳过 mock 清理，留下监听端口的 mock_server 与 cassette-* 目录。",
+      "expected": "所有退出路径（return/异常）都终止 mock 子进程并删除临时目录。",
+      "actual": "失败路径遗留 mock_server 子进程和临时目录。",
+      "suggestion": "用一个覆盖 mock+rec+rep+rep2 的外层 try/finally 统一清理，或把 mock 放进可自动关闭的上下文管理器。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_ambient.js",
+      "line": 18,
+      "title": "环境声回归只跑探针副本 voice-client.js，生产客户端 TS 的同一契约未被测试",
+      "detail": "第18行读取仓库根 voice-client.js；该文件头自述只是给 tools/probe_mic.py 的探针版，生产实现是 frontend/src/lib/voice-client.ts。生产 TS 的 ambientLevels/upLevels 独立、断线不归零、关麦清零目前只有 tests/test_client.cjs:201 的“关麦后环境声归零”与 tests/test_ui.py 的接口存在性，没有断线/增益口径断言；若 TS 改成读 upLevels 或随连接清零，test_ambient 仍会全绿。",
+      "expected": "断言应作用于生产客户端（编译后的 .vc-test/lib/voice-client.js）或共享纯函数。",
+      "actual": "只在探针副本上验证语义，生产客户端可能静默漂移。",
+      "suggestion": "把同类断言加到 tests/test_client.cjs（对 tsc 产物），或让两处共用实现；至少补一条 TS 产物的断线/增益口径检查。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_opus_rtc.py",
+      "line": 11,
+      "title": "docstring 第4条“下行坏包只丢一包”没有任何用例覆盖",
+      "detail": "文件头第11行把“下行解不开只丢那一包，不终止本轮”列为端侧必须做到的契约，但全文没有构造坏 Opus 包或让 mock 下发坏包的用例；第254-255行只断言网关侧上行 decode_errors==0。DownlinkCodec.pcm 抛 OpusError 或 XknotRTC._audio_chunks 捕获并计数的路径（agentic_rtc/adapters/xknot_rtc.py:920-929）未被回归。",
+      "expected": "有坏包用例证明 downlink.errors 递增、该包被丢弃且本轮仍继续收到后续事件/done。",
+      "actual": "正常路径通过即可全绿，坏包降级契约无保护。",
+      "suggestion": "在 unit_codec 或 mock_case 中给下行喂一个非法 Opus 帧，断言不向业务层抛错、errors 递增、后续响应仍能收完。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_opus_rtc.py",
+      "line": 106,
+      "title": "created_codec 夹具的 PCM 采样率与生产 capabilities 不一致，采样率也未被断言",
+      "detail": "第104-108行的夹具无论 codec 都写 uplink/downlink sample_rate=48000；生产 v6.make_capabilities（agentic_rtc/v6.py:108,114）在 PCM 时分别给 16000/24000，Opus 时才是 48000/48000。UplinkCodec/DownlinkCodec.on_created 只校验 codec，因此夹具现在能过，但测试覆盖不到采样率协商漂移，也会在未来加校验时制造误报。",
+      "expected": "夹具按 codec 给出真实 capabilities（含 frame_ms），并对关键字段做断言。",
+      "actual": "夹具把 PCM 也标成 48k，测试只验证 codec。",
+      "suggestion": "按生产 make_capabilities 生成夹具（pcm: 16000/24000，opus: 48000/48000），或在 on_created 补采样率一致性检查并加用例。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_studio_head.cjs",
+      "line": 46,
+      "title": "“0.5s 内基本到位”的检查实际跑了 1.0s",
+      "detail": "第39行 for (let i = 0; i < 60; i++) 配合 DT=1/60 共推进 1.0 秒，第46行却以“0.5s 内基本到位（>95%）”命名并断言 1.0s 的结果；真正 0.5s 处（30 帧）的收敛没有检查。虽然第95行钉住了 HEAD_FOLLOW_LAMBDA=14，但该断言本身无法验证它声称的时间边界。",
+      "expected": "按检查名在 0.5s（30 帧）处断言 >95% 到位，或明确标注检查的是 1s。",
+      "actual": "检查名与推进时长不一致，0.5s 门槛未被实测。",
+      "suggestion": "循环改为 30 帧（或另加 0.5s 检查），保留 1s 的稳态检查并另命名。"
+    },
+    {
+      "severity": "P3",
+      "file": "tests/test_cross_repo_contract.py",
+      "line": 106,
+      "title": "事件常量只扫 session.py/routers/rtc.py，与 docstring 声称的范围不符且空集合会静默通过",
+      "detail": "模块说明第15-16行称从 session.py、routers/rtc.py、wsutil.py、limiter.py grep EVENT_* 常量，但第106-107行 referenced_ev 只读 session_py 与 routers_py；当前 wsutil 只引用 EVENT_FINISH（仍被另两个文件覆盖），所以今天不漏，但新增在 wsutil/limiter 中发的事件会静默漏检。同时没有断言 rtc_events/rtc_finish 非空，解析失败退化为 0 项时第116/157行的汇总反而打 ✓“无缺失”。",
+      "expected": "扫描范围与 docstring 一致，并断言比对面非空。",
+      "actual": "wsutil/limiter 的事件引用未纳入；空结果可静默通过。",
+      "suggestion": "把 wsutil_py/limiter_py 加入 referenced_ev 的 regex 扫描，并在循环前断言 rtc_events 与 rtc_finish 非空及期望下界。"
+    }
+  ],
+  "notes": "逐文件用 read 分段读完全部 28 个文件；按仓库实际行数共 4178 行（分配清单按每文件 +1 计为 4206，含两个 0 行空文件）。严格只读，未修改任何文件、未启动/停止服务、未运行测试、未访问 8765、未读 .env/.private。已对照 docs/milestones.md 的 F-001..F-044 与 docs/architecture.md，未重复已知发现；本次新发现 12 项（P1 0 / P2 2 / P3 10），无 P0。重点为四处恒过的 cassette 断言、失效的 conversation 负向日志断言、隔离端口/固定日志，以及 Services 沙盒与临时目录清理缺口；另有生产客户端覆盖、Opus 坏包/采样率夹具与跨仓扫描范围三处测试覆盖缺口。"
+}

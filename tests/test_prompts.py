@@ -33,6 +33,8 @@ OK, BAD = [], []
 
 def case(name, cond, extra=""):
     OK.append(bool(cond))
+    if not cond:
+        BAD.append(name)
     print(("  ✓ " if cond else "  ✗ ") + name + (("  " + extra) if extra else ""))
 
 

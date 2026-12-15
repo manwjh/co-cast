@@ -1,0 +1,123 @@
+{
+  "batch": "F6",
+  "area": "frontend",
+  "total_lines": 4415,
+  "files": [
+    {
+      "path": "frontend/src/lib/anim/bridge.ts",
+      "lines": 100
+    },
+    {
+      "path": "frontend/src/lib/anim/clipcal.ts",
+      "lines": 114
+    },
+    {
+      "path": "frontend/src/lib/anim/footlock.ts",
+      "lines": 180
+    },
+    {
+      "path": "frontend/src/lib/anim/inertialize.ts",
+      "lines": 124
+    },
+    {
+      "path": "frontend/src/lib/anim/layers.ts",
+      "lines": 233
+    },
+    {
+      "path": "frontend/src/lib/anim/locomotion.ts",
+      "lines": 55
+    },
+    {
+      "path": "frontend/src/lib/anim/mask.ts",
+      "lines": 68
+    },
+    {
+      "path": "frontend/src/lib/anim/pose.ts",
+      "lines": 288
+    },
+    {
+      "path": "frontend/src/lib/anim/state.ts",
+      "lines": 152
+    },
+    {
+      "path": "frontend/src/lib/anim/tuning.ts",
+      "lines": 142
+    },
+    {
+      "path": "frontend/src/lib/anim/vec.ts",
+      "lines": 18
+    },
+    {
+      "path": "frontend/src/lib/avatar-contract.ts",
+      "lines": 65
+    },
+    {
+      "path": "frontend/src/lib/avatar-presets.ts",
+      "lines": 141
+    },
+    {
+      "path": "frontend/src/lib/media.ts",
+      "lines": 29
+    },
+    {
+      "path": "frontend/src/lib/presence.ts",
+      "lines": 12
+    },
+    {
+      "path": "frontend/src/lib/rocketbox-presets.ts",
+      "lines": 121
+    },
+    {
+      "path": "frontend/src/lib/studio-backdrop.ts",
+      "lines": 132
+    },
+    {
+      "path": "frontend/src/lib/studio-capabilities.ts",
+      "lines": 149
+    },
+    {
+      "path": "frontend/src/lib/studio-director.ts",
+      "lines": 40
+    },
+    {
+      "path": "frontend/src/lib/studio-head.ts",
+      "lines": 54
+    },
+    {
+      "path": "frontend/src/lib/studio-math.ts",
+      "lines": 11
+    },
+    {
+      "path": "frontend/src/lib/studio-music.ts",
+      "lines": 81
+    },
+    {
+      "path": "frontend/src/lib/studio-preset-legacy.ts",
+      "lines": 132
+    },
+    {
+      "path": "frontend/src/lib/studio-presets.ts",
+      "lines": 242
+    },
+    {
+      "path": "frontend/src/lib/studio-semantics.ts",
+      "lines": 337
+    },
+    {
+      "path": "frontend/src/lib/studio-sky.ts",
+      "lines": 226
+    },
+    {
+      "path": "frontend/src/lib/studio-types.ts",
+      "lines": 46
+    },
+    {
+      "path": "frontend/src/lib/studio-window-source.ts",
+      "lines": 179
+    },
+    {
+      "path": "frontend/src/lib/voice-client.ts",
+      "lines": 944
+    }
+  ]
+}

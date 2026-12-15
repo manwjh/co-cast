@@ -57,6 +57,7 @@ import urllib.error
 import urllib.request
 
 from app.config import cfg
+from app import state as _st
 from app.state import SCENES, MEDIA_KINDS
 PORT = str(cfg.stage_port)
 BASE = "http://127.0.0.1:%s" % PORT
@@ -379,12 +380,11 @@ def cmd_start(args):
 
     # 新场次必须从「准备」开始：不重置的话，阶段会停上一场的 end，
     # 耳朵开着它就会乱搭话。
-    from app import state as _st
     _st.update(phase="prep", scene="intro", muted=False,
                work={"label": "", "started": 0.0, "steps": []},
                rundown=[], rundownIndex=-1, live_at=0.0,
                studio="talk", translate=True, floor="auto",
-               media={"kind": "none", "url": "", "title": "", "sound": False, "mute_ai": True})
+               media={"kind": "none", "url": "", "title": "", "sound": False, "mute_ai": True}, title=title, subtitle=subtitle)
 
     # 拿上一场的记录做跨场记忆
     try:
@@ -401,8 +401,7 @@ def cmd_start(args):
             print("✓ 本场素材 %d 字，编成 %d 张卡" % (consumed["chars"], len(consumed["cards"])))
     except Exception as e:
         print("  ! 素材处理失败：%s" % e)
-    s = copy.deepcopy(DEFAULT)
-    s["scene"] = "intro"
+    s = {**copy.deepcopy(DEFAULT), "scene": "intro"}
     post_state(s)
 
     print("✓ 开播  %s" % _label(meta))
@@ -497,6 +496,7 @@ def cmd_title(args):
         m = set_identity(t, sub)
     except ValueError as e:
         die(str(e))
+    _st.update(title=m.get("title") or t, subtitle=m.get("subtitle") or "")
     print("✓ %s" % label(m))
     if m.get("subtitle"):
         print("  副标题：%s" % m["subtitle"])

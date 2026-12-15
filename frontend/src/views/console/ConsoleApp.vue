@@ -75,8 +75,10 @@ function histPersona(m: any): string {
   return p ? p.name : id
 }
 const statusText = ref('')
+const sseOk = ref(true)
 // 收播过程卡：和舞台页同一份 SSE busy 事件，导演台也得看得见「到哪一步了」。
 const busy = ref(false)
+const phaseBusy = ref(false)
 const busyText = ref('')
 const busyMode = ref('')
 const busySteps = ref<string[]>([])
@@ -92,6 +94,12 @@ const busyPct = computed(() => {
   const within = Math.min(0.9, busySec.value / 12)
   return Math.min(96, Math.round(((i + within) / n) * 100))
 })
+function endBusy() {
+  busy.value = false
+  busyNote.value = ''
+  if (busyTimer) { clearInterval(busyTimer); busyTimer = null }
+  busySec.value = 0
+}
 const newTitle = ref('')
 const newSub = ref('')
 const personaList = ref<any[]>([])
@@ -226,13 +234,17 @@ function toast(msg: string) {
 }
 
 async function post(path: string, body: unknown): Promise<any> {
-  const r = await fetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body || {}),
-  })
-  const d = await r.json().catch(() => ({}))
-  return r.ok ? d : Object.assign({ ok: false }, d)
+  try {
+    const r = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    })
+    const d = await r.json().catch(() => ({}))
+    return r.ok ? d : Object.assign({ ok: false }, d)
+  } catch (e) {
+    return { ok: false, why: '服务没应' + (e instanceof Error ? '：' + e.message : '') }
+  }
 }
 
 // ---------------------------------------------------------------- 状态加载
@@ -290,17 +302,22 @@ async function submitPrep() {
   const inp = document.getElementById('prepText') as HTMLInputElement | null
   const t = (inp?.value || '').trim()
   if (!t) return
-  if (inp) inp.value = ''
   // 不做本地预插：等 /__prep 落盘后由 SSE/轮询拉回来，免得同一句出现两遍；
   // 这段空窗用一个「正在看…」占位盖住。
   prepPending.value = true
-  const r = await post('/__prep', { who: '王哥', text: t, kind: 'text' })
-  if (!r || r.ok === false || !r.count) {
+  try {
+    const r = await post('/__prep', { who: '王哥', text: t, kind: 'text' })
+    if (!r || r.ok === false || !r.count) {
+      prepPending.value = false
+      toast('没发出去：' + ((r && r.why) || '还没有场次，先新开一场'))
+      return
+    }
+    if (inp) inp.value = ''
+    await loadPrep()
+  } catch (e) {
     prepPending.value = false
-    toast('没发出去：' + ((r && r.why) || '还没有场次，先新开一场'))
-    return
+    toast('没发出去：' + (e instanceof Error ? e.message : String(e)))
   }
-  await loadPrep()
 }
 
 // 准备记录：新消息到了跟到底；长回复对齐开头（滚到底只会看见尾巴）；
@@ -372,37 +389,43 @@ async function loadHist() {
   }
 }
 
-const restartArm = ref(false)
+const restartArm = ref('')
 let restartArmTimer: ReturnType<typeof setTimeout> | null = null
 
 // 重开直播：复用一场的准备，直接开一场新的。
 // 弹层里点 = 弹层本身就是确认；场次历史里那一列小按钮 = 要点两次（防误触，
 // 也绕开 WKWebView 里 window.confirm 直接返回 false 的坑）。
 async function restartSession(from?: string) {
-  if (from && !restartArm.value) {
-    restartArm.value = true
+  if (newBusy.value) return
+  if (from && restartArm.value !== from) {
+    restartArm.value = from
     toast('再按一次确认：复用「' + from + '」的准备，立刻开新场')
     if (restartArmTimer) clearTimeout(restartArmTimer)
-    restartArmTimer = setTimeout(() => { restartArm.value = false }, 5000)
+    restartArmTimer = setTimeout(() => { restartArm.value = '' }, 5000)
     return
   }
   if (restartArmTimer) { clearTimeout(restartArmTimer); restartArmTimer = null }
-  restartArm.value = false
+  restartArm.value = ''
   newBusy.value = true
   newErr.value = ''
   try {
     const r = await post('/__restart', from ? { from } : {})
     if (!r || !r.ok) {
-      newErr.value = (r && r.why) || '重开失败'
+      const msg = (r && r.why) || '重开失败'
+      if (newOpen.value) newErr.value = msg
+      else toast(msg)
       return
     }
     newOpen.value = false
     toast('已重开，进入直播')
     setTimeout(() => location.reload(), 500)
   } catch (e) {
-    newErr.value = '重开失败：' + e
+    const msg = '重开失败：' + (e instanceof Error ? e.message : String(e))
+    if (newOpen.value) newErr.value = msg
+    else toast(msg)
   } finally {
     newBusy.value = false
+    endBusy()
   }
 }
 
@@ -437,13 +460,22 @@ async function dropSession(m: any) {
 
 // ---------------------------------------------------------------- 阶段
 async function doPhase(ph: string) {
-  const r = await post('/__phase', { phase: ph })
-  if (r && r.ok) {
-    setTimeout(loadHist, 800)
-    toast('已切到「' + ({ prep: '准备', live: '直播中', pause: '暂停', end: '结束' } as Record<string, string>)[ph] + '」')
-    loadStage()
-  } else {
-    toast('没切成：' + ((r && r.why) || '服务没应'))
+  if (phaseBusy.value) return
+  phaseBusy.value = true
+  try {
+    const r = await post('/__phase', { phase: ph })
+    if (r && r.ok) {
+      setTimeout(loadHist, 800)
+      toast('已切到「' + ({ prep: '准备', live: '直播中', pause: '暂停', end: '结束' } as Record<string, string>)[ph] + '」')
+      loadStage()
+    } else {
+      toast('没切成：' + ((r && r.why) || '服务没应'))
+    }
+  } catch (e) {
+    toast('没切成：' + (e instanceof Error ? e.message : '服务没应'))
+  } finally {
+    phaseBusy.value = false
+    endBusy()
   }
 }
 
@@ -598,6 +630,7 @@ async function savePersona() {
       avatar: body.avatar,
     })
     if (live && live.ok) loadStage()
+    else toast('人设已存，但本场参数没推上：' + ((live && live.why) || '服务没应'))
   }
   toast('人设已存：' + r.id + (isCurrentPersona(id) ? ' · 语速/形象已用于本场，音色下一场' : ' · 下次用这张卡时生效'))
   await loadPersonas()
@@ -683,22 +716,37 @@ async function toggleMute() {
 }
 
 async function workMode(w: string) {
-  if (w === 'pause') {
-    const r = await post('/__phase', { phase: 'pause' })
-    if (r && r.ok) {
-      toast('暂停')
-      loadStage()
-    } else toast('没暂停成：' + ((r && r.why) || '服务没应'))
-    return
+  if (phaseBusy.value) return
+  phaseBusy.value = true
+  try {
+    if (w === 'pause') {
+      const r = await post('/__phase', { phase: 'pause' })
+      if (r && r.ok) {
+        toast('暂停')
+        loadStage()
+      } else toast('没暂停成：' + ((r && r.why) || '服务没应'))
+      return
+    }
+    const r = await post('/__stage', { studio: w })
+    if (!r || !r.ok) {
+      toast('没切成：' + ((r && r.why) || '服务没应'))
+      return
+    }
+    if (S.phase !== 'live') {
+      const p = await post('/__phase', { phase: 'live' })
+      if (!p || !p.ok) {
+        toast('没切成：' + ((p && p.why) || '服务没应'))
+        return
+      }
+    }
+    toast(w === 'listen' ? '聆听' : '对话')
+    loadStage()
+  } catch (e) {
+    toast('没切成：' + (e instanceof Error ? e.message : '服务没应'))
+  } finally {
+    phaseBusy.value = false
+    endBusy()
   }
-  const r = await post('/__stage', { studio: w })
-  if (!r || !r.ok) {
-    toast('没切成：' + ((r && r.why) || '服务没应'))
-    return
-  }
-  if (S.phase !== 'live') await post('/__phase', { phase: 'live' })
-  toast(w === 'listen' ? '聆听' : '对话')
-  loadStage()
 }
 
 // 字幕开关已下线：subtitle_ext 只被写进 state/session，全仓库没有消费者；
@@ -1655,9 +1703,7 @@ onMounted(() => {
       busy.value = !!b.on
       if (b.on && b.text) busyText.value = b.text
       if (!b.on) {
-        busyNote.value = ''
-        if (busyTimer) { clearInterval(busyTimer); busyTimer = null }
-        busySec.value = 0
+        endBusy()
         return
       }
       busyMode.value = b.mode || ''
@@ -1673,6 +1719,11 @@ onMounted(() => {
       }
     },
     director: () => loadRtcCfg(),
+    onopen: () => {
+      sseOk.value = true
+      if (!phaseBusy.value) endBusy()
+    },
+    onerror: () => { sseOk.value = false },
   })
 
   // 准备中点 ⌘↵ = 开播（和舞台页那颗按钮是同一个动作，这里只是快捷键）
@@ -1760,7 +1811,11 @@ onUnmounted(() => {
     </div>
   </div>
 
-  <h1>导演台 <a class="obs" href="/observe" target="_blank" rel="noopener">观测台 ↗</a></h1>
+  <h1>导演台 <a class="obs" href="/observe" target="_blank" rel="noopener">观测台 ↗</a>
+    <span class="sse-state" :class="{ off: !sseOk }" role="status" :title="sseOk ? 'SSE 实时连接正常' : 'SSE 断开，正在自动重连；页面状态可能已过期'">
+      {{ sseOk ? '实时连接' : '实时断开 · 重连中' }}
+    </span>
+  </h1>
 
   <div class="now" id="nowStrip">{{ nowStrip }}</div>
 
@@ -1846,7 +1901,7 @@ onUnmounted(() => {
   <!-- 左列：流程（阶段 / 工作） -->
   <div class="block" data-block-id="phase" data-order="1">
     <div class="sec-h"><span>阶段</span><span id="phaseNow">{{ phaseLabel }}</span></div>
-    <button class="ph newshow-go" :disabled="S.phase === 'live' || S.phase === 'pause'" @click="openNew">
+    <button class="ph newshow-go" :disabled="S.phase === 'live' || S.phase === 'pause' || phaseBusy" @click="openNew">
       新开一场
     </button>
     <div class="phase-sub" v-if="S.title">{{ histCur }} · {{ S.title }}</div>
@@ -1857,10 +1912,10 @@ onUnmounted(() => {
   <div class="block" data-block-id="work" data-order="2">
     <div class="sec-h"><span>工作</span><span id="studioNow">{{ studioLabel }}</span></div>
     <div class="grid" id="workRow">
-      <button class="ph" :class="{ on: phaseLive && S.studio === 'listen' }" :disabled="S.phase === 'prep' || S.phase === 'end'" @click="workMode('listen')">聆听</button>
-      <button class="ph" :class="{ on: phaseLive && S.studio === 'talk' }" :disabled="S.phase === 'prep' || S.phase === 'end'" @click="workMode('talk')">对话</button>
-      <button class="ph" :class="{ on: S.phase === 'pause' }" :disabled="S.phase === 'prep' || S.phase === 'end'" @click="workMode('pause')">暂停</button>
-      <button id="end" class="ph stop" :disabled="S.phase !== 'live' && S.phase !== 'pause'" @click="doPhase('end')">结束</button>
+      <button class="ph" :class="{ on: phaseLive && S.studio === 'listen' }" :disabled="S.phase === 'prep' || S.phase === 'end' || phaseBusy" @click="workMode('listen')">聆听</button>
+      <button class="ph" :class="{ on: phaseLive && S.studio === 'talk' }" :disabled="S.phase === 'prep' || S.phase === 'end' || phaseBusy" @click="workMode('talk')">对话</button>
+      <button class="ph" :class="{ on: S.phase === 'pause' }" :disabled="S.phase === 'prep' || S.phase === 'end' || phaseBusy" @click="workMode('pause')">暂停</button>
+      <button id="end" class="ph stop" :disabled="(S.phase !== 'live' && S.phase !== 'pause') || phaseBusy" @click="doPhase('end')">结束</button>
     </div>
     <div class="media-hint">聆听：她只记；对话：她参与；暂停：都离开；结束：收这场（会生成总结）。</div>
   </div>
@@ -2021,7 +2076,7 @@ onUnmounted(() => {
           <span class="h-no">第 {{ m.no || m.id }} 场</span>
           <span class="h-ti" :title="histTitle(m)">{{ histTitle(m) }}</span>
           <span v-if="m.id === histCur" class="h-cur">当前场</span>
-          <button class="h-re" :class="{ armed: restartArm }" type="button" @click.stop="restartSession(m.id)">{{ restartArm ? '再按确认' : '重开' }}</button>
+          <button class="h-re" :class="{ armed: restartArm === m.id }" type="button" :disabled="newBusy" @click.stop="restartSession(m.id)">{{ restartArm === m.id ? '再按确认' : '重开' }}</button>
           <button class="h-del" :class="{ armed: delArm === m.id }" type="button" :disabled="m.id === histCur" :title="m.id === histCur ? '当前场不能删：先开新一场' : '删掉这一场，不可恢复'" aria-label="删除这一场" @click.stop="dropSession(m)">{{ delArm === m.id ? '再按确认' : '删除' }}</button>
         </div>
         <div class="h-meta">
@@ -2190,6 +2245,23 @@ h1 .obs {
   font-weight: 400;
 }
 h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
+h1 .sse-state {
+  margin-left: 10px;
+  padding: 1px 8px;
+  border: 1px solid var(--line-hi);
+  border-radius: 999px;
+  color: var(--dim);
+  font-size: 10.5px;
+  font-weight: 400;
+  letter-spacing: 0.08em;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+h1 .sse-state.off {
+  color: var(--stop);
+  border-color: rgba(255, 77, 61, 0.5);
+  background: rgba(255, 77, 61, 0.1);
+}
 /* 控制台按钮统一走 .ph（紧凑档）：新增面板直接复用，别再单独把字号/内边距写大。
    宽屏在 760px 断点再收紧一档，给后续新增内容留高度。 */
 .ph {
@@ -3047,6 +3119,10 @@ h1 .obs:hover { color: var(--ink); border-color: var(--dim); }
 .h-re.armed {
   color: var(--warm);
   border-color: var(--warm);
+}
+.h-re:disabled {
+  opacity: 0.35;
+  cursor: wait;
 }
 .h-del:hover:not(:disabled) {
   color: var(--stop);

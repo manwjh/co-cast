@@ -83,9 +83,9 @@ def scan() -> dict:
             else:
                 continue
             for name in names:
-                top = name.split(".")[0]
                 for prefix, banned, why in IMPORT_RULES:
-                    if rel.startswith(prefix) and top in banned:
+                    if rel.startswith(prefix) and any(
+                            name == b or name.startswith(b + ".") for b in banned):
                         bad.append("%s → %s（%s）" % (rel, name, why))
         if bad:
             imports[rel] = bad

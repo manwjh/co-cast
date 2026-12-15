@@ -1,0 +1,290 @@
+{
+  "batch": "U2",
+  "files": [
+    {
+      "path": "tools/rtc_clock_probe.py",
+      "lines": 461,
+      "covered_ranges": [["1", "461"]],
+      "status": "covered",
+      "notes": "真实 /rtc 探针：features/clock.hello/clock.ping/键盘轮/语音轮/hold 快照核对。重点核对 v6 契约、凭据与直播占用防护、websockets 兼容性、hold 协商前提。"
+    },
+    {
+      "path": "tools/probe_mic.py",
+      "lines": 380,
+      "covered_ranges": [["1", "380"]],
+      "status": "covered",
+      "notes": "无头 Chrome + 虚拟麦克风的上行采集探针：aiohttp 抓包、帧头剥离、电平/零帧分析、报告输出。核对了 voice-client 注入与约束覆盖链路、伪设备参数、退出码与临时文件清理。"
+    },
+    {
+      "path": "tools/blender/make_pyramid.py",
+      "lines": 284,
+      "covered_ranges": [["1", "284"]],
+      "status": "covered",
+      "notes": "Blender 参数化金字塔场景生成（阶梯塔、狮身人面像、方尖碑、棕榈、沙地高度场）。核对了几何尺寸、集合归属、材料与保存路径。"
+    },
+    {
+      "path": "tools/live_hold_check.py",
+      "lines": 271,
+      "covered_ranges": [["1", "271"]],
+      "status": "covered",
+      "notes": "真实舞台 leader 探针：推两段语音触发 hold/打断，轮询网关快照并据日志判定。核对了阶段副作用、事件等待、快照接口字段、日志证据与生产默认特性的一致性。"
+    },
+    {
+      "path": "tools/rocketbox/patch.py",
+      "lines": 185,
+      "covered_ranges": [["1", "185"]],
+      "status": "covered",
+      "notes": "GLB 贴图插入 + morph 稀疏化 + bufferView 压缩。核对了 GLB 容器读写、accessor/sparse 合法性、morph target 计数、材质 alpha 处理与压实引用关系。"
+    },
+    {
+      "path": "tools/blender/make_chip.py",
+      "lines": 171,
+      "covered_ranges": [["1", "171"]],
+      "status": "covered",
+      "notes": "Blender 参数化多层芯片工程生成：基板、金属层、过孔、走线、die、BGA、顶部框架。核对了层间位置、尺寸、集合归属和保存路径。"
+    },
+    {
+      "path": "tools/ui_longrun.py",
+      "lines": 165,
+      "covered_ranges": [["1", "165"]],
+      "status": "covered",
+      "notes": "沙盒前端长场次压测：起 mock/server/Chrome，驱动 leader 注入 40 回合，采 DOM 与 JS 堆。核对进程/端口隔离、页面断言、CDP 取值与清理。"
+    },
+    {
+      "path": "tools/blender/export_holo.py",
+      "lines": 151,
+      "covered_ranges": [["1", "151"]],
+      "status": "covered",
+      "notes": "Blender 导出全息 GLB：按集合/对象/帧选择、应用修改器、导出参数与包围盒摘要。核对了对象选择、祖先关系、集合解析和导出边界。"
+    },
+    {
+      "path": "tools/bench_turns.py",
+      "lines": 136,
+      "covered_ranges": [["1", "136"]],
+      "status": "covered",
+      "notes": "L2 回合指标基线：盘点 sessions/*/audio.jsonl 与 agentic-rtc.log，统计 ttfb/打断/延迟与 dropped，可选写 .private 基线。核对了字段、日志正则与分位数。"
+    },
+    {
+      "path": "tools/probe_vad_endpoint.py",
+      "lines": 132,
+      "covered_ranges": [["1", "132"]],
+      "status": "covered",
+      "notes": "真实人声 VAD 端点 A/B：拼句→停顿→半句→长静音，比较 min_silence 550/400 的切句与尾延迟。核对了切段构造、事件时序、后端选择与输出。"
+    },
+    {
+      "path": "tools/rocketbox/convert3.html",
+      "lines": 129,
+      "covered_ranges": [["1", "129"]],
+      "status": "covered",
+      "notes": "浏览器端 FBX→GLB 转换页：three FBXLoader、骨名/表情白名单、材质替换、GLTFExporter 与 POST 上传。核对了资源加载、异常状态、morph 映射与与 patch.py 的接口。"
+    },
+    {
+      "path": "tools/probe_vad_timing.py",
+      "lines": 90,
+      "covered_ranges": [["1", "90"]],
+      "status": "covered",
+      "notes": "wav VAD 端点时序测量：采样率换算、640 字节帧进给、事件时间戳与尾延迟。核对了帧边界、后端 hop 与实际值计算。"
+    },
+    {
+      "path": "tools/make_audio_fixtures.py",
+      "lines": 84,
+      "covered_ranges": [["1", "84"]],
+      "status": "covered",
+      "notes": "用 macOS say + ffmpeg 生成 16k 单声道测试语料与 manifest。核对了参数、失败处理、文件写入与 manifest 一致性。"
+    },
+    {
+      "path": "tools/rocketbox/batch.py",
+      "lines": 65,
+      "covered_ranges": [["1", "65"]],
+      "status": "covered",
+      "notes": "Rocketbox 批量转换编排：zip 枚举、4 线程并发、prep/run/patch 子进程与结果统计。核对了路径、端口分配、输出判定和异常传播。"
+    },
+    {
+      "path": "tools/slides.py",
+      "lines": 62,
+      "covered_ranges": [["1", "62"]],
+      "status": "covered",
+      "notes": "本场配图 CLI：解析当前场次/slides.json，调用 show.render_slides 渲 PNG/HTML 并打印上屏命令。核对了路径、only/html 参数与生产 prepare/render 契约。"
+    },
+    {
+      "path": "tools/rocketbox/serve.py",
+      "lines": 36,
+      "covered_ranges": [["1", "36"]],
+      "status": "covered",
+      "notes": "转换页静态服务 + POST /write 收集 GLB。核对了监听地址、文件名净化、写入范围与 Content-Length 处理。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P2",
+      "file": "tools/ui_longrun.py",
+      "line": 145,
+      "title": "长场次 HTML 断言使用的 .ai-body 已不存在，seen 恒为 None，页面正常也必然判失败",
+      "detail": "当前演播室实时对话屏在 frontend/src/views/studio/StudioApp.vue:2584-2592 使用 .live-screen-log / .live-line，且 liveScreenOn 默认 false；全仓库 grep 只有 ui_longrun.py:145 引用 .ai-body。表达式 `(document.querySelector('.ai-body')||{}).textContent.length||0` 在元素为 null 时对 undefined 取 length 会抛 TypeError，CDP 返回 exceptionDetails，而 ev()（116-119 行）不检查异常，最终返回 None；150 行的 ok 条件包含 `(seen or 0) > 0`，因此无论 DOM 节点和 JS 堆是否增长，工具都会打印“页面累计收到文本：None 字”并以失败结束。",
+      "expected": "按当前页面 DOM 读取累计文本（或先打开对话屏再读取），元素不存在/表达式异常要显式报错；",
+      "actual": "使用不存在的 selector，异常被 ev() 吞成 None，断言恒失败。",
+      "suggestion": "改为读取 .live-screen-log 或 .live-line 的 textContent（或通过接口取 transcript）；先打开 liveScreenOn；让 ev() 检查 result.exceptionDetails 并抛出，再按新 DOM 补回归。"
+    },
+    {
+      "severity": "P2",
+      "file": "tools/rtc_clock_probe.py",
+      "line": 191,
+      "title": "读取 session.created 顶层 features，v6 契约的能力在 capabilities.clock.*，clock/hold 回显检查必然误报",
+      "detail": "v6 真实网关构造 session.created 时只发 capabilities/rejected_features/limits 等字段（../xknot_tools_api/src/xknot_tools_api/rtc/session.py:5268-5286），仓内 agentic_rtc/mock_server.py:309-315 也一样；本仓 agentic_rtc/v6.py:23-46 的 features 是从 capabilities.clock.enabled / hold 派生的，并非线上顶层字段。191 行 `set(created.get('features') or [])` 恒为空集，194-195 行“服务端回显 clock/hold”在正确协商时也必然报 BAD。",
+      "expected": "从 created.capabilities.clock.enabled/hold 判断，或直接调用 v6.parse_created 并把 rejected_features 作为诊断输出；",
+      "actual": "只读顶层 features。",
+      "suggestion": "改为 `clock = (created.get('capabilities') or {}).get('clock') or {}` 并检查 enabled/hold；或复用 parse_created 的 features，同时打印 rejected_features。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/rtc_clock_probe.py",
+      "line": 147,
+      "title": "探针经 _with_features 继承生产默认的 VOICE_FEATURES_REMOVE=hold，整段 hold 验证默认必败",
+      "detail": "_with_features() 使用 app.config.cfg.features 与 cfg.features_remove（app/config.py:151-166），而 features_remove 默认值是 'hold'。因此探针默认不会请求 hold，195 行的 hold 回显检查与 408-438 行的 hold 行为验证只能在额外设置 VOICE_FEATURES_REMOVE='' 时通过；文件文档和 docs/rtc-protocol.md §8 都没写这个前提。",
+      "expected": "探针显式请求要验证的 clock/hold，或在启动时明确校验并提示所需环境变量，避免默认路径必败；",
+      "actual": "直接沿用应用默认特性，hold 被静默移除。",
+      "suggestion": "在探针构造连接 URI 时显式加入 hold（或临时把 features_remove 置空），并在输出/文档中标注；先断言 capabilities.clock.hold 再跑 hold 流程。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/rtc_clock_probe.py",
+      "line": 155,
+      "title": "直接用 additional_headers，requirements 允许的 websockets 12 会 TypeError",
+      "detail": "requirements.txt:6 写 websockets>=12；agentic_rtc/adapters/xknot_rtc.py:283-290 与 tools/rtc_probe.py:66-70 都对旧版（websockets 12 的 websockets.client.connect 只认 extra_headers）做了 TypeError 回退。rtc_clock_probe.py:155 没有回退，websockets 12 环境在连接阶段直接异常退出。",
+      "expected": "与适配器/rtc_probe 相同，兼容 additional_headers / extra_headers 两种 API；",
+      "actual": "只使用 additional_headers。",
+      "suggestion": "加 try/except TypeError 后改用 extra_headers，或抽一个与 rtc_probe/适配器共用的 ws_connect 兼容封装。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/live_hold_check.py",
+      "line": 150,
+      "title": "把 hold 作为硬前提，但 Live 默认 VOICE_FEATURES_REMOVE=hold，默认配置下必然失败",
+      "detail": "150 行要求 /__health 的 engine_protocol.features 同时含 clock/hold，222/244/248 行按 hold 结果打分。但 app/config.py:157-166 默认从协商里移除 hold（docs/rtc-protocol.md 也以 config 为准），未额外设 VOICE_FEATURES_REMOVE='' 时任何正常直播流都不含 hold；docs/rtc-protocol.md:365 的用法没有说明前置条件，工具也不区分“未启用 hold”和“hold 实现失败”。",
+      "expected": "工具显式校验 hold 前置条件并在不满足时给出可操作提示/跳过，或文档明确必须启用 hold；",
+      "actual": "默认环境必然报“这条流协商到 clock/hold”失败。",
+      "suggestion": "连接前从 /__health 检查 engine_protocol.features，不含 hold 时打印“需 VOICE_FEATURES_REMOVE='' 启动服务”并退出；同步 docs/rtc-protocol §8 和工具 docstring。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/live_hold_check.py",
+      "line": 237,
+      "title": "打断证据从 .private/server.log 末尾 20KB 做子串匹配，无运行界标且依赖启动方式",
+      "detail": "237-243 行只读 ROOT/.private/server.log 最后 20000 字符，要求同时出现“被打断”和“source=client_played”。结构化日志在 state_file.parent/agentic-rtc.log（show/logging_setup.py），server.log 只是 reset.sh 重定向 stdout 的产物；由 cocast/live.py 等方式启动时该文件可能不存在或是旧内容。未记录本次测试起点，上一次运行的同类日志可能让断言假通过，当前运行若超过 20KB 尾部也会漏掉。",
+      "expected": "用当前服务的结构化日志/接口，仅检查本次测试开始后的事件，或以 WS 事件/快照字段直接断言；",
+      "actual": "固定路径的尾部子串匹配，既可能假通过也可能假失败。",
+      "suggestion": "改读 cfg.state_file.parent/agentic-rtc.log 或 /__tail，并先记录开始时间/偏移；核心断言改用 response.canceled/快照 last_cut 的字段，日志仅作辅助。"
+    },
+    {
+      "severity": "P2",
+      "file": "tools/blender/export_holo.py",
+      "line": 90,
+      "title": "导出前未清空已有选择集，use_selection 会导出 .blend 里原本选中的额外对象",
+      "detail": "脚本只对 pick_objects() 的结果执行 select_set(True)（90-95 行），从未取消其它对象的选择。Blender 把选择状态保存在 .blend 中，`blender -b file.blend --python ...` 打开后会恢复；107-128 行 export_scene.gltf 使用 use_selection=True，因此工程保存时原本被选中的其它网格/骨架也会进入 GLB，不只是 --collection/--object 指定的对象，产物可能大出整份额外几何。",
+      "expected": "先清空全部对象选择，再只选中解析出的 objects；必要时校验选中集与目标集一致；",
+      "actual": "在文件原有选择状态上追加选择。",
+      "suggestion": "在选择前对所有 view_layer.objects 调 select_set(False)（对不可选对象 try/except），再选中目标；导出后可打印实际选择数量用于核对。"
+    },
+    {
+      "severity": "P2",
+      "file": "tools/rocketbox/batch.py",
+      "line": 41,
+      "title": "批量转换仍在使用已漂移的旧路径（prep.py cwd、rbwork/_work、/tmp/avatar-check/out、out/_out），按 README 必然跑不通",
+      "detail": "38 行 `subprocess.run(['python3','prep.py',...])` 未传 cwd，按 README 从仓库根运行 `python3 tools/rocketbox/batch.py` 时找不到 prep.py；42 行 run.py 虽设置了 cwd，但 41 行传的素材目录是 `rbwork/{sid}`，而 13 行 WORK 把素材准备到 `_work/{sid}`，serve.py 的根目录下也不存在 rbwork；43 行成功判定看 `/tmp/avatar-check/out/{sid}.glb`，但当前 serve.py 的 /write 写到 tools/rocketbox/_out/{sid}.glb（run.py:75 也是检查 _out）；45 行给 patch.py 的输入 `out/{sid}.glb` 同样不存在。即使 prep/run 成功也会报 convert-fail，patch 不会被调用。",
+      "expected": "所有阶段使用同一组由 __file__ 解析出的绝对路径（WORK/OUT），子进程统一 cwd，并以 run.py 的退出码与实际产物判断成功；",
+      "actual": "多套旧路径互相矛盾，正常调用无法完成转换。",
+      "suggestion": "统一到 `_work`/`_out` 绝对路径；prep/run/patch 全部传 cwd=script_dir；检查 r.returncode、目标文件 mtime，删除 /tmp/avatar-check 的旧假设并补一条端到端干跑验证。"
+    },
+    {
+      "severity": "P2",
+      "file": "tools/rocketbox/batch.py",
+      "line": 57,
+      "title": "并发端口按提交索引取模分配而非按占用的 worker，任务重叠时会共用 Chrome 调试端口",
+      "detail": "ports[i % 4] 的 i 是 enumerate 提交顺序，而 ThreadPoolExecutor 按任务完成先后取下一个。若任务 0（9401）较慢、任务 1 先完成，任务 4 也会拿到 9401 并启动新的 Chrome --remote-debugging-port=9401；run.py 只按 URL 含 'convert' 选页面目标（run.py:35-37），可能连到另一个角色的转换页，两个任务互串/失败。",
+      "expected": "每个正在执行的任务独占一个端口（端口池 checkout 或 worker 绑定端口），用完归还；",
+      "actual": "按提交序号取模，端口可能同时分配给多个运行中任务。",
+      "suggestion": "用 queue.Queue 管理 4 个端口（任务开始 get、结束 put），或用 threading.local 给每个 worker 固定端口；端口冲突时让 run.py 明确报错。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/rocketbox/patch.py",
+      "line": 78,
+      "title": "全零 morph target 被改成 count=0 的 accessor，违反 glTF accessor 与 morph target 计数约束",
+      "detail": "77-80 行在某个 morph target 的所有 delta 都为 0 时把 a['count']=0 并删除 bufferView。glTF 要求 accessor.count >= 1，且 morph target POSITION accessor 的 count 必须与 primitive 的基础 POSITION 一致（现有 110 个产出 GLB 每个 primitive 的 33 个 target 都满足这一点）。该分支会生成 count=0、无 bufferView 的 accessor，严格校验/加载器可能拒收；并且同一 mesh 各 primitive 的 target 列表必须对齐，不能只丢掉其中一个。",
+      "expected": "全零 target 保留原 accessor（不处理），或不产生 count=0 的 POSITION accessor；",
+      "actual": "count 置 0、移除 bufferView。",
+      "suggestion": "not idx 时跳过该 accessor 的改写（保留 dense 零数据），保证 count 不变；补一条含全零 target 的 GLB 往返/校验用例。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/rocketbox/patch.py",
+      "line": 173,
+      "title": "opacity 材质设为 alphaMode=MASK，但贴图是 JPEG（无 alpha），切图实际不生效",
+      "detail": "173-176 行对名字以 opacity 结尾的材质设置 alphaMode MASK/alphaCutoff/doubleSided；但贴图由 prep.py 以 `im.convert('RGB')` 生成 JPEG（prep.py:40-47），patch.py:11 的 MIME 也固定为 image/jpeg。JPEG 的 baseColorTexture alpha 恒为 1，MASK 等价于 OPAQUE，头发/睫毛等卡片的透明区域会变成不透明。现有 frontend/public/avatars/rocketbox/*.glb 的 *_opacity 材质就是 JPEG + MASK。",
+      "expected": "需要 cutout 的材质保留 alpha（PNG/WebP 或单独 alpha 通道），或不要声明 MASK；",
+      "actual": "MASK 搭配无 alpha 的 JPEG 贴图。",
+      "suggestion": "prep 对 opacity 贴图输出带 alpha 的 PNG 并按扩展名设置 mimeType；或把透明度编入单独纹理/alphaMap。若本就不需要透明则删掉该 MASK 分支。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/rocketbox/convert3.html",
+      "line": 54,
+      "title": "在 try 之外加载仓库未提供的 /walking.fbx（且 srcRest 未使用），失败时 __state 永不置位，run.py 空等 240 秒",
+      "detail": "54 行 `await new FBXLoader().loadAsync('/walking.fbx')` 位于 63 行 try 之外，srcRest 建好后只在 56-58 行打日志、后续从未使用；48 行 manifest fetch 同样在 try 之外。serve.py 的根目录是 tools/rocketbox，仓库里既没有 walking.fbx，也没有 importmap（第 2 行）所需的 /three/（它们只在 frontend/public/animations 与 frontend/node_modules 下）。按 README 启动 serve.py 后页面会因资源/模块加载失败而不设置 window.__state，run.py（run.py:65-71）只能轮询到 240 秒 deadline 才判失败。",
+      "expected": "删除未使用的 walking.fbx 依赖，把 manifest/资源加载纳入 try，任何失败路径都设置 window.__state='fail'；同时让静态服务提供 three 与所需 fbx；",
+      "actual": "资源加载在 try 外、依赖缺失，失败被拖成 4 分钟空等。",
+      "suggestion": "把 48/54 行的加载移进 try 或在 unhandledrejection 时设置 __state='fail'并记录原因；删除 srcRest/walking 依赖；serve.py 明确映射 /three 与所需资源，或在启动时做存在性校验。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/bench_turns.py",
+      "line": 35,
+      "title": "分位数下标用 int(q*len)，p90/p99 系统性偏高，小样本 p99 恒为最大值",
+      "detail": "35 行 `i = min(len(xs)-1, int(q*len(xs)))` 向下取整取下标。例如 n=10、q=0.99 取 xs[9]（最大值），n=100、q=0.99 也取 xs[99]（最大值而非第 99 个）；q=0.5 取上中位数，与 summarize 另给的 median 也不一致。L2 基线的 p90/p99 因此被高估。",
+      "expected": "按统一定义（如 nearest-rank 的 ceil(q*n)-1，或插值法）计算分位数，并加小样本验证；",
+      "actual": "int(q*n) 下标导致整体上偏。",
+      "suggestion": "改为 max(0, min(len-1, math.ceil(q*len(xs))-1)) 或 statistics.quantiles（明确 method）；p50 直接使用 median，单测覆盖 n=2/10/100。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/probe_vad_timing.py",
+      "line": 67,
+      "title": "尾延迟以最后一个有声帧的起点为基准，显示值恒定偏大 20ms",
+      "detail": "帧 i 覆盖 [i*20,(i+1)*20) ms，last_voice 是最后一个 RMS>0.01 的帧索引；事件时间 ms=(i+1)*20 是帧终点。67 行用 `ms - last_voice*20`，相当于从最后一个有声帧起点算起，比真实的“语音结束→speech_stopped”多 20ms。工具正是用来调端点阈值，这点偏差会直接影响 550/400ms 的比较。",
+      "expected": "以最后有声帧终点 (last_voice+1)*20 为基准，并标注后端 hop/量化；",
+      "actual": "以 last_voice*20 为基准，结果固定多 20ms。",
+      "suggestion": "改为 `ms - (last_voice + 1) * 20`；按 det.hop_ms 说明 silero 32ms 的帧对齐误差。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/probe_vad_endpoint.py",
+      "line": 67,
+      "title": "build_detector 可能静默降级为 energy，工具却不输出实际后端，A/B 结论可能与配置的 VAD 不符",
+      "detail": "67 行调用 build_detector(cfg, backend=backend)；app/audio/vad.py:356-395 在请求 silero 但模型/onnxruntime 不可用时会静默返回 energy。118-127 行的表格与 --json 输出都不含 det.backend 或降级提示；同批 probe_vad_timing.py:57-60 明确打印 backend/hop。用户可能以为在测 silero 端点而实际测的是能量 VAD。",
+      "expected": "打印/记录实际 det.backend、hop_ms，请求后端与实际不一致时警告；JSON 里包含实际后端；",
+      "actual": "静默使用可能不同的后端且不报告。",
+      "suggestion": "像 probe_vad_timing 一样输出 det.backend/hop_ms，fallback 时 warn 并在 JSON 加 backend 字段；必要时提供 --backend energy 显式对比。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/make_audio_fixtures.py",
+      "line": 78,
+      "title": "生成失败时仍无条件重写 manifest，已有语料条目会被覆盖成 partial/空",
+      "detail": "64-70 行对每个 fixture 的 _say 异常只打印并 continue；78-79 行循环后无条件写 manifest（只含本次成功项）。缺 ffmpeg/voice 或某个 voice 不可用时，旧 manifest 的条目被丢掉；全失败时写 {} 并返回 1，但已有 wav 仍留在目录里，后续按 manifest 使用语料的工具会看不到已有文件。",
+      "expected": "全部成功才替换 manifest；部分失败时保留旧条目/合并或保留旧文件不动，并明确非零退出；",
+      "actual": "无论成败都覆盖 manifest。",
+      "suggestion": "先写临时文件，只有所有 FIXTURES 都成功才原子替换；有失败则保留旧 manifest 并以非零退出（或合并成功项并在输出中标注缺失）。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/ui_longrun.py",
+      "line": 31,
+      "title": "固定占用 8797/8798/9794 且 wait_port 只看 TCP 可连，残留进程占端口时会静默连到旧服务",
+      "detail": "31 行硬编码 MOCK/SRV/CDP；77 行 wait_port 只做 socket connect，不验证监听者是本次启动的进程。若上一次 ui_longrun 留下 mock/server，新 Popen 会因地址占用退出，但 wait_port 仍返回成功；live.py start 与 driver 会操作旧 sandbox 服务，Chrome 调试端口被占时也可能接入别的实例。本工具要测当前工作树前端的长场次行为，错连旧进程会得出错误结论。",
+      "expected": "为本次运行取内核分配的空闲端口，或在启动后校验子进程存活与健康标识，端口占用时报错退出；",
+      "actual": "固定端口 + 仅 TCP 可连探测。",
+      "suggestion": "用 bind(('127.0.0.1',0)) 取随机端口并传给子进程；或在 wait_port 后检查 Popen.poll()/健康字段及本次沙盒路径；CDP 端口同样动态分配。"
+    }
+  ],
+  "notes": "按当前工作树用 read 逐行读完 U2 的 16 个文件，实际合计 2802 行（清单 2817 行是每个 .py 多 1 行的计数口径，与 B1/U1 一致），全部 covered。只读审查：未修改生产/测试/文档，未启动/停止服务，未运行测试或应用，未访问 8765，未读取 .env/.private。已对照 docs/milestones.md，未重复 F-001..F-045；也核对了 app/config.py、agentic_rtc/v6.py、agentic_rtc/adapters/xknot_rtc.py、tests/e2e/client.py、show/render_slides.py、frontend 演播室 DOM、相邻 xknot_tools_api 的 v6 schema 与当前生成资产，用于确认工具与生产契约的偏差。新发现 17 条（P2 5 条、P3 12 条），待统一编号。"
+}

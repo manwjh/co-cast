@@ -20,6 +20,7 @@ const path = require('path')
 
 const store = {}
 let addModuleCount = 0
+let stoppedSources = 0
 const wsInstances = []
 const timers = new Set()
 
@@ -99,7 +100,9 @@ const actx = {
         if (this.onended) this.onended()
       }, 0)
     },
-    stop() {},
+    stop() {
+      stoppedSources++
+    },
   }),
 }
 
@@ -164,13 +167,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 ;(async () => {
   console.log('舞台页语音客户端（TS 编译后）')
-  const c = createVoiceClient({ wsUrl: 'ws://x/ws?role=stage' })
+  const links = []
+  const roles = []
+  const micErrors = []
+  const c = createVoiceClient({
+    wsUrl: 'ws://x/ws?role=stage',
+    onLink: (on) => links.push(on),
+    onRole: (leader) => roles.push(leader),
+    onMicError: (message) => micErrors.push(message),
+  })
 
   // 导演台点名的音源：刷新后由页面在 start() 前喂进来，开麦必须按它走
   // （exact deviceId），不能退回「USB 优先」的自动挑法。
   c.setDevice('Built-in Mic')
   check('start 成功', await c.start())
   await sleep(10)
+  check('语音通道打开通知上层', links.includes(true), JSON.stringify(links))
   check('按导演台点名的音源开麦',
     lastAudioConstraints && lastAudioConstraints.deviceId
       && lastAudioConstraints.deviceId.exact === 'm1',
@@ -201,9 +213,59 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   check('播完后 played 增长', after.played > before.played,
     before.played + ' → ' + after.played)
 
+  // 打断/取消后服务端不再补发 stop_play；客户端必须自己停掉已排程的旧音频。
+  const stoppedBefore = stoppedSources
+  wsInstances[0].onmessage({ data: new Int16Array(320).fill(1000).buffer })
+  wsInstances[0].onmessage({ data: JSON.stringify({ type: 'interrupted' }) })
+  check('打断时停掉已排程音频', stoppedSources > stoppedBefore,
+    stoppedBefore + ' → ' + stoppedSources)
+
+  const stoppedBeforeTurn = stoppedSources
+  wsInstances[0].onmessage({ data: new Int16Array(320).fill(1000).buffer })
+  wsInstances[0].onmessage({ data: JSON.stringify({ type: 'turn', state: 'start' }) })
+  check('新回合开始时停掉旧音频', stoppedSources > stoppedBeforeTurn,
+    stoppedBeforeTurn + ' → ' + stoppedSources)
+
+  // 关麦/开麦竞态：旧 start() 还在拉流时关又开，不能复用已作废的 Promise。
+  await c.setMic(false)
+  const originalGUM = navigator.mediaDevices.getUserMedia
+  navigator.mediaDevices.getUserMedia = async () => {
+    await sleep(40)
+    return stream
+  }
+  const p1 = c.setMic(true)
+  await sleep(5)
+  const pOff = c.setMic(false)
+  const p2 = c.setMic(true)
+  await Promise.all([p1, pOff, p2])
+  navigator.mediaDevices.getUserMedia = originalGUM
+  check('快速关开麦后麦克风仍在采集', c.uplink === true)
+
+  wsInstances[0].onmessage({ data: JSON.stringify({ type: 'role', leader: false }) })
+  await sleep(5)
+  check('跟随页收到 role:false 后停麦', c.uplink === false)
+  check('role:false 通知上层', roles.includes(false), JSON.stringify(roles))
+  await c.setMic(true)
+  check('跟随页不能自行重新开麦', c.uplink === false)
+  wsInstances[0].onmessage({ data: JSON.stringify({ type: 'role', leader: true }) })
+  await c.setMic(true)
+  check('重新成为 leader 后可开麦', c.uplink === true)
+  check('role:true 通知上层', roles.includes(true), JSON.stringify(roles))
+
+  await c.setMic(false)
+  navigator.mediaDevices.getUserMedia = async () => {
+    throw new Error('Permission denied')
+  }
+  await c.setMic(true)
+  check('麦克风失败通知上层', micErrors.some((m) => m.includes('Permission denied')),
+    JSON.stringify(micErrors))
+  check('麦克风失败后保持关闭', c.uplink === false)
+  navigator.mediaDevices.getUserMedia = originalGUM
+
   c.stop()
   check('stop 关闭 WS', wsInstances[0].readyState === 3, String(wsInstances[0].readyState))
   check('stop 清掉定时器', timers.size === 0, String(timers.size))
+  check('语音通道关闭通知上层', links.includes(false), JSON.stringify(links))
 
   console.log('----------------------------------------------')
   console.log(pass + '/' + (pass + fail) + ' 通过')

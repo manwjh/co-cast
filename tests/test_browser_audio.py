@@ -168,8 +168,8 @@ async def main():
                 if uplink and pushed > 0:
                     break
                 await asyncio.sleep(0.4)
-            ok("页面已开麦", str(uplink))
-            ok("服务端收到上行帧", "pushed=%d" % pushed)
+            (ok if uplink else bad)("页面已开麦", str(uplink))
+            (ok if pushed > 0 else bad)("服务端收到上行帧", "pushed=%d" % pushed)
 
             got = 0
             for _ in range(50):
@@ -178,9 +178,9 @@ async def main():
                 if got > 0:
                     break
                 await asyncio.sleep(0.4)
-            ok("页面收到下行音频", "%s %d 字节" % (got > 0, got))
+            (ok if got > 0 else bad)("页面收到下行音频", "%s %d 字节" % (got > 0, got))
             h = health(srv_port)
-            ok("服务端已建流", str(bool(h.get("stream"))))
+            (ok if h.get("stream") else bad)("服务端已建流", str(bool(h.get("stream"))))
         finally:
             await ws.close()
             await sess.close()

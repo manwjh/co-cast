@@ -1,0 +1,55 @@
+{
+  "batch": "B8",
+  "area": "agentic_rtc",
+  "total_lines": 3075,
+  "files": [
+    {
+      "path": "agentic_rtc/__init__.py",
+      "lines": 15
+    },
+    {
+      "path": "agentic_rtc/adapters/__init__.py",
+      "lines": 1
+    },
+    {
+      "path": "agentic_rtc/adapters/local_say.py",
+      "lines": 73
+    },
+    {
+      "path": "agentic_rtc/adapters/xknot_rtc.py",
+      "lines": 1134
+    },
+    {
+      "path": "agentic_rtc/downlink.py",
+      "lines": 143
+    },
+    {
+      "path": "agentic_rtc/mock_server.py",
+      "lines": 755
+    },
+    {
+      "path": "agentic_rtc/opus.py",
+      "lines": 227
+    },
+    {
+      "path": "agentic_rtc/ports.py",
+      "lines": 205
+    },
+    {
+      "path": "agentic_rtc/protocol.py",
+      "lines": 138
+    },
+    {
+      "path": "agentic_rtc/registry.py",
+      "lines": 83
+    },
+    {
+      "path": "agentic_rtc/uplink.py",
+      "lines": 129
+    },
+    {
+      "path": "agentic_rtc/v6.py",
+      "lines": 172
+    }
+  ]
+}

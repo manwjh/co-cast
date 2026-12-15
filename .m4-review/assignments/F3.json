@@ -1,0 +1,19 @@
+{
+  "batch": "F3",
+  "area": "frontend",
+  "total_lines": 4454,
+  "files": [
+    {
+      "path": "frontend/src/views/observe/ObserveApp.vue",
+      "lines": 1471
+    },
+    {
+      "path": "frontend/src/styles/studio.css",
+      "lines": 2957
+    },
+    {
+      "path": "frontend/src/style.css",
+      "lines": 26
+    }
+  ]
+}

@@ -1,0 +1,280 @@
+{
+  "batch": "U1",
+  "files": [
+    {
+      "path": "tools/rocketbox/rebake_bind.py",
+      "lines": 617,
+      "covered_ranges": [["1", "617"]],
+      "status": "covered",
+      "notes": "离线 GLB 工具：20 根契约骨重定向、重烘 inverseBindMatrix、按骨骼权重重摆几何。核对了 GLB 读写、稀疏 accessor、矩阵/四元数运算与拓扑遍历；在当前 Rocketbox 资产结构（单 mesh 多 primitive、JOINTS_0=UNSIGNED_SHORT、WEIGHTS_0=float、无 TANGENT、无非均匀缩放）下成立。"
+    },
+    {
+      "path": "tools/rtc_cassette.py",
+      "lines": 318,
+      "covered_ranges": [["1", "318"]],
+      "status": "covered",
+      "notes": "RTC 录制/回放代理：核对 record 连接生命周期、meta 凭据过滤、replay 帧时序与 fault 注入、命令 id 重绑。"
+    },
+    {
+      "path": "tools/opt_loop.py",
+      "lines": 283,
+      "covered_ranges": [["1", "283"]],
+      "status": "covered",
+      "notes": "优化 loop 裁判：门禁清单、基准采样/统计、噪声地板与接受判定；核对了与模块头声明的规则一致性。"
+    },
+    {
+      "path": "tools/rtc_probe.py",
+      "lines": 223,
+      "covered_ranges": [["1", "223"]],
+      "status": "covered",
+      "notes": "真实引擎协议探针：live_is_busy 防护、握手/configure、收帧、golden JSONL 落盘与 --diff 对比。"
+    },
+    {
+      "path": "tools/lint_gate.py",
+      "lines": 179,
+      "covered_ranges": [["1", "179"]],
+      "status": "covered",
+      "notes": "结构护栏：文件/函数行数冻结、except: pass 计数、导入边界扫描与基线比较；核对了基线更新与未在基线文件的判定。"
+    },
+    {
+      "path": "tools/probe_enhance.py",
+      "lines": 169,
+      "covered_ranges": [["1", "169"]],
+      "status": "covered",
+      "notes": "离线音频增强评测：分后端耗时、人声/静音段电平与相关性、透传和叠噪复测；未发现需要单列的正确性问题。"
+    },
+    {
+      "path": "tools/soak.py",
+      "lines": 163,
+      "covered_ranges": [["1", "163"]],
+      "status": "covered",
+      "notes": "短时压测：模拟引擎+沙盒 server、N 轮回合、混沌重启、延迟/RSS/错误统计；核对了端口与子进程生命周期。"
+    },
+    {
+      "path": "tools/measure_latency.py",
+      "lines": 144,
+      "covered_ranges": [["1", "144"]],
+      "status": "covered",
+      "notes": "真实引擎延迟测量：say+ffmpeg 造语料、推流、trigger 到首帧/说完到首帧；核对凭据与会话占用防护。"
+    },
+    {
+      "path": "tools/bench_hotpath.py",
+      "lines": 134,
+      "covered_ranges": [["1", "134"]],
+      "status": "covered",
+      "notes": "音频热路径基准：MicIngest→VoiceChain→NoiseGate，异或打补丁 state.read/虚拟时钟以统计 state 读次数；核对补丁恢复与被测 API 契约，未发现新问题。"
+    },
+    {
+      "path": "tools/vision_worker.py",
+      "lines": 132,
+      "covered_ranges": [["1", "132"]],
+      "status": "covered",
+      "notes": "Cactus Mirage 本地视觉微服务：/health、/describe、串行化推理、base64/大小校验与 mask 剥离；核对了与 app/vision 客户端的契约。"
+    },
+    {
+      "path": "tools/rocketbox/run.py",
+      "lines": 91,
+      "covered_ranges": [["1", "91"]],
+      "status": "covered",
+      "notes": "CDP 驱动 convert3.html 导出 GLB：Chrome 启动、目标发现、轮询 window.__state、返回结果。"
+    },
+    {
+      "path": "tools/cue_replay.py",
+      "lines": 90,
+      "covered_ranges": [["1", "90"]],
+      "status": "covered",
+      "notes": "离线 cue 回放：临时沙盒复制 slides.json、设环境变量后驱动 show.cues；核对了真实场次隔离与自动翻图开关。"
+    },
+    {
+      "path": "tools/probe_asr_lang.py",
+      "lines": 86,
+      "covered_ranges": [["1", "86"]],
+      "status": "covered",
+      "notes": "同一录音按 en/zh/auto 走真实 ASR，比较转写：核对凭据读取、会话开关与等待时长。"
+    },
+    {
+      "path": "tools/manual_gates.sh",
+      "lines": 66,
+      "covered_ranges": [["1", "66"]],
+      "status": "covered",
+      "notes": "手动门禁：沙盒端口起 server.py，跑 UI/控制台/浏览器音频三个测试；核对了端口、环境隔离与清理。"
+    },
+    {
+      "path": "tools/audio_e2e.py",
+      "lines": 62,
+      "covered_ranges": [["1", "62"]],
+      "status": "covered",
+      "notes": "音频 E2E 入口：mock/real/cassette 分层、--case 过滤、--preflight；核对真实引擎模式的占用风险。"
+    },
+    {
+      "path": "tools/rocketbox/prep.py",
+      "lines": 59,
+      "covered_ranges": [["1", "59"]],
+      "status": "covered",
+      "notes": "Rocketbox zip 抽取 Export/Textures、TGA 转 JPEG、写 manifest；核对了路径拼接与清理逻辑。"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "P2",
+      "file": "tools/rtc_probe.py",
+      "line": 164,
+      "title": "--diff 对整个 JSONL 调 json.loads，无法对比本工具写出的 golden",
+      "detail": "main 把 summary 与逐帧记录写成多行 JSONL（202-205）；diff() 用 json.loads 读整个文件（164）。只要探针成功收到任何一帧，文件就是多行，--diff 必然抛 JSONDecodeError。docs/rtc-protocol.md 的验证步骤正是用 --diff 对比这种文件。",
+      "expected": "--diff 能从 golden JSONL 读取 summary 并比较 protocol_version/capabilities/事件序列。",
+      "actual": "对整个文件做 json.loads，多行文件直接异常，--diff 不可用。",
+      "suggestion": "只解析首行 summary（或逐行 JSONL 取第一行/kind meta），失败给明确错误；补一条对自产文件跑 --diff 的用例。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/rtc_probe.py",
+      "line": 105,
+      "title": "文档称返回音频“只落文件”，实际二进制帧只记长度、音频字节未保存",
+      "detail": "两处接收循环遇到 bytes 都只 rec('in', binary=len(raw)) 后 continue（105、130），没有音频落盘或回放路径；而模块说明（11 行）承诺返回的音频只落文件、不播放。",
+      "expected": "golden 旁能拿到探测期间收到的音频，或文档不再承诺保存音频。",
+      "actual": "音频内容被丢弃，输出 JSONL 只有 binary 字节数字段。",
+      "suggestion": "把二进制 payload 写到旁路文件（或在 JSONL 中存 base64）并记录引用；否则修正模块说明。"
+    },
+    {
+      "severity": "P2",
+      "file": "tools/rtc_cassette.py",
+      "line": 173,
+      "title": "Recorder 在每个连接收尾 close，重连/并发连接会让下次 add 以 w 重开并截断 cassette",
+      "detail": "make_record_app 所有连接共享一个 rec（96）；每个 handler 的 finally 都 rec.close()（173），把 _fh 设 None。下一次或并发的 add 在 _fh is None 时用 mode='w' 打开（78），静默清空前一次连接录到的全部帧；t0/meta 也不重置。Live 的 RTC 自动重连是常态。",
+      "expected": "录制文件生命周期为代理进程级，或每次连接独立文件；重连不丢已有帧。",
+      "actual": "连接结束即关闭共享句柄，下一条连接以 w 重开并截断。",
+      "suggestion": "不要在每连接 finally 关闭共享文件；按会话分文件或在进程退出时关闭；多个连接写入时做去重/加锁。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/rtc_cassette.py",
+      "line": 114,
+      "title": "CASSETTE_DEBUG 打印的 upstream URL 含查询 token，绕开 meta 的凭据过滤",
+      "detail": "111 行把 token/api_key 从 meta.query 去掉，但 107 行构造的 url 仍保留上游与客户端查询参数，114 行在 CASSETTE_DEBUG 开启时把完整 url 打印出来；上游 xknot URL 常把 token 放在查询串。",
+      "expected": "调试日志同样对查询凭据脱敏。",
+      "actual": "完整 URL（含 token）打到 stdout，重定向到文件时即落盘。",
+      "suggestion": "打印前对 query 的 token/api_key 等脱敏（只保留 key 或 ***），或只打印 host/path。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/probe_asr_lang.py",
+      "line": 47,
+      "title": "连续开真实引擎会话做 ASR 对比，没有直播占用检查或提示",
+      "detail": "endpoint() 取真实凭据，run() 对 en/zh/auto 逐次 XknotRTC(uri, tok) + open_stream（44-47）；不像 rtc_probe 那样先查 /__health 的 stream，模块说明也未提醒直播中勿跑。直播中会占用同一 token 的会话，可能触发 busy 或抢会话。",
+      "expected": "探测前检查 /__health，直播中拒绝运行，或提供显式 --allow-live 与警告。",
+      "actual": "无条件连接真实网关并连续建三条会话，仅靠运行者自觉。",
+      "suggestion": "复用 rtc_probe.live_is_busy 的逻辑（cfg.stage_port）作为门禁；模块说明补直播中警告。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/measure_latency.py",
+      "line": 101,
+      "title": "真实引擎延迟测量没有直播/占用防护，文档只靠人工先停 server",
+      "detail": "main 直接 registry.build() 后 open_stream（101-103），使用真实 VOICE_* 凭据；模块说明要求先停 server.py，但代码不检查 /__health 或端口占用。误跑会再用同一 token 建会话（docs/audio-e2e.md 已说明会 busy 或互相抢会话）。",
+      "expected": "检测到舞台服务在运行/直播中时拒绝，或提供显式 --allow-live；至少检查端口占用并给出清晰错误。",
+      "actual": "无条件连接真实引擎并开流。",
+      "suggestion": "在 open_stream 前查询 http://127.0.0.1:cfg.stage_port/__health，stream 为真时拒绝；可按需加显式 override。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/audio_e2e.py",
+      "line": 30,
+      "title": "--engine real / --preflight 入口没有在播检查，可能占用正在直播的 token 会话",
+      "detail": "入口允许 --engine real（30）且 --preflight 强制 real；真实路径由 tests/e2e 用真实凭据开新会话，但入口与 runner 均不检查 stage /__health。docs/audio-e2e.md 只有文字警告“直播中不要跑”，代码未兜底。",
+      "expected": "real/preflight 运行前检查 stage 是否在直播，或在播时要求显式参数。",
+      "actual": "直接以真实引擎启动沙盒场景。",
+      "suggestion": "在 main 里 real/preflight 分支复用 live_is_busy 检查；打印明确拒绝原因并返回非零。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/lint_gate.py",
+      "line": 113,
+      "title": "新文件（不在基线）一律因行数从 0 增长失败，和“新文件 >900 才失败”的规则不一致",
+      "detail": "check 中 bf 对未记录文件返回 0，113 行 elif n > 0 对任何新文件成立，报“从 0 行长到 N 行（基线冻结，只许减）”；即使只有几十行且 <= FAIL_LINES 也被拒。文件头规则 1 明确老文件才按基线冻结，新文件 >900 才失败。",
+      "expected": "baseline 中没有的新文件按 FAIL_LINES/WARN_LINES 判断；只有已冻结文件禁止增长。",
+      "actual": "所有未在 baseline 的扫描文件都被当成“从 0 增长”判失败。",
+      "suggestion": "把冻结增长门槛限定在 f in bf 的文件；新文件走 n > FAIL_LINES 失败、> WARN_LINES 告警的分支；补一个临时新文件用例。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/lint_gate.py",
+      "line": 82,
+      "title": "from app import turn 能绕过 show→app.turn 导入边界（F-006 修正的残留）",
+      "detail": "ImportFrom 只把 n.module 放入 names（82），忽略 n.names。show 下 `from app import turn` 的 module 是 app，不会匹配禁用前缀 app.turn；只有 `from app.turn import ...` / `import app.turn` 才会被拦。",
+      "expected": "识别 from package import submodule 形式，扩展成完整模块路径后匹配禁用前缀。",
+      "actual": "该形式漏检，show 可重新依赖 app.turn。",
+      "suggestion": "对 ImportFrom 同时检查 n.module 与每个 alias 拼出的 n.module + '.' + alias.name（或统一用完整限定名判断）；加一条源码级回归。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/opt_loop.py",
+      "line": 213,
+      "title": "evaluate 用 reads_gain≥30% 直接接受，绕过噪声地板/最小收益；与文档门禁口径不一致",
+      "detail": "accept=gates_ok and (wall_ok or reads_gain>=0.30)（213），即使 wall_gain 为负、未过 bar（207）也可接受；头注释（13 行）承诺主指标 gain≥max(min-gain, 2×spread)，实际噪声用 3.0×MAD sigma（77、205-207），也没有记录该 reads 例外。verdict 在 reads 路径下无法反映真实接受原因。",
+      "expected": "接受条件与文档一致：主指标超过声明的噪声地板/最小收益，或把 reads 的独立门槛写清楚并同样考虑噪声。",
+      "actual": "reads_gain 30% 的硬编码分支直接放行，且噪声公式与头注释不同。",
+      "suggestion": "把 reads 增益纳入同一 min_gain/noise 判定并更新文档，或删除该特例；同步头注释中的噪声公式与阈值。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/vision_worker.py",
+      "line": 127,
+      "title": "20MB 图片上限对实际请求无效：aiohttp 默认 client_max_size 1MB，较大帧在 handler 前 413",
+      "detail": "make_app 未设置 Application(client_max_size=...)，web.run_app 使用默认 1MiB；/describe 的 20MB 检查（69 行）在 request.json() 解析之后执行。前端每 5 秒从摄像头原分辨率抓 JPEG(0.72) 转 base64（StudioApp.vue），较大帧的 JSON body 会先被 aiohttp 413。",
+      "expected": "按声明的 20MB 接收并校验（需把 client_max_size 调大并计入 base64 膨胀）。",
+      "actual": "请求体 >1MiB 即 413，处理函数未执行，前台只看到 worker 不可达。",
+      "suggestion": "给 Application 设置合适 client_max_size（覆盖 20MB 原图的 base64+JSON 体积），或下调统一上限并在文档/前端注明；补超限请求测试。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/rocketbox/run.py",
+      "line": 75,
+      "title": "导出成功判定退回到 _out 文件存在性，页面不校验 /write 响应，可能把旧 GLB 报成新产物",
+      "detail": "run.py 取 window.__bytes（72）但 convert3.html 从未设置它，恒为 None；75 行改为看 _out/<name>.glb 是否存在，不比较 mtime。convert3.html 在 fetch('/write') 后不看 r.status 就置 __state='ready'（121-123）。因此上一次留下的同名 GLB 或本次写失败都会让 run.py 返回真并打印 OK。",
+      "expected": "成功必须由本次写盘成功证明（写响应/新文件时间戳/页面导出字节）。",
+      "actual": "旧文件存在即成功，失败路径可能被忽略。",
+      "suggestion": "记录开始时间并验证输出文件 mtime 已更新，或让页面校验 r.ok；删掉不存在的 window.__bytes 分支。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/manual_gates.sh",
+      "line": 40,
+      "title": "沙盒端口被占用时只做 TCP 可连探测，会把 live.py/测试指向已有服务",
+      "detail": "端口默认 8786，起自己的 server.py 后 35-44 的探测只要端口可连就成功，不校验进程存活/PID 或 /__health 身份。若 8786 已有别的 co-cast 服务，新 server 绑定失败退出，后续 live.py start 和三个测试仍命令该端口，可能改动别人的场次状态。脚本注释只保证不碰 8765。",
+      "expected": "端口冲突时启动失败并退出，或使用动态空闲端口并确认服务身份。",
+      "actual": "只看 TCP 可连，可能命中非本脚本的服务。",
+      "suggestion": "等就绪时同时检查 $SRV 仍存活并校验 /__health（或先选空闲端口），失败立即 exit 2；测试前确认服务身份。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/soak.py",
+      "line": 53,
+      "title": "固定 8792/8793 且忽略 mock/server wait_port 结果，压测可能连到其他服务",
+      "detail": "MOCK/SRV 硬编码（18）；start_mock 的 wait_port(MOCK)（40）与 server 的 wait_port(SRV)（53）返回值都被忽略。端口被占/mock 起不来时脚本继续 live.py start、POST /__phase、连 /ws；subprocess 和 aiohttp 会命中已有监听者，结果污染并可能驱动真实服务。临时目录也不清理。",
+      "expected": "动态端口，检查进程存活和 wait_port 结果，失败即退出并清理。",
+      "actual": "固定端口 + 忽略失败，继续使用该端口。",
+      "suggestion": "用 free_port 分配端口，在 Popen 后检查 poll() 并等待 wait_port 成功才继续；finally 中清理 sandbox 与 /tmp/soak_srv.log。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/rocketbox/prep.py",
+      "line": 27,
+      "title": "zip 条目相对路径未经规范化就拼到目标目录，存在越界写出（zip-slip）",
+      "detail": "只按前缀筛选（22 行）后直接用 rel 拼 dest（24-27）；rel 可含 ../ 或绝对路径片段，open(out) 会写到 dest 之外。",
+      "expected": "解压前校验规范化后的路径仍在 dest 下，拒绝绝对路径与 ..。",
+      "actual": "直接使用 zip 条目的相对路径拼目标路径。",
+      "suggestion": "用 Path.resolve() 校验 is_relative_to(dest.resolve())，不安全条目拒绝或跳过；必要时用安全解压辅助函数。"
+    },
+    {
+      "severity": "P3",
+      "file": "tools/cue_replay.py",
+      "line": 60,
+      "title": "回放沙盒未强制 LIVE_AUTOCUE=1，真实 .env 关闭自动翻图时回放永远不命中",
+      "detail": "脚本设 LIVE_SESSIONS_DIR/STATE_FILE/IN_PROCESS/DWELL/COOLDOWN（56-60），但未设 LIVE_AUTOCUE。导入 app 时 _load_env_file 会把真实 .env 的 LIVE_AUTOCUE=0 补进环境，cues._enabled() 返回 False，每条 feed 都返回 False，用户看到“全部不命中”的假象。",
+      "expected": "离线回放固定启用自动翻图（LIVE_AUTOCUE=1），与其他隔离环境一致。",
+      "actual": "继承真实 .env 的自动翻图开关。",
+      "suggestion": "在 env 设置里加 os.environ['LIVE_AUTOCUE']='1'，并在回放前确认 cues._enabled() 为真；补一条沙盒开关的检查。"
+    }
+  ],
+  "notes": "按当前工作树用 read 逐行读完 U1 的 16 个文件，实际合计 2816 行（分配清单 2832 行是每文件多 1 行的计数口径，与 B 批一致），全部 covered。只读审查：未修改生产/测试/文档，未启动服务或运行测试，未访问 8765，未读取 .env/.private。已对照 docs/milestones.md，未重复 F-001..F-045 已知项；新发现 16 条，编号 U1-01..U1-16（等待并入全局 F 编号）。"
+}

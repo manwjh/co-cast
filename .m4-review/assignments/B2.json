@@ -1,0 +1,19 @@
+{
+  "batch": "B2",
+  "area": "app.turn core",
+  "total_lines": 2869,
+  "files": [
+    {
+      "path": "app/turn/core.py",
+      "lines": 675
+    },
+    {
+      "path": "app/turn/rtc.py",
+      "lines": 1462
+    },
+    {
+      "path": "app/turn/ws.py",
+      "lines": 732
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "batch": "U2",
+  "area": "tools",
+  "total_lines": 2817,
+  "files": [
+    {
+      "path": "tools/rtc_clock_probe.py",
+      "lines": 462
+    },
+    {
+      "path": "tools/probe_mic.py",
+      "lines": 381
+    },
+    {
+      "path": "tools/blender/make_pyramid.py",
+      "lines": 285
+    },
+    {
+      "path": "tools/live_hold_check.py",
+      "lines": 272
+    },
+    {
+      "path": "tools/rocketbox/patch.py",
+      "lines": 186
+    },
+    {
+      "path": "tools/blender/make_chip.py",
+      "lines": 172
+    },
+    {
+      "path": "tools/ui_longrun.py",
+      "lines": 166
+    },
+    {
+      "path": "tools/blender/export_holo.py",
+      "lines": 152
+    },
+    {
+      "path": "tools/bench_turns.py",
+      "lines": 137
+    },
+    {
+      "path": "tools/probe_vad_endpoint.py",
+      "lines": 133
+    },
+    {
+      "path": "tools/rocketbox/convert3.html",
+      "lines": 129
+    },
+    {
+      "path": "tools/probe_vad_timing.py",
+      "lines": 91
+    },
+    {
+      "path": "tools/make_audio_fixtures.py",
+      "lines": 85
+    },
+    {
+      "path": "tools/rocketbox/batch.py",
+      "lines": 66
+    },
+    {
+      "path": "tools/slides.py",
+      "lines": 63
+    },
+    {
+      "path": "tools/rocketbox/serve.py",
+      "lines": 37
+    }
+  ]
+}
