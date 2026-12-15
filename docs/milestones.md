@@ -3,7 +3,7 @@
 > 只定义**代码质量目标与验收口径**，不是功能路线图。
 > 基线：`0.35.0`，commit `ae67aa2`（2026-12-14）。
 > 当前：M0、M1、M2、M3、M4 已收口；版本候选 `0.36.0`（未打 tag）。
-> 状态：M4 审查新发现的 P2 与 7 条历史 P2 已于 2026-12-15 清账；前序章节的“延期”以后续章节为准。
+> 状态：M4 审查新发现的 P2 与 7 条历史 P2 已于 2026-12-15 清账；真机验收已通过（Chrome 假麦，未做物理麦/摄像头人工走查）；前序章节的“延期”以后续章节为准。
 
 ## 规则
 
@@ -197,3 +197,12 @@ M3 收口回归：隔离副本设置 `XKNOT_SRC=../xknot_tools_api` 后，71 项
 - F-032：Silero/VAD 后端解析、VoiceChain 与路由 VAD 构建移到 `asyncio.to_thread`；每句留证 WAV 先在主线程快照 PCM，再后台线程写盘；`tests/test_flow.py` 加源码守卫。
 - 本批把冻结基线同步为 `app/http/__init__.py` 3→42、`server.py` 264→266、`app/http/voice.py` 658→660（`phase_endpoint` 143→145）、`app/turn/core.py` 675→701、`app/turn/ws.py` 732→758（`ws_handler` 608→631）；`lint_gate.py` 0 失败。
 - 最终验证：隔离全量 `run_baseline.py` **71/71 全部通过**；前端 build / `test:client` 通过。
+
+## 真机验收（2026-12-15）
+
+- 真机 8765 从 0.35.0 无损重启到 0.36.0，历史数据保留。
+- 真实 HTTP：坏 JSON / 数组 body 到 `/__phase`、`/__newshow` 返回 400；重复 `phase=end` 返回 200 `unchanged:true`。
+- 真实 Chrome：舞台页 10/10（3D Canvas、语音 WS、无场景错误）；`/console`、`/studio`、`/observe` 加载正常且无前端脚本异常。
+- 真实引擎：`audio_e2e --engine real` 的 `real_clean` / `real_ai_jobs` / `real_english` 全部通过。
+- 8765 现场闭环：验证场 `0003` 从 `prep → live` 接入真实引擎 v6（`input=both`），Chrome 假麦产生 57 帧上行，真实 ASR 返回「天气怎么？」后收播 `end`。
+- 验证后已清理测试数据：删除 `0003`，当前场恢复为 `0001`「12-14 · 第 1 场」；真机验证使用 Chrome 假麦，未采集房间真实声音。真实物理麦克风/摄像头的人工感知走查仍未做。
