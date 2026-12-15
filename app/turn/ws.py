@@ -39,10 +39,10 @@ async def stream_engine_tts(ws, text):
     """按端口取音频并**边收边发**。
 
     等整段合成完再发，首包延迟会等于总时长。
-    返回是否发出了音频；没发就让调用方回退。
+    返回 (是否已经发出过音频, 错误文本)；只发过一部分也不回退，免得重复播放。
     """
     if ENGINE is None or not ENGINE.caps.supports("tts"):
-        return False
+        return False, ""
     # 中台身份：旁路 TTS 也算一条 lane，别再裸连（云端每次连接新建会话）。
     try:
         cid = HUB.conversation_id("say")
@@ -50,16 +50,19 @@ async def stream_engine_tts(ws, text):
             ENGINE.conversation_id = cid
     except Exception:
         pass
-    await ENGINE.open()
     sent = 0
-    async for ev in ENGINE.turn(TurnRequest(mode=Mode.TTS, text=text, sr=SR_OUT)):
-        if isinstance(ev, AudioChunk):
-            a = np.frombuffer(ev.pcm, dtype=np.int16)
-            if ev.sr != SR_OUT:
-                a = resample(a, SR_OUT, ev.sr)
-            await ws.send_bytes(a.tobytes())
-            sent += len(ev.pcm)
-    return sent > 0
+    try:
+        await ENGINE.open()
+        async for ev in ENGINE.turn(TurnRequest(mode=Mode.TTS, text=text, sr=SR_OUT)):
+            if isinstance(ev, AudioChunk):
+                a = np.frombuffer(ev.pcm, dtype=np.int16)
+                if ev.sr != SR_OUT:
+                    a = resample(a, SR_OUT, ev.sr)
+                await ws.send_bytes(a.tobytes())
+                sent += len(ev.pcm)
+        return sent > 0, ""
+    except Exception as e:
+        return sent > 0, str(e)
 
 
 async def preview_voice(text: str, voice: str = "") -> bytes:
@@ -134,14 +137,15 @@ async def ws_handler(request):
     # 后端只解析一次：门控 VAD 和端点 VAD 必须用同一个**实际**后端，
     # 否则一个 silero 一个 energy，判决会打架，/__health 也说不清谁在跑。
     sess.vad_requested = cfg.vad_backend
-    sess.vad_actual = resolve_backend(cfg.vad_backend)
+    sess.vad_actual = await asyncio.to_thread(resolve_backend, cfg.vad_backend)
     if cfg.vad_backend == "silero" and sess.vad_actual != "silero":
         log("silero 不可用，VAD 降级为 energy（模型/onnxruntime 缺失）",
             kind=KIND_ALERT, warn=True)
     if cfg.audio_enhance != "off":
         try:
             from app.audio.enhance import EnhanceConfig, VoiceChain
-            sess.enhancer = VoiceChain(EnhanceConfig(), backend=sess.vad_actual)
+            sess.enhancer = await asyncio.to_thread(
+                VoiceChain, EnhanceConfig(), backend=sess.vad_actual)
             log("上行前处理：AGC + 谱减 + 门控（VAD=%s，延迟 +20ms）",
                 sess.vad_actual, kind=KIND_STREAM)
         except Exception as e:
@@ -322,6 +326,7 @@ async def ws_handler(request):
         if ACT.get("leader") is not None and not force:
             return False
         old = ACT.get("loop_task")
+        old_leader = ACT.get("leader")
         if old is not None and not old.done():
             old.cancel()
             log("旧的常开流已停（换页）", kind=KIND_STREAM)
@@ -331,6 +336,13 @@ async def ws_handler(request):
         ACT["loop_task"] = asyncio.create_task(_rtc_supervisor())
         ACT["tr_task"] = asyncio.create_task(_tr_supervisor())
         log("这一页接管引擎（leader）", kind=KIND_STREAM)
+        if old_leader is not None and old_leader is not ws:
+            # 同一 cid 强制接管时，旧页还在线但已经不再是 leader：必须通知它
+            # 静音，否则它会继续拿着麦克风（客户端 role:false 处理会关麦）。
+            try:
+                await old_leader.send_str(json.dumps({"type": "role", "leader": False}))
+            except Exception as e:
+                log("通知旧 leader 失败：%s", e, kind=KIND_STREAM, warn=True)
         try:
             await ws.send_str(json.dumps({"type": "role", "leader": True}))
         except Exception:
@@ -362,7 +374,12 @@ async def ws_handler(request):
         now = time.monotonic()
         if now - _mode_cache["t"] > 0.5:
             from app.turn.core import _studio
-            _mode_cache["mode"] = _studio()
+            mode = _studio()
+            if mode != _mode_cache["mode"]:
+                # 切对话/聆听：上一模式攒的预卷音频不能灌进新 lane。
+                sess.rtc_pre = []
+                sess.tr_pre = []
+            _mode_cache["mode"] = mode
             _mode_cache["t"] = now
         return _mode_cache["mode"]
 
@@ -682,7 +699,7 @@ async def ws_handler(request):
                     await emit({"type": "say", "text": text,
                                 "engine": ENGINE.name if ENGINE else "say"})
                     REC.emit("ai.say", text=text, engine=ENGINE.name if ENGINE else "say")
-                    streamed = False
+                    streamed, err = False, ""
                     # 直播中绝不另开第二条引擎会话（同一 token 只允许一条）：
                     # 手动“说一句”退回本地 say，音色不同，但不踢断直播。
                     live = getattr(sess, "rtc_q", None) is not None
@@ -694,16 +711,25 @@ async def ws_handler(request):
                         if not live:
                             # 两个标签同时说会把引擎连接打断，串行化
                             async with _SafeLock(tts_lock(), "TTS"):
-                                streamed = await stream_engine_tts(ws, text)
-                    except Exception as e:
+                                streamed, err = await stream_engine_tts(ws, text)
+                    except TimeoutError:
+                        sess.play_end()
                         await emit({"type": "log", "level": "err",
-                                    "msg": "引擎 TTS 失败，回退本地：%s" % e})
+                                    "msg": "引擎 TTS 正忙，跳过本次手动台词"})
+                        continue
+                    except Exception as e:
+                        err = str(e)
+                    if err:
+                        await emit({"type": "log", "level": "err",
+                                    "msg": ("引擎 TTS 中途失败：%s" % err) if streamed
+                                    else ("引擎 TTS 失败，回退本地：%s" % err)})
                     if not streamed:
                         try:
                             loop = asyncio.get_running_loop()
                             pcm = await loop.run_in_executor(None, render_say, text)
                         except Exception as e:
                             await emit({"type": "log", "level": "err", "msg": "TTS 失败：%s" % e})
+                            sess.play_end()
                             continue
                         sess.play_start(int(len(pcm) * 1000 / SR_OUT))
                         await stream_pcm(ws, pcm)

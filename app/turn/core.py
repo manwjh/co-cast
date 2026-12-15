@@ -596,6 +596,32 @@ def _mic_dump(sess=None, out=None) -> str:
     return ""
 
 
+def _write_wav(path, pcm) -> str:
+    try:
+        import wave
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(p), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(pcm)
+        return str(p)
+    except Exception:
+        return ""
+
+
+def _mic_dump_async(sess=None, out=None) -> None:
+    """留证写盘挪出事件循环：PCM 先在主线程快照，避免和收帧并发改环。"""
+    out = out or (cfg.state_file.parent / "last-mic.wav")
+    try:
+        mic = getattr(sess, "mic", None) if sess is not None else None
+        if mic is not None:
+            spawn(asyncio.to_thread(_write_wav, out, mic.ring_pcm()))
+    except Exception as e:
+        log("留证异步写盘失败：%s", e, kind=KIND_ALERT, warn=True)
+
+
 def _mic_event(sess, ev: dict) -> None:
     """上行体检告警：打一条日志 + 落一行 JSONL。
 

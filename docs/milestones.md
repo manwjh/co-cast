@@ -157,7 +157,7 @@ M3 收口回归：隔离副本设置 `XKNOT_SRC=../xknot_tools_api` 后，71 项
 - P1 回归矩阵（均已入 CI）：F-007 `tests/test_voice_e2e.py`；F-008 `tests/test_multi_client.py`；F-009 `tests/test_motion.py`；F-021 `tests/test_client.cjs`（旧音频停播）；F-026 `tests/test_text_barge.py`（旧尾音期间新轮）；F-034 `tests/test_client.cjs`（link / micError / role 回调）+ `tests/test_studio_route.py`（演播室语音状态接线）；F-042 `tests/test_motion.py`；F-043 `tests/test_engine.py`；F-044 `tests/test_flow.py`；F-045 `tests/test_studio_route.py`；F-046 `tests/test_loop_manifest.py`。
 - M4 新发现 P0/P1 回归：F-041（P0）`show/render_slides._shot` 在 Chrome 缺失/截图失败时抛 `SystemExit`，会穿透 `distill` 的 `except Exception` 终止服务；已改普通 `RuntimeError`，`tests/test_cues.py` 加回归。F-042（P1）`app/turn/motion.py` 的导入 `spawn` 被同名函数遮蔽，DSH 动作导演永远走不到；已改导入别名，`tests/test_motion.py` 加“spawn 必须调度 _emit_motion”回归。F-043（P1）`agentic_rtc/adapters/xknot_rtc.py` 握手前若收到 `finish(busy/rate_limited)` 会丢失 `finish_code/retry_after_ms`，上游无法停止重连；已改交给 `_on_finish`，`tests/test_engine.py` 加回归。F-044（P1）`_snapshot`/`/__state` 用 `max` 合并预设/世界 rev 与 state rev，时间戳型预设 rev 之和长期掩盖 state 变化，SSE watcher 漏推阶段/自动翻图等；已改为各独立 rev 分量求和，`tests/test_flow.py` 加“预设 rev 大时 state rev 增加仍改变 composite rev”回归。F-045（P1）`closeLiveScreen` 先关共享玻璃且未看 `prepScreenOn`，进入准备阶段会把刚打开的对词屏玻璃关掉；已在共享玻璃关闭前判断直播屏/准备屏归属，`tests/test_studio_route.py` 加源码守卫。F-046（P1）`tests/test_console.py` 默认连接正在运行的 8765 并新建/删除真实场次、切阶段；已改为强制显式隔离（`LIVE_TEST_WRITE=1`、沙盒状态/场次目录、`LIVE_STAGE` 端口一致且拒绝默认 8765），`tools/manual_gates.sh` 同步；`tests/test_loop_manifest.py` 加默认拒绝/显式通过/拒绝真实数据/主流程调用守卫回归。
 - 覆盖结果（M4 收口时）：22 批、339 条文件记录（298 个代码文件 / 70,748 行；40 个说明/配置/CI 文件 / 3,725 行，D1 另复核 1 个代码 HTML）全部 covered，无 partial/missing。新发现 238 条（P0 1 / P1 5 / P2 51 / P3 181）：已修 30 条，剩余 P2 44 条延期下一版本、P3 164 条接受；P0/P1 待处理 0。逐文件记录与逐条处置见 [review-coverage.md](review-coverage.md)，原始批次结果在 `.m4-review/results/*.json`。M4 收口后又修了 44 条 P2，见下节。
-- 旧发现最终处置：F-010 / F-011 / F-012 / F-022 / F-029 / F-030 / F-032（P2）延期下一版本；F-017 / F-019 / F-020 / F-025 / F-033 / F-040（P3）接受为已知限制。
+- 旧发现最终处置：F-010 / F-011 / F-012 / F-022 / F-029 / F-030 / F-032（P2）在 M4 时延期下一版本，M4 后已全部修复（见文末“历史 P2 收口”）；F-017 / F-019 / F-020 / F-025 / F-033 / F-040（P3）接受为已知限制。
 - 其他修复（24 条 P2/P3）：D1 的 18 条说明/配置/CI 漂移全部按代码对齐（hold 默认移除与 `VOICE_FEATURES_REMOVE`、pull/canceled 语义、pack 的 prepared/tradeoffs、L1=10、648B/48k 等）；6 条测试门禁/隔离：`test_prompts` 失败计数、`test_cassette` 假通过、`test_browser_audio` 假通过、`test_ui` 默认真实端口、`test_studio_route` 守卫加强、`test_anim_golden` 出处声明（`test_console` 的 P1 已在 F-046 处置）。
 - 最终回归（隔离副本，`XKNOT_SRC=../xknot_tools_api`）：`run_baseline.py` **71/71 全部通过**；`audit.py` 11 项、`lint_gate.py` 0 失败；前端 build 与 `test:client` 通过；`test_loop_manifest` 校验 69 个 `test_*.py`（63 CI + 6 豁免）并通过新增守卫；`tests/test_browser_audio.py` 自隔离 6/6。
 - 版本：`show/version.py` 切到候选 **0.36.0**（未打 tag）；`docs/`、`prompts/`、配置/CI 与 `docs/review-coverage.md` 已对齐；M4 收口。
@@ -184,3 +184,15 @@ M3 收口回归：隔离副本设置 `XKNOT_SRC=../xknot_tools_api` 后，71 项
 - 已知残留：F5-01 已清被抢占序列的语义/走路/手势状态，但被抢占序列的 `stopped` 终态回执需要按序列保存 `performanceContext`，本批未改 MCP 回执归属；B7-06 的 `--new` 同步了 state/记忆/视图/cues，离线入口仍不强制清 RTC context。
 - 验证与基线：隔离全量 `run_baseline.py` **71/71 全部通过**；`lint_gate.py` 0 失败；前端 build / `test:client` 通过。因真实修复增长，冻结基线 `app/turn/assist.py` 462→473、`app/turn/rtc.py` 1462→1522（`rtc_loop` 919→972）已同步上调；其余生产文件持平或下降。
 - 版本仍为 **0.36.0** 候选（未打 tag）。
+
+## 历史 P2 收口（7 条，2026-12-15）
+
+- F-010：同 cid 强制接管 leader 时，服务端向旧 leader 补发 `role:false`，旧页会关麦；`tests/test_multi_client.py` 增加“同 cid 接管后旧 leader 收到 role:false”回归。
+- F-011：新增 `json_object_middleware`，所有 JSON 请求的坏 JSON/非对象 body 统一返回 400 `ok:false`，不再冒成 500；`tests/test_flow.py` 加全局中间件回归。
+- F-012：新增 `phase_gate_middleware`，`/__phase`、`/__newshow`、`/__restart` 共享互斥锁；`/__phase` 重复同阶段直接幂等返回；`tests/test_flow.py` 验证并发串行与重复 live 幂等。
+- F-022：语音客户端锁存手动 `/__mic off`（`micCommandOff`），阶段 watcher 的自动 `setMic(true)` 不再顶开，手动 `/__mic on` 才解除；`tests/test_client.cjs` 加锁存回归。
+- F-029：`stream_engine_tts` 返回（已发音频, 错误），已发过部分音频则失败后不再回退本地 TTS；两条路径都失败时显式 `sess.play_end()` 清除 speaking；`tests/test_flow.py` 加部分失败回归。
+- F-030：模式切换（对话/聆听）和换场清空 `rtc_pre`/`tr_pre` 预排队音频；`tests/test_flow.py` 加换场清空与源码守卫。
+- F-032：Silero/VAD 后端解析、VoiceChain 与路由 VAD 构建移到 `asyncio.to_thread`；每句留证 WAV 先在主线程快照 PCM，再后台线程写盘；`tests/test_flow.py` 加源码守卫。
+- 本批把冻结基线同步为 `app/http/__init__.py` 3→42、`server.py` 264→266、`app/http/voice.py` 658→660（`phase_endpoint` 143→145）、`app/turn/core.py` 675→701、`app/turn/ws.py` 732→758（`ws_handler` 608→631）；`lint_gate.py` 0 失败。
+- 最终验证：隔离全量 `run_baseline.py` **71/71 全部通过**；前端 build / `test:client` 通过。

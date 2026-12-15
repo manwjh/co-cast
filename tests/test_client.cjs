@@ -296,6 +296,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   check('关麦能停掉保留的新流', streamB.track.stopped === 1,
     'B stopped=' + streamB.track.stopped)
 
+  // 手动 /__mic off 要锁存：阶段 watcher 的自动 setMic(true) 不能把它顶开。
+  wsInstances[0].onmessage({ data: JSON.stringify({ type: 'mic', on: false }) })
+  await sleep(5)
+  await c.setMic(true)
+  check('手动关麦后阶段不能自动开麦', c.uplink === false)
+  wsInstances[0].onmessage({ data: JSON.stringify({ type: 'mic', on: true }) })
+  await c.setMic(true)
+  check('手动开麦解除锁存', c.uplink === true)
+  await c.setMic(false)
+
   await c.setMic(false)
   navigator.mediaDevices.getUserMedia = async () => {
     throw new Error('Permission denied')

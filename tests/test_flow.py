@@ -292,11 +292,23 @@ def test_reset_context():
         A._MEM.update(ts=1.0, text="旧记忆")
         A.ACT["last_ai_said"] = "上一句"
         A.ACT["hold_once"] = True
-        await rtc.reset_context()
+        old_sess = A.ACT.get("sess")
+        s = Session()
+        s.rtc_pre = [1]
+        s.tr_pre = [2]
+        A.ACT["sess"] = s
+        try:
+            await rtc.reset_context()
+        finally:
+            if old_sess is None:
+                A.ACT.pop("sess", None)
+            else:
+                A.ACT["sess"] = old_sess
         case("简报缓存清空", A._SHOW["text"] == "")
         case("记忆缓存清空", A._MEM["text"] == "")
         case("对白痕迹清空", "last_ai_said" not in A.ACT)
         case("别接开关复位", A.ACT["hold_once"] is False)
+        case("预排队音频清空", s.rtc_pre == [] and s.tr_pre == [])
 
     asyncio.run(run())
 
@@ -383,6 +395,125 @@ def test_http():
         case("/__summary 可读", "lines" in get("/__summary"))
     except Exception as e:
         case("端点连通（服务没跑？）", False, str(e))
+
+
+def test_http_middleware():
+    """F-011/F-012：坏 JSON/非对象 body 统一 400；阶段入口单飞且重复 live 幂等。"""
+    print("HTTP 输入 / 阶段互斥")
+    print("-" * 54)
+    import asyncio
+    from unittest.mock import patch
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from app.http import json_object_middleware, phase_gate_middleware
+    from app.http import voice as _voice
+
+    async def run():
+        async def echo(request):
+            data = await request.json()
+            return web.json_response({"ok": True, "data": data})
+
+        active = {"n": 0, "peak": 0}
+
+        async def phase(request):
+            active["n"] += 1
+            active["peak"] = max(active["peak"], active["n"])
+            await asyncio.sleep(0.05)
+            active["n"] -= 1
+            return web.json_response({"ok": True})
+
+        app = web.Application(middlewares=[json_object_middleware, phase_gate_middleware])
+        app.router.add_post("/echo", echo)
+        app.router.add_post("/__phase", phase)
+        app.router.add_post("/__newshow", phase)
+        async with TestClient(TestServer(app)) as cli:
+            r = await cli.post("/echo", data=b"{bad",
+                               headers={"Content-Type": "application/json"})
+            case("坏 JSON 统一 400", r.status == 400 and (await r.json()).get("ok") is False)
+            r = await cli.post("/echo", json=[1, 2])
+            case("非对象 JSON 统一 400",
+                 r.status == 400 and (await r.json()).get("ok") is False)
+            r = await cli.post("/echo", json={"a": 1})
+            body = await r.json()
+            case("对象 JSON 正常进入 handler",
+                 r.status == 200 and (body.get("data") or {}).get("a") == 1)
+            await asyncio.gather(cli.post("/__phase", json={}),
+                                 cli.post("/__newshow", json={}))
+            case("阶段/建场入口共享互斥", active["peak"] == 1, str(active))
+
+        class Req:
+            async def json(self):
+                return {"phase": "live"}
+
+        with patch.object(_voice, "current_phase", return_value="live"), \
+                patch.object(_voice, "set_phase", side_effect=AssertionError("重复 live 不应再切")):
+            resp = await _voice.phase_endpoint(Req())
+        body = json.loads(resp.text)
+        case("重复 live 幂等",
+             resp.status == 200 and body.get("unchanged") is True, str(body))
+
+    asyncio.run(run())
+
+
+def test_tts_partial_failure():
+    """F-029：已经发出部分引擎音频后失败，调用方不能再用本地 TTS 重播整句。"""
+    print("手动 TTS 部分失败")
+    print("-" * 54)
+    import asyncio
+    from app.turn import ws as _ws
+    from agentic_rtc.ports import AudioChunk
+
+    class Caps:
+        def supports(self, name):
+            return name == "tts"
+
+    class FakeEngine:
+        caps = Caps()
+        name = "fake"
+
+        async def open(self):
+            return None
+
+        async def turn(self, req):
+            yield AudioChunk(pcm=b"\x00\x00" * 8, sr=24000)
+            raise RuntimeError("boom")
+
+    class FakeWS:
+        def __init__(self):
+            self.sent = 0
+
+        async def send_bytes(self, data):
+            self.sent += len(data)
+
+    async def run():
+        old = _ws.ENGINE
+        _ws.ENGINE = FakeEngine()
+        try:
+            return await _ws.stream_engine_tts(FakeWS(), "测试")
+        finally:
+            _ws.ENGINE = old
+
+    got = asyncio.run(run())
+    case("TTS 已出声后失败仍算已发",
+         isinstance(got, tuple) and got[0] is True and "boom" in got[1], str(got))
+
+
+def test_hotpath_offload():
+    """F-030/F-032：模式切换清预排队；VAD/留证写盘离开事件循环。"""
+    print("直播热路径 offload")
+    print("-" * 54)
+    ws_src = (ROOT / "app" / "turn" / "ws.py").read_text(encoding="utf-8")
+    rtc_src = (ROOT / "app" / "turn" / "rtc.py").read_text(encoding="utf-8")
+    core_src = (ROOT / "app" / "turn" / "core.py").read_text(encoding="utf-8")
+    case("模式切换清空预排队",
+         'if mode != _mode_cache["mode"]:' in ws_src
+         and "sess.rtc_pre = []" in ws_src and "sess.tr_pre = []" in ws_src)
+    case("VAD 构建移出事件循环",
+         "await asyncio.to_thread(resolve_backend" in ws_src
+         and "await asyncio.to_thread(build_detector" in rtc_src)
+    case("留证写盘移出事件循环",
+         "_mic_dump_async(sess)" in rtc_src
+         and "asyncio.to_thread(_write_wav" in core_src)
 
 
 def test_surface():
@@ -916,6 +1047,9 @@ def main():
     test_reset_context()
     test_memory_paths()
     test_http()
+    test_http_middleware()
+    test_tts_partial_failure()
+    test_hotpath_offload()
     print("-" * 54)
     print(f"{sum(OK)}/{len(OK)} 通过")
     return 0 if all(OK) else 1

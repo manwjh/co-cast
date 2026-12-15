@@ -33,6 +33,8 @@ async def phase_endpoint(request):
     ph = (data.get("phase") or "").strip()
     if ph not in ("prep", "live", "pause", "end"):
         return web.json_response({"ok": False, "why": "不认识的阶段"}, status=400)
+    if current_phase() == ph:
+        return web.json_response({"ok": True, "phase": ph, "unchanged": True})
     if ph == "prep" and current_phase() != "prep":
         return web.json_response(
             {"ok": False, "why": "已经开播了，回不到准备。要重新准备就新建一场"}, status=409)

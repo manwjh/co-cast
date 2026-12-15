@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from urllib.parse import quote
 
 import numpy as np
 
@@ -40,11 +41,14 @@ class StageClient:
         self._play_sent = False
         self._last_start = 0.0
 
-    async def connect(self) -> None:
+    async def connect(self, *, cid: str = "") -> None:
         import aiohttp
         self._session = aiohttp.ClientSession()
+        url = "http://127.0.0.1:%d/ws?role=stage" % self.port
+        if cid:
+            url += "&cid=" + quote(cid, safe="")
         self._ws = await self._session.ws_connect(
-            "http://127.0.0.1:%d/ws?role=stage" % self.port,
+            url,
             max_msg_size=2 ** 24)
         self._reader = asyncio.create_task(self._read_loop())
         await self._send_text({

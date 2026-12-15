@@ -21,7 +21,7 @@ from app.turn.core import (
     ACT, ENGINE, KIND_ALERT, KIND_CUE, KIND_HEARD,
     KIND_SESSION, KIND_STREAM, KIND_TOOL, SR_OUT,
     _MEM, _SHOW,
-    _attribution_now, _broadcast, _emit_asr, _floor, _hold, _mic_dump,
+    _attribution_now, _broadcast, _emit_asr, _floor, _hold, _mic_dump_async,
     _record_said, _studio, _translate_langs, _translate_on, _translate_prompt,
     _warn_dir_mismatch, build_prompt, current_phase, is_echo, is_filler,
     is_listen_mode, is_muted, is_watching, log, persona_prompt,
@@ -446,7 +446,8 @@ async def rtc_loop(ws, sess, emit, R):
     # 用连接建立时解析好的实际后端（sess.vad_actual）：不要再让这里单独
     # 试一次 silero，否则会出现「门控 silero、端点 energy」的错位。
     _vb = getattr(sess, "vad_actual", None) or vad_backend
-    vad = build_detector(_vc, backend=_vb) if vad_backend != "off" else None
+    vad = (await asyncio.to_thread(build_detector, _vc, backend=_vb)
+           if vad_backend != "off" else None)
     if vad is not None:
         sess.vad_hop_ms = vad.hop_ms
 
@@ -976,10 +977,7 @@ async def rtc_loop(ws, sess, emit, R):
                     ACT["last_heard"] = said
                     _record_said(said, R, _attr)
                     # 留一段最近 10 秒的现场音频，出怪话时可以回听。
-                    try:
-                        _mic_dump(sess)
-                    except Exception:
-                        pass
+                    _mic_dump_async(sess)
                     log("转写：%r（她当时%s说话）", said[:30],
                         "正在" if sess.speaking else "没在", kind=KIND_HEARD)
 
@@ -1351,7 +1349,7 @@ async def translate_loop(ws, sess, emit, R):
             _vc = VadConfig()
             _vc.min_silence_ms = cfg.vad_silence_ms
             _vb = getattr(sess, "vad_actual", None) or cfg.vad_backend
-            vad = (build_detector(_vc, backend=_vb)
+            vad = (await asyncio.to_thread(build_detector, _vc, backend=_vb)
                    if cfg.vad_backend != "off" else None)
             if vad is not None:
                 sess.vad_hop_ms = vad.hop_ms
@@ -1446,6 +1444,8 @@ async def reset_context() -> None:
             sess.play_end()
             sess.speaking = False
             sess.cut = True
+            sess.rtc_pre = []
+            sess.tr_pre = []
         except Exception:
             pass
     await _broadcast({"type": "stop_play"})

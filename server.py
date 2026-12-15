@@ -25,6 +25,7 @@ from app.config import cfg
 from app.runtime import spawn
 from app.singleton import acquire as _acquire_singleton
 from app.http.hotwords import get_hotwords, post_hotwords
+from app.http import json_object_middleware, phase_gate_middleware
 from app.http.rtc_config import get_rtc_config, post_rtc_config
 from app.http.sky import get_sky
 from app.http.avatar_io import get_motion_status, post_avatar_state
@@ -64,7 +65,8 @@ def make_app():
     # aiohttp 默认只收 1MB 请求体；媒体上传走 base64（体积 ×4/3），
     # 上限要按编码后的大小放宽，否则 MEDIA_MAX 根本到不了。
     app = web.Application(
-        client_max_size=(MEDIA_MAX * 4) // 3 + 1024 * 1024)
+        client_max_size=(MEDIA_MAX * 4) // 3 + 1024 * 1024,
+        middlewares=[json_object_middleware, phase_gate_middleware])
 
     # 舞台页面
     app.router.add_get("/", stage_index)

@@ -159,6 +159,7 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   let ws: WebSocket | null = null
   let running = false
   let isLeader = true
+  let micCommandOff = false
   let node: AudioWorkletNode | null = null
   let rate = 1
   let nextPlay = 0
@@ -583,7 +584,10 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
         else if (t === 'subtitle' && o.onSubtitle) o.onSubtitle(m as unknown as SubtitleEvent)
         else if (t === 'busy' && o.onBusy) o.onBusy(m as unknown as BusyEvent)
         else if (t === 'stop_play') stopPlayback()
-        else if (t === 'mic') setMic(!!m.on)
+        else if (t === 'mic') {
+          micCommandOff = !m.on
+          setMic(!!m.on)
+        }
         else if (t === 'mic_device') void switchInput(String(m.label || ''))
         else if (t === 'mic_rescan') void rescanDevices()
         else if (t === 'turn') {
@@ -674,6 +678,10 @@ export function createVoiceClient(opts: VoiceClientOptions = {}): VoiceClient {
   }
 
   async function setMic(on: boolean) {
+    if (on && micCommandOff) {
+      log('导演台已手动关麦，等 /__mic on 再开')
+      return
+    }
     if (on && !isLeader) {
       log('这一页只同步画面，不能开麦')
       return

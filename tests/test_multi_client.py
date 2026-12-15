@@ -34,7 +34,7 @@ def bad(m, e=""):
 async def main():
     sandbox = Path(tempfile.mkdtemp(prefix="multi-client-"))
     svc = Services({"id": "multi", "title": "多页", "subtitle": "同步"}, sandbox, engine="mock")
-    a = b = None
+    a = b = c = None
     try:
         svc.start()
         st, d = await svc.post("/__newshow", {"title": "多页", "subtitle": "同步"})
@@ -43,7 +43,7 @@ async def main():
             return 1
         # 先连 A（leader），再连 B（跟随页）；随后再切 live。
         a = StageClient(svc.srv_port)
-        await a.connect()
+        await a.connect(cid="same-tab")
         b = StageClient(svc.srv_port)
         await b.connect()
         # 导演台点名音源：落 state.json（舞台页刷新后靠它重开），并广播给所有页。
@@ -101,13 +101,26 @@ async def main():
         (ok if got_a else bad)("跟随页文字进入主会话")
         got_b = await b.wait_for(lambda ev: b.count("ai_done") > done_before, 3)
         (ok if got_b else bad)("跟随页收到文字轮结果")
+
+        # 同一标签页的新连接强制接管：旧 leader 必须收到 role:false 才会关麦。
+        c = StageClient(svc.srv_port)
+        await c.connect(cid="same-tab")
+        got_a = await a.wait_for(
+            lambda ev: any(e.get("type") == "role" and e.get("leader") is False
+                           for e in ev), 3)
+        (ok if got_a else bad)(
+            "同 cid 接管后旧 leader 收到 role:false",
+            str([e for e in a.events if e.get("type") == "role"]))
+        (ok if c.count("role", leader=True) == 1 else bad)(
+            "同 cid 新连接成为 leader",
+            str([e for e in c.events if e.get("type") == "role"]))
     except Exception as e:
         bad("多页同步", "%s: %s" % (type(e).__name__, e))
     finally:
-        for c in (a, b):
-            if c is not None:
+        for client in (a, b, c):
+            if client is not None:
                 try:
-                    await c.close()
+                    await client.close()
                 except Exception:
                     pass
         await svc.stop()
