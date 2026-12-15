@@ -108,13 +108,18 @@ def record(state):
 
 # ---------------------------------------------------------------- 推送总线
 # SUBSCRIBERS / publish 已抽到 app.bus；这里只留 watcher 的本地游标。
-_WATCH = {"rev": -1, "prep": -1}
+_WATCH = {"rev": -1, "prep": -1}; _PREP_CACHE = {"key": None, "rows": []}
 
 
 def _prep_rows():
     try:
         from show import prep as _pp
-        return _pp.read()
+        p = _pp.path()
+        st = p.stat()
+        key = (str(p), st.st_mtime_ns, st.st_size)
+        if _PREP_CACHE["key"] != key:
+            _PREP_CACHE.update(key=key, rows=_pp.read())
+        return _PREP_CACHE["rows"]
     except Exception:
         return []
 
@@ -144,10 +149,7 @@ def _snapshot() -> dict:
         rev += int(presets.get("rev") or 0)
     except Exception:
         pass
-    try:
-        nprep = len(_prep_rows())
-    except Exception:
-        nprep = 0
+    nprep = len(_prep_rows())
     body["rev"] = rev
     body["prep_count"] = nprep
     body["hold"] = bool(ACT.get("hold_once"))
@@ -649,14 +651,23 @@ def _copy_session_reuse(src, dst) -> None:
         shutil.copytree(src / "files", dst / "files", dirs_exist_ok=True)
 
 
+def _rollback_restart(meta, prev_pointer) -> None:
+    try:
+        cur = (meta or {}).get("id") or (recorder.peek_current() or {}).get("id")
+        if cur and cur != (prev_pointer or {}).get("id"):
+            shutil.rmtree(recorder.SESSIONS / cur, ignore_errors=True)
+        if meta is None: recorder.prune_empty(keep=(prev_pointer or {}).get("id") or "")
+        if prev_pointer is None: recorder.POINTER.unlink()
+        else: recorder._write_json(recorder.POINTER, prev_pointer)
+    except Exception:
+        return
+
+
 async def post_restart(request):
     """重开直播：复用指定场次（默认当前场）的准备/文件/简报，新建场次直接开播。
-
-    直播中也能按：场次一换，旧常开流会自己退出，supervisor 用新场次重建流。
-    agentic-rtc.log 在这里清空并写一行分界 —— 观测台从新的一场开始看。
-    """
+    直播中也能按：场次一换旧常开流会退出，supervisor 用新场次重建流；日志换场。"""
     from app import state as _st
-    from show.recorder import SESSIONS, current_session, start_session, set_identity
+    from show.recorder import SESSIONS, current_session, start_session, set_identity, peek_current
     try:
         data = await request.json()
     except Exception:
@@ -682,74 +693,63 @@ async def post_restart(request):
         src = SESSIONS / from_sid
         title, subtitle = old.get("title", ""), old.get("subtitle", "")
         persona = old.get("persona", "")
-
     was_live = current_phase() in ("live", "pause")
-
     # 和「开始直播」走同一张过渡页：重开也是一次开播，不能一秒硬切。
-    from app.turn.core import _broadcast
-    _open_steps = ["确认本场身份", "接入上一场的准备", "连接引擎"]
-
+    from app.turn.core import _broadcast; _open_steps = ["确认本场身份", "接入上一场的准备", "连接引擎"]
     async def _say_open(step: int, note: str = "") -> None:
         await _broadcast({"type": "busy", "on": True, "text": "即将开始",
                           "mode": "open", "steps": _open_steps,
                           "step": step, "note": note})
-
-    await _say_open(0)
-    await asyncio.sleep(0.5)
+    prev_pointer = peek_current()
+    meta = None
     try:
-        meta = start_session(title or "重开", persona)
-        meta = set_identity(title, subtitle, persona)
-        nid = meta["id"]
-        dst = SESSIONS / nid
-        # 复用准备：brief.md 直接带走。不现场重新提炼 —— 那是 10–60s 的
-        # DSH 慢活，按钮按下去会像死了一样。复制放线程，别堵事件循环。
-        await asyncio.to_thread(_copy_session_reuse, src, dst)
-    except Exception as e:
-        return web.json_response({"ok": False, "why": "重开失败：%s" % e}, status=500)
-
-    try:
-        _apply_persona_binding(persona)
-    except Exception as e:
-        log("人设卡绑定落盘失败：%s" % e, kind=KIND_ALERT, warn=True)
-    try:
-        from show.logging_setup import clear as _clear_log
-        _clear_log("agentic-rtc")
-    except Exception:
-        pass
-    log("=== 新场次 %s（%s）· 重开%s ===", nid, title or "未命名",
-        "（直播中换场）" if was_live else "", kind=KIND_SESSION)
-    if not (dst / "brief.md").exists():
-        log("重开：没有可复用的 brief.md，这一场的 prompt 不带简报",
-            kind=KIND_SESSION, warn=True)
-    await _say_open(1, "准备已带过来")
-    await asyncio.sleep(0.5)
-
-    _st.update(phase="live", scene="dual", muted=False,
-               work={"label": "", "started": 0.0, "steps": []},
-               rundown=[], rundownIndex=-1, live_at=time.time(),
-               studio="talk", translate=True, floor="auto",
-               title=title, subtitle=subtitle,
-               media=clean_media({}))
-    try:
-        from show import view as _view, cues as _cues
-        _view.reset()
-        _cues.reset(sync=True)
-    except Exception:
-        pass
-    try:
-        await reset_context()
-    except Exception as e:
-        log("重开清上下文失败：%s", e, kind=KIND_ALERT, warn=True)
-    STATE["state"] = {}
-    STATE["rev"] += 1
-    STATE["ts"] = time.time()
-    await publish("state", _snapshot())
-    await publish("prep", {"count": 0})
-    # 页面这一刻开麦建流；过渡页压住丢帧窗口再退场。
-    await _say_open(2, "正在接通声音")
-    await asyncio.sleep(2.4)
-    await _broadcast({"type": "busy", "on": False})
-    return web.json_response({"ok": True, "id": nid, "phase": "live", "title": title})
+        await _say_open(0)
+        await asyncio.sleep(0.5)
+        try:
+            meta = start_session(title or "重开", persona); meta = set_identity(title, subtitle, persona)
+            nid, dst = meta["id"], SESSIONS / meta["id"]
+            # 复用准备：brief.md 直接带走。不现场重新提炼 —— 那是 10–60s 的慢活。
+            await asyncio.to_thread(_copy_session_reuse, src, dst)
+        except Exception as e:
+            _rollback_restart(meta, prev_pointer)
+            return web.json_response({"ok": False, "why": "重开失败：%s" % e}, status=500)
+        try:
+            _apply_persona_binding(persona)
+        except Exception as e:
+            log("人设卡绑定落盘失败：%s" % e, kind=KIND_ALERT, warn=True)
+        try:
+            from show.logging_setup import clear as _clear_log
+            _clear_log("agentic-rtc")
+        except Exception:
+            pass
+        log("=== 新场次 %s（%s）· 重开%s ===", nid, title or "未命名", "（直播中换场）" if was_live else "", kind=KIND_SESSION)
+        if not (dst / "brief.md").exists():
+            log("重开：没有可复用的 brief.md，这一场的 prompt 不带简报", kind=KIND_SESSION, warn=True)
+        await _say_open(1, "准备已带过来")
+        await asyncio.sleep(0.5)
+        _st.update(phase="live", scene="dual", muted=False,
+                   work={"label": "", "started": 0.0, "steps": []},
+                   rundown=[], rundownIndex=-1, live_at=time.time(),
+                   studio="talk", translate=True, floor="auto",
+                   title=title, subtitle=subtitle,
+                   media=clean_media({}))
+        try:
+            from show import view as _view, cues as _cues
+            _view.reset()
+            _cues.reset(sync=True)
+        except Exception:
+            pass
+        try:
+            await reset_context()
+        except Exception as e:
+            log("重开清上下文失败：%s", e, kind=KIND_ALERT, warn=True)
+        STATE["state"] = {}; STATE["rev"] += 1; STATE["ts"] = time.time()
+        await publish("state", _snapshot()); await publish("prep", {"count": 0})
+        # 页面这一刻开麦建流；过渡页压住丢帧窗口再退场。
+        await _say_open(2, "正在接通声音"); await asyncio.sleep(2.4)
+        return web.json_response({"ok": True, "id": nid, "phase": "live", "title": title})
+    finally:
+        await _broadcast({"type": "busy", "on": False})
 
 
 async def post_rundown(request):
@@ -1156,7 +1156,7 @@ def _read_doc(name: str, raw: bytes) -> str:
             out = []
             for ws in wb.worksheets[:3]:
                 out.append("［%s］" % ws.title)
-                for row in list(ws.iter_rows(values_only=True))[:40]:
+                for row in (r for _, r in zip(range(40), ws.iter_rows(values_only=True))):
                     cells = [str(c) for c in row if c is not None]
                     if cells:
                         out.append(" | ".join(cells))

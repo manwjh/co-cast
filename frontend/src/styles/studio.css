@@ -881,6 +881,61 @@ a:focus-visible {
   color: var(--studio-dim);
 }
 
+/* 形象加载失败是非模态提示：不铺满遮住页面，顶栏/设置/场景仍可操作。
+   只有错误卡片本身接收点击，其余区域把事件透传下去。 */
+.scene-error.is-avatar {
+  z-index: 6;
+  justify-content: flex-start;
+  padding: 108px 16px 0;
+  background: transparent;
+  pointer-events: none;
+}
+
+.scene-error.is-avatar .scene-error-card {
+  width: min(460px, 100%);
+  padding: 16px 18px;
+  border: 1px solid var(--studio-line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.18);
+  backdrop-filter: blur(18px);
+  pointer-events: auto;
+}
+
+.scene-error.is-avatar h1 {
+  margin: 0 0 6px;
+  font-size: 17px;
+}
+
+.scene-error.is-avatar p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.scene-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.scene-error-actions button {
+  padding: 6px 12px;
+  border: 1px solid var(--studio-line);
+  border-radius: 6px;
+  background: var(--studio-panel);
+  color: var(--studio-ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.scene-error-actions button:hover {
+  border-color: var(--studio-accent);
+  color: var(--studio-accent);
+}
+
 @keyframes live-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.45; }

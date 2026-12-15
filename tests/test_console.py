@@ -17,7 +17,7 @@
   LIVE_STAGE_PORT=<port> LIVE_SESSIONS_DIR=/tmp/.../sessions \
   LIVE_STATE_FILE=/tmp/.../state.json python3 tests/test_console.py
 """
-import json, os, shutil, subprocess, sys, time, urllib.request, urllib.error
+import json, os, re, shutil, subprocess, sys, time, urllib.request, urllib.error
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -118,6 +118,51 @@ def main():
                 "AI 只看不说", "静音半拍", "放开半拍", "导演", "自动增益", "删除",
                 "人设", "音色", "形象", "复制", "用这套开新场"):
         (ok if btn in _vue_src else bad)("按钮存在：%s" % btn)
+
+    # 控制台 F1 批次源码回归（不依赖真实服务）：只钉住换场/保存/人设删除的接线，
+    # 行为由隔离服务上的手动走查确认。
+    def _fn_body(name):
+        m = re.search(r"(?:async )?function %s\([^)]*\) \{(.*?)\n\}" % name,
+                      _vue_src, re.S)
+        return m.group(1) if m else ""
+
+    _reset = _fn_body("resetSessionUi")
+    for token in ("prepLines.value = []", "prepLast = 0", "prepPending.value = false",
+                  "prepCnt.value = '0'", "lastAsr.text = ''",
+                  "lastAsr.final = false", "lastAsr.at = 0"):
+        (ok if token in _reset else bad)("F1-01 换场重置场次级界面态：%s" % token)
+    _newshow = _fn_body("newShow")
+    (ok if "resetSessionUi()" in _newshow and "loadPrep()" in _newshow
+     else bad)("F1-01 新开一场成功后重置并重拉准备")
+    _sse_prep = re.search(r"prep: \(p\) => \{(.*?)\n    \},", _vue_src, re.S)
+    _prep_body = _sse_prep.group(1) if _sse_prep else ""
+    (ok if "count === 0" in _prep_body
+     and "count < prepLines.value.length" in _prep_body
+     and "resetSessionUi()" in _prep_body
+     else bad)("F1-01 SSE prep count=0/计数回退会重置准备面板")
+    _load_prep = _fn_body("loadPrep")
+    (ok if "d.sid" in _load_prep and "resetSessionUi()" in _load_prep
+     else bad)("F1-01 /__prep 场次 id 变化会重置")
+    _save = _fn_body("savePersona")
+    (ok if "if (personaSaving.value) return" in _save
+     and "JSON.stringify(personaCardBody(id)) === snapshot" in _save
+     else bad)("F1-02 保存串行化且只回灌本次提交快照")
+    (ok if _vue_src.count(':disabled="personaSaving"') >= 2
+     else bad)("F1-02 保存按钮保存期间禁用")
+    _newp = _fn_body("newPersona")
+    (ok if "id === 'banpai'" in _newp and "personaById(id)" in _newp
+     and _newp.index("personaById(id)") < _newp.index("personaEditId.value = id")
+     else bad)("F1-03 新建人设拒绝重复 id 与 banpai")
+    _remove = _fn_body("removePersona")
+    (ok if "isCurrentPersona(id)" in _remove
+     and "personaDelArm.value !== id" in _remove
+     and "再按一次确认" in _remove
+     else bad)("F1-04 删除人设二次确认并拦当前场")
+    _rm_btn = re.search(r'<button[^>]*@click="removePersona"[^>]*>', _vue_src, re.S)
+    (ok if _rm_btn and "isCurrentPersona(personaEditId)" in _rm_btn.group(0)
+     and "personaDelArm === personaEditId" in _rm_btn.group(0)
+     else bad)("F1-04 当前场人设删除按钮禁用且二次确认文案")
+
     _stu = Path(ROOT, "frontend", "src", "views", "studio", "StudioApp.vue")
     _stu_src = _stu.read_text(encoding="utf-8") if _stu.is_file() else ""
     for ui in ("人物接入", "手动机位", "设置", "演播室设置"):

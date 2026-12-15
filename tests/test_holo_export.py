@@ -11,8 +11,10 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -20,7 +22,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+# 世界库的 STORE/LOCK 在 import 时按 state_file 定死，必须先挪到临时目录。
+_TMP = Path(tempfile.mkdtemp(prefix="holo-export-"))
+os.environ["LIVE_STATE_FILE"] = str(_TMP / "state.json")
+atexit.register(shutil.rmtree, _TMP, ignore_errors=True)
+
 from app import holo_export as h  # noqa: E402
+from app import holo_worlds as hw  # noqa: E402
 
 OK = []
 
@@ -91,12 +99,14 @@ def entry_of(stem: str):
 
 
 def main():
-    tmp = Path(tempfile.mkdtemp(prefix="holo-export-"))
+    tmp = _TMP
     log = tmp / "calls.jsonl"
     os.environ["FAKE_LOG"] = str(log)
     setup(tmp)
 
     print("排队与导出")
+    case("世界库跟着 state_file 落在临时目录",
+         hw.STORE == tmp / "holo-worlds.json", str(hw.STORE))
     case("源目录是空的：没有条目", h.scan() == [] and h.snapshot()["entries"] == [])
     touch("a.blend")
     case("新放进来的 .blend 排队", state_of("a") == "pending")
@@ -201,6 +211,12 @@ def main():
     case("隐藏文件不给", h.model_path(".a.123.glb") is None)
     case("不存在的文件不给", h.model_path("nope.glb") is None)
     case("带斜杠的不给", h.model_path("sub/a.glb") is None)
+
+    urls = sorted(str((w.get("params") or {}).get("url") or "")
+                  for w in hw.list_worlds() if w.get("kind") == "glb")
+    case("导出登记进临时世界库", urls == [
+        "/models/holo/auto/a.glb", "/models/holo/auto/b.glb",
+        "/models/holo/auto/c.glb", "/models/holo/auto/f.glb"], str(urls))
 
     print("-" * 46)
     print("%d/%d 通过" % (sum(OK), len(OK)))

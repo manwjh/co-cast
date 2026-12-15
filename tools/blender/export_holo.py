@@ -83,10 +83,11 @@ def main():
     if not meshes:
         raise SystemExit("没有选中任何网格")
 
-    # use_selection 只导选中的物体；不在视图层里的（被排除的集合）选不上，报出来。
+    # 先清空 .blend 原有选择集；use_selection 只导选中的物体，不在视图层的选不上，报出来。
+    for old in list(bpy.context.selected_objects):
+        old.select_set(False)
     view_layer = bpy.context.view_layer
-    selected = 0
-    skipped = []
+    selected, skipped = 0, []
     for obj in objects:
         try:
             obj.select_set(True)
@@ -95,8 +96,7 @@ def main():
             skipped.append(obj.name)
     view_layer.objects.active = meshes[0]
 
-    animations = bool(args.frames)
-    scene = bpy.context.scene
+    animations, scene = bool(args.frames), bpy.context.scene
     if animations:
         start, _, end = args.frames.partition("-")
         scene.frame_start = int(start)

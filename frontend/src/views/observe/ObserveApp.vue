@@ -1156,6 +1156,9 @@ main {
   display: grid;
   grid-template-columns: 1fr 1fr;
   grid-template-rows: 1fr 1fr;
+  /* DSH 导演卡片是第 5 项（竖屏第 5 行）：隐式行也要均分剩余高度，
+     否则它会按内容撑高、把日志卡挤成 0 高的标题条。 */
+  grid-auto-rows: minmax(0, 1fr);
   gap: 10px;
   padding: 10px;
   min-height: 0;

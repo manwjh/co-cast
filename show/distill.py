@@ -1,10 +1,8 @@
 # -*- coding: utf-8 -*-
 """
 开播前的一次提炼。
-
 准备阶段主播和 AI 会聊一堆：想法、顾虑、要举的例子、贴进来的链接和文件。
 开播时需要的是**一小份能塞进 prompt 的东西**，不是全部聊天记录。
-
 所以：调一次 LLM，把准备阶段压成四块，写进 brief.md / cards.json。
 """
 
@@ -135,7 +133,8 @@ async def summarize_show(sid: str | None = None, *, on_stage=None) -> dict:
             said.append("王哥：" + t)
         elif r.get("type") == "ai.said":
             said.append("半拍：" + t)
-    content = "\n".join(said)[:MAX_INPUT]
+    said_text = "\n".join(said); clipped = len(said_text) > MAX_INPUT
+    content = ("（前略）\n" + said_text[-MAX_INPUT:]) if clipped else said_text
     if len(content) < 40:
         return {"ok": False, "why": "这一场几乎没有对白，跳过总结"}
 
@@ -146,6 +145,7 @@ async def summarize_show(sid: str | None = None, *, on_stage=None) -> dict:
         return {"ok": False, "why": "模型没有返回内容"}
 
     await _stage("save")
+    text = ("（前略）\n" + text) if clipped else text
     (SESSIONS / sid / "summary.md").write_text(text, "utf-8")
     return {"ok": True, "chars": len(text), "text": text}
 

@@ -9,10 +9,12 @@
   · 握手里带上去，服务端回 resumed/history_turns；
   · 客户端看到 resumed=true 就不再往 prompt 里补对话（避免重复）。
 
-这里让 mock 在 configure 1.5s 后主动断链，验证第二次连上去：
+这里先在沙盒场次的 audio.jsonl 里放两条最近对白，再让 mock 在 configure
+1.5s 后主动断链，验证第二次连上去：
   · conversation_id 与第一次相同（且等于场次 meta 里的那个）；
   · mock 回 resumed=true、history_turns=2；
-  · 客户端日志出现「会话续接」。
+  · 首次非 resumed 连接会把最近几轮补进 prompt；
+  · resumed 后不再补 prompt（既不写补对话日志，也不发补对话 patch）。
 
   python3 tests/test_conversation.py
 """
@@ -21,7 +23,6 @@ import asyncio
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -30,8 +31,12 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MOCK_PORT = 8859
-SRV_PORT = 8858
+sys.path.insert(0, str(ROOT))
+
+from tests.e2e.support import free_port, wait_port  # noqa: E402
+
+MOCK_PORT = SRV_PORT = 0
+RECENT_MARK = "最近几轮（重连补回）"
 OK, BAD = [], []
 
 
@@ -43,17 +48,6 @@ def ok(m, e=""):
 def bad(m, e=""):
     BAD.append(m)
     print("  ✗ " + m + (("  " + e) if e else ""))
-
-
-def wait_port(port, timeout=12):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        try:
-            with socket.create_connection(("127.0.0.1", port), 0.3):
-                return True
-        except OSError:
-            time.sleep(0.2)
-    return False
 
 
 def get_json(url):
@@ -70,8 +64,52 @@ def post(path, body):
         return resp.status, json.loads(resp.read().decode() or "{}")
 
 
+def stop_proc(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def config_of(sid):
+    try:
+        sessions = get_json(
+            "http://127.0.0.1:%d/__config" % MOCK_PORT).get("sessions") or {}
+    except Exception:
+        return {}
+    return sessions.get(sid) or {}
+
+
+async def wait_config(sid, pred, timeout=5.0):
+    t0 = time.monotonic()
+    cfg = config_of(sid)
+    while time.monotonic() - t0 < timeout:
+        if pred(cfg):
+            return cfg
+        await asyncio.sleep(0.2)
+        cfg = config_of(sid)
+    return cfg
+
+
+def srv_log(sandbox):
+    p = Path(sandbox) / "agentic-rtc.log"
+    return p.read_text("utf-8", errors="replace") if p.exists() else ""
+
+
 async def main():
+    global MOCK_PORT, SRV_PORT
     import aiohttp
+
+    MOCK_PORT, SRV_PORT = free_port(), free_port()
+    while MOCK_PORT == SRV_PORT:
+        SRV_PORT = free_port()
 
     mock_env = dict(os.environ)
     mock_env["MOCK_DROP_AFTER_MS"] = "1500"     # configure 后断一次链
@@ -79,9 +117,9 @@ async def main():
         [sys.executable, "-m", "agentic_rtc.mock_server", str(MOCK_PORT)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         cwd=str(ROOT), env=mock_env)
-    if not wait_port(MOCK_PORT):
+    if not wait_port(MOCK_PORT, proc=mock):
         bad("模拟引擎起来了")
-        mock.terminate()
+        stop_proc(mock)
         return 1
     ok("模拟引擎起来了（会主动断链）", ":%d" % MOCK_PORT)
 
@@ -99,7 +137,7 @@ async def main():
     srv = subprocess.Popen([sys.executable, "server.py"], env=env,
                            stdout=logf, stderr=subprocess.STDOUT, cwd=str(ROOT))
     try:
-        if not wait_port(SRV_PORT):
+        if not wait_port(SRV_PORT, proc=srv):
             bad("语音服务起来了")
             return 1
         ok("语音服务起来了", ":%d" % SRV_PORT)
@@ -108,6 +146,18 @@ async def main():
                        env=env, capture_output=True, cwd=str(ROOT))
         st, d = post("/__phase", {"phase": "live"})
         (ok if st == 200 and d.get("ok") else bad)("切到 live", str(d)[:60])
+
+        # 预置可补的对白：只有当实现误在 resumed 后仍补 prompt 时，
+        # 第二次连接才会出现「补最近几轮」的 patch/日志。
+        meta = json.loads((Path(sandbox) / "sessions" / ".current.json")
+                          .read_text("utf-8"))
+        audio = (Path(sandbox) / "sessions" / meta["id"] / "audio.jsonl")
+        audio.write_text(
+            json.dumps({"t": 0.2, "type": "user.said", "text": "刚才问了什么",
+                        "who": "王哥", "known": True}, ensure_ascii=False) + "\n"
+            + json.dumps({"t": 1.2, "type": "ai.said", "text": "刚才答了什么",
+                          "heard": "刚才问了什么"}, ensure_ascii=False) + "\n",
+            "utf-8")
 
         # 页面连上（触发常开流），断链后 supervisor 会自己带同一 id 重连。
         async with aiohttp.ClientSession() as s:
@@ -140,21 +190,60 @@ async def main():
                         "第二次 resumed=true", str(b.get("resumed")))
 
                     # 场次 meta 里的 id 就是客户端用的那个（重启也续得上）
-                    meta = json.loads((Path(sandbox) / "sessions" / ".current.json")
-                                      .read_text("utf-8"))
                     (ok if meta.get("conversation_id") == a.get("conversation_id")
                      else bad)("场次 meta 存了同一个 id",
                                repr(meta.get("conversation_id")))
 
-        txt = (Path(sandbox) / "agentic-rtc.log").read_text("utf-8", errors="replace")
-        (ok if "会话续接" in txt else bad)(
-            "日志确认走了续接", "没有「会话续接」")
-        (ok if "重连补上刚才的对话" not in txt else bad)(
-            "续接后不再往 prompt 里补对话", "仍出现「重连补上刚才的对话」")
+                    sid_a = a.get("session_id") or ""
+                    sid_b = b.get("session_id") or ""
+                    # 首次非 resumed 连接会补最近几轮；第二次 resumed 不应再补。
+                    await wait_config(
+                        sid_a,
+                        lambda c: RECENT_MARK in json.dumps(c, ensure_ascii=False))
+                    await wait_config(
+                        sid_b, lambda c: bool(c.get("configures")))
+                    t0 = time.monotonic()
+                    txt, lane = "", {}
+                    while time.monotonic() - t0 < 5.0:
+                        txt = srv_log(sandbox)
+                        try:
+                            lane = ((get_json(
+                                "http://127.0.0.1:%d/__health" % SRV_PORT
+                            ).get("lanes") or {}).get("talk") or {})
+                        except Exception:
+                            lane = {}
+                        if ("服务端恢复了 2 轮历史" in txt
+                                and lane.get("history_turns") == 2):
+                            break
+                        await asyncio.sleep(0.2)
+                    await asyncio.sleep(0.3)
+                    c1 = config_of(sid_a)
+                    c2 = config_of(sid_b)
+                    txt = srv_log(sandbox)
+                    first_blob = json.dumps(c1, ensure_ascii=False)
+                    second_blob = json.dumps(c2, ensure_ascii=False)
+                    (ok if RECENT_MARK in first_blob else bad)(
+                        "首次非 resumed 连接会补最近几轮（夹具生效）",
+                        "" if RECENT_MARK in first_blob else "没有补对话 patch")
+                    (ok if RECENT_MARK not in second_blob else bad)(
+                        "resumed 后不再给 prompt 补最近几轮",
+                        "" if RECENT_MARK not in second_blob
+                        else "仍收到带最近几轮的 configure/patch")
+                    (ok if txt.count("服务端没有可续历史，补最近几轮") == 1 else bad)(
+                        "补 prompt 只发生在首次非 resumed 连接",
+                        "出现 %d 次" % txt.count("服务端没有可续历史，补最近几轮"))
+                    resumed_logged = ("会话续接" in txt
+                                      and "服务端恢复了 2 轮历史" in txt)
+                    (ok if resumed_logged else bad)(
+                        "日志确认服务端恢复了 2 轮历史（不再补对话）",
+                        "" if resumed_logged else "没有对应日志")
+                    (ok if lane.get("resumed") and lane.get("history_turns") == 2
+                     else bad)(
+                        "/__health 报 resumed=true、history_turns=2", str(lane)[:120])
     finally:
         for p in (srv, mock):
-            p.terminate()
-        time.sleep(0.4)
+            stop_proc(p)
+        logf.close()
         shutil.rmtree(sandbox, ignore_errors=True)
 
     print("-" * 56)

@@ -14,17 +14,17 @@ import asyncio
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MOCK_PORT = 8909
-SRV_PORT = 8908
+sys.path.insert(0, str(ROOT))
+
+from tests.e2e.support import free_port, wait_port  # noqa: E402
+
 OK, BAD = [], []
 
 
@@ -38,18 +38,7 @@ def bad(m, e=""):
     print("  ✗ " + m + (("  " + e) if e else ""))
 
 
-def wait_port(port, timeout=12):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        try:
-            with socket.create_connection(("127.0.0.1", port), 0.3):
-                return True
-        except OSError:
-            time.sleep(0.2)
-    return False
-
-
-def post(path, body, port=SRV_PORT):
+def post(path, body, port):
     r = urllib.request.Request(
         "http://127.0.0.1:%d%s" % (port, path), method="POST",
         data=json.dumps(body).encode(),
@@ -61,28 +50,46 @@ def post(path, body, port=SRV_PORT):
         return 0, {"why": str(e)[:50]}
 
 
+def stop_proc(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 async def main():
     import aiohttp
+
+    mock_port, srv_port = free_port(), free_port()
+    while srv_port == mock_port:
+        srv_port = free_port()
 
     mock_env = dict(os.environ)
     mock_env["MOCK_NONE"] = "1"
     mock = subprocess.Popen(
-        [sys.executable, "-m", "agentic_rtc.mock_server", str(MOCK_PORT)],
+        [sys.executable, "-m", "agentic_rtc.mock_server", str(mock_port)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         cwd=str(ROOT), env=mock_env)
-    if not wait_port(MOCK_PORT):
+    if not wait_port(mock_port, proc=mock):
         bad("模拟引擎起来了")
-        mock.terminate()
+        stop_proc(mock)
         return 1
-    ok("模拟引擎起来了（none 模式）", ":%d" % MOCK_PORT)
+    ok("模拟引擎起来了（none 模式）", ":%d" % mock_port)
 
     sandbox = tempfile.mkdtemp(prefix="none-")
     env = dict(os.environ)
     env.update({
         "LIVE_STATE_FILE": os.path.join(sandbox, "state.json"),
         "LIVE_SESSIONS_DIR": os.path.join(sandbox, "sessions"),
-        "LIVE_STAGE_PORT": str(SRV_PORT),
-        "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc" % MOCK_PORT,
+        "LIVE_STAGE_PORT": str(srv_port),
+        "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc" % mock_port,
         "LIVE_ECHO": "0",
         "VAD_BACKEND": "energy",
         # 把假卡死加速：none 决策若被误判成回合，3 秒就会报「没有出声」。
@@ -93,19 +100,20 @@ async def main():
     srv = subprocess.Popen([sys.executable, "server.py"], env=env,
                            stdout=logf, stderr=subprocess.STDOUT, cwd=str(ROOT))
     try:
-        if not wait_port(SRV_PORT):
+        if not wait_port(srv_port, proc=srv):
             bad("语音服务起来了")
             return 1
-        ok("语音服务起来了", ":%d" % SRV_PORT)
+        ok("语音服务起来了", ":%d" % srv_port)
 
         subprocess.run([sys.executable, "live.py", "start", "none 回归", "静默决策"],
                        env=env, capture_output=True, cwd=str(ROOT))
-        st, d = post("/__phase", {"phase": "live"})
+        st, d = post("/__phase", {"phase": "live"}, srv_port)
         (ok if st == 200 and d.get("ok") else bad)("切到 live", str(d)[:60])
 
         turns, timeouts, done = [], [], asyncio.Event()
+        states = []
         async with aiohttp.ClientSession() as s:
-            async with s.ws_connect("http://127.0.0.1:%d/ws?role=stage" % SRV_PORT) as ws:
+            async with s.ws_connect("http://127.0.0.1:%d/ws?role=stage" % srv_port) as ws:
                 async def drain():
                     async for msg in ws:
                         if msg.type != aiohttp.WSMsgType.TEXT:
@@ -117,7 +125,21 @@ async def main():
                             timeouts.append(1)
                             done.set()
 
+                async def sample():
+                    while True:
+                        try:
+                            async with s.get(
+                                    "http://127.0.0.1:%d/__health" % srv_port,
+                                    timeout=aiohttp.ClientTimeout(total=2)) as r:
+                                h = await r.json(content_type=None)
+                            u = h.get("uplink") or {}
+                            states.append((u.get("turn_state"), bool(u.get("busy"))))
+                        except Exception:
+                            pass
+                        await asyncio.sleep(0.05)
+
                 task = asyncio.create_task(drain())
+                sampler = asyncio.create_task(sample())
                 await asyncio.sleep(1.0)
 
                 # 1.2s 说话 + 1.6s 静音（和 e2e 一样，让本地 VAD 端点触发 finish_audio）
@@ -135,6 +157,7 @@ async def main():
                     await asyncio.wait_for(done.wait(), 5.0)
                 except asyncio.TimeoutError:
                     pass
+                sampler.cancel()
                 task.cancel()
 
         ok("没有开假回合") if not turns else bad("没有开假回合", "%d 次" % len(turns))
@@ -146,10 +169,15 @@ async def main():
             else bad("日志确认走了 none 宽限", "没有对应日志")
         ok("没有「这一轮卡住」") if "这一轮卡住" not in text \
             else bad("没有「这一轮卡住」")
+        (ok if any(st == "waiting" for st, _ in states)
+         else bad)("none 宽限期间等待态可观察", str(states[-4:]))
+        last = states[-1] if states else (None, None)
+        (ok if last == ("listening", False) else bad)(
+            "none 宽限结束后回到聆听", str(last))
     finally:
         for p in (srv, mock):
-            p.terminate()
-        time.sleep(0.4)
+            stop_proc(p)
+        logf.close()
         shutil.rmtree(sandbox, ignore_errors=True)
 
     print("-" * 56)

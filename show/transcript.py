@@ -2,13 +2,8 @@
 # -*- coding: utf-8 -*-
 """
 把一场直播的两条流合成一份人能读的记录。
-
-  python3 -m show.transcript            # 当前场次
-  python3 -m show.transcript --id 0003
-  python3 -m show.transcript --list     # 列出所有场次
-
-输出的 transcript.md 就是切片的原料：带时间戳，谁说的、说了多久、
-哪里被打断、哪里想了几秒，全在里面。
+  python3 -m show.transcript [--id 0003 | --list]
+输出的 transcript.md 就是切片原料：带时间戳、谁说的、说了多久、哪里被打断。
 """
 
 from __future__ import annotations
@@ -83,7 +78,6 @@ def build(sid: str) -> Path:
     d = SESSIONS / sid
     rows = load(d / "stage.jsonl") + load(d / "audio.jsonl")
     rows.sort(key=lambda r: r.get("t", 0))
-
     meta = {}
     try:
         meta = json.loads((d / "meta.json").read_text("utf-8"))
@@ -95,12 +89,10 @@ def build(sid: str) -> Path:
                 meta = cur
         except Exception:
             pass
-
     n_user = sum(1 for r in rows if r.get("type") == "user.said")
     n_turn = sum(1 for r in rows if r.get("type") == "ai.said")
     n_barge = sum(1 for r in rows if r.get("type") == "barge")
     dur = rows[-1].get("t", 0) if rows else 0
-
     out = []
     out.append("# 直播记录 · %s" % sid)
     out.append("")
@@ -112,12 +104,10 @@ def build(sid: str) -> Path:
     out.append("")
     out.append("---")
     out.append("")
-
     for r in rows:
         line = render_line(r)
         if line:
             out.append(line)
-
     path = d / "transcript.md"
     path.write_text("\n".join(out) + "\n", "utf-8")
     return path
@@ -140,12 +130,22 @@ def main() -> int:
                 n = len(list(d.glob("*.jsonl")))
                 print("%s   %d 条流" % (d.name, n))
         return 0
-
     if args.new:
-        # 场次只有一个创建入口：走 start_session，编号、meta.json、
-        # conversation_id 才和 /__newshow、live.py start 一致。
-        from .recorder import start_session
-        meta = start_session(args.new)
+        from . import cues as _cues, view as _view
+        from .recorder import peek_current, start_session
+        from app import state as _st
+        prev = peek_current(); meta = start_session(args.new)
+        _st.update(phase="prep", scene="intro", muted=False, title=args.new,
+                   subtitle=meta.get("subtitle") or "", media=_st.clean_media({}),
+                   work={"label": "", "started": 0.0, "steps": []},
+                   rundown=[], rundownIndex=-1, live_at=0.0, studio="talk",
+                   translate=True, floor="auto")
+        if (prev or {}).get("id"):
+            try:
+                from .memory import write_memory_file; write_memory_file(prev_id=prev["id"])
+            except Exception as e:
+                print("  ! 上一场记忆归档失败：%s" % e)
+        _view.reset(); _cues.reset()
         print("新场次：%s  《%s》" % (meta["id"], args.new))
         return 0
 

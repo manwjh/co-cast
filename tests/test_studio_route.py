@@ -95,6 +95,85 @@ def main():
          "if (!prepScreenOn.value) scene?.setGlassScreen(false)" in body
          and "if (!prepScreenOn.value) scene?.setGlassScreen(false, true)" in body)
 
+    # M4-F2-02：形象加载失败不能再用全屏遮罩挡住设置/重试入口。
+    avatar_idx = studio_vue.find('v-if="avatarLoadError"')
+    avatar_alert = studio_vue[avatar_idx:avatar_idx + 700] if avatar_idx >= 0 else ""
+    case("形象错误提示非模态且带操作入口",
+         "scene-error is-avatar" in avatar_alert
+         and 'role="alert"' in avatar_alert
+         and "settingsOpen = true" in avatar_alert
+         and "retryAvatarLoad" in avatar_alert)
+    retry_fn = re.search(r"function retryAvatarLoad\(\) \{(.*?)\n\}", studio_vue, re.S)
+    case("形象错误重试会重建当前模型",
+         bool(retry_fn) and "setAvatarModel" in retry_fn.group(1))
+    studio_css = (ROOT / "frontend" / "src" / "styles" / "studio.css").read_text(
+        encoding="utf-8")
+    avatar_css = re.search(r"\.scene-error\.is-avatar\s*\{(.*?)\n\}", studio_css, re.S)
+    card_css = re.search(
+        r"\.scene-error\.is-avatar \.scene-error-card\s*\{(.*?)\n\}", studio_css, re.S)
+    case("形象错误遮罩不拦截页面点击",
+         bool(avatar_css) and "pointer-events: none" in avatar_css.group(1))
+    case("形象错误卡片本身可点击",
+         bool(card_css) and "pointer-events: auto" in card_css.group(1))
+
+    # M4-F2-03：保存被拒/断网后要回到服务端已确认的预设，而不是停在乐观值上。
+    save_fn = re.search(
+        r"async function savePresetPatch\(patch: StudioPresetPatch\): Promise<boolean> \{(.*?)\n\}",
+        studio_vue, re.S)
+    save_body = save_fn.group(1) if save_fn else ""
+    case("预设保存失败（拒绝/断网）都回滚", save_body.count("rollbackPreset()") == 2)
+    rollback_fn = re.search(r"function rollbackPreset\(\) \{(.*?)\n\}", studio_vue, re.S)
+    rollback_body = rollback_fn.group(1) if rollback_fn else ""
+    case("回滚先作废旧 key 再按已确认快照复位",
+         "appliedPresetKey = ''" in rollback_body
+         and "applyPresetToScene(preset)" in rollback_body
+         and "refreshPresets()" in rollback_body)
+
+    # M4-F2-04：motion 的 stop 只是 cue 截断标记，不能吞掉前置步骤；
+    # DSH 路径的 stop 还必须先过回合闸门。
+    motion_fn = re.search(
+        r"motion: \(event\) => \{(.*?)\n    \},\n  \}\)", studio_vue, re.S)
+    motion_body = motion_fn.group(1) if motion_fn else ""
+    accept_ext = motion_body.find("motionGate.acceptExternal(event)")
+    mcp_stop = motion_body.find("} else if (event.stop) {")
+    case("MCP stop 先过来源闸门且不吞前置步骤",
+         accept_ext >= 0 and mcp_stop > accept_ext
+         and motion_body.find("performance?.execute(steps)") >= 0
+         and motion_body.find("performance?.execute(steps)") < mcp_stop)
+    accept_idx = motion_body.find("if (!motionGate.accept(event)) return")
+    dsh_stop_idx = motion_body.find("if (event.stop && !event.sequence?.length)")
+    case("DSH stop 先过回合闸门",
+         accept_idx >= 0 and dsh_stop_idx > accept_idx)
+    dsh_part = motion_body[accept_idx:] if accept_idx >= 0 else ""
+    dsh_exec = dsh_part.find("performance?.execute(event.sequence)")
+    case("DSH stop 带前置步骤时照常执行",
+         dsh_exec >= 0 and dsh_stop_idx >= 0
+         and dsh_part.find("if (event.stop && !event.sequence?.length)") >= 0
+         and dsh_exec > dsh_part.find("if (event.stop && !event.sequence?.length)"))
+
+    # M4-F3-01：DSH 导演卡片出现后是第 5 张卡，隐式行必须均分高度，
+    # 否则日志卡片会被按内容高度挤成只有标题条。
+    observe_vue = (
+        ROOT / "frontend" / "src" / "views" / "observe" / "ObserveApp.vue").read_text(
+        encoding="utf-8")
+    case("观测台网格隐式行均分高度",
+         "grid-auto-rows: minmax(0, 1fr)" in observe_vue
+         and "grid-template-rows: 1fr 1fr" in observe_vue)
+
+    # M4-F4-01/F4-03：模型加载失败要立刻广播；热换形象要回放最近状态并
+    # 明确发一次 ready=false 的重载快照。
+    avatar_lib = (ROOT / "frontend" / "src" / "lib" / "studio-avatar.ts").read_text(
+        encoding="utf-8")
+    scene_lib = (ROOT / "frontend" / "src" / "lib" / "studio-scene.ts").read_text(
+        encoding="utf-8")
+    case("形象加载失败立即广播", "if (!disposed) publishState()" in avatar_lib)
+    case("热换回放最近语义/体态",
+         "avatarSemantic = value" in scene_lib
+         and "avatar.setSemantic(avatarSemantic)" in scene_lib
+         and "avatar.setPhase(avatarPhase)" in scene_lib)
+    case("热换显式广播 ready=false",
+         "notifyAvatarEvent('modeChange', avatar.state())" in scene_lib)
+
     print("-" * 56)
     print("%d/%d 通过" % (sum(OK), len(OK)))
     return 0 if all(OK) else 1

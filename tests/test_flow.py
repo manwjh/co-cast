@@ -662,12 +662,239 @@ def test_phase_timeout_guard():
     case("服务确实离线时仍走离线兜底", not raised and bool(calls))
 
 
+def test_prep_watcher_cache():
+    """watcher 每 50ms 取快照：prep 没变时不重复解析 prep.jsonl。"""
+    print("prep 快照缓存")
+    print("-" * 54)
+    import shutil
+    import tempfile
+    from unittest.mock import patch
+    from app.http import stage
+
+    tmp = Path(tempfile.mkdtemp())
+    sess = tmp / "0001"
+    sess.mkdir(parents=True)
+    p = sess / "prep.jsonl"
+    p.write_text('{"who":"王哥","text":"a"}\n', "utf-8")
+    calls = []
+
+    def fake_read(*a, **kw):
+        calls.append(1)
+        return [json.loads(x) for x in p.read_text("utf-8").splitlines() if x]
+
+    old_cache = dict(stage._PREP_CACHE)
+    stage._PREP_CACHE.update(key=None, rows=[])
+    try:
+        with patch("show.prep.path", lambda: p), \
+                patch("show.prep.read", side_effect=fake_read):
+            r1 = stage._prep_rows()
+            r2 = stage._prep_rows()
+            case("同一份 prep 只解析一次", len(calls) == 1, "%d 次" % len(calls))
+            case("缓存返回同一批行", r1 == r2 and len(r1) == 1)
+            p.write_text(p.read_text("utf-8") + '{"who":"王哥","text":"b"}\n', "utf-8")
+            r3 = stage._prep_rows()
+            case("文件追加后重新解析", len(calls) == 2 and len(r3) == 2,
+                 "%d 次/%d 行" % (len(calls), len(r3)))
+    finally:
+        stage._PREP_CACHE.clear()
+        stage._PREP_CACHE.update(old_cache)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_xlsx_stream():
+    """上传 xlsx 只消费前 40 行，不把整张工作表 materialize 成 list。"""
+    print("xlsx 上传流式截断")
+    print("-" * 54)
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from app.http import stage
+
+    consumed = [0, 0, 0, 0]
+
+    class WS:
+        def __init__(self, i):
+            self.title = "表%d" % (i + 1)
+            self.i = i
+
+        def iter_rows(self, values_only=True):
+            for n in range(5000):
+                consumed[self.i] += 1
+                yield (n, "x")
+
+    class WB:
+        worksheets = [WS(i) for i in range(4)]
+
+        def close(self):
+            pass
+
+    fake_mod = SimpleNamespace(load_workbook=lambda *a, **k: WB())
+    with patch.dict(sys.modules, {"openpyxl": fake_mod}):
+        text = stage._read_doc("big.xlsx", b"x")
+    case("每张表只消费前 40 行", consumed[:3] == [40, 40, 40], str(consumed))
+    case("第 4 张表不读", consumed[3] == 0)
+    case("仍然产出前几行摘要", "表1" in text and "39 | x" in text)
+
+
+def test_restart_failure():
+    """重开失败：收 busy 遮罩、恢复原场次指针、清掉半成品新场。"""
+    print("重开失败回滚")
+    print("-" * 54)
+    import asyncio
+    import shutil
+    import tempfile
+    import time
+    from unittest.mock import patch
+    from app.http import stage
+    from show import recorder
+
+    tmp = Path(tempfile.mkdtemp())
+    sessions = tmp / "sessions"
+    old = sessions / "0001"
+    old.mkdir(parents=True)
+    meta = {"id": "0001", "no": 1, "started": time.time(),
+            "title": "旧场", "subtitle": "旧副"}
+    (old / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), "utf-8")
+    pointer = sessions / ".current.json"
+    pointer.write_text(json.dumps(meta, ensure_ascii=False), "utf-8")
+    busy = []
+
+    class Req:
+        async def json(self):
+            return {}
+
+    async def fake_sleep(*a, **k):
+        return None
+
+    async def fake_broadcast(msg):
+        busy.append(msg)
+
+    old_cache = dict(stage._PREP_CACHE)
+    try:
+        with patch.object(recorder, "SESSIONS", sessions), \
+                patch.object(recorder, "POINTER", pointer), \
+                patch.object(recorder, "COUNTER", sessions / ".counter"), \
+                patch.object(stage, "current_phase", lambda: "prep"), \
+                patch.object(stage, "_copy_session_reuse",
+                             side_effect=RuntimeError("复制炸了")), \
+                patch("app.turn.core._broadcast", fake_broadcast), \
+                patch("app.http.stage.asyncio.sleep", fake_sleep):
+            resp = asyncio.run(stage.post_restart(Req()))
+        case("失败返回 500", resp.status == 500, str(resp.status))
+        case("当前场次仍指向旧场",
+             json.loads(pointer.read_text("utf-8")).get("id") == "0001")
+        case("半成品新场已删掉",
+             {d.name for d in sessions.iterdir() if d.is_dir()} == {"0001"})
+        case("失败也收了 busy 遮罩",
+             bool(busy) and busy[-1].get("type") == "busy"
+             and busy[-1].get("on") is False, str(busy[-1] if busy else ""))
+    finally:
+        stage._PREP_CACHE.clear()
+        stage._PREP_CACHE.update(old_cache)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_summary_tail():
+    """长场次下播总结保留尾部，并在输入/总结里标注截断。"""
+    print("下播总结长场次截断")
+    print("-" * 54)
+    import asyncio
+    import shutil
+    import tempfile
+    from unittest.mock import patch
+
+    tmp = Path(tempfile.mkdtemp())
+    sess = tmp / "0001"
+    sess.mkdir(parents=True)
+    rows = [
+        {"type": "ai.said", "text": "开头标记" + "甲" * 3000},
+        {"type": "ai.said", "text": "乙" * 7000},
+        {"type": "user.said", "text": "结尾标记"},
+    ]
+    (sess / "audio.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", "utf-8")
+    seen = {}
+
+    async def fake_brain(prompt, *, brief=None):
+        seen["prompt"] = prompt
+        return "总结正文"
+
+    try:
+        with patch.object(distill, "SESSIONS", tmp), \
+                patch.object(distill, "_brain", fake_brain):
+            r = asyncio.run(distill.summarize_show(sid="0001"))
+        prompt = seen.get("prompt", "")
+        body = (sess / "summary.md").read_text("utf-8") if (sess / "summary.md").exists() else ""
+        case("长场次总结成功", r.get("ok") is True)
+        case("提示词保留尾部", "结尾标记" in prompt and "开头标记" not in prompt)
+        case("提示词标注前略", "（前略）" in prompt)
+        case("summary.md 也保留截断说明",
+             body.startswith("（前略）\n") and "总结正文" in body)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_transcript_new_sync():
+    """transcript --new 必须同步 show.state/标题/记忆归档/视图复位。"""
+    print("transcript --new 同步")
+    print("-" * 54)
+    import sys
+    from unittest.mock import patch
+    from app import state as _st
+    from show import cues, memory, recorder, transcript, view
+
+    calls = {}
+
+    def fake_update(**kw):
+        calls["state"] = kw
+        return kw
+
+    def fake_start(title):
+        calls["start"] = title
+        return {"id": "0002", "no": 2, "title": title, "subtitle": ""}
+
+    def fake_memory(*, prev_id=None):
+        calls["prev"] = prev_id
+        return "记忆"
+
+    def fake_view_reset():
+        calls["view"] = calls.get("view", 0) + 1
+
+    def fake_cues_reset(*a, **k):
+        calls["cues"] = calls.get("cues", 0) + 1
+
+    old_argv = sys.argv
+    sys.argv = ["show.transcript", "--new", "新的一场"]
+    try:
+        with patch.object(recorder, "peek_current", lambda: {"id": "0001"}), \
+                patch.object(recorder, "start_session", fake_start), \
+                patch.object(memory, "write_memory_file", fake_memory), \
+                patch.object(_st, "update", fake_update), \
+                patch.object(view, "reset", fake_view_reset), \
+                patch.object(cues, "reset", fake_cues_reset):
+            rc = transcript.main()
+    finally:
+        sys.argv = old_argv
+    st = calls.get("state") or {}
+    case("--new 返回成功", rc == 0)
+    case("新场次回到 prep 版面", st.get("phase") == "prep"
+         and st.get("scene") == "intro" and st.get("live_at") == 0.0)
+    case("标题同步进 show.state", st.get("title") == "新的一场", str(st.get("title")))
+    case("归档上一场记忆", calls.get("prev") == "0001", str(calls.get("prev")))
+    case("视图/翻图缓存复位", calls.get("view") == 1 and calls.get("cues") == 1)
+
+
 def main():
     test_surface()
     test_schema()
     test_leader_gate()
     test_sse_initial()
     test_snapshot_rev()
+    test_prep_watcher_cache()
+    test_xlsx_stream()
+    test_restart_failure()
+    test_summary_tail()
+    test_transcript_new_sync()
     test_stage_record()
     test_sky_contract()
     test_phase_timeout_guard()

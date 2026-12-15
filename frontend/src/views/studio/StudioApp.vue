@@ -503,6 +503,21 @@ async function refreshPresets(): Promise<void> {
   }
 }
 
+/**
+ * 保存被拒/网络失败后回到服务端已确认的预设。
+ * 乐观修改后 appliedPresetKey 仍是上一次成功的 key，直接 refreshPresets 会被
+ * adoptSnapshot 当成「没变」跳过；这里先作废旧 key 并立刻按已确认快照复位。
+ */
+function rollbackPreset() {
+  const preset = activePreset.value
+  if (preset) {
+    appliedPresetKey = ''
+    applyPresetToScene(preset)
+    appliedPresetKey = JSON.stringify(preset)
+  }
+  void refreshPresets()
+}
+
 async function savePresetPatch(patch: StudioPresetPatch): Promise<boolean> {
   const preset = activePreset.value
   if (!preset) {
@@ -518,13 +533,14 @@ async function savePresetPatch(patch: StudioPresetPatch): Promise<boolean> {
     const data = await response.json().catch(() => ({} as Record<string, unknown>))
     if (!response.ok || data.ok !== true) {
       notify(typeof data.why === 'string' ? data.why : '没存上')
-      void refreshPresets()
+      rollbackPreset()
       return false
     }
     adoptSnapshot(data)
     return true
   } catch {
     notify('没存上：服务没应')
+    rollbackPreset()
     return false
   }
 }
@@ -1850,6 +1866,14 @@ function setAvatarModel(id: AvatarModel) {
   notify('形象模型已切换')
 }
 
+/** 重新加载当前形象（同一模型也重建实例），模型文件恢复后可在页面内原地重试。 */
+function retryAvatarLoad() {
+  const next = resolveAvatarModel(avatarModel.value)
+  if (!next || !scene) return
+  avatarLoadError.value = ''
+  scene.setAvatarModel(next.url)
+}
+
 function stopHostVideo() {
   hostStream?.getTracks().forEach((track) => track.stop())
   hostStream = null
@@ -2401,23 +2425,23 @@ onMounted(async () => {
           session_id: event.session_id || '',
           turn_id: event.turn_id || 0,
         }
-        if (event.stop) {
-          performance?.stop()
-          return
-        }
         const steps = event.sequence || []
         if (steps.length) {
+          // stop 是 cue 的截断标记：后面的步骤后端已丢弃，前面这些照跑。
           performance?.execute(steps)
+        } else if (event.stop) {
+          performance?.stop()
         } else {
           performanceContext = null
         }
         return
       }
-      if (event.stop) {
+      if (!motionGate.accept(event)) return
+      // stop 也必须先过回合闸门，旧回合迟到的 stop 不能打断当前回合。
+      if (event.stop && !event.sequence?.length) {
         performance?.stop()
         return
       }
-      if (!motionGate.accept(event)) return
       activeMotion.value = event
       scene?.setAvatarMotion({
         mood: event.mood,
@@ -2921,6 +2945,15 @@ onUnmounted(() => {
     <button v-if="cleanMode" class="restore-ui" type="button" @click="cleanMode = false">显示导播界面 <kbd>H</kbd></button>
     <div v-if="!ready && !error" class="scene-loading"><span class="loading-mark"></span><p>正在布置未来演播空间</p><em>LOCAL AVATAR + REAL-TIME 3D</em></div>
     <div v-if="error" class="scene-error"><h1>3D 场景暂时无法启动</h1><p>{{ error }}</p></div>
-    <div v-if="avatarLoadError" class="scene-error"><h1>数字人形象无法加载</h1><p>{{ avatarLoadError }}</p></div>
+    <div v-if="avatarLoadError" class="scene-error is-avatar" role="alert">
+      <div class="scene-error-card">
+        <h1>数字人形象无法加载</h1>
+        <p>{{ avatarLoadError }}</p>
+        <div class="scene-error-actions">
+          <button type="button" @click="settingsOpen = true">打开设置换模型</button>
+          <button type="button" @click="retryAvatarLoad">重试</button>
+        </div>
+      </div>
+    </div>
   </main>
 </template>

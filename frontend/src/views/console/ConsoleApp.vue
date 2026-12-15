@@ -108,6 +108,7 @@ const personaSel = ref('')
 const personaEditId = ref('')
 const personaEditText = ref('')
 const personaNewId = ref('')
+const personaSaving = ref(false)
 // 人设卡的声音/形象草稿：只在「保存」时落到预设文件。
 // 注意和 S.voice / S.rate / S.avatar（本场正在用的）分开 —— 编辑一张卡不等于
 // 立刻改台子，只有这张卡正是本场在用的那张时才顺带推给舞台。
@@ -276,13 +277,40 @@ async function setStage(patch: Record<string, unknown>, msg: string) {
 // ---------------------------------------------------------------- 准备 · 导演
 // SSE prep 事件和 3 秒轮询会同时触发；用重入锁避免同一批行被 push 两次。
 let prepBusy = false
+let prepSid = ''
+let prepGen = 0
+let prepReload = false
+
+/** 换场时清掉上一场的场次级界面态：准备面板 + 最近识别。 */
+function resetSessionUi() {
+  prepGen++
+  prepSid = ''
+  prepLines.value = []
+  prepLast = 0
+  prepPending.value = false
+  prepCnt.value = '0'
+  lastAsr.text = ''
+  lastAsr.final = false
+  lastAsr.at = 0
+  prepReload = true
+}
 
 async function loadPrep() {
   if (prepBusy) return
   prepBusy = true
+  prepReload = false
+  const gen = prepGen
   try {
     const r = await fetch('/__prep?since=' + prepLast, { cache: 'no-store' })
     const d = await r.json()
+    if (gen !== prepGen) return
+    const sid = String(d.sid || '')
+    // 页面还在旧场上轮询时后台已经换场：旧游标作废，整块从头拉。
+    if (sid && prepSid && sid !== prepSid) {
+      resetSessionUi()
+      return
+    }
+    if (sid) prepSid = sid
     const rows = d.rows || d.prep || []
     for (const x of rows) {
       prepLines.value.push({ who: x.who, text: x.text })
@@ -295,6 +323,10 @@ async function loadPrep() {
     /* ignore */
   } finally {
     prepBusy = false
+    if (prepReload) {
+      prepReload = false
+      void loadPrep()
+    }
   }
 }
 
@@ -517,11 +549,13 @@ async function newShow() {
       return
     }
     newOpen.value = false
+    resetSessionUi()
     newTitle.value = ''
     newSub.value = ''
     loadStage()
     loadHist()
     loadPersonas()
+    loadPrep()
     if (newPrepFirst.value) {
       toast('新的一场已建好 · 进准备')
     } else {
@@ -563,8 +597,9 @@ async function loadPersonas() {
     personaCur.value = d.current || ''
     if (!personaSel.value) personaSel.value = d.current || ''
     // 没在编辑时，让编辑器跟着「当前场次」的人设走；
-    // 正在编辑且没脏时也刷新（别的页面可能改了同一张卡），脏了就留着人的输入。
-    const keep = personaEditId.value && personaById(personaEditId.value)
+    // 正在编辑且没脏时也刷新（别的页面可能改了同一张卡），脏了/新建未落盘就留着人的输入。
+    const keep = !!personaEditId.value
+      && (!!personaById(personaEditId.value) || personaDirty.value)
     if (!keep) {
       syncPersonaDraft(currentPersonaId.value || (personaList.value[0] || {}).id || '')
     } else if (!personaDirty.value) {
@@ -577,6 +612,7 @@ async function loadPersonas() {
 
 function editPersona(id: string) {
   if (!id || id === personaEditId.value) return
+  disarmPersonaDelete()
   if (personaDirty.value) toast('上一张卡有没保存的改动，已放下（先保存才留得住）')
   syncPersonaDraft(id)
 }
@@ -587,7 +623,12 @@ function newPersona() {
     toast('先给新人设起个 id（英文/数字/下划线）')
     return
   }
+  if (id === 'banpai' || personaById(id)) {
+    toast('人设「' + id + '」已存在：先选中它再改，新建请换个 id')
+    return
+  }
   personaNewId.value = ''
+  disarmPersonaDelete()
   personaEditId.value = id
   personaEditText.value = '# ' + id + ' · 新人设\n\n> 第二人称、命令式；既是人物设定，也是 system prompt。\n\n---\n\n你叫**' + id + '**。\n\n你是这场直播里王哥的搭档。你和王哥共用同一个房间、同一支麦克风、同一个声场。\n\n## 你是什么\n\n你是 AI。你不装。\n\n## 性格\n\n（写 3-5 条）\n\n## 怎么说话\n\n（语言风格，具体到句式）\n\n## 你不做什么\n\n## 声音\n\n（音色 / 语速）\n\n## 一句话自我介绍\n\n> 我是' + id + '。\n\n## 和主持人的关系\n\n## 语气红线\n\n- 不许质问、埋怨、阴阳怪气。\n- 不许用「嗯」「哦」「啊」「行」「好」作为整句回答。\n'
   personaDraft.voice = ''
@@ -606,6 +647,7 @@ function personaCardBody(id: string) {
 }
 
 async function savePersona() {
+  if (personaSaving.value) return
   const id = personaEditId.value.trim()
   if (!id) {
     toast('人设 id 不能为空')
@@ -616,26 +658,35 @@ async function savePersona() {
     return
   }
   const body = personaCardBody(id)
-  const r = await post('/__personas', body)
-  if (!r || !r.ok) {
-    toast('没存上：' + ((r && r.why) || '服务没应'))
-    return
+  const snapshot = JSON.stringify(body)
+  personaSaving.value = true
+  try {
+    const r = await post('/__personas', body)
+    if (!r || !r.ok) {
+      toast('没存上：' + ((r && r.why) || '服务没应'))
+      return
+    }
+    // 这张卡就是本场在用的：语速/形象立即生效，音色等下一次建会话（下一场）。
+    // 别的卡只存文件，不碰正在播的台子。
+    if (isCurrentPersona(id)) {
+      const live = await post('/__stage', {
+        voice: body.voice,
+        rate: body.rate,
+        avatar: body.avatar,
+      })
+      if (live && live.ok) loadStage()
+      else toast('人设已存，但本场参数没推上：' + ((live && live.why) || '服务没应'))
+    }
+    toast('人设已存：' + r.id + (isCurrentPersona(id) ? ' · 语速/形象已用于本场，音色下一场' : ' · 下次用这张卡时生效'))
+    await loadPersonas()
+    // 以落盘版为准：正文尾部的空行被服务端 strip 过，不重新灌一次会一直显示「未保存」。
+    // 只有编辑器仍停在这张卡、内容还是本次提交的快照时才回灌；保存期间继续改的输入不能覆盖。
+    if (personaEditId.value === id && JSON.stringify(personaCardBody(id)) === snapshot) {
+      syncPersonaDraft(id)
+    }
+  } finally {
+    personaSaving.value = false
   }
-  // 这张卡就是本场在用的：语速/形象立即生效，音色等下一次建会话（下一场）。
-  // 别的卡只存文件，不碰正在播的台子。
-  if (isCurrentPersona(id)) {
-    const live = await post('/__stage', {
-      voice: body.voice,
-      rate: body.rate,
-      avatar: body.avatar,
-    })
-    if (live && live.ok) loadStage()
-    else toast('人设已存，但本场参数没推上：' + ((live && live.why) || '服务没应'))
-  }
-  toast('人设已存：' + r.id + (isCurrentPersona(id) ? ' · 语速/形象已用于本场，音色下一场' : ' · 下次用这张卡时生效'))
-  await loadPersonas()
-  // 以落盘版为准：正文尾部的空行被服务端 strip 过，不重新灌一次会一直显示「未保存」。
-  syncPersonaDraft(id)
 }
 
 /** 复制一张卡：先落盘一份（否则下拉里看不见），再把人切过去，改完记得再保存。 */
@@ -665,6 +716,17 @@ async function duplicatePersona() {
   toast('已复制为 ' + id + ' · 改完内容再点保存')
 }
 
+const personaDelArm = ref('')
+let personaDelArmTimer: ReturnType<typeof setTimeout> | null = null
+
+function disarmPersonaDelete() {
+  personaDelArm.value = ''
+  if (personaDelArmTimer) {
+    clearTimeout(personaDelArmTimer)
+    personaDelArmTimer = null
+  }
+}
+
 async function removePersona() {
   const id = personaEditId.value.trim()
   if (!id) return
@@ -673,6 +735,18 @@ async function removePersona() {
     toast('「' + p.name + '」是默认人设，不能删')
     return
   }
+  if (isCurrentPersona(id)) {
+    toast('「' + (p ? p.name : id) + '」是本场正在用的人设：先换人设/开新场再删')
+    return
+  }
+  if (personaDelArm.value !== id) {
+    personaDelArm.value = id
+    toast('再按一次确认：删掉「' + (p ? p.name : id) + '」，删了找不回来')
+    if (personaDelArmTimer) clearTimeout(personaDelArmTimer)
+    personaDelArmTimer = setTimeout(disarmPersonaDelete, 5000)
+    return
+  }
+  disarmPersonaDelete()
   const r = await post('/__personas/delete', { id })
   if (r && r.ok) {
     toast('已删：' + id)
@@ -978,6 +1052,10 @@ async function openNewWithPersona() {
   }
   if (S.phase === 'live' || S.phase === 'pause') {
     toast('正在直播/暂停：先结束这一场再开新场')
+    return
+  }
+  if (personaSaving.value) {
+    toast('人设正在保存，稍等再开新场')
     return
   }
   if (personaDirty.value) {
@@ -1662,7 +1740,13 @@ onMounted(() => {
       // 「这一轮别接」被后端消费（挡掉一轮）后，复位按钮高亮。
       if (d && d.name === 'hold' && d.state === 'off') S.hold = false
     },
-    prep: () => loadPrep(),
+    prep: (p) => {
+      const count = Number(p && p.count)
+      if (Number.isFinite(count) && (count === 0 || count < prepLines.value.length)) {
+        resetSessionUi()
+      }
+      loadPrep()
+    },
     // 电平：100ms 一帧，只取几个数字。wave 峰值增量不往 Vue 里塞，
     // 导演台只要一根电平条，波形留给观测台。
     levels: (l) => {
@@ -1751,6 +1835,7 @@ onUnmounted(() => {
   if (toastTimer) clearTimeout(toastTimer)
   if (restartArmTimer) clearTimeout(restartArmTimer)
   if (studioDeleteTimer) clearTimeout(studioDeleteTimer)
+  if (personaDelArmTimer) clearTimeout(personaDelArmTimer)
   if (holoTimer) clearTimeout(holoTimer)
 })
 </script>
@@ -2108,13 +2193,15 @@ onUnmounted(() => {
       <div class="persona-sec-h"><span>① 人物</span><span class="persona-sub">提示词 / 新建 / 复制</span></div>
       <textarea v-model="personaEditText" class="persona-ta" spellcheck="false" aria-label="人设内容"></textarea>
       <div class="grid2">
-        <button class="ph" @click="savePersona">保存</button>
+        <button class="ph" @click="savePersona" :disabled="personaSaving">保存</button>
         <button class="ph" @click="newPersona">新建</button>
       </div>
       <div class="persona-new-row">
         <input v-model="personaNewId" placeholder="新人设 id（英文/数字/下划线）" aria-label="新人设 id" />
         <button class="ph" @click="duplicatePersona" :disabled="!personaEditId">复制</button>
-        <button class="ph" @click="removePersona" :disabled="!!(editingPersona && editingPersona.builtin)">删除</button>
+        <button class="ph" :class="{ armed: personaDelArm === personaEditId }" @click="removePersona"
+                :disabled="!!(editingPersona && editingPersona.builtin) || isCurrentPersona(personaEditId)"
+                :title="editingPersona && editingPersona.builtin ? '默认人设不能删' : (isCurrentPersona(personaEditId) ? '本场正在用的人设不能删：先换人设/开新场' : '删掉这张人设卡，不可恢复；要点两次确认')">{{ personaDelArm === personaEditId ? '再按确认' : '删除' }}</button>
       </div>
     </div>
 
@@ -2133,7 +2220,7 @@ onUnmounted(() => {
       <input v-model.number="personaDraft.rate" id="rate" type="range" min="0.75" max="1.4" step="0.05" aria-label="语速" />
       <div class="grid2">
         <button class="ph" @click="voiceTry">试听这句</button>
-        <button class="ph" @click="savePersona">存到这张卡</button>
+        <button class="ph" @click="savePersona" :disabled="personaSaving">存到这张卡</button>
       </div>
       <div class="media-hint">试听念这张卡自己的自我介绍；保存后音色下一场生效，语速立即。本场在用：{{ liveVoiceLabel }}。</div>
     </div>
@@ -2463,6 +2550,11 @@ h1 .sse-state.off {
   flex: 0 0 auto;
   padding: 6px 10px;
   font-size: 12.5px;
+}
+.persona-new-row .ph.armed {
+  color: #fff;
+  background: var(--stop);
+  border-color: var(--stop);
 }
 /* 一张人设卡拆三段：人物 / 音色 / 形象，段间用细线分开。 */
 .persona-sec {

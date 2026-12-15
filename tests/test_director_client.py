@@ -7,6 +7,7 @@
 
 import asyncio
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,9 +17,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-# 日志/状态写到临时目录，别污染 .private
+# 日志/状态/任务账本都写到临时目录，别污染 .private 与真实场次
+_ENV_KEYS = ("LIVE_STATE_FILE", "LIVE_SESSIONS_DIR")
+_SAVED_ENV = {k: os.environ.get(k) for k in _ENV_KEYS}
 _TMP = tempfile.mkdtemp(prefix="live-dsh-")
-os.environ.setdefault("LIVE_STATE_FILE", os.path.join(_TMP, "state.json"))
+os.environ["LIVE_STATE_FILE"] = os.path.join(_TMP, "state.json")
+os.environ["LIVE_SESSIONS_DIR"] = os.path.join(_TMP, "sessions")
 
 from app.brain import ask  # noqa: E402
 from app.brain import dsh, rtc_plan  # noqa: E402
@@ -170,16 +174,24 @@ def test_install_path():
 
 
 def main():
-    test_ok()
-    test_content()
-    test_timeout()
-    test_cancel()
-    test_fallback()
-    test_stats()
-    test_install_path()
-    print("-" * 54)
-    print(f"{sum(OK)}/{len(OK)} 通过")
-    return 0 if all(OK) else 1
+    try:
+        test_ok()
+        test_content()
+        test_timeout()
+        test_cancel()
+        test_fallback()
+        test_stats()
+        test_install_path()
+        print("-" * 54)
+        print(f"{sum(OK)}/{len(OK)} 通过")
+        return 0 if all(OK) else 1
+    finally:
+        for key, value in _SAVED_ENV.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        shutil.rmtree(_TMP, ignore_errors=True)
 
 
 if __name__ == "__main__":

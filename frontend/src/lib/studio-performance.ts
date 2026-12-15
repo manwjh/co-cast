@@ -293,19 +293,38 @@ export function createStudioPerformance(
     begin()
   }
 
+  /** 归还上一段表演写在场景上的瞬时状态（走位量 / 手势 / 语义层），与 stop 对等。 */
+  function resetSceneState() {
+    clearPath()
+    scene.setAvatarWalk(0)
+    scene.setAvatarGesture('neutral')
+    scene.setAvatarSemantic(null)
+  }
+
   function execute(sequence: PerformanceAction[]) {
+    const preempting = status === 'running' && current !== null
     try {
       queue = validateSequence(sequence)
     } catch (cause) {
       queue = []
       current = null
       status = 'idle'
-      clearPath()
-      scene.setAvatarWalk(0)
+      if (preempting) {
+        resetSceneState()
+      } else {
+        clearPath()
+        scene.setAvatarWalk(0)
+      }
       report('failed', cause instanceof Error ? cause.message : '动作序列校验失败')
       return
     }
     index = 0
+    if (preempting) {
+      // 抢占：上一段不会再走到 next()/stop()，先把它留下的语义接管、走路量与手势清掉，
+      // 否则新走位会被旧语义层压成滑步，或残留的手势跟着新动作一路走。
+      current = null
+      resetSceneState()
+    }
     status = 'running'
     report('started')
     begin()
@@ -315,10 +334,7 @@ export function createStudioPerformance(
     queue = []
     current = null
     status = 'idle'
-    clearPath()
-    scene.setAvatarWalk(0)
-    scene.setAvatarGesture('neutral')
-    scene.setAvatarSemantic(null)
+    resetSceneState()
     report('stopped')
   }
 
@@ -378,4 +394,3 @@ export function createStudioPerformance(
     getState: () => ({ status, index, current, position: { ...position }, yaw, walkElapsed, walkDuration, pathLength: path.length, arcS: arcS(position) }),
   }
 }
-

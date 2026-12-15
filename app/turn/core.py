@@ -646,8 +646,8 @@ class _SafeLock:
     """带超时的锁。
 
     锁被一条卡住的回合占着，后来的回合会永远阻塞且不打日志 ——
-    表现就是「输入了没反应」。等 8 秒拿不到就放弃并记一笔：
-    宁可这句没回声，也不能整条管道装死。
+    表现就是「输入了没反应」。等 8 秒拿不到就放弃并记一笔，
+    抛给调用方跳过这次临界区——宁可这句没回声，也不能并发用引擎。
     """
     def __init__(self, lock, name="lock"):
         self.lock = lock
@@ -662,7 +662,7 @@ class _SafeLock:
             self.held = True
         except asyncio.TimeoutError:
             log("%s 等 8 秒没拿到，跳过本次占用", self.name, kind=KIND_ALERT, warn=True)
-            self.held = False
+            raise TimeoutError("%s 等锁超时" % self.name)
         return self
 
     async def __aexit__(self, *a):

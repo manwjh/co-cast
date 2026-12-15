@@ -201,6 +201,30 @@ console.log('帧率无关')
   check('不同帧率下总时长一致', measured.every((d) => Math.abs(d - total) <= 1 / 30 + 1e-6))
 }
 
+// avatar 的 setSemantic(null) 通过 set('stand') 复用打断分支交还控制权：
+// 在播的一次性动作必须只走短退出段，然后回到站立、权重归零。
+console.log('交还控制权（setSemantic(null) 路径）')
+{
+  const r = createSemanticRunner()
+  r.set('salute')
+  for (let i = 0; i < 30; i += 1) r.update(1 / 60)
+  const before = r.getState()
+  r.set('stand')
+  const frames = []
+  let t = 0
+  let last = r.getState()
+  for (let i = 0; i < 400; i += 1) {
+    last = r.update(1 / 60)
+    t += 1 / 60
+    frames.push(last)
+    if (last.done) break
+  }
+  check('交还前一次性动作正在播', before.active === true && before.name === 'salute')
+  check('交还后先走退出段而不是停在原包络', frames[0].active === true && frames[0].name === 'salute')
+  check('退出段被缩短', t <= INTERRUPT_EXIT + poseChainDelay(SEMANTICS.salute.pose) + 2 / 60, '实测 ' + t.toFixed(3) + ' s')
+  check('退出后权重归零并停在站立', last.name === 'stand' && last.active === false && last.weight === 0 && Object.keys(last.weights).length === 0)
+}
+
 console.log('--------------------------------------------')
 console.log('通过 ' + pass + ' 项，失败 ' + fail + ' 项')
 process.exit(fail ? 1 : 0)

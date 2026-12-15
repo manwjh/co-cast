@@ -64,8 +64,7 @@ async def main(n: int) -> int:
         "LIVE_STATE_FILE": str(sandbox / "state.json"),
         "LIVE_SESSIONS_DIR": str(sandbox / "sessions"),
         "LIVE_STAGE_PORT": str(SRV),
-        "LIVE_ECHO": "0",
-        "VAD_BACKEND": "energy",
+        "LIVE_ECHO": "0", "VAD_BACKEND": "energy",
         "VOICE_ENGINE": "xknot://ws://127.0.0.1:%d/v1/tools/rtc?token=x" % MOCK,
     })
     mock = subprocess.Popen([sys.executable, "-m", "agentic_rtc.mock_server", str(MOCK)],
@@ -111,8 +110,10 @@ async def main(n: int) -> int:
                         return r
 
             async def ev(expr):
-                r = await call("Runtime.evaluate", {"expression": expr, "returnByValue": True})
-                return r["result"]["result"].get("value")
+                r = await call("Runtime.evaluate", {"expression": expr, "returnByValue": True, "awaitPromise": True})
+                if r.get("error") or (r.get("result") or {}).get("exceptionDetails"):
+                    raise RuntimeError("JS 求值失败：%s" % (r.get("error") or r["result"]["exceptionDetails"]))
+                return (r.get("result") or {}).get("result", {}).get("value")
 
             await call("Performance.enable")
 
@@ -137,20 +138,19 @@ async def main(n: int) -> int:
                 await asyncio.sleep(0.8)
                 if i in (4, 9, n // 2, n - 1):
                     samples.append((i + 1, await metrics()))
-            first = samples[0][1]
-            last = samples[-1][1]
+            first, last = samples[0][1], samples[-1][1]
             print("回合   DOM 节点   JS 堆")
             for i, m in samples:
                 print("%4d   %8s   %7s KB" % (i, m.get("nodes"), m.get("heap_kb")))
-            seen = await ev("(document.querySelector('.ai-body')||{}).textContent.length||0")
-            print("页面累计收到文本：%s 字（0 说明事件没到页面，结论作废）" % seen)
+            # 对话屏默认收起（v-if），改从页面可读的 /__transcript 统计累计文本。
+            seen = await ev("fetch('/__transcript').then(r=>r.json()).then(d=>(d.lines||[]).reduce((n,l)=>n+(l.text||'').length,0))")
+            print("场次累计文本（页面读取 /__transcript）：%s 字（0 说明事件没到，结论作废）" % seen)
             dn = (last.get("nodes") or 0) - (first.get("nodes") or 0)
             dh = (last.get("heap_kb") or 0) - (first.get("heap_kb") or 0)
             print("\n节点增长 %+d，堆增长 %+d KB（%d 回合）" % (dn, dh, n))
             ok = dn <= 80 and dh <= 8000 and (seen or 0) > 0
             print(("✓ 页面没有累积（节点/堆都在阈值内）" if ok else "✗ 页面在涨，需要查"))
-            await cws.close()
-            await ws.close()
+            await asyncio.gather(cws.close(), ws.close())
             return 0 if ok else 1
     finally:
         for p in (chrome, srv, mock):

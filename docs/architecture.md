@@ -375,8 +375,9 @@ Live/
                          end_turn() / ai_done          （已播前缀保留在页面）
 ```
 
-`Session.turn_state` 只有三个值：`listening` / `waiting` / `responding`。
-`waiting` 表示「已发 finish_audio、等服务端开轮」。`sess.busy()` 在等待/回答期间为真，
+`Session.turn_state` 有四个值：`listening` / `waiting` / `responding` / `awaiting`
+（等待 `assist.result`）。`waiting` 表示「已发 finish_audio、等服务端开轮」。
+`sess.busy()` 在等待/回答期间为真，
 但它挡的是「再扣一次扳机」，**不是上行**——v6 是全双工，回答期间仍持续上行，由服务端
 判定 barge-in（见 [`rtc-protocol.md`](rtc-protocol.md) §3.3）。
 

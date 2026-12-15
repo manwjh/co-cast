@@ -188,11 +188,11 @@ async def main() -> int:
 
     try:
         created = await recv(10)
-        feats = set(created.get("features") or [])
+        clock_cap = (created.get("capabilities") or {}).get("clock") or {}
         rec_ok = created.get("event") == EV_SESSION_CREATED
         (ok if rec_ok else bad)("session.created", created.get("event", ""))
-        (ok if "clock" in feats else bad)("服务端回显 clock", str(sorted(feats)))
-        (ok if "hold" in feats else bad)("服务端回显 hold", str(sorted(feats)))
+        (ok if clock_cap.get("enabled") else bad)("服务端回显 clock", str(clock_cap))
+        (ok if clock_cap.get("hold") else bad)("服务端回显 hold", str(clock_cap))
 
         # ---- 握手（configure 之前） ----
         await send({"event": EV_CLOCK_HELLO, "clock_id": "probe-" + str(int(time.time())),

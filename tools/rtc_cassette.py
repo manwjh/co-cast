@@ -170,7 +170,6 @@ def make_record_app(rec: Recorder) -> web.Application:
                 await ws.close()
             except Exception:
                 pass
-            rec.close()
         return ws
 
     app.router.add_get("/{tail:.*}", handler)
@@ -300,6 +299,7 @@ def main() -> int:
             asyncio.run(_serve(make_record_app(rec_), a.listen_port))
         except KeyboardInterrupt:
             pass
+        rec_.close()
         return 0
 
     meta, frames = load_cassette(Path(a.cassette))

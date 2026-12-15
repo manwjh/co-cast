@@ -98,8 +98,50 @@ def check_playback_gate():
     (ok if not s.cut else bad)("正常轮结束再开轮不受影响", "cut=%s" % s.cut)
 
 
+async def check_safe_lock_timeout():
+    """锁超时不能静默进入临界区并发使用引擎。"""
+    from unittest.mock import patch
+    from app.turn.core import _SafeLock
+    lock = asyncio.Lock()
+    await lock.acquire()
+    real_wait_for = asyncio.wait_for
+
+    async def short_wait(aw, timeout, *a, **k):
+        return await real_wait_for(aw, 0.01, *a, **k)
+
+    entered = False
+    timed_out = False
+    try:
+        with patch("app.turn.core.asyncio.wait_for", short_wait):
+            try:
+                async with _SafeLock(lock, "回归锁"):
+                    entered = True
+            except asyncio.TimeoutError:
+                timed_out = True
+    finally:
+        lock.release()
+    (ok if not entered and timed_out else bad)(
+        "_SafeLock 超时不会进入临界区",
+        "entered=%s timed_out=%s" % (entered, timed_out))
+
+
+def check_stale_terminal_filter():
+    """旧轮终态事件必须按 turn_id 过滤。"""
+    from app.turn.rtc import _terminal_event_is_stale
+    ok("旧轮 canceled 不属于当前轮",
+       _terminal_event_is_stale("old", "new", set()))
+    ok("废弃轮的 created/done 不带当前轮",
+       _terminal_event_is_stale("old", "", {"old"}))
+    bad_case = _terminal_event_is_stale("new", "new", set())
+    (ok if not bad_case else bad)("当前轮终态不被误过滤")
+    (ok if not _terminal_event_is_stale("", "new", set())
+     else bad)("无 turn_id 的兜底事件不额外过滤")
+
+
 async def main():
     check_playback_gate()
+    await check_safe_lock_timeout()
+    check_stale_terminal_filter()
     sandbox = tempfile.mkdtemp(prefix="text-")
     env = dict(os.environ)
     env.update({

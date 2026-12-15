@@ -33,7 +33,6 @@ from agentic_rtc.protocol import (                     # noqa: E402
 )
 
 KNOWN = KNOWN_EVENTS | ERROR_ALIASES
-SKIP_KEYS = {"seq", "request_id", "turn_id", "item_id", "content_index"}
 
 
 async def live_is_busy() -> bool:
@@ -70,7 +69,6 @@ async def probe(seconds: float, prompt: str) -> tuple[list[dict], dict]:
         ws = await ws_connect(uri, extra_headers={"Authorization": "Bearer " + tok},
                               max_size=None, open_timeout=10)
 
-    handshake: dict = {}
     try:
         raw = await asyncio.wait_for(ws.recv(), 10)
         m = json.loads(raw) if isinstance(raw, str) else {}
@@ -81,7 +79,6 @@ async def probe(seconds: float, prompt: str) -> tuple[list[dict], dict]:
                      "capabilities", "rejected_features", "limits", "configure_required", "session_id")}
         handshake["raw"] = m
 
-        configure_required = bool(m.get("configure_required"))
         payload = {
             "event": EV_SESSION_CONFIGURE,
             "client_event_id": "rtc-probe-config",
@@ -95,7 +92,7 @@ async def probe(seconds: float, prompt: str) -> tuple[list[dict], dict]:
         rec("out", event=payload["event"], raw=payload)
 
         end = time.monotonic() + 12
-        ready = not configure_required
+        ready = not bool(m.get("configure_required"))
         while time.monotonic() < end and not ready:
             try:
                 raw = await asyncio.wait_for(ws.recv(), end - time.monotonic())
@@ -161,9 +158,11 @@ def summarize(frames: list[dict], handshake: dict) -> dict:
 
 
 def diff(old_path: Path, new: dict) -> None:
-    old = json.loads(old_path.read_text("utf-8"))
-    if isinstance(old, list):
-        old = old[-1]
+    try:
+        old = json.loads(next(l for l in old_path.read_text("utf-8").splitlines() if l.strip()))
+    except (OSError, StopIteration, ValueError) as e:
+        raise SystemExit("读不了 golden %s：%s" % (old_path, e))
+    if isinstance(old, list): old = old[-1]
     print("\n== 对比 %s" % old_path.name)
     for k in ("protocol_version", "server_version", "capabilities", "rejected_features",
               "limits", "configure_required"):

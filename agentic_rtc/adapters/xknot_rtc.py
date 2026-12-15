@@ -340,12 +340,8 @@ class XknotRTC(VoiceEngine):
 
     async def _configure(self, prompt: str | None, cfg: dict,
                          *, wait_ready: bool = True) -> None:
-        payload = {
-            "event": EV_SESSION_CONFIGURE,
-            "language": self.language,
-            **self._cfg_base(),
-            **cfg,
-        }
+        payload = {"event": EV_SESSION_CONFIGURE, "language": self.language,
+                   **self._cfg_base(), **cfg}
         if prompt:
             payload["prompt"] = prompt
         self.configure_payload = {k: v for k, v in payload.items() if k != "event"}
@@ -356,7 +352,10 @@ class XknotRTC(VoiceEngine):
         loop = asyncio.get_running_loop()
         end = loop.time() + self.timeout
         while loop.time() < end:
-            raw = await asyncio.wait_for(self._ws.recv(), self.timeout)
+            try:
+                raw = await asyncio.wait_for(self._ws.recv(), end - loop.time())
+            except Exception as e:
+                raise EngineError(f"等待 {EV_SESSION_READY} 超时或收包失败: {e}") from e
             if isinstance(raw, bytes):
                 continue
             m = json.loads(raw)
@@ -365,9 +364,7 @@ class XknotRTC(VoiceEngine):
                 expected = self.command_ids.get(EV_SESSION_CONFIGURE)
                 if m.get("client_event_id") != expected:
                     raise EngineError("session.ready 的 client_event_id 不匹配")
-                self.config_applied = dict(m.get("applied") or {})
-                self.unsupported = list(m.get("unsupported") or [])
-                self.invalid_fields = list(m.get("invalid_fields") or [])
+                self._on_config_applied(m)
                 self._track_seq(m)   # 这里也占一个 seq，别让它断档报警
                 if self.invalid_fields:
                     raise EngineError("配置字段无效: %s" % self.invalid_fields)
@@ -375,6 +372,8 @@ class XknotRTC(VoiceEngine):
                     raise EngineError(f"{EV_SESSION_READY} false: %s" % m.get("reason"))
                 self.configured = True
                 return
+            if ev == EV_INPUT_IGNORED and m.get("reason") == "already_configured":
+                raise EngineError(f"{EV_SESSION_CONFIGURE} 被忽略: already_configured")
             if ev == EV_FINISH:
                 await self._on_finish(m)
         raise EngineError(f"等待 {EV_SESSION_READY} 超时")
@@ -741,11 +740,8 @@ class XknotRTC(VoiceEngine):
         没给才按「output 含 audio → repeat，否则 transcribe」换算。
         """
         await self.open()
-        if not mode:
-            if bypass_llm:
-                mode = MODE_REPEAT if "audio" in output else MODE_TRANSCRIBE
-            else:
-                mode = MODE_CONVERSATION
+        mode = mode or ((MODE_REPEAT if "audio" in output else MODE_TRANSCRIBE)
+                        if bypass_llm else MODE_CONVERSATION)
         eff, extra, prompt_override = self._plan_mode(
             mode, output,
             translate_prompt=translate_prompt,
@@ -766,7 +762,11 @@ class XknotRTC(VoiceEngine):
         prompt_text = None
         if eff == MODE_CONVERSATION:
             prompt_text = prompt_override or prompt or "你是实时语音助手。"
-        await self._configure(prompt_text, cfg)
+        try:
+            await self._configure(prompt_text, cfg)
+        except BaseException:
+            await self._drop_ws()
+            raise
         self._streamed = True
         self.stream_mode = eff
         return eff

@@ -66,6 +66,13 @@ _KNOWN_IGNORED_EVENTS = frozenset({
 })
 
 
+def _terminal_event_is_stale(turn_id: str, current_id: str,
+                             abandoned: set[str]) -> bool:
+    """服务端终态是否属于已放弃或不是当前服务端轮的回合。"""
+    return bool(turn_id and (turn_id in abandoned
+                             or (current_id and turn_id != current_id)))
+
+
 def _spawn_motion(said: str, ai: str, turn_id: int = 0) -> None:
     """回合收尾后 fire-and-forget 触发动作导演（DSH 子 agent）。
 
@@ -470,6 +477,20 @@ async def rtc_loop(ws, sess, emit, R):
     # v5：转写交出去之后，等服务端用 session.state/response.created 开一轮。
     # none 决策不发任何事件 —— 到点就静默回到聆听，不能自己造一个回合。
     _pending_decision = 0.0
+    _server_turn_id = ""
+    _abandoned_turns: set[str] = set()
+
+    def _abandon_turn() -> None:
+        nonlocal _server_turn_id
+        tid = _server_turn_id or str(getattr(eng, "current_turn_id", "") or "")
+        if tid:
+            _abandoned_turns.add(tid)
+        _server_turn_id = ""
+
+    def _terminal_stale(ev: dict) -> bool:
+        tid = str(ev.get("turn_id") or "")
+        return _terminal_event_is_stale(tid, _server_turn_id, _abandoned_turns)
+
     # 委托子系统：assist.request → done / fetch / canceled。
     # _am 是连接级的（每个 rtc_loop 一个实例），但 _tasks/_active 挂在类上
     # （进程级），重连后旧任务继续跑完。
@@ -503,6 +524,7 @@ async def rtc_loop(ws, sess, emit, R):
                 continue
             log("这一轮卡住（%s），重开：%0.1fs", why, now - turn.t0, kind=KIND_ALERT, warn=True)
             _am.drop("看门狗收尾")
+            _abandon_turn()
             turn.reset()
             _ans.clear()
             sess.cut = True
@@ -526,7 +548,7 @@ async def rtc_loop(ws, sess, emit, R):
         状态机保证只有第一条能扣扳机，后到的看到 turn.answering/busy() 就返回
         False。这样不存在第二条 trigger。
         """
-        if turn.answering or sess.busy() or current_phase() != "live":
+        if turn.answering or (sess.busy() and sess.turn_state != "waiting") or current_phase() != "live":
             return False
         if is_muted(sess) or is_watching():
             return False
@@ -550,14 +572,16 @@ async def rtc_loop(ws, sess, emit, R):
 
     def _abort_turn_for_text():
         """ASR 在途/没有 response 的轮次：取消 ack 后直接作废，进入文本轮。"""
+        _abandon_turn()
         turn.reset()
         _ans.clear()
         sess.end_turn()
 
     async def _release_waiting(reason: str) -> bool:
         """等待中的回合没有回答（语气词/空转写）：不要占着麦克风等 20s。"""
-        if not turn.answering or sess.turn_state != "waiting":
+        if sess.turn_state != "waiting":
             return False
+        _abandon_turn()
         turn.reset()
         _ans.clear()
         sess.end_turn()
@@ -632,6 +656,8 @@ async def rtc_loop(ws, sess, emit, R):
     def _set_finish_sent(v: bool) -> None:
         nonlocal _finish_sent
         _finish_sent = v
+        if v and not turn.answering:
+            sess.turn_state = "waiting"
 
     # Phase 1：音频泵搬进 app/turn/pump.py；回合状态机仍留在本函数。
     _pump_impl = AudioPump(q, vad, eng, sess,
@@ -683,6 +709,8 @@ async def rtc_loop(ws, sess, emit, R):
                     log("服务端未应答（none/空转）：%.1fs 内没有 created，保持聆听",
                         now - _pending_decision, kind=KIND_STREAM)
                     _pending_decision = 0.0
+                    if sess.turn_state == "waiting":
+                        sess.end_turn()
                     # 「听了、想了、决定不接话」—— 这是只有 RTC 决策层知道的一瞬，
                     # 头像闪一下 decide，观众才知道她不是没听见，是选择沉默。
                     await emit({"type": "decide", "state": "none"})
@@ -812,6 +840,13 @@ async def rtc_loop(ws, sess, emit, R):
             name = ev.get("event", "")
             if name == EV_SESSION_STATE:
                 phase = str(ev.get("phase") or "")
+                _tid = str(ev.get("turn_id") or "")
+                if _tid and _tid in _abandoned_turns:
+                    log("忽略旧轮 session.state %s（turn_id=%s）", phase, _tid,
+                        kind=KIND_STREAM)
+                    continue
+                if _tid and phase in (PHASE_RESPONDING, PHASE_AWAITING):
+                    _server_turn_id = _tid
                 sess.session_phase = phase
                 sess.pending_tools = int(ev.get("pending_tools") or 0)
                 # 把引擎的语义相位透传给头像：awaiting=求助导演查资料、
@@ -836,15 +871,24 @@ async def rtc_loop(ws, sess, emit, R):
                         turn.answering = False
                         turn.id = 0
                         sess.end_turn()
+                    elif sess.turn_state == "waiting":
+                        sess.end_turn()
                     sess.cut = False
                 continue
             if name == EV_RESPONSE_CREATED:
                 # 引擎已确认进入回答：状态 waiting → responding。
+                _tid = str(ev.get("turn_id") or "")
+                if _tid and _tid in _abandoned_turns:
+                    log("忽略旧轮 response.created（turn_id=%s）", _tid,
+                        kind=KIND_STREAM)
+                    continue
                 _pending_decision = 0.0
                 if not turn.answering:
                     # 兜底：有的路径只发 created 不发 session.state。
                     # 必须在 mark_responding 之前：begin_turn 会检查 busy()。
                     await begin_turn("")
+                if _tid:
+                    _server_turn_id = _tid
                 sess.mark_responding()
                 continue
             if name == EV_RESPONSE_AUDIO_STARTED:
@@ -912,6 +956,7 @@ async def rtc_loop(ws, sess, emit, R):
                 # 就忽略 —— 否则会陷入自问自答，而且会污染字幕/记录/翻图。
                 if is_echo(said, ACT.get("last_ai_said")):
                     log("忽略回声：%r 是她自己的回答，不是用户说话", said[:20], kind=KIND_HEARD)
+                    await _release_waiting("回声")
                     continue
 
                 filler = is_filler(said)
@@ -924,8 +969,7 @@ async def rtc_loop(ws, sess, emit, R):
                     log("语气词：%r%s", said[:12],
                         "（VAD 已扣，云端静默）" if turn.answering else "", kind=KIND_HEARD)
                     R.emit("user.filler", text=said)      # 单独记，别混进"说过的话"
-                    await _release_waiting("语气词")
-                    if not turn.answering:
+                    if not await _release_waiting("语气词") and not turn.answering:
                         await emit({"type": "ai_done", "empty": True})
                     continue
                 if said:
@@ -964,6 +1008,8 @@ async def rtc_loop(ws, sess, emit, R):
                     ACT["last_trigger_text"] = said
                     ACT["last_trigger_at"] = time.monotonic()
                     _pending_decision = time.monotonic()
+                    if sess.turn_state == "listening":
+                        sess.turn_state = "waiting"
                     log("转写已交服务端，等应答（none 则静默）", kind=KIND_STREAM)
             elif name == EV_LLM_DELTA:
                 if is_muted(sess) or current_phase() != "live":
@@ -1000,7 +1046,9 @@ async def rtc_loop(ws, sess, emit, R):
                             kind=KIND_TOOL, warn=True)
                         await _am.send_done(call_id, status="error",
                                             summary="当前任务排队已满",
-                                            has_content=False)
+                                            has_content=False,
+                                            reset_turn=turn.answering,
+                                            expected_turn=turn.id)
                         continue
                 if pull:
                     # 幂等（契约 §5.3）：同一 id 重发不重复执行，直接复用已存结果。
@@ -1013,7 +1061,9 @@ async def rtc_loop(ws, sess, emit, R):
                         log("委托重复请求（%s），复用已存结果", call_id[:8],
                             kind=KIND_TOOL)
                         _am.register(call_id, pull=True)
-                        await _am.send_done_rec(call_id, _rec)
+                        await _am.send_done_rec(call_id, _rec,
+                                               reset_turn=turn.answering,
+                                               expected_turn=turn.id)
                         continue
                 _am.register(call_id, pull)
                 _am.spawn(call_id, task_text, pull)
@@ -1045,6 +1095,11 @@ async def rtc_loop(ws, sess, emit, R):
                     log("委托转后台（引擎取消）：%s", cid[:8] or "?", kind=KIND_TOOL)
 
             elif name == EV_RESPONSE_CANCELED:
+                if _terminal_stale(ev):
+                    log("忽略旧轮 response.canceled（turn_id=%s）", ev.get("turn_id"),
+                        kind=KIND_STREAM)
+                    continue
+                _server_turn_id = ""
                 # 被打断：protocol v2 的 truncated_text 是「已播前缀」，
                 # 比我们自己攒的 _ans（可能包含没播出的文字）更准。
                 #
@@ -1092,6 +1147,11 @@ async def rtc_loop(ws, sess, emit, R):
                     await _start_text(_text_pending)
             elif name in (EV_RESPONSE_DONE, EV_DONE):
                 # 服务端收尾可能是 response.done，也可能补一个 done；都算这轮结束。
+                if _terminal_stale(ev):
+                    log("忽略旧轮 %s（turn_id=%s）", name, ev.get("turn_id"),
+                        kind=KIND_STREAM)
+                    continue
+                _server_turn_id = ""
                 was = turn.answering
                 turn.answering = False
                 turn.awaiting = False

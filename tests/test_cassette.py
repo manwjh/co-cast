@@ -105,6 +105,8 @@ def main():
         ok("record 代理起来了", ":%d" % rec_port)
         names = asyncio.run(one_round("ws://127.0.0.1:%d/v1/tools/rtc" % rec_port))
         ok("录制轮次完成", ",".join(names[-4:]))
+        names2 = asyncio.run(one_round("ws://127.0.0.1:%d/v1/tools/rtc" % rec_port))
+        ok("重连录制轮次完成", ",".join(names2[-4:]))
     finally:
         rec.terminate()
         try:
@@ -123,6 +125,9 @@ def main():
     meta = json.loads(lines[0])
     (ok if "token" not in json.dumps(meta) else bad)(
         "cassette 不带 token", str("token" not in json.dumps(meta)))
+    creates = sum('session.created' in line for line in lines)
+    (ok if creates >= 2 else bad)(
+        "重连录制不截断 cassette", "session.created × %d" % creates)
 
     rep = subprocess.Popen(
         [sys.executable, "tools/rtc_cassette.py", "replay",

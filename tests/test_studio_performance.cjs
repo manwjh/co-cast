@@ -109,6 +109,44 @@ check('位置变化是连续路径', transforms.length > 20 && transforms[0].pos
   check('鞠躬期间点击不打断', pose.canInterrupt() === false)
 }
 
+// 抢占上一段：execute 顶掉正在跑的序列前，先把语义层 / 走路量 / 手势归还
+{
+  const calls = []
+  const trackingScene = {
+    ...scene,
+    setAvatarWalk: (value) => calls.push(['walk', value]),
+    setAvatarGesture: (value) => calls.push(['gesture', value]),
+    setAvatarSemantic: (value) => { calls.push(['semantic', value]); return true },
+  }
+  const run = createStudioPerformance(trackingScene, () => {})
+  run.execute([{ action: 'semantic', semantic: 'bow' }])
+  run.update(0.1)
+  calls.length = 0
+  run.execute([{ action: 'wait', duration: 0.4 }])
+  check('抢占语义动作时交还语义层', calls.some(([key, value]) => key === 'semantic' && value === null))
+  check('抢占时走路量归零', calls.some(([key, value]) => key === 'walk' && value === 0))
+  check('抢占时手势归 neutral', calls.some(([key, value]) => key === 'gesture' && value === 'neutral'))
+  check('抢占后新序列立刻开始', run.getState().status === 'running' && run.getState().current?.action === 'wait')
+  run.update(0.5)
+  check('抢占后的新序列正常完成', run.getState().status === 'done')
+
+  const walkCalls = []
+  const walkScene = {
+    ...scene,
+    setAvatarWalk: (value) => walkCalls.push(value),
+    setAvatarGesture: () => {},
+    setAvatarSemantic: () => true,
+  }
+  const walkRun = createStudioPerformance(walkScene, () => {})
+  walkRun.execute([{ action: 'arc_walk', mode: 'along', delta: 5 }])
+  walkRun.update(0.1)
+  walkCalls.length = 0
+  walkRun.execute([{ action: 'wait', duration: 0.4 }])
+  check('抢占走位时走路量归零', walkCalls[0] === 0, JSON.stringify(walkCalls))
+  walkRun.update(0.5)
+  check('走位被抢占后不会恢复迈腿', walkCalls[walkCalls.length - 1] === 0, JSON.stringify(walkCalls))
+}
+
 console.log('----------------------------------------------')
 console.log(pass + '/' + (pass + fail) + ' 通过')
 process.exit(fail ? 1 : 0)

@@ -1214,6 +1214,9 @@ export function mountStudioAvatar(
     // 记录进快照并广播，宿主据此给出明确报错，而不是永远空转 loading。
     loadError = cause instanceof Error ? cause.message : String(cause)
     console.error('[avatar] 加载失败：', cause)
+    // 模型还没挂上时 model 为 null，update() 会提前返回、永远走不到 publishState；
+    // 失败本身必须立刻广播，否则宿主只看到空舞台。已释放的实例不再对外发事件。
+    if (!disposed) publishState()
     return false
   })
 
@@ -1257,6 +1260,9 @@ export function mountStudioAvatar(
     if (value === null) {
       semanticEngaged = false
       semanticBase = null
+      // 在播的一次性动作（弯腰 / 行礼）要立刻进短退出段，不能按原包络继续覆盖身体。
+      // 复用 runner 的打断分支：请求 stand 会把它切到 INTERRUPT_EXIT 退出，之后停在站立。
+      if (semanticFrame.active && semanticFrame.requested !== 'stand') semantic.set('stand')
       // 立刻反映「交还」：不等下一帧，否则读到的还是上一帧的弯腰状态。
       semanticFrame = semantic.getState()
       return true

@@ -147,7 +147,67 @@ def check_cancel(name, text, out, svc):
         bad("%s：显式取消停了任务并回 done(canceled)" % name, out[-200:])
 
 
+async def check_assist_turn_guard():
+    """回执 await 期间换了回合：只改当前回合的计时/awaiting。"""
+    from app.turn.assist import AssistManager
+    from app.turn.session import Session
+    from app.turn.turnstate import TurnState
+
+    class SlowEng:
+        def __init__(self):
+            self.sent = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def assist_done(self, *a, **k):
+            self.sent.set()
+            await self.release.wait()
+            return True
+
+        async def assist_result(self, *a, **k):
+            self.sent.set()
+            await self.release.wait()
+            return True
+
+    async def one(name, make, stale):
+        eng = SlowEng()
+        turn = TurnState()
+        mgr = AssistManager(eng, turn, Session(), refresh_prompt=lambda: None)
+        turn.begin(1.0)
+        expected = turn.id
+        task = asyncio.create_task(make(mgr, expected))
+        await asyncio.wait_for(eng.sent.wait(), 1.0)
+        if stale:
+            turn.reset()
+            turn.begin(2.0)
+            turn.t0 = 123.0
+            turn.first_audio = 7.0
+            turn.awaiting = False
+            new_id = turn.id
+        eng.release.set()
+        await asyncio.wait_for(task, 1.0)
+        if stale:
+            good = (turn.id == new_id and turn.t0 == 123.0 and turn.first_audio == 7.0
+                    and not turn.awaiting)
+            (ok if good else bad)(name, "id=%s t0=%s first=%s awaiting=%s" % (
+                turn.id, turn.t0, turn.first_audio, turn.awaiting))
+        else:
+            good = turn.answering and turn.awaiting and turn.first_audio == 0.0
+            (ok if good else bad)(name, "awaiting=%s" % turn.awaiting)
+
+    await one("assist.done 过期不写新回合",
+              lambda m, tid: m.send_done("c1", status="ok", summary="",
+                                         has_content=False, reset_turn=True,
+                                         expected_turn=tid), True)
+    await one("assist.result 过期不写新回合",
+              lambda m, tid: m.send_assist("c1", "内容", 0.0, expected_turn=tid), True)
+    await one("assist.done 当前回合仍重置计时",
+              lambda m, tid: m.send_done("c1", status="ok", summary="",
+                                         has_content=False, reset_turn=True,
+                                         expected_turn=tid), False)
+
+
 async def main():
+    await check_assist_turn_guard()
     await run_case("摘要", {"MOCK_ASSIST_FETCH": "0"}, check_summary)
     await run_case("取正文", {"MOCK_ASSIST_FETCH": "1"}, check_fetch)
     await run_case("早到fetch", {"MOCK_ASSIST_EARLY_FETCH": "1"}, check_early)

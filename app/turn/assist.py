@@ -209,7 +209,8 @@ class AssistManager:
 
     # ---------------- 回传 / 落库 ----------------
 
-    async def send_assist(self, call_id: str, content: str, t0: float) -> None:
+    async def send_assist(self, call_id: str, content: str, t0: float,
+                          expected_turn: int = 0) -> None:
         """回传结果，并给引擎重新计一次「该出声了」的时间。
 
         回传之前引擎一直在 awaiting，写回答 + TTS 是从现在才开始；
@@ -221,9 +222,10 @@ class AssistManager:
         except Exception as e:
             ok = False
             log("assist.result 发送失败：%s", e, kind=KIND_TOOL, warn=True)
-        self.turn.t0 = time.monotonic()
-        self.turn.first_audio = 0.0
-        self.turn.awaiting = True        # 引擎从这一刻才开始写回答
+        if self.turn.answering and self.turn.id == expected_turn:
+            self.turn.t0 = time.monotonic()
+            self.turn.first_audio = 0.0
+            self.turn.awaiting = True    # 引擎从这一刻才开始写回答
         log("委托结果：%.1fs %d字%s · %s", time.monotonic() - t0, len(content),
             "" if ok else "（回传失败）", _preview(content), kind=KIND_TOOL)
 
@@ -242,7 +244,8 @@ class AssistManager:
                         has_content: bool, size_bytes: int = 0,
                         expires_at: float = 0, revision: int = 1,
                         content_type: str = "text/plain",
-                        reset_turn: bool = True) -> None:
+                        reset_turn: bool = True,
+                        expected_turn: int = 0) -> None:
         """发 assist.done 摘要（正文不出端侧）。日志只打 id/status/字数。"""
         try:
             ok = await self.eng.assist_done(
@@ -253,7 +256,7 @@ class AssistManager:
         except Exception as e:
             ok = False
             log("assist.done 发送失败：%s", e, kind=KIND_TOOL, warn=True)
-        if reset_turn:
+        if reset_turn and self.turn.answering and self.turn.id == expected_turn:
             # 引擎从 done 之后才开始决定要不要 fetch、才开始写回答：
             # 看门狗从这里重新计「该出声了」的时间（和 send_assist 同理）。
             self.turn.t0 = time.monotonic()
@@ -262,10 +265,13 @@ class AssistManager:
         log("委托 done · %s · %s · %d 字%s", call_id[:8] or "-", status,
             len(summary or ""), "" if ok else "（回传失败）", kind=KIND_TOOL)
 
-    async def send_done_rec(self, call_id: str, rec: dict | None, reset_turn: bool = True) -> None:
+    async def send_done_rec(self, call_id: str, rec: dict | None,
+                            reset_turn: bool = True,
+                            expected_turn: int = 0) -> None:
         if rec is None:
             await self.send_done(call_id, status="error", summary="结果落库失败",
-                                 has_content=False, reset_turn=reset_turn)
+                                 has_content=False, reset_turn=reset_turn,
+                                 expected_turn=expected_turn)
             return
         await self.send_done(call_id, status=rec.get("status") or "ok",
                              summary=rec.get("summary") or "",
@@ -273,7 +279,8 @@ class AssistManager:
                              content_type=rec.get("content_type") or "text/plain",
                              size_bytes=int(rec.get("size_bytes") or 0),
                              expires_at=float(rec.get("expires_at") or 0),
-                             revision=int(rec.get("revision") or 1), reset_turn=reset_turn)
+                             revision=int(rec.get("revision") or 1), reset_turn=reset_turn,
+                             expected_turn=expected_turn)
 
     async def serve_fetch(self, ev: dict) -> None:
         """assist.fetch 快路径：查表 + 切片 + 回包，3 秒内必回（契约 §4.2）。"""
@@ -425,21 +432,25 @@ class AssistManager:
 
         cur = self._assist.pop(call_id, None)
         turn_live = bool(cur and cur.get("turn") == self.turn.id and self.turn.answering)
+        live_turn = self.turn.id if turn_live else 0
         if pull:
             if not content:
                 log("委托无结果（%.1fs）→ done(error)", elapsed,
                     kind=KIND_TOOL, warn=True)
                 await self.send_done(call_id, status="error",
-                                     summary="没查到可核实的资料", has_content=False, reset_turn=turn_live)
+                                     summary="没查到可核实的资料", has_content=False,
+                                     reset_turn=turn_live, expected_turn=live_turn)
                 return
             rec = self.store_result(call_id, task_text, content, sid0)
             if rec is None:
                 await self.send_done(call_id, status="error",
-                                     summary="结果落库失败", has_content=False, reset_turn=turn_live)
+                                     summary="结果落库失败", has_content=False,
+                                     reset_turn=turn_live, expected_turn=live_turn)
                 return
             log("委托已落库 · %s · %d 字节 · %.1fs", call_id[:8],
                 int(rec.get("size_bytes") or 0), elapsed, kind=KIND_TOOL)
-            await self.send_done_rec(call_id, rec, reset_turn=turn_live)
+            await self.send_done_rec(call_id, rec, reset_turn=turn_live,
+                                     expected_turn=live_turn)
             return
 
         if not content:
@@ -452,7 +463,7 @@ class AssistManager:
                 len(content), _preview(content), kind=KIND_TOOL)
             await self._refresh_prompt()
             return
-        await self.send_assist(call_id, content, t0)
+        await self.send_assist(call_id, content, t0, expected_turn=self.turn.id)
 
     def spawn(self, call_id: str, task_text: str, pull: bool = False):
         """后台起一单委托（create_task + 强引用）。不阻塞事件循环。"""

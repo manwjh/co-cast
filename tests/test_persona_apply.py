@@ -4,22 +4,25 @@
 
   python3 tests/test_persona_apply.py
 
-沙盒只隔离 state / sessions，人设文件仍是仓库里的真文件 ——
-测试用一张临时卡（probebinding），跑完删掉，包括绑定表里的那条。
+沙盒隔离 state / sessions，人设卡与绑定表也只写在沙盒目录里，
+测试不碰真实 prompts/personas。
 """
 import json
 import os
-import socket
+import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PORT = 8899
+sys.path.insert(0, str(ROOT))
+
+from tests.e2e.support import free_port, wait_port  # noqa: E402
+
+PORT = 0
 OK, BAD = [], []
 PROBE = "probebinding"
 
@@ -32,17 +35,6 @@ def ok(m, e=""):
 def bad(m, e=""):
     BAD.append(m)
     print("  ✗ " + m + (("  " + e) if e else ""))
-
-
-def wait_port(port, timeout=15):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        try:
-            with socket.create_connection(("127.0.0.1", port), 0.3):
-                return True
-        except OSError:
-            time.sleep(0.2)
-    return False
 
 
 def req(path, body=None, timeout=10):
@@ -67,28 +59,60 @@ def card(pid=PROBE):
                  if x["id"] == pid), {})
 
 
+def stop_proc(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def write_launcher(sandbox: Path):
+    """server 进程里把 show.compose 的人设目录指向沙盒（不改生产代码）。"""
+    personas = sandbox / "personas"
+    personas.mkdir(parents=True, exist_ok=True)
+    launcher = sandbox / "serve_with_sandbox_personas.py"
+    launcher.write_text(
+        "import runpy, sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, %r)\n"
+        "import show.compose as compose\n"
+        "compose.PERSONAS_DIR = Path(%r)\n"
+        "compose.BINDINGS = compose.PERSONAS_DIR / '_bindings.json'\n"
+        "runpy.run_path(%r, run_name='__main__')\n"
+        % (str(ROOT), str(personas), str(ROOT / "server.py")),
+        "utf-8")
+    return launcher, personas
+
+
 def main():
-    sandbox = tempfile.mkdtemp(prefix="persona-apply-")
+    global PORT
+    sandbox = Path(tempfile.mkdtemp(prefix="persona-apply-"))
+    PORT = free_port()
     env = dict(os.environ)
     env.update({
-        "LIVE_STATE_FILE": os.path.join(sandbox, "state.json"),
-        "LIVE_SESSIONS_DIR": os.path.join(sandbox, "sessions"),
+        "LIVE_STATE_FILE": str(sandbox / "state.json"),
+        "LIVE_SESSIONS_DIR": str(sandbox / "sessions"),
         "LIVE_STAGE_PORT": str(PORT),
         "VOICE_ENGINE": "xknot://wss://example.invalid/rtc?token=x",
         "VAD_BACKEND": "energy",
         "PYTHONPYCACHEPREFIX": "/tmp/live-pyc",
     })
+    launcher, personas = write_launcher(sandbox)
     logf = open(os.path.join(sandbox, "srv.out"), "w")
-    srv = subprocess.Popen([sys.executable, "server.py"], env=env,
+    srv = subprocess.Popen([sys.executable, str(launcher)], env=env,
                            stdout=logf, stderr=subprocess.STDOUT, cwd=str(ROOT))
     try:
-        if not wait_port(PORT):
+        if not wait_port(PORT, proc=srv):
             bad("沙盒服务起来了")
             return 1
         ok("沙盒服务起来了", ":%d" % PORT)
-
-        # 上一轮如果中途挂了，先把残留的探针卡清掉
-        req("/__personas/delete", {"id": PROBE})
 
         # 1 存一张带音色/语速/形象的卡
         st_, d = req("/__personas", {
@@ -99,6 +123,9 @@ def main():
             "avatar": {"model": "mpfb"},
         })
         (ok if st_ == 200 and d.get("ok") else bad)("存人设卡（含绑定）", str(d)[:60])
+        (ok if (personas / (PROBE + ".md")).is_file()
+         and (personas / "_bindings.json").is_file() else bad)(
+            "探针卡与绑定写入沙盒人设库", str(personas))
 
         p = card()
         (ok if p.get("voice") == "echo" and abs(float(p.get("rate") or 0) - 1.2) < 0.001
@@ -148,16 +175,9 @@ def main():
         (ok if st_ == 200 and d.get("ok") else bad)("删掉探针卡", str(d)[:60])
         (ok if not card() else bad)("确认探针卡已从列表消失")
     finally:
-        try:
-            req("/__personas/delete", {"id": PROBE})
-        except Exception:
-            pass
-        srv.terminate()
-        try:
-            srv.wait(timeout=8)
-        except subprocess.TimeoutExpired:
-            srv.kill()
+        stop_proc(srv)
         logf.close()
+        shutil.rmtree(sandbox, ignore_errors=True)
 
     print("-" * 56)
     print("%d 通过，%d 失败" % (len(OK), len(BAD)))

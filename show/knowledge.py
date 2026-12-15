@@ -203,8 +203,9 @@ def _stamp(r: dict, t0: float):
 
 # ---------------------------------------------------------------- 查
 
-def _pick(es: list[dict], query: str, k: int) -> list[dict]:
+def _pick(es: list[dict], query: str, k: int, kinds: tuple = ()) -> list[dict]:
     """命中的按相关度在前，其余按时间兜底（保证库不是空的）。"""
+    es = [e for e in es if e.get("kind") in kinds] if kinds else es
     for e in es:
         e["score"] = score(query, (e.get("task") or "") + " " + (e.get("text") or ""))
     hit = sorted((e for e in es if e["score"] > 0), key=lambda e: -e["score"])
@@ -213,12 +214,12 @@ def _pick(es: list[dict], query: str, k: int) -> list[dict]:
     return (hit + miss)[:max(1, k)]
 
 
-def lookup(query: str, *, sid: str = "", k: int = 6) -> list[dict]:
+def lookup(query: str, *, sid: str = "", k: int = 6, kinds: tuple = ()) -> list[dict]:
     """按相关度挑条目。没有场次/没有材料时返回空。"""
     sid = sid or current_id()
     if not sid:
         return []
-    return _pick(_entries(sid), query, k)
+    return _pick(_entries(sid), query, k, kinds)
 
 
 def block(query: str = "", *, sid: str = "", max_chars: int = MAX_BLOCK) -> str:
@@ -264,13 +265,12 @@ def size(sid: str = "") -> int:
 def best(query: str, *, sid: str = "", min_score: float = 0.3) -> dict | None:
     """最相关的一条（够相关才返回）。给本地兜底用：库里有答案时别回「查不了」。
 
-    门槛看两条：查询词覆盖 ≥30%，且至少命中两个词——只重合一个「天气」就把
-    别的条目顶出来，比说「查不到」更坏。
+    门槛：覆盖 ≥30% 且至少命中两个词——只重合一个「天气」会顶出别的条目。
     """
     q = _terms(query)
     if not q:
         return None
-    for e in lookup(query, sid=sid, k=3):
+    for e in lookup(query, sid=sid, k=3, kinds=("查", "简报")):
         if e.get("kind") not in ("查", "简报"):
             continue          # 笔记/准备是线索，不适合直接当回答
         if float(e.get("score") or 0) < min_score:

@@ -1126,6 +1126,17 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
 
   let avatar = mountStudioAvatar(new THREE.Vector3(CENTER.x, CENTER.y, CENTER.z), options.avatarModelUrl)
   world.add(avatar.root)
+  // 热换形象时回放的最近状态：新实例从 mountStudioAvatar 的默认值起步，
+  // 不回放的话说话中换形象会掉回 listening、正在播的语义/表情/手势也会丢。
+  let avatarLevel = 0
+  let avatarPhase: AvatarPhase = 'listening'
+  let avatarGaze: AvatarGaze = 'camera'
+  let avatarLookAt: AvatarPoint | null = null
+  let avatarWalk = 0
+  let avatarGesture: AvatarGesture = 'neutral'
+  let avatarSemantic: MotionSemantic | null = null
+  let avatarMotion: AvatarMotion | null = null
+  let avatarDance: AvatarDance | null = null
 
   const particlesGeometry = new THREE.BufferGeometry()
   const particlePositions = new Float32Array(STUDIO_LAYOUT.particles.count * 3)
@@ -1728,18 +1739,24 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   }
 
   function setAvatarLevel(value: number) {
+    avatarLevel = value
     avatar.setLevel(value)
   }
 
   function setAvatarPhase(value: AvatarPhase) {
+    avatarPhase = value
     avatar.setPhase(value)
   }
 
   function setAvatarGaze(value: AvatarGaze) {
+    avatarGaze = value
+    // avatar.setGaze 会清掉 gazePoint，回放时也要保持同样的覆盖关系。
+    avatarLookAt = null
     avatar.setGaze(value)
   }
 
   function setAvatarLookAt(point: AvatarPoint) {
+    avatarLookAt = point ? { x: point.x, y: point.y, z: point.z } : null
     avatar.setGazePoint(point)
   }
 
@@ -2054,15 +2071,19 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
 
 
   function setAvatarWalk(value: number) {
+    avatarWalk = value
     avatar.setWalk(value)
   }
 
   function setAvatarGesture(value: AvatarGesture) {
+    avatarGesture = value
     avatar.setGesture(value)
   }
 
   function setAvatarSemantic(value: MotionSemantic | null) {
-    return avatar.setSemantic(value)
+    const ok = avatar.setSemantic(value)
+    if (ok) avatarSemantic = value
+    return ok
   }
 
   function setAvatarTransform(position: { x: number; y: number; z: number }, yaw: number) {
@@ -2071,10 +2092,12 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   }
 
   function setAvatarMotion(value: AvatarMotion | null) {
+    avatarMotion = value
     avatar.setMotion(value)
   }
 
   function setAvatarDance(value: AvatarDance | null) {
+    avatarDance = value
     avatar.setDance(value)
   }
 
@@ -2085,14 +2108,36 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
 
   // 热换会替换 avatar 实例；订阅得记下来，换完重新挂到新实例上，
   // 否则 modeChange / actionEnd / loadError 会停在旧的（已 dispose）avatar 上。
-  const avatarSubscriptions: Array<{ name: AvatarEventName; cb: (payload: AvatarEventPayload[AvatarEventName]) => void }> = []
+  const avatarSubscriptions: Array<{
+    name: AvatarEventName
+    cb: (payload: AvatarEventPayload[AvatarEventName]) => void
+    off: () => void
+  }> = []
 
   function onAvatarEvent<K extends AvatarEventName>(
     name: K,
     cb: (payload: AvatarEventPayload[K]) => void,
   ) {
-    avatarSubscriptions.push({ name, cb: cb as (payload: AvatarEventPayload[AvatarEventName]) => void })
-    return avatar.on(name, cb)
+    const entry = {
+      name,
+      cb: cb as (payload: AvatarEventPayload[AvatarEventName]) => void,
+      off: () => {},
+    }
+    entry.off = avatar.on(name, cb)
+    avatarSubscriptions.push(entry)
+    return () => {
+      const at = avatarSubscriptions.indexOf(entry)
+      if (at >= 0) avatarSubscriptions.splice(at, 1)
+      entry.off()
+    }
+  }
+
+  /** 场景侧广播（热换空窗）：不经过 avatar 实例，直接交给订阅者。 */
+  function notifyAvatarEvent<K extends AvatarEventName>(name: K, payload: AvatarEventPayload[K]) {
+    for (const sub of [...avatarSubscriptions]) {
+      if (sub.name !== name) continue
+      try { (sub.cb as (p: AvatarEventPayload[K]) => void)(payload) } catch { /* 订阅者出错不影响场景 */ }
+    }
   }
 
   function resize() {
@@ -2180,15 +2225,29 @@ export function mountStudioScene(container: HTMLElement, options: StudioSceneOpt
   function setAvatarModel(url: string) {
     const position = avatar.root.position.clone()
     const yaw = avatar.root.rotation.y
+    // 先摘掉旧实例上的转发，免得已释放实例的在途加载再往宿主发事件。
+    for (const sub of avatarSubscriptions) sub.off()
     world.remove(avatar.root)
     avatar.dispose()
     avatar = mountStudioAvatar(position, url)
     avatar.root.rotation.y = yaw
     world.add(avatar.root)
     // 重新挂订阅：新实例的 modeChange / actionEnd / loadError 才能继续到宿主。
-    for (const sub of avatarSubscriptions) {
-      avatar.on(sub.name, sub.cb)
-    }
+    for (const sub of avatarSubscriptions) sub.off = avatar.on(sub.name, sub.cb)
+    // 回放最近一次设置：位置沿用旧实例，其余体态 / 语义 / 表情 / 手势 / 舞蹈都不丢。
+    avatar.setTransform(position, yaw)
+    avatar.setLevel(avatarLevel)
+    avatar.setPhase(avatarPhase)
+    avatar.setGaze(avatarGaze)
+    if (avatarLookAt) avatar.setGazePoint(avatarLookAt)
+    avatar.setWalk(avatarWalk)
+    avatar.setGesture(avatarGesture)
+    avatar.setSemantic(avatarSemantic)
+    avatar.setMotion(avatarMotion)
+    avatar.setDance(avatarDance)
+    // 新实例 lastReady 从 false 起步，首次 update 不会发 ready=false 的 modeChange：
+    // 这里显式广播重载空窗，宿主与后端的动作门禁才会在加载期间收紧。
+    notifyAvatarEvent('modeChange', avatar.state())
   }
 
   function memory() {

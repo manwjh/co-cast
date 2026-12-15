@@ -127,6 +127,19 @@ def main():
     case("笔记标明来源存疑", "[笔记·来源存疑" in b3)
     case("本地兜底不拿笔记当答案", knowledge.best("周五休市吗") is None)
 
+    # 可引用答案不能被高分准备/笔记挤出候选：best 先筛类型，再截前 3
+    crowd = "珠三角低空经济试点城市名单"
+    with (sessions / sid / "prep.jsonl").open("a", encoding="utf-8") as f:
+        for _ in range(4):
+            f.write(json.dumps({"t": time.time(), "who": "王哥",
+                                "text": crowd, "kind": "text"},
+                               ensure_ascii=False) + "\n")
+    research.append("低空经济试点", "深圳、广州、珠海入选低空经济试点")
+    hit = knowledge.best(crowd)
+    case("准备条目挤不掉可引用答案",
+         bool(hit) and hit.get("kind") == "查" and "深圳" in (hit.get("text") or ""),
+         str(hit and hit.get("kind")))
+
     print("拼进导演 prompt")
     print("-" * 54)
     from show import director

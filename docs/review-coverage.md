@@ -9,9 +9,9 @@
 - 原始证据：工作区 `.m4-review/assignments/*.json` 与 `.m4-review/results/*.json`（含每条发现的 detail/suggestion）；本文件是汇总记录。
 - CI 门禁：本轮 P0/P1 回归均在现有 CI 步骤内；`tests/test_loop_manifest.py` 校验 69 个 `test_*.py`（63 个进 CI、6 个豁免），并新增 console/UI 隔离与 prompt 计数守卫。
 - 审查后变更：F-041–F-046 及测试/文档漂移修复是在逐行审查之后落地的；修改的 diff 已复核并补回归。文件记录为审查时覆盖范围，行号可能随修复略有偏移；最终工作树全量回归结果见 `docs/milestones.md`。
-- M4 后延续修复：收口后继续修了 8 条 P2（B1-01、B2-03、B4-01、B5-02、B6-02、F6-01、F6-02、F7-01），逐条处置已在本表中更新；隔离全量回归仍为 71/71。
+- M4 后延续修复：收口后继续修了 44 条 P2（B1-01、B2-01、B2-03、B2-04、B2-05、B3-02、B4-01、B4-02、B4-03、B4-04、B5-02、B6-01、B6-02、B6-03、B7-02、B7-06、B8-02、F1-01、F1-02、F1-03、F1-04、F2-02、F2-03、F2-04、F3-01、F4-01、F4-02、F4-03、F5-01、F6-01、F6-02、F7-01、T2-02、T2-03、T3-02、T4-01、T4-02、U1-01、U1-03、U2-01、U2-02、U2-07、U2-08、U2-09），逐条处置已在本表中更新；隔离全量回归仍为 71/71。
 - 批次：22 个；文件覆盖 **339/339**；审查新发现 **238** 条（P0 1 / P1 5 / P2 51 / P3 181）。
-- 处置结果（截至 M4 后延续修复）：已修 **38** 条；剩余 P2 **36** 条转下一版本；剩余 P3 **164** 条接受为已知限制；P0/P1 待处理 **0** 条。M4 的发布阻断项为 0（逐条见“审查发现”）。
+- 处置结果（截至 M4 后延续修复）：已修 **74** 条；剩余 P2 **0** 条；剩余 P3 **164** 条接受为已知限制；P0/P1 待处理 **0** 条。M4 的发布阻断项为 0（逐条见“审查发现”）。
 
 ## 批次总览
 
@@ -52,13 +52,49 @@
 ## M4 后延续修复（P2）
 
 - **M4-B1-01**（P2，`live.py:705`）：阶段命令把请求超时/任意异常当成服务未启动，离线兜底会与服务端并发跑提炼并重复写 phase；回归 `tests/test_flow.py`。
+- **M4-B2-01**（P2，`app/turn/core.py:663`）：_SafeLock 超时后仍进入临界区，TTS 串行化实际失效；回归 `tests/test_text_barge.py`。
 - **M4-B2-03**（P2，`app/turn/rtc.py:938`）：回声判定在发字幕/落记录之后，AI 自己的回声仍被当成用户发言；回归 `tests/test_flow.py`。
+- **M4-B2-04**（P2，`app/turn/rtc.py:1059`）：看门狗/文字超时自行收尾后，旧轮的 response.canceled/done 会改写当前回合；回归 `tests/test_text_barge.py`。
+- **M4-B2-05**（P2，`app/turn/rtc.py:559`）：finish_audio 后从不进入 waiting，_release_waiting 永不生效；turn_state 还写入协议外的 awaiting；回归 `tests/test_none_silent.py`。
+- **M4-B3-02**（P2，`app/turn/assist.py:256`）：send_done/send_assist 在 await 发送后无条件改写 turn 计时，回合归属校验仍可被跨轮竞态击穿；回归 `tests/test_assist_pull.py`。
 - **M4-B4-01**（P2，`app/http/stage.py:368`）：recorder 状态比较基线被原地修改，POST /__state 的状态变化不会落 stage.jsonl；回归 `tests/test_flow.py`。
+- **M4-B4-02**（P2，`app/http/stage.py:147`）：_watch_loop 每 50ms 全量读取并解析 prep.jsonl；回归 `tests/test_flow.py`。
+- **M4-B4-03**（P2，`app/http/stage.py:1158`）：上传 xlsx 解析先把整张工作表 materialize 再取前 40 行；回归 `tests/test_flow.py`。
+- **M4-B4-04**（P2，`app/http/stage.py:707`）：/__restart 失败路径不收 busy 遮罩，且失败前已切走当前场次指针；回归 `tests/test_flow.py`。
 - **M4-B5-02**（P2，`app/audio/vad.py:134`）：EnergyVad 噪声底无下限衰减：长时间数字静音后环境声被永久判为人声；回归 `tests/test_vad.py`。
+- **M4-B6-01**（P2，`show/research.py:38`）：跨场次委托结果只把旧场次写成 sid 字段，却仍写进当前场次目录，结果在两场都查不到；回归 `tests/test_research.py`。
 - **M4-B6-02**（P2，`show/recorder.py:258`）：current_session 遇 side meta 解析失败即整场判空，且 pointer/meta 非原子写；删场保护会被绕过；回归 `tests/test_recorder.py`。
+- **M4-B6-03**（P2，`show/knowledge.py:273`）：知识库兜底先按全类型截前 3 再筛类型，准备/笔记条目可挤掉库里的答案；回归 `tests/test_knowledge.py`。
+- **M4-B7-02**（P2，`show/distill.py:138`）：下播总结只取对白开头 6000 字，长场次后半段被静默丢弃；回归 `tests/test_flow.py`。
+- **M4-B7-06**（P2，`show/transcript.py:148`）：show.transcript --new 只建场不重置 show.state/记忆/视图，和开新场主流程不一致；回归 `tests/test_flow.py`。
+- **M4-B8-02**（P2，`agentic_rtc/adapters/xknot_rtc.py:769`）：open_stream 配置阶段被取消或失败后不关闭半握手连接，重试复用会重复 configure 卡死；回归 `tests/test_rtc_api_v6.py`。
+- **M4-F1-01**（P2，`frontend/src/views/console/ConsoleApp.vue:519`）：新开一场成功后不重置场次级界面态，旧场的准备记录与识别结果会留在新场；回归 `tests/test_console.py`。
+- **M4-F1-02**（P2，`frontend/src/views/console/ConsoleApp.vue:638`）：保存人设期间继续编辑，保存返回后会被无条件回灌的已落盘版本覆盖；回归 `tests/test_console.py`。
+- **M4-F1-03**（P2，`frontend/src/views/console/ConsoleApp.vue:585`）：新建人设不校验 id 重复，保存会静默覆盖已有卡（含默认 banpai）；回归 `tests/test_console.py`。
+- **M4-F1-04**（P2，`frontend/src/views/console/ConsoleApp.vue:676`）：删除人设既不二次确认也不阻止删除当前场正在用的卡，场次元数据会指向已不存在的人设；回归 `tests/test_console.py`。
+- **M4-F2-02**（P2，`frontend/src/views/studio/StudioApp.vue:2924`）：形象加载失败的全屏错误遮罩挡住设置/重试入口，页面内无法热换模型恢复；回归 `tests/test_studio_route.py`。
+- **M4-F2-03**（P2，`frontend/src/views/studio/StudioApp.vue:521`）：预设保存失败后页面保留乐观修改，刷新回来的服务端快照又被 appliedPresetKey 判为未变化而不回滚；回归 `tests/test_studio_route.py`。
+- **M4-F2-04**（P2，`frontend/src/views/studio/StudioApp.vue:2404`）：motion 的 stop 分支丢弃同一 cue 中 stop 之前的 sequence，且 DSH 路径的 stop 绕过回合闸门；回归 `tests/test_studio_route.py`。
+- **M4-F3-01**（P2，`frontend/src/views/observe/ObserveApp.vue:1158`）：DSH 导演卡片出现后网格变成 5 张卡，日志卡片被挤进隐式行只剩标题条；回归 `tests/test_studio_route.py`。
+- **M4-F4-01**（P2，`frontend/src/lib/studio-avatar.ts:1215`）：GLB 加载失败时 loadError 不广播，宿主错误界面不会出现；回归 `tests/test_studio_route.py`。
+- **M4-F4-02**（P2，`frontend/src/lib/studio-avatar.ts:1257`）：setSemantic(null) 不打断正在播的一次性动作，stop 后仍继续鞠躬/行礼；回归 `tests/test_studio_semantics.cjs`。
+- **M4-F4-03**（P2，`frontend/src/lib/studio-scene.ts:2180`）：热换形象丢弃当前体态/语义/表情状态，且不广播新实例的 ready=false；回归 `tests/test_studio_route.py`。
+- **M4-F5-01**（P2，`frontend/src/lib/studio-performance.ts:296`）：execute 抢占上一段序列时不清理语义/行走状态，新走位会被旧语义层压成滑步；回归 `tests/test_studio_performance.cjs`。
 - **M4-F6-01**（P2，`frontend/src/lib/studio-sky.ts:184`）：/__sky 下发的云量字段是 cloud_cover，前端按 cloudCover 读取，云量变 NaN、云层永远不渲染；回归 `tests/test_flow.py`。
 - **M4-F6-02**（P2，`frontend/src/lib/voice-client.ts:387`）：并发开麦时旧 doStart 会停止并清空新采集的 stream，MediaStreamTrack 失去引用后关麦/stop 无法停止麦克风；回归 `tests/test_client.cjs`。
 - **M4-F7-01**（P2，`frontend/src/composables/useVoice.ts:307`）：语音 WS 重连后 busy 过程状态不清理，丢失 busy:false 会让演播室对词屏永久锁住；回归 `tests/test_studio_route.py`。
+- **M4-T2-02**（P2，`tests/test_director_client.py:21`）：只隔离 state，未隔离 sessions：DSH 调用账本会写入真实场次的 jobs.jsonl；回归 `tests/test_director_client.py`。
+- **M4-T2-03**（P2，`tests/test_none_silent.py:41`）：E2E 脚本固定端口且只探测 TCP 可连，端口被占时会连到别的服务；回归 `tests/test_none_silent.py`。
+- **M4-T3-02**（P2，`tests/test_conversation.py:152`）：负向断言检查源码中已不存在的日志，“续接后不再补 prompt”未被验证；回归 `tests/test_conversation.py`。
+- **M4-T4-01**（P2，`tests/test_persona_apply.py:94`）：人设探针写进真实仓库 prompts/personas，测试没有隔离生产人设库；回归 `tests/test_persona_apply.py`。
+- **M4-T4-02**（P2，`tests/test_holo_export.py:49`）：导出测试未隔离 holo_worlds，成功的每次导出都会把世界写进真实 .private/holo-worlds.json；回归 `tests/test_holo_export.py`。
+- **M4-U1-01**（P2，`tools/rtc_probe.py:164`）：--diff 对整个 JSONL 调 json.loads，无法对比本工具写出的 golden；回归 `tools 自检（rtc_probe --diff）`。
+- **M4-U1-03**（P2，`tools/rtc_cassette.py:173`）：Recorder 在每个连接收尾 close，重连/并发连接会让下次 add 以 w 重开并截断 cassette；回归 `tests/test_cassette.py`。
+- **M4-U2-01**（P2，`tools/ui_longrun.py:145`）：长场次 HTML 断言使用的 .ai-body 已不存在，seen 恒为 None，页面正常也必然判失败；回归 `tools 自检（ui_longrun CDP）`。
+- **M4-U2-02**（P2，`tools/rtc_clock_probe.py:191`）：读取 session.created 顶层 features，v6 契约的能力在 capabilities.clock.*，clock/hold 回显检查必然误报；回归 `tools 自检（rtc_clock_probe）`。
+- **M4-U2-07**（P2，`tools/blender/export_holo.py:90`）：导出前未清空已有选择集，use_selection 会导出 .blend 里原本选中的额外对象；回归 `tools 自检（fake bpy 选择集）`。
+- **M4-U2-08**（P2，`tools/rocketbox/batch.py:41`）：批量转换仍在使用已漂移的旧路径（prep.py cwd、rbwork/_work、/tmp/avatar-check/out、out/_out），按 README 必然跑不通；回归 `tools 自检（batch 路径 mock）`。
+- **M4-U2-09**（P2，`tools/rocketbox/batch.py:57`）：并发端口按提交索引取模分配而非按占用的 worker，任务重叠时会共用 Chrome 调试端口；回归 `tools 自检（batch 并发端口）`。
 
 ## 逐文件覆盖记录
 
@@ -99,11 +135,11 @@
 
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
-| M4-B2-01 | P2 | `app/turn/core.py:663` | _SafeLock 超时后仍进入临界区，TTS 串行化实际失效 | 延期（下一版本） |
+| M4-B2-01 | P2 | `app/turn/core.py:663` | _SafeLock 超时后仍进入临界区，TTS 串行化实际失效 | 已修（tests/test_text_barge.py） |
 | M4-B2-02 | P3 | `app/turn/core.py:281` | is_muted 的会话 mode 兜底在静音写盘失败时不会生效 | 接受（已知限制） |
 | M4-B2-03 | P2 | `app/turn/rtc.py:938` | 回声判定在发字幕/落记录之后，AI 自己的回声仍被当成用户发言 | 已修（tests/test_flow.py） |
-| M4-B2-04 | P2 | `app/turn/rtc.py:1059` | 看门狗/文字超时自行收尾后，旧轮的 response.canceled/done 会改写当前回合 | 延期（下一版本） |
-| M4-B2-05 | P2 | `app/turn/rtc.py:559` | finish_audio 后从不进入 waiting，_release_waiting 永不生效；turn_state 还写入协议外的 awaiting | 延期（下一版本） |
+| M4-B2-04 | P2 | `app/turn/rtc.py:1059` | 看门狗/文字超时自行收尾后，旧轮的 response.canceled/done 会改写当前回合 | 已修（tests/test_text_barge.py） |
+| M4-B2-05 | P2 | `app/turn/rtc.py:559` | finish_audio 后从不进入 waiting，_release_waiting 永不生效；turn_state 还写入协议外的 awaiting | 已修（tests/test_none_silent.py） |
 | M4-B2-06 | P3 | `app/turn/rtc.py:356` | rtc_loop 初始化在 try/finally 之外，异常会遗留 rtc_q 并让 supervisor 误判就绪 | 接受（已知限制） |
 | M4-B2-07 | P3 | `app/turn/rtc.py:1372` | reset_context 不清 _HOT，上一场热词缓存跨场残留最多 30 秒 | 接受（已知限制） |
 | M4-B2-08 | P3 | `app/turn/rtc.py:1446` | 非直播期 nudge 绕过静音/观看门控 | 接受（已知限制） |
@@ -137,7 +173,7 @@
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
 | M4-B3-01 | P1 | `app/turn/motion.py:299` | 动作导演的 spawn 被同名函数遮蔽，DSH 动作永远不会下发 | 已修（F-042，回归 tests/test_motion.py） |
-| M4-B3-02 | P2 | `app/turn/assist.py:256` | send_done/send_assist 在 await 发送后无条件改写 turn 计时，回合归属校验仍可被跨轮竞态击穿 | 延期（下一版本） |
+| M4-B3-02 | P2 | `app/turn/assist.py:256` | send_done/send_assist 在 await 发送后无条件改写 turn 计时，回合归属校验仍可被跨轮竞态击穿 | 已修（tests/test_assist_pull.py） |
 | M4-B3-03 | P3 | `app/turn/engine.py:61` | current_session 读取失败被当成换场次，会关掉正在直播的 talk 引擎 | 接受（已知限制） |
 | M4-B3-04 | P3 | `app/turn/motion.py:70` | pending.settled 只按 turn_id 匹配，重连后回合号重置会被旧终态误判为已结算 | 接受（已知限制） |
 | M4-B3-05 | P3 | `app/turn/assist.py:306` | assist.fetch 回包发送失败仍标记 fetched，导致结果不再重连补报 | 接受（已知限制） |
@@ -168,9 +204,9 @@
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
 | M4-B4-01 | P2 | `app/http/stage.py:368` | recorder 状态比较基线被原地修改，POST /__state 的状态变化不会落 stage.jsonl | 已修（tests/test_flow.py） |
-| M4-B4-02 | P2 | `app/http/stage.py:147` | _watch_loop 每 50ms 全量读取并解析 prep.jsonl | 延期（下一版本） |
-| M4-B4-03 | P2 | `app/http/stage.py:1158` | 上传 xlsx 解析先把整张工作表 materialize 再取前 40 行 | 延期（下一版本） |
-| M4-B4-04 | P2 | `app/http/stage.py:707` | /__restart 失败路径不收 busy 遮罩，且失败前已切走当前场次指针 | 延期（下一版本） |
+| M4-B4-02 | P2 | `app/http/stage.py:147` | _watch_loop 每 50ms 全量读取并解析 prep.jsonl | 已修（tests/test_flow.py） |
+| M4-B4-03 | P2 | `app/http/stage.py:1158` | 上传 xlsx 解析先把整张工作表 materialize 再取前 40 行 | 已修（tests/test_flow.py） |
+| M4-B4-04 | P2 | `app/http/stage.py:707` | /__restart 失败路径不收 busy 遮罩，且失败前已切走当前场次指针 | 已修（tests/test_flow.py） |
 | M4-B4-05 | P3 | `app/http/stage.py:557` | 换场不重置 recorder 的 PREV，后续场次缺 show.start | 接受（已知限制） |
 | M4-B4-06 | P3 | `app/http/stage.py:726` | /__restart 直接写 live，绕过开播身份校验 | 接受（已知限制） |
 | M4-B4-07 | P3 | `app/http/stage.py:1426` | /__motion 的 turn_id 用毫秒时间戳，并发调用可能撞号 | 接受（已知限制） |
@@ -256,9 +292,9 @@
 
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
-| M4-B6-01 | P2 | `show/research.py:38` | 跨场次委托结果只把旧场次写成 sid 字段，却仍写进当前场次目录，结果在两场都查不到 | 延期（下一版本） |
+| M4-B6-01 | P2 | `show/research.py:38` | 跨场次委托结果只把旧场次写成 sid 字段，却仍写进当前场次目录，结果在两场都查不到 | 已修（tests/test_research.py） |
 | M4-B6-02 | P2 | `show/recorder.py:258` | current_session 遇 side meta 解析失败即整场判空，且 pointer/meta 非原子写；删场保护会被绕过 | 已修（tests/test_recorder.py） |
-| M4-B6-03 | P2 | `show/knowledge.py:273` | 知识库兜底先按全类型截前 3 再筛类型，准备/笔记条目可挤掉库里的答案 | 延期（下一版本） |
+| M4-B6-03 | P2 | `show/knowledge.py:273` | 知识库兜底先按全类型截前 3 再筛类型，准备/笔记条目可挤掉库里的答案 | 已修（tests/test_knowledge.py） |
 | M4-B6-04 | P3 | `show/recorder.py:281` | 写入型 meta 读取只看 pointer，会覆盖只存在于 meta.json 的字段；读改写也无锁 | 接受（已知限制） |
 | M4-B6-05 | P3 | `show/delegation.py:141` | 委托 revision 默认恒为 1；取消后同 id 重试的新结果会被旧 revision 2 压住，sweep 还会按旧行删共享正文 | 接受（已知限制） |
 | M4-B6-06 | P3 | `show/jobs.py:80` | jobs.stats 只统计末尾 500 条，total 与 p50/p95 静默截断 | 接受（已知限制） |
@@ -293,11 +329,11 @@
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
 | M4-B7-01 | P0 | `show/render_slides.py:266` | 截图失败抛 SystemExit，绕过所有 except Exception 并可终止服务进程 | 已修（F-041，回归 tests/test_cues.py） |
-| M4-B7-02 | P2 | `show/distill.py:138` | 下播总结只取对白开头 6000 字，长场次后半段被静默丢弃 | 延期（下一版本） |
+| M4-B7-02 | P2 | `show/distill.py:138` | 下播总结只取对白开头 6000 字，长场次后半段被静默丢弃 | 已修（tests/test_flow.py） |
 | M4-B7-03 | P3 | `show/render_slides.py:276` | 重渲染失败时旧 PNG 被当作新图成功，部分覆盖无法回滚 | 接受（已知限制） |
 | M4-B7-04 | P3 | `show/topics.py:53` | 准备记录为空时用 memory.digest 的模板句抽话题，产出模板词话题 | 接受（已知限制） |
 | M4-B7-05 | P3 | `show/speech.py:43` | append 的 sid 参数被忽略，始终写入当前场次且可能假装成功 | 接受（已知限制） |
-| M4-B7-06 | P2 | `show/transcript.py:148` | show.transcript --new 只建场不重置 show.state/记忆/视图，和开新场主流程不一致 | 延期（下一版本） |
+| M4-B7-06 | P2 | `show/transcript.py:148` | show.transcript --new 只建场不重置 show.state/记忆/视图，和开新场主流程不一致 | 已修（tests/test_flow.py） |
 | M4-B7-07 | P3 | `show/render_slides.py:118` | 幻灯片模板把 spec 文本直接拼入 HTML，未做转义 | 接受（已知限制） |
 | M4-B7-08 | P3 | `show/slides.py:75` | slides.json 解析失败会被当成手工 spec 并永久停止自动生成 | 接受（已知限制） |
 | M4-B7-09 | P3 | `show/distill.py:165` | 模板先替换 {content} 再替换身份占位符，准备材料里的占位符会被二次替换 | 接受（已知限制） |
@@ -328,7 +364,7 @@
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
 | M4-B8-01 | P1 | `agentic_rtc/adapters/xknot_rtc.py:303` | 握手前 finish 被当成普通首帧，丢失 busy/rate_limited 等终止语义 | 已修（F-043，回归 tests/test_engine.py） |
-| M4-B8-02 | P2 | `agentic_rtc/adapters/xknot_rtc.py:769` | open_stream 配置阶段被取消或失败后不关闭半握手连接，重试复用会重复 configure 卡死 | 延期（下一版本） |
+| M4-B8-02 | P2 | `agentic_rtc/adapters/xknot_rtc.py:769` | open_stream 配置阶段被取消或失败后不关闭半握手连接，重试复用会重复 configure 卡死 | 已修（tests/test_rtc_api_v6.py） |
 | M4-B8-03 | P3 | `agentic_rtc/adapters/xknot_rtc.py:903` | recv_event 遇到兼容收尾 done 不清 audio_active，迟到音频仍会被投递 | 接受（已知限制） |
 | M4-B8-04 | P3 | `agentic_rtc/v6.py:147` | 命令 ID 映射按事件名覆盖，且把所有 response.canceled 都回填成 cancel 回执 | 接受（已知限制） |
 | M4-B8-05 | P3 | `agentic_rtc/v6.py:38` | v6 解析/重绑硬编码 event 与 feature 名称，违背 protocol.py 单一真源约束 | 接受（已知限制） |
@@ -351,10 +387,10 @@
 
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
-| M4-F1-01 | P2 | `frontend/src/views/console/ConsoleApp.vue:519` | 新开一场成功后不重置场次级界面态，旧场的准备记录与识别结果会留在新场 | 延期（下一版本） |
-| M4-F1-02 | P2 | `frontend/src/views/console/ConsoleApp.vue:638` | 保存人设期间继续编辑，保存返回后会被无条件回灌的已落盘版本覆盖 | 延期（下一版本） |
-| M4-F1-03 | P2 | `frontend/src/views/console/ConsoleApp.vue:585` | 新建人设不校验 id 重复，保存会静默覆盖已有卡（含默认 banpai） | 延期（下一版本） |
-| M4-F1-04 | P2 | `frontend/src/views/console/ConsoleApp.vue:676` | 删除人设既不二次确认也不阻止删除当前场正在用的卡，场次元数据会指向已不存在的人设 | 延期（下一版本） |
+| M4-F1-01 | P2 | `frontend/src/views/console/ConsoleApp.vue:519` | 新开一场成功后不重置场次级界面态，旧场的准备记录与识别结果会留在新场 | 已修（tests/test_console.py） |
+| M4-F1-02 | P2 | `frontend/src/views/console/ConsoleApp.vue:638` | 保存人设期间继续编辑，保存返回后会被无条件回灌的已落盘版本覆盖 | 已修（tests/test_console.py） |
+| M4-F1-03 | P2 | `frontend/src/views/console/ConsoleApp.vue:585` | 新建人设不校验 id 重复，保存会静默覆盖已有卡（含默认 banpai） | 已修（tests/test_console.py） |
+| M4-F1-04 | P2 | `frontend/src/views/console/ConsoleApp.vue:676` | 删除人设既不二次确认也不阻止删除当前场正在用的卡，场次元数据会指向已不存在的人设 | 已修（tests/test_console.py） |
 | M4-F1-05 | P3 | `frontend/src/views/console/ConsoleApp.vue:1198` | 时钟只在 SSE/健康响应到达时推进；两路都断开后过期电平不会失效、采样态和识别龄永久冻结 | 接受（已知限制） |
 | M4-F1-06 | P3 | `frontend/src/views/console/ConsoleApp.vue:1160` | 直播已播时长不会随时间自增：nowStrip 读取 Date.now 但不是响应式依赖 | 接受（已知限制） |
 | M4-F1-07 | P3 | `frontend/src/views/console/ConsoleApp.vue:1466` | 演播室元素里的内层世界按 GLB 导出任务 id 取名，永远匹配不到 world:* 预设，只显示原始 id | 接受（已知限制） |
@@ -378,9 +414,9 @@
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
 | M4-F2-01 | P1 | `frontend/src/views/studio/StudioApp.vue:1354` | 进入准备阶段时 closeLiveScreen 无条件关闭共享玻璃屏，刚打开的对词屏被收起 | 已修（F-045，回归 tests/test_studio_route.py） |
-| M4-F2-02 | P2 | `frontend/src/views/studio/StudioApp.vue:2924` | 形象加载失败的全屏错误遮罩挡住设置/重试入口，页面内无法热换模型恢复 | 延期（下一版本） |
-| M4-F2-03 | P2 | `frontend/src/views/studio/StudioApp.vue:521` | 预设保存失败后页面保留乐观修改，刷新回来的服务端快照又被 appliedPresetKey 判为未变化而不回滚 | 延期（下一版本） |
-| M4-F2-04 | P2 | `frontend/src/views/studio/StudioApp.vue:2404` | motion 的 stop 分支丢弃同一 cue 中 stop 之前的 sequence，且 DSH 路径的 stop 绕过回合闸门 | 延期（下一版本） |
+| M4-F2-02 | P2 | `frontend/src/views/studio/StudioApp.vue:2924` | 形象加载失败的全屏错误遮罩挡住设置/重试入口，页面内无法热换模型恢复 | 已修（tests/test_studio_route.py） |
+| M4-F2-03 | P2 | `frontend/src/views/studio/StudioApp.vue:521` | 预设保存失败后页面保留乐观修改，刷新回来的服务端快照又被 appliedPresetKey 判为未变化而不回滚 | 已修（tests/test_studio_route.py） |
+| M4-F2-04 | P2 | `frontend/src/views/studio/StudioApp.vue:2404` | motion 的 stop 分支丢弃同一 cue 中 stop 之前的 sequence，且 DSH 路径的 stop 绕过回合闸门 | 已修（tests/test_studio_route.py） |
 | M4-F2-05 | P3 | `frontend/src/views/studio/StudioApp.vue:1221` | reopenPrepScreen 未清理 prepCloseTimer，对词屏收起后 900ms 内点「对词」会被挂起的定时器再次关掉 | 接受（已知限制） |
 | M4-F2-06 | P3 | `frontend/src/views/studio/StudioApp.vue:2042` | 新场次重置 prepDismissed 后不重新同步预备屏，手动收起过一次后新场次对词屏不再出现 | 接受（已知限制） |
 | M4-F2-07 | P3 | `frontend/src/views/studio/StudioApp.vue:626` | 旧 localStorage 迁移在保存失败时仍清除旧键并标记完成，用户旧设置永久丢失 | 接受（已知限制） |
@@ -401,7 +437,7 @@
 
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
-| M4-F3-01 | P2 | `frontend/src/views/observe/ObserveApp.vue:1158` | DSH 导演卡片出现后网格变成 5 张卡，日志卡片被挤进隐式行只剩标题条 | 延期（下一版本） |
+| M4-F3-01 | P2 | `frontend/src/views/observe/ObserveApp.vue:1158` | DSH 导演卡片出现后网格变成 5 张卡，日志卡片被挤进隐式行只剩标题条 | 已修（tests/test_studio_route.py） |
 | M4-F3-02 | P3 | `frontend/src/views/observe/ObserveApp.vue:823` | 观测台不处理 ai_cut：被打断后把未播出的生成文本当作回答展示 | 接受（已知限制） |
 | M4-F3-03 | P3 | `frontend/src/views/observe/ObserveApp.vue:905` | 健康/日志轮询无在途保护，重叠请求会按旧尾部锚点重复追加日志并算错帧率 | 接受（已知限制） |
 | M4-F3-04 | P3 | `frontend/src/views/observe/ObserveApp.vue:516` | 导演卡片只有单槽状态/计时器，并发 DSH 调用时先结束的一单会清掉仍在跑那单的计时 | 接受（已知限制） |
@@ -422,9 +458,9 @@
 
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
-| M4-F4-01 | P2 | `frontend/src/lib/studio-avatar.ts:1215` | GLB 加载失败时 loadError 不广播，宿主错误界面不会出现 | 延期（下一版本） |
-| M4-F4-02 | P2 | `frontend/src/lib/studio-avatar.ts:1257` | setSemantic(null) 不打断正在播的一次性动作，stop 后仍继续鞠躬/行礼 | 延期（下一版本） |
-| M4-F4-03 | P2 | `frontend/src/lib/studio-scene.ts:2180` | 热换形象丢弃当前体态/语义/表情状态，且不广播新实例的 ready=false | 延期（下一版本） |
+| M4-F4-01 | P2 | `frontend/src/lib/studio-avatar.ts:1215` | GLB 加载失败时 loadError 不广播，宿主错误界面不会出现 | 已修（tests/test_studio_route.py） |
+| M4-F4-02 | P2 | `frontend/src/lib/studio-avatar.ts:1257` | setSemantic(null) 不打断正在播的一次性动作，stop 后仍继续鞠躬/行礼 | 已修（tests/test_studio_semantics.cjs） |
+| M4-F4-03 | P2 | `frontend/src/lib/studio-scene.ts:2180` | 热换形象丢弃当前体态/语义/表情状态，且不广播新实例的 ready=false | 已修（tests/test_studio_route.py） |
 | M4-F4-04 | P3 | `frontend/src/lib/studio-avatar.ts:2655` | dispose 不取消在途 GLB/UAL 加载，加载完成后仍挂回已释放的 root | 接受（已知限制） |
 | M4-F4-05 | P3 | `frontend/src/lib/studio-avatar.ts:446` | 体态 pose 变化不触发 Avatar 事件，后端 avatar_status 的 pose 长期停在旧值 | 接受（已知限制） |
 | M4-F4-06 | P3 | `frontend/src/lib/studio-scene.ts:1559` | setLight 未校验 mode，未知灯光名会让预设应用抛 TypeError | 接受（已知限制） |
@@ -462,7 +498,7 @@
 
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
-| M4-F5-01 | P2 | `frontend/src/lib/studio-performance.ts:296` | execute 抢占上一段序列时不清理语义/行走状态，新走位会被旧语义层压成滑步 | 延期（下一版本） |
+| M4-F5-01 | P2 | `frontend/src/lib/studio-performance.ts:296` | execute 抢占上一段序列时不清理语义/行走状态，新走位会被旧语义层压成滑步 | 已修（tests/test_studio_performance.cjs） |
 | M4-F5-02 | P3 | `frontend/src/lib/studio-performance.ts:289` | gesture 步骤的 duration 到期后不归位，后续步骤全程保留该手势 | 接受（已知限制） |
 | M4-F5-03 | P3 | `frontend/src/lib/studio-holo-world.ts:924` | invalidate 无 id 时只重建当前 desired 世界，缓存中的其它世界与在途加载不会失效 | 接受（已知限制） |
 | M4-F5-04 | P3 | `frontend/src/lib/studio-holo-world.ts:828` | GLB 的 yaw 绕 holder 原点旋转，偏心模型的 bbox 中心会偏离 fitGlb 算好的目标位置 | 接受（已知限制） |
@@ -625,8 +661,8 @@
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
 | M4-T2-01 | P1 | `tests/test_console.py:248` | 控制台自测默认操作真实运行中的服务，并会改写/删除真实场次数据 | 已修（F-046，回归 tests/test_loop_manifest.py） |
-| M4-T2-02 | P2 | `tests/test_director_client.py:21` | 只隔离 state，未隔离 sessions：DSH 调用账本会写入真实场次的 jobs.jsonl | 延期（下一版本） |
-| M4-T2-03 | P2 | `tests/test_none_silent.py:41` | E2E 脚本固定端口且只探测 TCP 可连，端口被占时会连到别的服务 | 延期（下一版本） |
+| M4-T2-02 | P2 | `tests/test_director_client.py:21` | 只隔离 state，未隔离 sessions：DSH 调用账本会写入真实场次的 jobs.jsonl | 已修（tests/test_director_client.py） |
+| M4-T2-03 | P2 | `tests/test_none_silent.py:41` | E2E 脚本固定端口且只探测 TCP 可连，端口被占时会连到别的服务 | 已修（tests/test_none_silent.py） |
 | M4-T2-04 | P3 | `tests/test_console.py:72` | “每个按钮都接到东西上”的检查只是源文件子串匹配，不能回归按钮接线 | 接受（已知限制） |
 | M4-T2-05 | P3 | `tests/test_flow.py:304` | test_memory_paths 恒真且读取真实场次，不能回归记忆写入路径 | 接受（已知限制） |
 | M4-T2-06 | P3 | `tests/test_flow.py:321` | test_http 会附着本机运行中的真实服务；LIVE_TEST_WRITE=1 时写入真实准备记录且不清理 | 接受（已知限制） |
@@ -676,7 +712,7 @@
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
 | M4-T3-01 | P2 | `tests/test_cassette.py:136` | 回放/fault/token 检查把布尔结果放进 detail，ok() 恒记通过 | 已修（tests/test_cassette.py） |
-| M4-T3-02 | P2 | `tests/test_conversation.py:152` | 负向断言检查源码中已不存在的日志，“续接后不再补 prompt”未被验证 | 延期（下一版本） |
+| M4-T3-02 | P2 | `tests/test_conversation.py:152` | 负向断言检查源码中已不存在的日志，“续接后不再补 prompt”未被验证 | 已修（tests/test_conversation.py） |
 | M4-T3-03 | P3 | `tests/test_voice_e2e.py:20` | 测试写死端口并写到固定 /tmp 日志，未按隔离规则运行 | 接受（已知限制） |
 | M4-T3-04 | P3 | `tests/test_assist_pull.py:85` | 清理的是未使用的 outdir，Services 真实沙盒留在 /tmp | 接受（已知限制） |
 | M4-T3-05 | P3 | `tests/test_hotwords.py:40` | pack-* 临时目录创建后从未删除 | 接受（已知限制） |
@@ -726,8 +762,8 @@
 
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
-| M4-T4-01 | P2 | `tests/test_persona_apply.py:94` | 人设探针写进真实仓库 prompts/personas，测试没有隔离生产人设库 | 延期（下一版本） |
-| M4-T4-02 | P2 | `tests/test_holo_export.py:49` | 导出测试未隔离 holo_worlds，成功的每次导出都会把世界写进真实 .private/holo-worlds.json | 延期（下一版本） |
+| M4-T4-01 | P2 | `tests/test_persona_apply.py:94` | 人设探针写进真实仓库 prompts/personas，测试没有隔离生产人设库 | 已修（tests/test_persona_apply.py） |
+| M4-T4-02 | P2 | `tests/test_holo_export.py:49` | 导出测试未隔离 holo_worlds，成功的每次导出都会把世界写进真实 .private/holo-worlds.json | 已修（tests/test_holo_export.py） |
 | M4-T4-03 | P3 | `tests/test_studio_presets.py:132` | 状态写入未设 LIVE_IN_PROCESS，测试会向真实舞台端口外发 /__touch | 接受（已知限制） |
 | M4-T4-04 | P3 | `tests/test_holo_worlds.py:264` | 世界库测试收尾的状态写入未设 LIVE_IN_PROCESS，会 POST 到真实舞台端口 | 接受（已知限制） |
 | M4-T4-05 | P3 | `tests/test_holo_worlds.py:64` | 模型夹具直接写进 frontend/public/models/holo，且只在正常结束时删除 | 接受（已知限制） |
@@ -768,9 +804,9 @@
 
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
-| M4-U1-01 | P2 | `tools/rtc_probe.py:164` | --diff 对整个 JSONL 调 json.loads，无法对比本工具写出的 golden | 延期（下一版本） |
+| M4-U1-01 | P2 | `tools/rtc_probe.py:164` | --diff 对整个 JSONL 调 json.loads，无法对比本工具写出的 golden | 已修（tools 自检（rtc_probe --diff）） |
 | M4-U1-02 | P3 | `tools/rtc_probe.py:105` | 文档称返回音频“只落文件”，实际二进制帧只记长度、音频字节未保存 | 接受（已知限制） |
-| M4-U1-03 | P2 | `tools/rtc_cassette.py:173` | Recorder 在每个连接收尾 close，重连/并发连接会让下次 add 以 w 重开并截断 cassette | 延期（下一版本） |
+| M4-U1-03 | P2 | `tools/rtc_cassette.py:173` | Recorder 在每个连接收尾 close，重连/并发连接会让下次 add 以 w 重开并截断 cassette | 已修（tests/test_cassette.py） |
 | M4-U1-04 | P3 | `tools/rtc_cassette.py:114` | CASSETTE_DEBUG 打印的 upstream URL 含查询 token，绕开 meta 的凭据过滤 | 接受（已知限制） |
 | M4-U1-05 | P3 | `tools/probe_asr_lang.py:47` | 连续开真实引擎会话做 ASR 对比，没有直播占用检查或提示 | 接受（已知限制） |
 | M4-U1-06 | P3 | `tools/measure_latency.py:101` | 真实引擎延迟测量没有直播/占用防护，文档只靠人工先停 server | 接受（已知限制） |
@@ -812,15 +848,15 @@
 
 | 编号 | 严重度 | 位置 | 摘要 | 处置 |
 |---|---:|---|---|---|
-| M4-U2-01 | P2 | `tools/ui_longrun.py:145` | 长场次 HTML 断言使用的 .ai-body 已不存在，seen 恒为 None，页面正常也必然判失败 | 延期（下一版本） |
-| M4-U2-02 | P2 | `tools/rtc_clock_probe.py:191` | 读取 session.created 顶层 features，v6 契约的能力在 capabilities.clock.*，clock/hold 回显检查必然误报 | 延期（下一版本） |
+| M4-U2-01 | P2 | `tools/ui_longrun.py:145` | 长场次 HTML 断言使用的 .ai-body 已不存在，seen 恒为 None，页面正常也必然判失败 | 已修（tools 自检（ui_longrun CDP）） |
+| M4-U2-02 | P2 | `tools/rtc_clock_probe.py:191` | 读取 session.created 顶层 features，v6 契约的能力在 capabilities.clock.*，clock/hold 回显检查必然误报 | 已修（tools 自检（rtc_clock_probe）） |
 | M4-U2-03 | P3 | `tools/rtc_clock_probe.py:147` | 探针经 _with_features 继承生产默认的 VOICE_FEATURES_REMOVE=hold，整段 hold 验证默认必败 | 接受（已知限制） |
 | M4-U2-04 | P3 | `tools/rtc_clock_probe.py:155` | 直接用 additional_headers，requirements 允许的 websockets 12 会 TypeError | 接受（已知限制） |
 | M4-U2-05 | P3 | `tools/live_hold_check.py:150` | 把 hold 作为硬前提，但 Live 默认 VOICE_FEATURES_REMOVE=hold，默认配置下必然失败 | 接受（已知限制） |
 | M4-U2-06 | P3 | `tools/live_hold_check.py:237` | 打断证据从 .private/server.log 末尾 20KB 做子串匹配，无运行界标且依赖启动方式 | 接受（已知限制） |
-| M4-U2-07 | P2 | `tools/blender/export_holo.py:90` | 导出前未清空已有选择集，use_selection 会导出 .blend 里原本选中的额外对象 | 延期（下一版本） |
-| M4-U2-08 | P2 | `tools/rocketbox/batch.py:41` | 批量转换仍在使用已漂移的旧路径（prep.py cwd、rbwork/_work、/tmp/avatar-check/out、out/_out），按 README 必然跑不通 | 延期（下一版本） |
-| M4-U2-09 | P2 | `tools/rocketbox/batch.py:57` | 并发端口按提交索引取模分配而非按占用的 worker，任务重叠时会共用 Chrome 调试端口 | 延期（下一版本） |
+| M4-U2-07 | P2 | `tools/blender/export_holo.py:90` | 导出前未清空已有选择集，use_selection 会导出 .blend 里原本选中的额外对象 | 已修（tools 自检（fake bpy 选择集）） |
+| M4-U2-08 | P2 | `tools/rocketbox/batch.py:41` | 批量转换仍在使用已漂移的旧路径（prep.py cwd、rbwork/_work、/tmp/avatar-check/out、out/_out），按 README 必然跑不通 | 已修（tools 自检（batch 路径 mock）） |
+| M4-U2-09 | P2 | `tools/rocketbox/batch.py:57` | 并发端口按提交索引取模分配而非按占用的 worker，任务重叠时会共用 Chrome 调试端口 | 已修（tools 自检（batch 并发端口）） |
 | M4-U2-10 | P3 | `tools/rocketbox/patch.py:78` | 全零 morph target 被改成 count=0 的 accessor，违反 glTF accessor 与 morph target 计数约束 | 接受（已知限制） |
 | M4-U2-11 | P3 | `tools/rocketbox/patch.py:173` | opacity 材质设为 alphaMode=MASK，但贴图是 JPEG（无 alpha），切图实际不生效 | 接受（已知限制） |
 | M4-U2-12 | P3 | `tools/rocketbox/convert3.html:54` | 在 try 之外加载仓库未提供的 /walking.fbx（且 srcRest 未使用），失败时 __state 永不置位，run.py 空等 240 秒 | 接受（已知限制） |

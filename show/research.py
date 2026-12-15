@@ -1,46 +1,45 @@
 # -*- coding: utf-8 -*-
 """本场查到的资料：委托结果落盘，后面的对话还能接着用。
 
-和 notes.jsonl 的区别：
-  notes     现场听到/记下的素材，来源可能不确定，只作参考；
-  research  主动查回来的结论（DSH 委托结果），可以当事实引用。
-
-为什么单独落盘：直播里一次委托经常比引擎的等待窗口慢（可达数十秒）。
-委托不能跟回合一起取消——一取消就把 DSH 进程杀掉，查到一半的信息全丢，
-下一句再问同一件事又得从头查。所以窗口内查到就回传，窗口外继续查，
-查完写在这里；`build_prompt` 会把它拼进系统提示，下一轮对话（以及下一次
-重连）就能用上。
+和 notes.jsonl 的区别：notes 是现场听到/记下的素材，来源可能不确定，
+只作参考；research 是主动查回来的结论（DSH 委托结果），可以当事实引用。
+委托经常比引擎窗口慢（可达数十秒），窗口外继续查，查完写在这里；
+`build_prompt` 会把它拼进系统提示，下一轮对话（以及下一次重连）就能用上。
 """
 
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
-from .recorder import SESSIONS, current_id, get as _rec
+from .recorder import SESSIONS, current_id
 
 MAX_RESULT = 4000      # 单条结果上限，防止一次把 prompt 撑爆
 
 
 def append(task: str, result: str, *, elapsed: float | None = None,
            source: str = "dsh", sid: str = "") -> None:
-    """记一条查到的资料。空结果不记。
-
-    sid 是**发起查询那一刻**的场次。委托可能跨场次才返回，落盘时写的是
-    当前目录；带上 sid 才能保证上一场的答案不会混进下一场的提示。
-    """
+    """记一条查到的资料。空结果不记；sid 是发起查询那一刻的场次。"""
     task = (task or "").strip()
     result = (result or "").strip()
-    if not result:
+    sid = sid or current_id()
+    if not result or not sid:
         return
     try:
-        _rec("research", "agentic-rtc").emit(
-            "research",
-            sid=sid or current_id(),
-            task=task[:300],
-            result=result[:MAX_RESULT],
-            elapsed=round(elapsed, 1) if elapsed is not None else None,
-            source=source,
-        )
+        d = SESSIONS / sid; d.mkdir(parents=True, exist_ok=True)
+        now = datetime.now()
+        try:
+            t0 = float(json.loads((d / "meta.json").read_text("utf-8")).get("started") or 0)
+        except Exception:
+            t0 = now.timestamp()
+        row = {"t": round(now.timestamp() - (t0 or now.timestamp()), 3),
+               "wall": now.isoformat(timespec="milliseconds"), "src": "agentic-rtc",
+               "type": "research", "sid": sid, "task": task[:300],
+               "result": result[:MAX_RESULT],
+               "elapsed": round(elapsed, 1) if elapsed is not None else None,
+               "source": source}
+        with open(d / "research.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
     except Exception:
         pass
 
